@@ -28,7 +28,7 @@ TP="/tmp/reread-guard-bats-transcript.jsonl"
 setup() {
   # Real project root with a git repo so _se_repo_root resolves cleanly.
   PROJECT_DIR="$(mktemp -d)"
-  ( cd "$PROJECT_DIR" && git init -q && git config user.email "ci-bats@trellis.test" && git config user.name "Trellis CI" && git commit --allow-empty -q -m init )
+  git init -q "$PROJECT_DIR"
   unset CODEX_PROJECT_DIR RUNTIME_DIR TRELLIS_ROOT
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
   STATE_DIR="$PROJECT_DIR/.claude/.reread-state"
@@ -115,6 +115,18 @@ run_guard_with_home() {
   export HOME="$home"
   run_guard "$target"
   export HOME="$original_home"
+}
+
+@test "Claude guard fails closed with a sync-hooks hint when its sibling core is missing" {
+  local deployed="$PROJECT_DIR/.claude/hooks"
+  mkdir -p "$deployed/lib"
+  cp "$GUARD" "$deployed/"
+  cp "$HOOKS_DIR/lib/"{deps,autonomy,guard-rules}.sh "$deployed/lib/"
+
+  GUARD="$deployed/reread-guard.sh" run_guard "$PROJECT_DIR/target.txt"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"missing sibling lib at $deployed/lib/reread-guard-core.sh — re-run sync-hooks"* ]] || false
 }
 
 # =============================================================================

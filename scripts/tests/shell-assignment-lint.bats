@@ -327,28 +327,24 @@ PY
   [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
 }
 
-@test "guard matcher exceptions bind the function bytes path and occurrence" {
-  mkdir -p "$WORK/scripts/lib"
+@test "guard matcher passes without declaration exceptions and rejects local LC_ALL" {
+  mkdir -p "$WORK/scripts/lib" "$WORK/core-rules/hooks/lib" "$WORK/core-rules/codex/hooks/lib"
   cp "$REPO_ROOT/scripts/lib/guard-rules-runtime.bash" "$WORK/scripts/lib/guard-rules-runtime.bash"
-  printf 'scripts/lib/guard-rules-runtime.bash\0' > "$WORK/paths"
+  cp "$REPO_ROOT/core-rules/hooks/lib/guard-rules.sh" "$WORK/core-rules/hooks/lib/guard-rules.sh"
+  cp "$REPO_ROOT/core-rules/codex/hooks/lib/guard-rules.sh" "$WORK/core-rules/codex/hooks/lib/guard-rules.sh"
+  printf '%s\0' \
+    scripts/lib/guard-rules-runtime.bash \
+    core-rules/hooks/lib/guard-rules.sh \
+    core-rules/codex/hooks/lib/guard-rules.sh > "$WORK/paths"
   run scan --write-baseline
   [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
-  printf '%s\n' 'other() { local LC_ALL=C _gr_text='\'''\'' nocase=0 rc; }' >> "$WORK/scripts/lib/guard-rules-runtime.bash"
+  [[ "$output" == *"0 fingerprint(s), 0 occurrence(s)"* ]] || { printf '%s\n' "$output"; false; }
+  run scan
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  printf '%s\n' '_gr_with_rules() { local LC_ALL=C _gr_text='\'''\'' nocase=0 rc; }' >> "$WORK/scripts/lib/guard-rules-runtime.bash"
   run scan
   [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
-  cp "$REPO_ROOT/scripts/lib/guard-rules-runtime.bash" "$WORK/scripts/lib/guard-rules-runtime.bash"
-  python3 -I -B - "$WORK/scripts/lib/guard-rules-runtime.bash" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-p.write_text(p.read_text().replace('  local -a _gr_lines', '  local -a _gr_lines # changed'))
-PY
-  run scan
-  [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
-  cp "$REPO_ROOT/scripts/lib/guard-rules-runtime.bash" "$WORK/sample.sh"
-  printf 'sample.sh\0' > "$WORK/paths"
-  run scan
-  [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *"locale:"* && "$output" == *"LC_ALL=C"* ]] || { printf '%s\n' "$output"; false; }
 }
 
 @test "doctor usage and owner prepass avoid redirected temporary assignment hits" {

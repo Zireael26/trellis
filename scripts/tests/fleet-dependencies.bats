@@ -109,12 +109,12 @@ run_check() {
 }
 
 @test "all patched brace-expansion branches are checked independently" {
-  sed -i.bak 's/brace-expansion@2.1.2/brace-expansion@2.1.1/' "$PROJECT_A/pnpm-lock.yaml"
+  sed -i.bak 's/brace-expansion@2.1.7/brace-expansion@2.1.6/' "$PROJECT_A/pnpm-lock.yaml"
 
   run_check
 
   [ "$status" -eq 1 ]
-  printf '%s' "$output" | jq -e '.findings[] | select(.type == "security-floor" and .package == "brace-expansion" and .resolved == "2.1.1" and .minimum == "2.1.2")' >/dev/null
+  printf '%s' "$output" | jq -e '.findings[] | select(.type == "security-floor" and .package == "brace-expansion" and .resolved == "2.1.6" and .minimum == "2.1.7")' >/dev/null
 }
 
 @test "expired exceptions fail even when dependency versions match" {

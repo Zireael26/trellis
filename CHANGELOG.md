@@ -6,6 +6,26 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-28
+
+### Added
+
+- **Verification signal (Spec 081):** The process gate warns when a diff adds or changes a Bats test that only greps for something retired. The test-diet guide now explains when to drop these tests, duplicate checks, and wording mirrors. Trellis's own repo blocks test-budget overruns (`PROCESS_GATE_TEST_NET_BUDGET_MODE="block"`); attached projects still default to warning.
+- **Layer ablation (Spec 082):** `measure-turn1-context.py` inventories modeled context bytes, and skills over 300 lines now get a soft warning. `ablate-layer.py` runs isolated comparisons against a frozen six-task corpus. The six raw receipts did not justify promoting either A1 or A2, so both remain eval-only overlays. `log-papercut.py` and the A4 protocol support an opt-in, 14-day friction trial; the trial has not run yet.
+
+### Changed
+
+- **Canonical hooks (Spec 083):** Twelve Claude/Codex pairs now use shared cores across seven families: `reread-guard`, `decision-receipt`/`turn-baseline`, `track-read`, `session-context`, the five lifecycle/primer/gate hooks, `code-review-subagent`, and `stop-verify`. Existing hook entrypoints stay in place. Spec 083 cut 6,709 net lines, including the undelivered `code-reviewer.md` duplicate and its `code-reviewer-parity.bats` mirror; the runtime reviewer prompt stays.
+- **Test pruning (Spec 081):** Removed `no-legacy-herdr.bats` and pruned wording and retired-ID sweeps from `fleet-process-audit.bats` and `live-model-roster.bats`. Kept behavior checks, including live rejection of legacy `HERDR_*` routing and the 58-case reread corpus.
+- **Web agent readiness:** Refreshed the quarterly reference for Cloudflare Markdown for Agents, Search for Agents, and RFC 10008 HTTP `QUERY`. It now points to the Spec 049 operator skill store for optional tooling.
+- **Roster priority through 2026-12-05:** `gpt-6.2-sol:xhigh` leads `implementer`, `deep_worker`, and `scout`, plus `reviewer`, `merge_reviewer`, and `refuter` for non-OpenAI work. Cross-family review still applies. Terra is out of automatic chains, and `sol-low` takes over its post-expiry `scout` slot.
+
+### Fixed
+
+- **Fleet process audit:** L4 now uses a `jq` evidence threshold for unlogged consequential decisions instead of treating a missing decision-log row as a finding by itself.
+- **Stop verification and doctor:** `stop-verify-core.sh` now reads the final record even without a trailing newline. Doctor checks legacy direct-link Codex projects for drift in every shared shell library declared in the inheritance manifest.
+- **Guard locale crash and quote-escaping cost:** Removed `local LC_ALL=C` from `_gr_with_rules` to avoid repeated-call crashes on Bash 5.3.20. On Bash 3.2, 256-character slices cut the dense-quote regression case from over 12 seconds to about 48 ms; a watchdog guards the budget.
+
 ## [1.5.10] - 2026-11-26
 
 ### Fixed

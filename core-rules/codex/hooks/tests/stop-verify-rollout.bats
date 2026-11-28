@@ -52,6 +52,19 @@ assert_block_reason() {
   assert_block_reason 'receipts:'
 }
 
+@test "rollout: receipt in a tool result or reasoning is not assistant text" {
+  rewrite_fixture 'if .type == "response_item" and .payload.role == "assistant" and .payload.type == "message"
+    then .payload.content = [{"type":"output_text","text":"Done."}]
+    else . end'
+  local kind
+  for kind in function_call_output reasoning; do
+    jq -nc --arg kind "$kind" '{type:"response_item",payload:{type:$kind,role:"assistant",
+      content:[{type:"output_text",text:"<!-- dod-receipt cmd=true exit=0 diff=+1 --> <!-- follow-ups: none -->"}]}}' >> "$TX"
+  done
+  run bash "$HOOK" <<<"$(stop_input)"
+  assert_block_reason 'receipts:'
+}
+
 @test "rollout: receipt only before last user does not satisfy current turn" {
   rewrite_fixture 'if .type == "response_item" and .payload.id == "synthetic-assistant-2"
     then .payload.content = [{"type":"output_text","text":"Invented current result without a receipt."}]

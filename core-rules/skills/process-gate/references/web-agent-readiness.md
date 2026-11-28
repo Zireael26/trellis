@@ -2,31 +2,36 @@
 
 Sources:
 - https://developers.google.com/search/docs/fundamentals/ai-optimization-guide
-- https://developer.chrome.com/docs/lighthouse/agentic-browsing
+- https://developers.google.com/search/docs/appearance/ranking-systems-guide#exact-match-domain-system
+- https://developer.chrome.com/docs/lighthouse/agentic-browsing/scoring
 - https://isitagentready.com/
+- https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/
+- https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+- https://www.rfc-editor.org/rfc/rfc10008.html
 
-Captured: 2026-05-16. **Re-verify quarterly** (not semi-annually) — this is
-the axis where authoritative guidance is shifting fastest and sources
-actively disagree.
+Captured: 2026-11-28. **Re-verify quarterly** — next review: 2027-02-28.
 
 ## Trellis stance (load-bearing)
 
 **Adopt:**
 
-- `llms.txt` at project root, pointing to canonical docs.
+- For sites with substantive public docs, recommend a root `llms.txt` as
+  signage pointing to canonical docs. It is non-scoring in `aeo-gate`:
+  its presence or absence cannot change status or trigger remediation.
 - Valid `robots.txt` with explicit AI-crawler directives (allow or deny per
   policy) and a `Sitemap:` reference.
 - XML `sitemap.xml`.
 - Semantic HTML + a clean accessibility tree (defers to `web-a11y.md`).
 - OpenGraph metadata (already covered by `web-seo.md`).
 
-**Skip until n=2 registered projects need it:**
+**Project opt-in for now:** No mandatory core-gate check for the features
+below until n=2 registered projects have enabled the feature in question.
+Canonical HTML is sufficient for projects that don't need them.
 
 - WebMCP integration / MCP server card.
 - x402, UCP (Universal Commerce Protocol), ACP (Agentic Commerce Protocol),
   Business Agent.
-- Markdown content negotiation for agent consumption.
-- AI-specific markdown mirrors of HTML pages.
+- Markdown content negotiation and agent-discoverable site search.
 
 **Never do (Google's negatives, preserved):**
 
@@ -34,23 +39,19 @@ actively disagree.
 - Chunking content into tiny pages to seed AI snippets.
 - Fake brand mentions / inauthentic citation farms.
 
-## Why this stance — the three-way disagreement
+Trellis also rejects Exact Match Domain (EMD) gimmicks: don't choose a
+keyword-matching domain as a ranking shortcut.
 
-Three authoritative sources disagree on `llms.txt`:
+## Why this stance — Google, Lighthouse, and Cloudflare
 
-| Source | `llms.txt` stance | AI-specific markup stance |
+| Source | `llms.txt` stance | Other agent-readiness signals |
 |---|---|---|
-| Google AI Optimization Guide | "**Unnecessary.**" Explicitly debunked. | Not required. Don't AI-rewrite. |
-| Lighthouse Agentic Browsing (Chrome team) | **Rewards presence** under Stability and Discoverability. | Rewards WebMCP and agent-centric accessibility. |
-| Cloudflare `isitagentready.com` | **Rewards presence** implicitly via markdown content negotiation + protocol-discovery signals. | Rewards WebMCP, OAuth discovery, x402/UCP/ACP. |
+| Google AI Optimization Guide | Google Search ignores it; it neither helps nor hurts visibility. | No AI-specific markup or rewriting required. |
+| Lighthouse Agentic Browsing (Chrome team) | Rewards presence under experimental Stability and Discoverability audits. | Audits WebMCP and agent-facing accessibility. |
+| Cloudflare `isitagentready.com` | Not listed as a check in the published checklist. | Checks Markdown negotiation, Search for Agents, and protocol discovery. |
 
-Two of three reward `llms.txt`. Google calls it "unnecessary," not
-"harmful." Cost is one static file pointing to canonical docs. Trellis takes
-the hedge: ship it, document the dissent, revisit quarterly.
-
-The speculative protocol layer (WebMCP, MCP server card, x402, UCP, ACP) is
-not adopted because no registered project today ships an agent-served API
-or ecommerce surface that would benefit. Revisit when a project requests it.
+A Lighthouse check is not evidence of better retrieval or search ranking.
+If a project ships `llms.txt`, keep it a small index of canonical docs.
 
 ## `llms.txt` — minimal shape
 
@@ -72,8 +73,26 @@ human-readable docs already on the site; does **not** duplicate them.
 - [Changelog](https://example.com/changelog): release history.
 ```
 
-No `llms-full.txt`. No AI-only markdown mirrors. The point is signage, not
+No `llms-full.txt`. No AI-only Markdown mirrors. The point is signage, not
 a new content surface.
+
+## Cloudflare agent-readiness features (project opt-in)
+
+**Markdown for Agents** converts eligible HTML at the edge on the same
+canonical URL. Request `Accept: text/markdown`; verify the converted response
+has `Content-Type: text/markdown` and `Vary: Accept` (or `Accept` among the
+`Vary` values) so caches that honor it keep Markdown and HTML separate.
+Check both variants and keep the facts and links aligned with canonical HTML.
+
+**Search for Agents** (beta) indexes public site content in Cloudflare AI
+Search. `GET /.well-known/search?q=…` returns raw Markdown chunks with source
+references and relevance scores, not a generated answer. HTML advertises it
+via `<meta name="agent:instructions">`, `<meta name="agent:endpoint">`,
+`<meta name="agent:method">` (`GET`), and `<meta name="agent:documentation">`.
+With both features enabled, Markdown carries the same fields under `agent:`
+in YAML frontmatter. The endpoint also accepts IETF RFC 10008 HTTP `QUERY`,
+a safe, idempotent method that carries the search text in a `text/plain` body
+or an `application/json` body with a `q` field.
 
 ## `robots.txt` — AI bot directives
 
@@ -85,7 +104,7 @@ User-agent: *
 Allow: /
 Disallow: /api/private/
 
-# AI training crawlers — set per project policy
+# AI-related directives — set per project policy
 User-agent: GPTBot
 Allow: /
 
@@ -98,10 +117,11 @@ Allow: /
 Sitemap: https://example.com/sitemap.xml
 ```
 
-Default policy per registered project: `Allow` for indexing crawlers
-(GPTBot, ClaudeBot, Google-Extended, PerplexityBot). Flip to `Disallow`
+Default policy per registered project: `Allow` for AI-related `User-agent`
+tokens (GPTBot, ClaudeBot, Google-Extended, PerplexityBot). Flip to `Disallow`
 only if the project has an explicit reason — paid-content gate,
-private-data exposure risk, or product-side decision.
+private-data exposure risk, or product-side decision. Check each provider's
+current purpose for the directive; training and search indexing differ.
 
 ## Semantic HTML + accessibility tree
 
@@ -111,17 +131,11 @@ accessibility tree, and screenshots. The best preparation is already in
 on every interactive control, proper heading hierarchy. No new surface
 needed; reuse the a11y work.
 
-## What is explicitly NOT adopted, with reasoning
+Don't add JSON-LD / schema.org markup just for AI consumption. See
+`web-seo.md`: ship it only when it earns a rich result you want.
 
-- **WebMCP / MCP server cards.** Speculative protocol. Zero registered
-  projects expose agent-served APIs. Revisit when n=2 ships such an API.
-- **x402, UCP, ACP, Business Agent.** Ecommerce / agentic-commerce protocol
-  layer. Zero registered ecommerce projects. Revisit when one ships.
-- **Markdown content negotiation** (Cloudflare quick-win). Niche; the
-  canonical HTML surface is sufficient for current registered projects.
-- **JSON-LD / schema.org markup** for AI consumption specifically. See
-  `web-seo.md` — ship it only when it earns a rich result you want, not
-  speculatively for AI parsing.
+Use `aeo-and-agent-readiness` for Cloudflare Agent Readiness and decision-driven AEO, and `good-css` for modern CSS.
+Manage these skills with `trellis skills` in the Spec 049 operator store (`$TRELLIS_HOME/skills/`), not Trellis's always-loaded core.
 
 Cross-references: `web-seo.md` (human-search SEO, the foundation),
 `web-a11y.md` (semantic HTML + a11y tree shared with agentic browsers).

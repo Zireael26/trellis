@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hard-fail when any canonical Skill manifest exceeds 65,536 UTF-8 bytes.
+# Hard-fail above 65,536 UTF-8 bytes; warn above 300 lines.
 # Optional arguments replace the default canonical Skill collection roots.
 
 set -euo pipefail
@@ -42,6 +42,8 @@ $canonical
     checked=$((checked + 1))
     if ! skill_size_check_root "$canonical"; then
       failed=1
+    elif lines="$(awk 'END { print NR }' "$canonical/SKILL.md")" && [ "$lines" -gt 300 ]; then
+      printf 'check-skill-sizes: WARNING: %s/SKILL.md has %s lines (soft limit: 300)\n' "$canonical" "$lines" >&2
     fi
   done
 done

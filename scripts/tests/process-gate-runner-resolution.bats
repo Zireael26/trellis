@@ -72,8 +72,8 @@ run_codex_pr_gate() {
     unset CLAUDE_PROJECT_DIR
     export CODEX_PROJECT_DIR="$1"
     export PROCESS_GATE_CAPTURE="$2"
-    printf "%s\n" '\''{"tool_name":"Bash","tool_input":{"command":"gh pr create --base main --fill"}}'\'' | bash "$3"
-  ' _ "$checkout" "$CAPTURE" "$CODEX_PR_GATE"
+    printf "%s\n" '\''{"tool_name":"Bash","tool_input":{"command":"gh pr create --base main --fill"}}'\'' | TRELLIS_ROOT="$4" bash "$3"
+  ' _ "$checkout" "$CAPTURE" "$CODEX_PR_GATE" "$REPO_ROOT"
 }
 
 assert_runner() {

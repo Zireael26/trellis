@@ -626,7 +626,9 @@ A change is done only when its applicable observable contract is complete:
 2. **In-flight work closed:** complete, defer with reason, or abandon every
    active task before claiming completion.
 3. **Appropriate verification:** run the relevant smoke, focused contract test,
-   UI confirmation, or deterministic gate—not a weaker substitute.
+   UI confirmation, or deterministic gate—not a weaker substitute. Use the
+   [risk-to-test rule](core-rules/skills/process-gate/references/tests.md#risk-to-test-rule)
+   to choose the test.
 4. **Review resolved:** address findings from applicable review/gates or record
    a deliberate, bounded deferral.
 5. **Portable state respected:** a permanent Trellis change does not leak local

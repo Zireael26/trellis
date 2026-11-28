@@ -27,6 +27,7 @@ REPO_ROOT="$( cd "$BATS_TEST_DIRNAME/../.." && pwd )"
 DOCTOR="$REPO_ROOT/scripts/doctor.sh"
 SHOW_CONFIG="$REPO_ROOT/scripts/show-config.sh"
 SHARED_FIXTURE="$BATS_TEST_DIRNAME/fixtures/shared-infra"
+load helpers/doctor-payload-libs
 # The live canonical clone — what doctor must NOT print when run against a
 # fixture (proves the $TRELLIS_CONFIG override took effect). This is THIS
 # checkout: doctor's legacy mode reports whatever `trellis_root` the config it
@@ -211,7 +212,7 @@ EOF
 }
 
 build_portable_release() {
-  local version="${1:-1.2.3}" manifest command_name hook
+  local version="${1:-1.2.3}" manifest command_name
   PORTABLE_RELEASE_DIR="$PORTABLE_HOME/releases/$version"
   PORTABLE_RELEASE_PAYLOAD="$PORTABLE_RELEASE_DIR/payload"
   manifest="$SANDBOX/portable-release-$version.jsonl"
@@ -288,20 +289,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/githooks/pre-push"
   chmod 755 "$PORTABLE_RELEASE_PAYLOAD/core-rules/githooks/pre-push"
-  # Every lib the manifest declares as an EXPLICIT codex link source has to exist
-  # here: surface-plan treats a declared source as mandatory and exits 4 on the
-  # first one missing, which fails prepare_portable_attachment for the whole suite.
-  # This builder copies a hand-picked set, so a new manifest entry lands here too.
-  for hook in fixture aeo-gate-warn code-reviewer decision-receipt-core slop-patterns spec-gate-core ui-verify-core verification-receipt action-normalize hookspath-check; do
-    printf '#!/usr/bin/env bash\nexit 0\n' \
-      > "$PORTABLE_RELEASE_PAYLOAD/core-rules/hooks/lib/$hook.sh"
-    chmod 755 "$PORTABLE_RELEASE_PAYLOAD/core-rules/hooks/lib/$hook.sh"
-  done
-  # Shared task and verification primitives are explicit manifest link sources.
-  # Keep this minimal payload complete before its immutable tree is sealed.
-  for primitive in task-context.sh task-state.py verification-bash.py guard-supervise.pl; do
-    cp "$REPO_ROOT/core-rules/hooks/lib/$primitive" "$PORTABLE_RELEASE_PAYLOAD/core-rules/hooks/lib/$primitive" || return 1
-  done
+  copy_doctor_payload_libs "$REPO_ROOT" "$PORTABLE_RELEASE_PAYLOAD" || return 1
   printf '#!/usr/bin/env bash\nexit 0\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/codex/hooks/fixture.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' \
@@ -1071,20 +1059,61 @@ PY
   git_init_canonical_main
   build_healthy_project
   write_config
-  # Wire the review hook but leave its sibling lib absent.
-  mkdir -p "$PROJECTS/healthy/.claude/hooks"
+  # Wire the review hook and core but leave the reviewer ladder absent.
+  mkdir -p "$PROJECTS/healthy/.claude/hooks/lib"
   printf '#!/usr/bin/env bash\n: review\n' \
     > "$PROJECTS/healthy/.claude/hooks/code-review-subagent.sh"
+  : > "$PROJECTS/healthy/.claude/hooks/lib/code-review-subagent-core.sh"
 
   run_doctor
-  # bats fails only on the LAST command, so the load-bearing WARN assertion is
-  # chained into ONE terminal statement (DL-P8a-12): any failing conjunct aborts
-  # the test, and the WARN-specific substring is the final discriminator (flips
-  # RED under an always-HC_OK mutation of hc_reviewer_resolvable).
-  [[ "$output" != *"✗ inheritance is broken"* ]] || { echo "$output"; false; }
-  [ "$status" -eq 0 ] \
-    && [[ "$output" == *"⚠ reviewer-resolvable:"* ]] \
-    && [[ "$output" == *"lib/code-reviewer.sh MISSING"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"✗ inheritance is broken"* ]] || false
+  [[ "$output" == *"⚠ reviewer-resolvable:"*".claude/hooks/lib/code-reviewer.sh MISSING"* ]] || false
+}
+
+@test "P8a hc_reviewer_resolvable and Codex drift warn about missing review cores" {
+  build_canonical_tree
+  mkdir -p "$CANON/core-rules/hooks/lib"
+  : > "$CANON/core-rules/hooks/lib/code-review-subagent-core.sh"
+  git_init_canonical_main
+  build_healthy_project
+  write_config '"claude","codex"'
+  local dir
+  for dir in .claude/hooks .codex/hooks; do
+    mkdir -p "$PROJECTS/healthy/$dir/lib"
+    : > "$PROJECTS/healthy/$dir/code-review-subagent.sh"
+    : > "$PROJECTS/healthy/$dir/lib/code-reviewer.sh"
+  done
+
+  run_doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"⚠ reviewer-resolvable:"*".claude/hooks/lib/code-review-subagent-core.sh MISSING; .codex/hooks/lib/code-review-subagent-core.sh MISSING"* ]] || false
+  [[ "$output" == *"⚠ codex-hooks: drift vs canonical —missing: lib/code-review-subagent-core.sh"* ]] || false
+}
+
+@test "legacy Codex hook drift follows the canonical manifest's shared shell links" {
+  build_canonical_tree
+  mkdir -p "$CANON/core-rules/hooks/lib"
+  cp "$REPO_ROOT/core-rules/inheritance-manifest.json" "$CANON/core-rules/"
+  printf 'reread\n' > "$CANON/core-rules/hooks/lib/reread-guard-core.sh"
+  printf 'stop\n' > "$CANON/core-rules/hooks/lib/stop-verify-core.sh"
+  : > "$CANON/core-rules/hooks/lib/not-a-codex-link.sh"
+  git_init_canonical_main
+  build_healthy_project
+  write_config '"claude","codex"'
+  local lib="$PROJECTS/healthy/.codex/hooks/lib"
+  mkdir -p "$lib"
+  printf 'out of date\n' > "$lib/stop-verify-core.sh"
+
+  run_doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"⚠ codex-hooks: drift vs canonical —missing: lib/reread-guard-core.sh stale: lib/stop-verify-core.sh"* ]] || false
+  [[ "$output" != *not-a-codex-link.sh* ]] || false
+
+  cp "$CANON/core-rules/hooks/lib/"{reread-guard-core.sh,stop-verify-core.sh} "$lib/"
+  run_doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"✓ codex-hooks: in sync with canonical"* ]] || false
 }
 
 @test "P8a hc_reviewer_resolvable: no review hook => OK (no manufactured noise)" {
@@ -1098,20 +1127,22 @@ PY
   [[ "$output" == *"✓ reviewer-resolvable: no review hook wired"* ]] || { echo "$output"; false; }
 }
 
-@test "P8a hc_reviewer_resolvable: review hook + reviewer lib both present => OK" {
+@test "P8a hc_reviewer_resolvable: both review hooks have their sibling libraries => OK" {
   build_canonical_tree
   git_init_canonical_main
   build_healthy_project
-  write_config
-  mkdir -p "$PROJECTS/healthy/.claude/hooks/lib"
-  printf '#!/usr/bin/env bash\n: review\n' \
-    > "$PROJECTS/healthy/.claude/hooks/code-review-subagent.sh"
-  printf '#!/usr/bin/env bash\n: reviewer-lib\n' \
-    > "$PROJECTS/healthy/.claude/hooks/lib/code-reviewer.sh"
+  write_config '"claude","codex"'
+  local dir
+  for dir in .claude/hooks .codex/hooks; do
+    mkdir -p "$PROJECTS/healthy/$dir/lib"
+    : > "$PROJECTS/healthy/$dir/code-review-subagent.sh"
+    : > "$PROJECTS/healthy/$dir/lib/code-reviewer.sh"
+    : > "$PROJECTS/healthy/$dir/lib/code-review-subagent-core.sh"
+  done
 
   run_doctor
   [ "$status" -eq 0 ]
-  [[ "$output" == *"✓ reviewer-resolvable: review hook + reviewer lib both present"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✓ reviewer-resolvable: wired review hooks have their core and reviewer libs"* ]] || false
 }
 
 @test "P8a hc_ui_screenshot_path: tracked UI files + no screenshot tool => WARN, exit 0" {

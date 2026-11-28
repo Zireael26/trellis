@@ -480,6 +480,7 @@ b10_d2_fixture() {
   cp "$B10_D2_ROOT/core-rules/$source/lib/deps-heavy.sh" "$B10_D2_HOOKS/lib/deps-heavy.sh"
   cp "$B10_D2_ROOT/core-rules/$source/lib/autonomy.sh" "$B10_D2_HOOKS/lib/autonomy.sh"
   cp "$B10_D2_ROOT/core-rules/hooks/lib/code-reviewer.sh" "$B10_D2_HOOKS/lib/code-reviewer.sh"
+  cp "$B10_D2_ROOT/core-rules/hooks/lib/code-review-subagent-core.sh" "$B10_D2_HOOKS/lib/code-review-subagent-core.sh"
   cp "$B10_D2_ROOT/scripts/lib/trellis-python.sh" "$B10_D2_HOOKS/lib/trellis-python.sh"
   B10_D2_REAL_GIT=$(command -v git)
   B10_D2_REAL_WC=$(command -v wc)
@@ -2127,7 +2128,7 @@ LARGE_EXCLUSIONS
     legacy="$BATS_TEST_TMPDIR/legacy-$harness/.$harness/hooks"
     mkdir -p "$legacy/lib" "$legacy/../../scripts/lib"
     cp "$B10_D2_HOOKS/code-review-subagent.sh" "$legacy/code-review-subagent.sh"
-    for f in deps.sh autonomy.sh code-reviewer.sh; do cp "$B10_D2_HOOKS/lib/$f" "$legacy/lib/$f"; done
+    for f in deps.sh autonomy.sh code-reviewer.sh code-review-subagent-core.sh; do cp "$B10_D2_HOOKS/lib/$f" "$legacy/lib/$f"; done
     resolver="$legacy/../../scripts/lib/trellis-python.sh"
     cp "$B10_D2_ROOT/scripts/lib/trellis-python.sh" "$resolver"
     B10_D2_HOOKS="$legacy"

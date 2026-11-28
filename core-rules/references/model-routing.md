@@ -75,6 +75,15 @@ that configuration from its current observations; an explicit eligible operator
 selection takes precedence. This reference states selection doctrine, not roster or
 resolver mechanics.
 
+**Standing temporary override through `2026-12-05` (owner directive 2026-11-27):**
+Two GPT rate-limit resets are held ahead of the `2026-12-05` plan downgrade.
+Until `2026-12-05`, `roles.json` routes implementation, scouting, redundant
+attempts, and reviews of non-OpenAI output to `sol-xhigh`
+(`openai-codex/gpt-6.2-sol:xhigh`) first — Sol only, no Terra. Reviews of
+GPT-produced output remain strictly cross-family. When a GPT rate limit is hit,
+tell the owner so they can apply a reset. After `2026-12-05` the `until` entries
+in `roles.json` expire automatically.
+
 ## Independent and cross-family review
 
 Review must come from a context that did not author the work. Where an eligible

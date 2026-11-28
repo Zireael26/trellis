@@ -4,13 +4,11 @@
 #   track-read.sh   (PostToolUse recorder — owns reads.tsv)
 #   stamp-turn.sh   (Stop hook — sole writer of .epoch)
 #
-# This suite is the anti-self-block guard the design omits: an UNTESTED Codex
-# mirror is exactly how the past Codex self-block slipped through. It exercises
-# the REAL Codex hooks in place (they source the present sibling lib/deps.sh),
-# mirrors the Claude reread-guard.bats cases, and ADDS Codex-only relative-path
-# cases (the (c) mirror delta) that the Claude suite cannot cover.
+# Common guard policy is exercised in the Claude suite and by parity.bats
+# through both adapters. This suite pins Codex event/decision transport,
+# runtime resolution and integration with its own tracker and epoch writer.
 #
-# Codex BLOCK convention (the (b) delta — asserted on BOTH channels):
+# Codex BLOCK convention:
 #   BLOCK       = exit status 2 AND stdout contains "decision":"block".
 #   WARN/PERMIT = exit status 0 AND stdout EMPTY.
 # A warn is distinguished from a permit by the STDERR advisory + a warns.tsv row.
@@ -54,7 +52,7 @@ run_with_stderr() {
 setup() {
   # Real project root with a git repo so _se_repo_root resolves cleanly.
   PROJECT_DIR="$(mktemp -d)"
-  ( cd "$PROJECT_DIR" && git init -q && git commit --allow-empty -q -m init )
+  git init -q "$PROJECT_DIR"
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
   # Defensive: a stray Claude precedence in the env would point _se_project_dir
   # at the wrong root and break the relative-path cases.
@@ -120,85 +118,6 @@ warn_rows() {
   [ -z "$stderr" ]
 }
 
-# =============================================================================
-# known-after-Read passes silent
-# =============================================================================
-@test "known-after-Read: existing file Read this turn → silent permit (exit 0, empty stdout)" {
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/known.txt"; echo "data" > "$f"
-  record_read 2000 "$f"          # read AFTER the turn boundary → IN_SET
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]               # no block JSON
-  [ -z "$stderr" ]               # no warning
-}
-
-# =============================================================================
-# stale unread existing file warns then BLOCKS after the budget
-# (drive past budget by repeated guard calls with NO intervening record)
-# =============================================================================
-@test "stale-existing: L3 budget 2 → warn, warn, then BLOCK (decision+exit 2; never an immediate block)" {
-  set_turn_epoch 1000           # no reads recorded → T is stale
-  f="$PROJECT_DIR/stale.txt"; echo "old" > "$f"
-
-  # Call 1 — WARN: exit 0, empty stdout, advisory on stderr.
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]               # NEVER an immediate block
-  [[ "$stderr" == *"warn 1/2"* ]] || { echo "$stderr"; false; }
-  [ "$(warn_rows "$f" 1000)" -eq 1 ]
-
-  # Call 2 — WARN, still not a block.
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [[ "$stderr" == *"warn 2/2"* ]] || { echo "$stderr"; false; }
-  [ "$(warn_rows "$f" 1000)" -eq 2 ]
-
-  # Call 3 — budget exhausted → BLOCK: exit 2, decision JSON, no further warn row.
-  run_guard "$f"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *'"decision":"block"'* ]] || { echo "$output"; false; }
-  [[ "$output" == *"$f"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"TRELLIS_REREAD_OVERRIDE=1"* ]] || { echo "$output"; false; }
-  [ "$(warn_rows "$f" 1000)" -eq 2 ]   # block did not append a warn
-}
-
-# =============================================================================
-# warn-then-block fires at L5 too (budget 1 → exactly one warn then block;
-# NEVER an immediate block at any level)
-# =============================================================================
-@test "L5: budget 1 → exactly one warn, then BLOCK (no immediate block)" {
-  printf '5\n' > "$PROJECT_DIR/.claude/session-autonomy" 2>/dev/null || { mkdir -p "$PROJECT_DIR/.claude"; printf '5\n' > "$PROJECT_DIR/.claude/session-autonomy"; }
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/l5.txt"; echo "old" > "$f"
-
-  # Call 1 — single warn, NOT a block (the L5 warn is never skipped).
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [[ "$stderr" == *"warn 1/1"* ]] || { echo "$stderr"; false; }
-  [ "$(warn_rows "$f" 1000)" -eq 1 ]
-
-  # Call 2 — block.
-  run_guard "$f"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *'"decision":"block"'* ]] || false
-}
-
-# =============================================================================
-# new-file Write exempt (target does not exist on disk)
-# =============================================================================
-@test "new-file: a Write to a nonexistent path is exempt → silent permit" {
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/brand-new.txt"   # never created
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [ -z "$stderr" ]
-  [ ! -f "$STATE_DIR/$KEY.warns.tsv" ]   # exempt path records nothing
-}
-
 @test "legacy Write overwrite: existing unread target warns then blocks, while a new target remains exempt" {
   set_turn_epoch 1000
   existing="$PROJECT_DIR/write-overwrite.txt"; echo "old" > "$existing"
@@ -247,12 +166,13 @@ warn_rows() {
   mkdir -p "$dir/lib"
   cp "$GUARD" "$dir/reread-guard.sh"
   cp "$HOOKS_DIR/lib/deps.sh" "$HOOKS_DIR/lib/deps-heavy.sh" "$HOOKS_DIR/lib/autonomy.sh" "$HOOKS_DIR/lib/guard-rules.sh" "$dir/lib/"
+  cp "$HOOKS_DIR/../../hooks/lib/reread-guard-core.sh" "$dir/lib/"
   event="$(jq -nc --arg tp "$TP" --arg t "$PROJECT_DIR/new.txt" \
     '{transcript_path:$tp,tool_name:"Write",tool_input:{file_path:$t}}')"
   run_with_stderr "$dir/reread-guard.sh" "$event"
   [ "$status" -eq 2 ]
-  [[ "$stderr" == *"normalizer"* ]] || false
-  [[ "$output" == *'"decision":"block"'* ]] || false
+  [[ "$stderr" == *"missing action normalizer; refusing"* ]] || false
+  [ "$output" = '{"decision":"block","reason":"reread-guard: missing action normalizer; refusing"}' ]
   run --separate-stderr perl "$HOOKS_DIR/../../hooks/lib/guard-supervise.pl" codex reread-guard bash "$dir/reread-guard.sh" <<<"$event"
   [ "$status" -eq 12 ]
   [[ "$output" == *'"decision":"block"'* ]] || false
@@ -281,11 +201,15 @@ warn_rows() {
 
   printf 'destination-original\n' >"$dst"
   run_with_stderr "$GUARD" "$event"
-  [ "$status" -eq 0 ]; [[ "$stderr" == *"warn 1/2"* ]]; [[ "$stderr" == *"$dst"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"warn 1/2"* ]] || false
+  [[ "$stderr" == *"$dst"* ]] || false
   run_with_stderr "$GUARD" "$event"
-  [ "$status" -eq 0 ]; [[ "$stderr" == *"warn 2/2"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"warn 2/2"* ]] || false
   run_with_stderr "$GUARD" "$event"
-  [ "$status" -eq 2 ]; [[ "$output" == *'"decision":"block"'* ]]
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'"decision":"block"'* ]] || false
   record_read 2000 "$dst"
   run_with_stderr "$GUARD" "$event"
   [ "$status" -eq 0 ]; [ -z "$stderr" ]; [ -z "$output" ]
@@ -299,7 +223,8 @@ warn_rows() {
   event="$(jq -nc --arg tp "$TP" --arg cwd "$PROJECT_DIR" --arg command "$command" \
     '{transcript_path:$tp,cwd:$cwd,tool_name:"apply_patch",tool_input:{command:$command}}')"
   run_with_stderr "$GUARD" "$event"
-  [ "$status" -eq 0 ]; [[ "$stderr" == *"warn 1/2"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"warn 1/2"* ]] || false
   [ "$(warn_rows "$PROJECT_DIR/a.ts" 1000)" -eq 1 ]
 }
 
@@ -323,30 +248,7 @@ warn_rows() {
   [ -z "$stderr" ]
 }
 
-# Bash 3.2 and 4 have no EPOCHSECONDS clock: an inherited EPOCHSECONDS is an
-# ordinary variable. A Read stamped with a future value would stay known in
-# every later turn, so the guards must take the clock from date there.
-@test "clock: an inherited EPOCHSECONDS under /bin/bash does not keep a Read known in a later turn" {
-  local fake="$PROJECT_DIR/fake-bin" now
-  mkdir -p "$fake"
-  printf '#!/bin/sh\nexec env EPOCHSECONDS=4102444800 /bin/bash "$@"\n' > "$fake/bash"
-  chmod +x "$fake/bash"
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/clock.txt"; printf 'hello\n' > "$f"
-  PATH="$fake:$PATH" run_with_stderr "$TRACK" "$(jq -nc --arg tp "$TP" --arg t "$f" --arg body "$(cat "$f")" \
-    '{transcript_path: $tp, tool_name: "Read", tool_input: {file_path: $t}, tool_response: $body}')"
-  [ "$status" -eq 0 ]
-  now=$(date +%s)
-  run awk -F '\t' -v now="$now" '$1 > now + 60 {bad = 1} END {exit bad || NR == 0}' "$STATE_DIR/$KEY.reads.tsv"
-  [ "$status" -eq 0 ] || { cat "$STATE_DIR/$KEY.reads.tsv"; false; }
-  # A later turn with the warn budget spent: the stale edit is blocked.
-  set_turn_epoch $((now + 100))
-  printf '%s\t%s\n' $((now + 100)) "$f" $((now + 100)) "$f" > "$STATE_DIR/$KEY.warns.tsv"
-  PATH="$fake:$PATH" run_guard "$f"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *'"decision":"block"'* ]] || { echo "$output"; false; }
-}
-
+# The shared recorder's Bash 3.2 clock regression lives in the Claude suite.
 @test "integration: a Read whose CONTENT contains 'Error:'/'not found' is still recorded → guard silent" {
   set_turn_epoch 1000
   f="$PROJECT_DIR/source-with-markers.txt"
@@ -432,61 +334,6 @@ warn_rows() {
   run_guard "$f"
   [ "$status" -eq 2 ]
   [[ "$output" == *'"decision":"block"'* ]] || false
-}
-
-# =============================================================================
-# TRELLIS_REREAD_OVERRIDE=1 escapes (logged, never silent)
-# =============================================================================
-@test "override: TRELLIS_REREAD_OVERRIDE=1 permits a stale edit and logs a breadcrumb" {
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/override.txt"; echo "old" > "$f"
-  export TRELLIS_REREAD_OVERRIDE=1
-  run_with_stderr "$GUARD" "$(jq -nc --arg tp "$TP" --arg t "$f" \
-    '{transcript_path: $tp, tool_input: {file_path: $t}}')"
-  unset TRELLIS_REREAD_OVERRIDE
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]               # permitted, no block JSON
-  if [ -f "$STATE_DIR/$KEY.warns.tsv" ]; then
-    run grep -F -- "OVERRIDE:$f" "$STATE_DIR/$KEY.warns.tsv"
-    [ "$status" -eq 0 ]
-  else
-    [[ "$stderr" == *"TRELLIS_REREAD_OVERRIDE=1"* ]] || { echo "$stderr"; false; }
-  fi
-}
-
-# =============================================================================
-# corrupt / missing state => fail-OPEN permit
-# A genuinely unreadable state dir must NEVER produce a block — the gate
-# degrades to permit. Drive past where a block would otherwise fire.
-# =============================================================================
-# Without the shared normalizer the guard cannot tell which files the edit
-# touches, so it refuses rather than permit an unchecked edit (spec 074 E6).
-@test "missing action normalizer → BLOCK (decision+exit 2), never a permit" {
-  local deploy="$BATS_TEST_TMPDIR/deploy/hooks"
-  mkdir -p "$deploy"
-  cp -R "$HOOKS_DIR/." "$deploy/"
-  [ ! -e "$deploy/lib/action-normalize.sh" ]
-  printf 'x\n' > "$PROJECT_DIR/f.txt"
-  TRELLIS_ROOT="$BATS_TEST_TMPDIR/no-runtime" run_with_stderr "$deploy/reread-guard.sh" \
-    "$(jq -nc --arg f "$PROJECT_DIR/f.txt" --arg tp "$TP" \
-      '{hook_event_name:"PreToolUse",tool_name:"Edit",transcript_path:$tp,tool_input:{file_path:$f}}')"
-  [ "$status" -eq 2 ] || { echo "rc=$status out=$output err=$stderr"; false; }
-  [ "$output" = '{"decision":"block","reason":"reread-guard: missing action normalizer; refusing"}' ]
-  [[ "$stderr" == *"missing action normalizer; refusing"* ]] || false
-}
-
-@test "fail-open: unwritable state dir → permit, never a block (even past the budget)" {
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/fo.txt"; echo "old" > "$f"
-  chmod 000 "$PROJECT_DIR/.codex"   # state dir becomes unreadable/unwritable
-  i=0
-  while [ "$i" -lt 5 ]; do
-    run_guard "$f"
-    [ "$status" -eq 0 ]            # never exit 2
-    [ -z "$output" ]              # never a block
-    i=$((i + 1))
-  done
-  chmod 755 "$PROJECT_DIR/.codex"
 }
 
 @test "fail-open: malformed stdin JSON → permit (no crash, no block)" {
@@ -593,11 +440,8 @@ warn_rows() {
 }
 
 # =============================================================================
-# CODEX-ONLY (c) DELTA: a RELATIVE file_path is resolved against the project dir
-# in BOTH track-read and reread-guard, so a file recorded-relative is IN_SET for
-# an edit issued-relative. A mismatch here is precisely the self-block class
-# this mirror must never produce — the Claude suite cannot cover it (Claude
-# always passes absolute paths).
+# Exercise Codex relative path transport end-to-end: the tracker and guard
+# must resolve against the same base or a current read would not count.
 # =============================================================================
 @test "codex-relative: relative file_path recorded by track-read → guard silent on the same relative path" {
   set_turn_epoch 1000
@@ -626,70 +470,18 @@ warn_rows() {
 
   # Two warns (L3 budget 2) on the relative path...
   run_guard "$rel"
-  [ "$status" -eq 0 ]; [ -z "$output" ]; [[ "$stderr" == *"warn 1/2"* ]]
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  [[ "$stderr" == *"warn 1/2"* ]] || false
   run_guard "$rel"
-  [ "$status" -eq 0 ]; [ -z "$output" ]; [[ "$stderr" == *"warn 2/2"* ]]
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  [[ "$stderr" == *"warn 2/2"* ]] || false
 
-  # ...then a real BLOCK (exit 2 + decision JSON naming the RESOLVED absolute path).
+  # The blocking reason uses the resolved path and is identical on both channels.
   run_guard "$rel"
   [ "$status" -eq 2 ]
-  [[ "$output" == *'"decision":"block"'* ]] || { echo "$output"; false; }
-  [[ "$output" == *"$PROJECT_DIR/$rel"* ]] || false
-}
-
-# =============================================================================
-# FIX-1 (DL-P5-08): a SUCCESSFUL Edit whose tool_response is an OBJECT echoing
-# code that CONTAINS 'Error:' / 'not found' is RECORDED (shape-based success),
-# so the next same-turn edit of that file is SILENT.
-# RED on the OLD track-read: it stringified the whole response and grepped it
-# for 'Error:'/'not found' → misread the success object as a FAILED edit → did
-# NOT record → the second guard call WARNS (not silent). GREEN on the fix.
-# =============================================================================
-@test "FIX-1: a success Edit OBJECT whose newString contains 'Error:'/'not found' is recorded → next edit silent" {
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/marker-edit.txt"; echo "x" > "$f"   # exists → not new-file exempt
-
-  # A SUCCESSFUL Edit. The response is an OBJECT echoing the edited code; that
-  # code legitimately contains the failure-marker words.
-  run_with_stderr "$TRACK" "$(jq -nc --arg tp "$TP" --arg t "$f" \
-    '{transcript_path: $tp, tool_name: "Edit", tool_input: {file_path: $t},
-      tool_response: {
-        filePath: $t,
-        originalFile: "old line\nlog(\"Error: not found\");\n",
-        structuredPatch: [{oldStart: 1, newStart: 1,
-          lines: ["-old line", "+throw new Error(\"ENOENT: not found, does not match\")"]}],
-        newString: "throw new Error(\"ENOENT: not found, does not match\")"
-      }}')"
-  [ "$status" -eq 0 ]
-  # The success object MUST have been recorded despite the marker words in body.
-  run grep -F -- "$f" "$STATE_DIR/$KEY.reads.tsv"
-  [ "$status" -eq 0 ]
-
-  # The next same-turn edit of f is now in the known-set → SILENT permit.
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]      # no block
-  [ -z "$stderr" ]      # no warn
-}
-
-# =============================================================================
-# FIX-1 corollary: an OBJECT response carrying an EXPLICIT error key is NOT
-# recorded (an explicitly-failed edit must still escalate). Distinguishes the
-# shape-based success path from a real object-shaped failure.
-# RED on the OLD track-read: the stringified {"error":...,"is_error":true} carries
-# NONE of the failure-marker substrings → the whole-response grep did NOT skip →
-# it WRONGLY recorded. The fix keys off the explicit .is_error/.error object keys.
-# =============================================================================
-@test "FIX-1: a success-shaped OBJECT with .is_error=true is NOT recorded (explicit failure)" {
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/obj-err.txt"; echo "x" > "$f"
-
-  run_with_stderr "$TRACK" "$(jq -nc --arg tp "$TP" --arg t "$f" \
-    '{transcript_path: $tp, tool_name: "Edit", tool_input: {file_path: $t},
-      tool_response: {filePath: $t, is_error: true, error: "edit failed"}}')"
-  [ "$status" -eq 0 ]
-  # Explicit error key → NOT recorded.
-  [ ! -f "$STATE_DIR/$KEY.reads.tsv" ] || ! grep -qF -- "$f" "$STATE_DIR/$KEY.reads.tsv"
+  jq -e --arg reason "$stderr" '. == {decision:"block",reason:$reason}' <<<"$output" >/dev/null
+  [[ "$stderr" == *"$PROJECT_DIR/$rel"*TRELLIS_REREAD_OVERRIDE=1* ]] || false
+  [ "$(warn_rows "$PROJECT_DIR/$rel" 1000)" -eq 2 ]
 }
 
 # =============================================================================

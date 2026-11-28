@@ -508,7 +508,7 @@ no_jq_path() {
   cp "$hook" "$original"
   # Mutate only the deployed fixture, never the source. Restore before the
   # test ends even though each Bats test has its own deployment directory.
-  perl -0pi -e 's/(Codex reads this decision\n  # from stdout only on exit 0 \(exit 2 instead requires a stderr prompt\)\.\n  )exit 0/$1exit 2/' "$hook"
+  perl -0pi -e 's/(^_sv_block\(\) \{\n[^\n]*\n  )exit 0(?=\n\})/${1}exit 2/m or die "no Stop block exit found"' "$hook"
   run_stop stop-verify.sh "$(stop_payload)"
   local mutated_status="$status" mutated_output="$output"
   [ "$mutated_status" -eq 2 ]

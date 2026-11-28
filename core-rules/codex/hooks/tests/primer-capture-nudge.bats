@@ -10,6 +10,7 @@ HOOK="$BATS_TEST_DIRNAME/../primer-capture-nudge.sh"
 
 setup() {
   pcn_isolate_environment
+  export TRELLIS_ROOT="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd -P)"
   pcn_prepare_hook
   unset CLAUDE_PROJECT_DIR
   PROJECT_DIR="$(mktemp -d "$BATS_TEST_TMPDIR/primer-codex.XXXXXX")"

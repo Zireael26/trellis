@@ -4,6 +4,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
+  export TRELLIS_ROOT="$ROOT"
   PROJECT="$BATS_TEST_TMPDIR/project"
   export HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis" TMPDIR="$BATS_TEST_TMPDIR/tmp"
   export TRACE="$BATS_TEST_TMPDIR/checks" TRELLIS_HARNESS=pi CODEX_PROJECT_DIR="$PROJECT" CLAUDE_PROJECT_DIR="$PROJECT"
@@ -33,7 +34,7 @@ payload() {
 }
 
 publish() {
-  payload "$1" | bash "$PROMPT"
+  payload "$1" | TRELLIS_ROOT="$ROOT" bash "$PROMPT"
 }
 
 settle() {
@@ -110,10 +111,11 @@ settle() {
   publish session-a
   mkdir -p "$hook"
   cp "$STOP" "$hook/stop-verify.sh"
-  ln -s "$ROOT/core-rules/codex/hooks/lib" "$hook/lib"
+  cp -R "$ROOT/core-rules/codex/hooks/lib" "$hook/lib"
+  cp "$ROOT/core-rules/hooks/lib/stop-verify-core.sh" "$ROOT/core-rules/hooks/lib/verification-receipt.sh" "$hook/lib/"
   # Inject in the fixture copy at the exact post-receipt boundary. This must
   # be visible to the final fingerprint, not merely to the carry writer.
-  python3 - "$hook/stop-verify.sh" <<'PY'
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$hook/lib/stop-verify-core.sh" <<'PY'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1])
@@ -135,8 +137,9 @@ PY
   publish session-a
   mkdir -p "$hook"
   cp "$STOP" "$hook/stop-verify.sh"
-  ln -s "$ROOT/core-rules/codex/hooks/lib" "$hook/lib"
-  python3 - "$hook/stop-verify.sh" <<'PY'
+  cp -R "$ROOT/core-rules/codex/hooks/lib" "$hook/lib"
+  cp "$ROOT/core-rules/hooks/lib/stop-verify-core.sh" "$ROOT/core-rules/hooks/lib/verification-receipt.sh" "$hook/lib/"
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$hook/lib/stop-verify-core.sh" <<'PY'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1])

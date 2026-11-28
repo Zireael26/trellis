@@ -307,9 +307,7 @@ _deployed_hook_libs() {
 # Echo "<lib>" for each ../../hooks/lib fallback in <hook> that sits inside an
 # R1.1 guard: the sibling assignment, then the fallback only when the resolved
 # script directory equals realpath($TRELLIS_ROOT)/core-rules/codex/hooks. Exit 1
-# on any fallback outside a guard. The three suffix-only guards the spec leaves
-# for a follow-up (session-context, stop-verify, post-compact-context) are
-# accepted in those three files only.
+# on any fallback outside a guard, including legacy suffix-only guards.
 _guarded_fallbacks() {
   local hook="$1" base="${1##*/}" prev="" prev2="" line n=0 var dir rt lib
   local guard_re='^[[:space:]]*if \[ ! -f "\$([A-Za-z_]+)" \] && \[ -n "\$([A-Za-z_]+)" \] && \[ "\$([A-Za-z_]+)" = "\$([A-Za-z_]+)/core-rules/codex/hooks" \]; then$'
@@ -322,10 +320,8 @@ _guarded_fallbacks() {
       continue
     fi
     if [[ "$line" =~ $legacy_re ]]; then
-      case "$base" in
-        session-context.sh|stop-verify.sh|post-compact-context.sh) printf '%s\n' "${BASH_REMATCH[1]}" ;;
-        *) echo "$base:$n: suffix-only fallback outside the R1.1 guard: $line"; return 1 ;;
-      esac
+      echo "$base:$n: suffix-only fallback outside the R1.1 guard: $line"
+      return 1
     elif [[ "$line" =~ $assign_re ]] && var="${BASH_REMATCH[1]}" && dir="${BASH_REMATCH[2]}" && lib="${BASH_REMATCH[3]}" &&
       [[ "$prev" =~ $guard_re ]] && [ "${BASH_REMATCH[1]}" = "$var" ] && [ "${BASH_REMATCH[3]}" = "$dir" ] &&
       rt="${BASH_REMATCH[2]}" && [ "${BASH_REMATCH[4]}" = "$rt" ] &&
@@ -365,6 +361,22 @@ _guarded_fallbacks() {
   for hook in "$ROOT"/core-rules/codex/hooks/*.sh; do
     _guarded_fallbacks "$hook" >/dev/null || { _guarded_fallbacks "$hook"; return 1; }
   done
+}
+
+@test "receipt and baseline leaves keep their paths and share canonical manifest libraries" {
+  run /bin/bash "$ROOT/scripts/lib/surface-plan.sh" --payload "$ROOT" --harness claude --harness codex
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  jq -e '
+    .artifacts as $artifacts |
+    all(["claude", "codex"][]; . as $h |
+      (if $h == "claude" then "core-rules/hooks/" else "core-rules/codex/hooks/" end) as $leaf |
+      all(["decision-receipt.sh", "turn-baseline.sh"][]; . as $file |
+        [$artifacts[] | select(.destination == ("." + $h + "/hooks/" + $file))]
+        | length == 1 and .[0].source == ($leaf + $file)) and
+      all(["decision-receipt-core.sh", "decision-receipt-envelope.sh", "turn-baseline-core.sh"][]; . as $file |
+        [$artifacts[] | select(.destination == ("." + $h + "/hooks/lib/" + $file))]
+        | length == 1 and .[0].source == ("core-rules/hooks/lib/" + $file) and .[0].executable)
+    )' <<<"$output" >/dev/null
 }
 
 # --- spec 055 R1.1a: rendered in-place commands pin TRELLIS_ROOT --------------

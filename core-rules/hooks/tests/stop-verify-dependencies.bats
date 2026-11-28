@@ -4,9 +4,9 @@ load helpers
 
 setup() {
   export HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis"
-  export TRELLIS_ROOT="$BATS_TEST_TMPDIR/runtime"
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   PROJECT_DIR="$BATS_TEST_TMPDIR/project"
-  mkdir -p "$HOME" "$TRELLIS_HOME" "$TRELLIS_ROOT" "$PROJECT_DIR" "$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$HOME" "$TRELLIS_HOME" "$PROJECT_DIR" "$BATS_TEST_TMPDIR/bin"
   PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd -P)"
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR"
   export CALL_LOG="$BATS_TEST_TMPDIR/calls" TOOL_STATUS=0
@@ -104,7 +104,7 @@ EOF
   cp "$BATS_TEST_TMPDIR/runner" "$PROJECT_DIR/.venv/bin/pytest"
   chmod +x "$PROJECT_DIR/.venv/bin/pytest"
   run_hook
-  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
+  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]] || false
   [ ! -s "$OVERLAP" ] || { printf 'overlapping checks: '; cat "$OVERLAP"; false; }
   grep -q '^pnpm|run test$' "$CALL_LOG"
   grep -q '^pytest|' "$CALL_LOG"
@@ -189,13 +189,13 @@ EOF
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     run_hook
     assert_block 'test:'
-    [[ "$output" == *'pnpm'* ]] && [[ "$output" == *'not available'* ]]
+    { [[ "$output" == *'pnpm'* ]] && [[ "$output" == *'not available'* ]]; } || false
   done
   # An absent test script is not a reason to require a package manager.
   printf '{}\n' > "$PROJECT_DIR/package.json"
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     run_hook
-    [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
+    [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]] || false
   done
   printf '%s\n' '{"scripts":{"test":"echo ok"}}' > "$PROJECT_DIR/package.json"
   printf '#!/bin/bash\nprintf "fast|run\\n" >> "$CALL_LOG"\n' > "$BATS_TEST_TMPDIR/bin/fast_suite"
@@ -204,7 +204,7 @@ EOF
   chmod 600 "$TRELLIS_HOME/config.json"
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     run_hook
-    [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
+    [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]] || false
     grep -q '^fast|run$' "$CALL_LOG"
   done
   # Restoring the selected package manager restores the ordinary test step.

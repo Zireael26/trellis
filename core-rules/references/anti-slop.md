@@ -127,6 +127,8 @@ to cover and either run all of it or state the subset and why in the receipt
 itself. "Tests pass" is not a claim about the matrix; "5/5 projects pass" is.
 A habitual subset is the most expensive kind of green, because it is trusted.
 
+Every "verified" or "proven" claim must name the artifact, quantified domain, trusted base, and every escape (`admit`, `sorry`, `external_body`).
+
 ## Report the count you verified, not the count you configured
 
 A roster, a panel, a matrix, a fleet: the number you intended is not evidence

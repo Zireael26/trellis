@@ -63,7 +63,15 @@ test('shared rule parity: reread', async t => {
     for (const step of row.steps ?? [row]) {
       const action = normalizeStep(step, f.project), events = [];
       if (action) {
-        const state = f.stateFor(action), budget = rereadBudget(f.project, rules);
+        const state = f.stateFor(action);
+        let budget;
+        try {
+          budget = rereadBudget(f.project, rules);
+        } catch (error) {
+          assert.equal(error.code, 'EISDIR', 'fixture must fail at the policy read');
+          steps.push('error:autonomy-policy');
+          continue;
+        }
         for (const target of action.targets.filter(target => target.operation !== 'read')) {
           const path = resolve(action.cwd, target.path);
           const decision = rereadDecision(rules, path, state, budget, row.env?.TRELLIS_REREAD_OVERRIDE === '1');

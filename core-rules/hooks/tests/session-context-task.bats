@@ -23,9 +23,8 @@ setup() {
   )
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
-  TRELLIS_FIXTURE="$WORK/trellis"
-  mkdir -p "$TRELLIS_FIXTURE/core-rules/presets" "$WORK/trellis-home"
-  export TRELLIS_ROOT="$TRELLIS_FIXTURE"
+  mkdir -p "$WORK/trellis-home"
+  export TRELLIS_ROOT="${CLAUDE_HOOKS%/core-rules/hooks}"
   export TRELLIS_HOME="$WORK/trellis-home"
 }
 
@@ -73,7 +72,8 @@ deploy() {  # <hooks-dir> <hook-name> <tag>
   cp "$src"/lib/*.sh "$dst/lib/" 2>/dev/null || true
   cp "$src"/lib/*.py "$dst/lib/" 2>/dev/null || true
   # Match the manifest's shared-library entries in a mapped hook installation.
-  cp "$CLAUDE_HOOKS/lib/task-context.sh" "$CLAUDE_HOOKS/lib/task-state.py" "$dst/lib/"
+  cp "$CLAUDE_HOOKS/lib/session-context-core.sh" "$CLAUDE_HOOKS/lib/task-context.sh" \
+    "$CLAUDE_HOOKS/lib/task-state.py" "$dst/lib/"
   printf '%s' "$dst/$name"
 }
 

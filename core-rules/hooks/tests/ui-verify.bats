@@ -260,7 +260,7 @@ _r2_l3_busy_writer() {
       hook="$CODEX_HOOK"; prompt="$CODEX_HOOKS_DIR/turn-baseline.sh"; verify="$CODEX_HOOKS_DIR/stop-verify.sh"
     fi
     event='{"session_id":"ui-turn"}'
-    run /bin/bash "$prompt" <<<"$event"
+    run env TRELLIS_ROOT="$HOOKS_DIR/../.." /bin/bash "$prompt" <<<"$event"
     [ "$status" -eq 0 ]
     local initial_state
     initial_state="$(find "$TRELLIS_HOME/state/turn-baseline" -type f -name "ui.$harness.*" ! -name '*.nonces' | head -1)"
@@ -273,7 +273,7 @@ _r2_l3_busy_writer() {
     run --separate-stderr env PATH="$tools:$PATH" UI_SHOT_CMD=/usr/bin/true UI_VERIFY_TIMEOUT=2 /bin/bash "$hook" <<<'{"session_id":"other-session"}'
     [ "$status" -eq 0 ]; [[ "$output" == *'turn baseline unavailable'* ]]
     # A second prompt before Stop must not erase the first prompt's baseline.
-    run /bin/bash "$prompt" <<<"$event"
+    run env TRELLIS_ROOT="$HOOKS_DIR/../.." /bin/bash "$prompt" <<<"$event"
     [ "$status" -eq 0 ]
     run /bin/bash "$verify" <<<'{"session_id":"ui-turn","last_assistant_message":"Done. <!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
     [ "$status" -eq 0 ]

@@ -302,7 +302,7 @@ canary_pass() {
 }
 
 @test "canary: Codex session-context-autonomy.bats never reads the account's ~/.trellis" {
-  canary_suite core-rules/codex/hooks/tests/session-context-autonomy.bats 'defaults to L3 when no config exists'
+  canary_suite core-rules/codex/hooks/tests/session-context-autonomy.bats 'mapped Codex uses its own project directory'
 }
 
 @test "canary: verification-receipt.bats never reads the account's ~/.trellis" {

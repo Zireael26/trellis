@@ -10,6 +10,7 @@ POST_EDIT_HOOK="$HOOKS_DIR/post-edit-verify.sh"
 CODEX_POST_EDIT_HOOK="$CODEX_HOOKS_DIR/post-edit-verify.sh"
 
 setup() {
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   setup_project_dir
 }
 

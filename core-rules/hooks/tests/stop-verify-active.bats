@@ -14,6 +14,7 @@ setup() {
   mkdir -p "$HOME" "$TRELLIS_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
   setup_project_dir "$BATS_TEST_TMPDIR"
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
 }
 
 teardown() { teardown_project_dir; }
@@ -27,7 +28,7 @@ assert_active_block() {
     printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$settings"
     printf '/%s\n' "${settings#"$PROJECT_DIR"/}" >> "$PROJECT_DIR/.git/info/exclude"
     sid="t28-active-$harness"
-    run bash "$hooks/turn-baseline.sh" <<<"{\"session_id\":\"$sid\"}"
+    run env TRELLIS_ROOT="$HOOKS_DIR/../.." bash "$hooks/turn-baseline.sh" <<<"{\"session_id\":\"$sid\"}"
     [ "$status" -eq 0 ] || { echo "$harness: prompt failed: $output"; return 1; }
     state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
     key="$(bash -c 'source "$1"; _se_state_key "" "$2"' _ "$hooks/lib/deps.sh" "$sid")"

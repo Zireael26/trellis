@@ -107,7 +107,7 @@ resolver_globals() {
   for harness in claude codex; do
     dir="$BATS_TEST_TMPDIR/deploy-$harness/hooks"
     mkdir -p "$dir/lib"
-    cp "$HOOKS_DIR/lib/decision-receipt-core.sh" "$dir/lib/"
+    cp "$HOOKS_DIR/lib/decision-receipt-"*.sh "$dir/lib/"
     if [ "$harness" = claude ]; then
       cp "$HOOKS_DIR/decision-receipt.sh" "$dir/decision-receipt.sh"
       cp "$HOOKS_DIR/lib/deps.sh" "$HOOKS_DIR/lib/deps-heavy.sh" "$HOOKS_DIR/lib/autonomy.sh" "$dir/lib/"
@@ -158,8 +158,13 @@ resolver_globals() {
   write_canonical_project_config 4 '[]'
   chmod 000 "$PROJECT_DIR/.trellis.json"
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
-  local hook
-  for hook in "$HOOKS_DIR/session-context.sh" "$CODEX_HOOKS_DIR/session-context.sh"; do
+  # Mapped Codex can use the synthetic policy root without an in-place fallback.
+  local hook deploy="$BATS_TEST_TMPDIR/.codex/hooks"
+  mkdir -p "$deploy/lib"
+  cp "$CODEX_HOOKS_DIR/session-context.sh" "$deploy/"
+  cp "$CODEX_HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/autonomy.sh" \
+    "$HOOKS_DIR/lib/session-context-core.sh" "$deploy/lib/"
+  for hook in "$HOOK" "$deploy/session-context.sh"; do
     run --separate-stderr bash "$hook" <<<'{"source":"startup"}'
     [ "$status" -eq 0 ]
     [[ "$output" == *'Policy unavailable'* ]] || false
@@ -412,20 +417,20 @@ EOF
   additional_context | grep -q '\.\.\.\[trimmed\]'
 }
 
-@test "decisions: L4 + decisions-log.md → recent block appears in context" {
-  cd "$PROJECT_DIR"
+@test "decisions: L4 injects only the last ten decisions" {
   mkdir -p "$PROJECT_DIR/.claude"
   printf '4\n' > "$PROJECT_DIR/.claude/session-autonomy"
-  cat > "$PROJECT_DIR/decisions-log.md" <<'EOF'
-# Decision log
-
-- 2026-05-20T12:00:00Z [L4] [interpretation] decided X. Reasoning: Y. Alternatives: Z.
-- 2026-05-20T12:05:00Z [L4] [pattern] picked A over B. Reasoning: C. Alternatives: D.
-EOF
+  local i
+  for i in $(seq 1 12); do
+    printf -- '- 2026-05-20T12:00:%02dZ [L4] decision-%02d\n' "$i" "$i"
+  done > "$PROJECT_DIR/decisions-log.md"
   run bash "$HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  additional_context | grep -q "Recent decisions (L4/L5)"
-  additional_context | grep -q "decided X"
+  additional_context | grep -q 'Recent decisions (L4/L5)'
+  additional_context | grep -q 'decision-03'
+  additional_context | grep -q 'decision-12'
+  [ "$(additional_context | grep -c 'decision-0[12]')" -eq 0 ]
+  [ "$(additional_context | grep -c 'decision-')" -eq 10 ]
 }
 
 @test "decisions: L3 + decisions-log.md → recent block does NOT appear" {

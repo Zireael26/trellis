@@ -22,6 +22,7 @@ setup() {
   )
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
+  export TRELLIS_ROOT="${CLAUDE_HOOKS%/core-rules/hooks}"
 }
 
 teardown() {
@@ -50,7 +51,8 @@ deploy() {  # <hooks-dir> <tag>
   cp "$src"/lib/*.sh "$dst/lib/" 2>/dev/null || true
   cp "$src"/lib/*.py "$dst/lib/" 2>/dev/null || true
   # Match the manifest's shared-library entries in a mapped hook installation.
-  cp "$CLAUDE_HOOKS/lib/task-context.sh" "$CLAUDE_HOOKS/lib/task-state.py" "$dst/lib/"
+  cp "$CLAUDE_HOOKS/lib/post-compact-context-core.sh" \
+    "$CLAUDE_HOOKS/lib/task-context.sh" "$CLAUDE_HOOKS/lib/task-state.py" "$dst/lib/"
   printf '%s' "$dst/post-compact-context.sh"
 }
 
@@ -124,12 +126,15 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
   local hook
   list_tasks
   capture
-  hook="$(deploy "$CLAUDE_HOOKS" nolib)"
-  rm -f "$(dirname "$hook")/lib/task-context.sh"
-  run bash "$hook" <<<'{"source":"compact"}'
-  [ "$status" -eq 0 ]
-  ctx | grep -q 'task-context v1: status=unavailable reason=library_unavailable documents=0 foreign_records=0 checked=0 pending=0'
-  ctx | grep -q 'Canonical task documents are authoritative'
+  local src
+  for src in "$CLAUDE_HOOKS" "$CODEX_HOOKS"; do
+    hook="$(deploy "$src" nolib)"
+    rm -f "$(dirname "$hook")/lib/task-context.sh"
+    run bash "$hook" <<<'{"source":"compact"}'
+    [ "$status" -eq 0 ]
+    ctx | grep -q 'task-context v1: status=unavailable reason=library_unavailable documents=0 foreign_records=0 checked=0 pending=0'
+    ctx | grep -q 'Canonical task documents are authoritative'
+  done
 }
 
 @test "source guard: a startup event produces no post-compact output on either harness" {

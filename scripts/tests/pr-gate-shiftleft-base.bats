@@ -46,7 +46,7 @@ GH
 invoke() {
   local input
   input="$(jq -nc --arg c "$2" '{tool_name:"Bash",tool_input:{command:$c}}')"
-  run bash "$1" <<< "$input"
+  TRELLIS_ROOT="$REPO_ROOT" run bash "$1" <<< "$input"
 }
 
 # What diff-base.sh resolves in the PR worktree from the recorded base.

@@ -1,16 +1,18 @@
 #!/usr/bin/env bats
-# Forward-only high-autonomy decision receipt coverage for the deployed Codex wrapper.
+# Codex Stop envelopes, transcript format, and harness-specific arming.
+# Shared decision-entry grammar and autonomy policy: ../../../hooks/tests/decision-receipt.bats.
 
 load helpers
 
 setup() {
+  export TRELLIS_ROOT="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd -P)"
   local deploy="$BATS_TEST_TMPDIR/deploy/.codex/hooks"
   mkdir -p "$deploy/lib"
   cp "$BATS_TEST_DIRNAME/../decision-receipt.sh" "$deploy/decision-receipt.sh"
   cp "$BATS_TEST_DIRNAME/../lib/deps.sh" "$deploy/lib/deps.sh"
   cp "$BATS_TEST_DIRNAME/../lib/deps-heavy.sh" "$deploy/lib/deps-heavy.sh"
   cp "$BATS_TEST_DIRNAME/../lib/autonomy.sh" "$deploy/lib/autonomy.sh"
-  cp "$BATS_TEST_DIRNAME/../../../hooks/lib/decision-receipt-core.sh" "$deploy/lib/decision-receipt-core.sh"
+  cp "$(_claude_core_lib_dir)/decision-receipt-"*.sh "$deploy/lib/"
   HOOK="$deploy/decision-receipt.sh"
 
   PROJECT_DIR="$BATS_TEST_TMPDIR/project"
@@ -63,16 +65,6 @@ assert_block() {
   printf '%s\n' "$output" | jq -e '.decision == "block" and (.reason | startswith("decision-receipt:"))' >/dev/null
 }
 
-@test "T27: malformed canonical project policy denies independently even below L4" {
-  local policy
-  for policy in '{"autonomy":4,' '[]' 'null' '"not an object"'; do
-    printf '%s\n' "$policy" > "$PROJECT_DIR/.trellis.json"
-    run_preserving_log "$(make_envelope 'Read only.')"
-    assert_block
-    [[ "$output" == *malformed* ]] || false
-  done
-}
-
 @test "T27: non-Boolean stop_hook_active takes the strict-parser failure path" {
   local active
   # Even a valid read-only L1 turn cannot turn malformed input into a pass.
@@ -85,142 +77,6 @@ assert_block() {
   run_preserving_log "$(make_envelope 'Read only.' '' true)"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-}
-
-@test "T27: an absent first preset does not hide a later L4 preset" {
-  local runtime="$BATS_TEST_TMPDIR/preset-runtime"
-  mkdir -p "$runtime/core-rules/presets"
-  printf '{"autonomy_default":2}\n' > "$runtime/trellis.config.json"
-  printf '%s\n' '---' 'autonomy_default: 4' '---' > "$runtime/core-rules/presets/later.md"
-  printf '{"presets":["absent","later"]}\n' > "$PROJECT_DIR/.trellis.json"
-  # No legacy override: exercise the later preset, not the fixture's L4 knob.
-  printf '{}\n' > "$PROJECT_DIR/.trellis.config.json"
-  make_dirty_code
-  export TRELLIS_ROOT="$runtime"
-  run_preserving_log "$(make_envelope "$(message_with_entry 5 "- ${TODAY}T13:00:00Z [L5] [scope] Wrong level. Reasoning: Test preset. Alternatives considered: L4.")")"
-  assert_block
-  [[ "$output" == *L4* ]] || false
-}
-
-@test "T27 R1 M3: schema-invalid autonomy and preset fields deny independently" {
-  local runtime="$BATS_TEST_TMPDIR/schema-runtime" policy long
-  mkdir -p "$runtime/core-rules/presets"
-  printf '{"autonomy_default":3}\n' > "$runtime/trellis.config.json"
-  printf '%s\n' '---' 'autonomy_default: 4' '---' > "$runtime/core-rules/presets/l4.md"
-  export TRELLIS_ROOT="$runtime"
-  printf '{}\n' > "$PROJECT_DIR/.trellis.config.json"
-  make_dirty_code
-  long=$(printf '%065d' 0 | tr 0 a)
-  for policy in '{"autonomy":"L4"}' '{"autonomy":null}' '{"autonomy":"x"}' '{"autonomy":"4"}' \
-      '{"autonomy":true}' '{"autonomy":0}' '{"autonomy":6}' '{"autonomy":3.5}' \
-      '{"presets":"l4"}' '{"presets":null}' '{"presets":[1]}' '{"presets":["a"]}' \
-      '{"presets":["L4"]}' '{"presets":["bad_name"]}' '{"presets":["a-"]}' \
-      '{"presets":["l4","l4"]}' '{"presets":["l4"],"autonomy":"x"}' \
-      "{\"presets\":[\"$long\"]}"; do
-    printf '%s\n' "$policy" > "$PROJECT_DIR/.trellis.json"
-    run_preserving_log "$(make_envelope 'Done without a block.')"
-    assert_block
-    [[ "$output" == *malformed* ]] || false
-    run_preserving_log "$(make_envelope "$(message_with_entry 4 "$VALID_ENTRY")")"
-    assert_block
-    [[ "$output" == *malformed* ]] || false
-  done
-}
-
-@test "T27 R1 M3: schema integer 4.0 resolves to L4 and syntax-valid absent presets remain allowed" {
-  local number missing runtime="$BATS_TEST_TMPDIR/integer-runtime"
-  mkdir -p "$runtime/core-rules/presets"
-  printf '{"autonomy_default":3}\n' > "$runtime/trellis.config.json"
-  printf '{}\n' > "$PROJECT_DIR/.trellis.config.json"
-  export TRELLIS_ROOT="$runtime"
-  make_dirty_code
-  for number in 4.0 4e0 40e-1 0.4e1; do
-    printf '{"autonomy":%s}\n' "$number" > "$PROJECT_DIR/.trellis.json"
-    run_preserving_log "$(make_envelope 'Done without a block.')"
-    [ "$status" -eq 0 ]
-    [ -z "$output" ]
-    run_preserving_log "$(make_envelope "$(message_with_entry 5 "- ${TODAY}T13:00:00Z [L5] [scope] Wrong level. Reasoning: Test int. Alternatives considered: L4.")")"
-    assert_block
-    [[ "$output" == *L4* ]] || false
-    run_preserving_log "$(make_envelope "$(message_with_entry 4 "$VALID_ENTRY")")"
-    [ "$status" -eq 0 ]
-    [ -z "$output" ]
-  done
-  missing=$(printf '%064d' 0 | tr 0 a)
-  printf '{"autonomy":3,"presets":["%s"]}\n' "$missing" > "$PROJECT_DIR/.trellis.json"
-  run_preserving_log "$(make_envelope 'No receipt is needed at valid L3.')"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "valid current L4 receipt passes without changing the log" {
-  make_dirty_code
-  run_preserving_log "$(make_envelope "$(message_with_entry 4 "$VALID_ENTRY")")"
-  [ "$status" -eq 0 ]
-}
-
-@test "malformed receipt blocks without changing the log" {
-  make_dirty_code
-  local malformed="- ${TODAY}T12:34:56Z [L4] [scope] Missing required clauses."
-  printf '\n%s\n' "$malformed" >>"$PROJECT_DIR/decisions-log.md"
-  run_preserving_log "$(make_envelope "$(message_with_entry 4 "$malformed")")"
-  assert_block
-  [[ "$output" == *"malformed decision entry"* ]] || false
-}
-
-@test "blank decision clauses are rejected without changing the log" {
-  make_dirty_code
-  local blank entries=(
-    "- ${TODAY}T12:35:00Z [L4] [scope]   . Reasoning: Filled. Alternatives considered: Filled."
-    "- ${TODAY}T12:35:01Z [L4] [scope] Filled. Reasoning:   . Alternatives considered: Filled."
-    "- ${TODAY}T12:35:02Z [L4] [scope] Filled. Reasoning: Filled. Alternatives considered:   ."
-  )
-  for blank in "${entries[@]}"; do
-    printf '\n%s\n' "$blank" >>"$PROJECT_DIR/decisions-log.md"
-    run_preserving_log "$(make_envelope "$(message_with_entry 4 "$blank")")"
-    assert_block
-    [[ "$output" == *"malformed decision entry"* ]] || { echo "$output"; false; }
-  done
-}
-
-@test "voluntary L4 turn without decision block passes without changing the log" {
-  make_dirty_code
-  run_preserving_log "$(make_envelope "Done without a decision block.")"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "receipt absent from canonical log blocks without changing the log" {
-  make_dirty_code
-  local missing="- ${TODAY}T13:00:00Z [L4] [pattern] Keep one parser. Reasoning: Duplicate parsers drift. Alternatives considered: Harness-specific parsing."
-  run_preserving_log "$(make_envelope "$(message_with_entry 4 "$missing")")"
-  assert_block
-  [[ "$output" == *"absent from canonical-root decisions-log.md"* ]] || false
-}
-
-@test "L1-L3 substantive turn passes without a decision block" {
-  printf '{"autonomy":3}\n' >"$PROJECT_DIR/.trellis.config.json"
-  make_dirty_code
-  run_preserving_log "$(make_envelope "No high-autonomy block required.")"
-  [ "$status" -eq 0 ]
-}
-
-@test "cross-level block is rejected" {
-  make_dirty_code
-  local cross="- ${TODAY}T13:00:00Z [L5] [scope] Use the wrong level. Reasoning: Fixture exercises level checks. Alternatives considered: Matching L4."
-  printf '\n%s\n' "$cross" >>"$PROJECT_DIR/decisions-log.md"
-  run_preserving_log "$(make_envelope "$(message_with_entry 5 "$cross")")"
-  assert_block
-  [[ "$output" == *"does not match resolved L4"* ]] || false
-}
-
-@test "stale-date receipt is rejected" {
-  make_dirty_code
-  local stale="- 2000-01-01T13:00:00Z [L4] [scope] Reuse an old receipt. Reasoning: Fixture exercises freshness. Alternatives considered: Current UTC date."
-  printf '\n%s\n' "$stale" >>"$PROJECT_DIR/decisions-log.md"
-  run_preserving_log "$(make_envelope "$(message_with_entry 4 "$stale")")"
-  assert_block
-  [[ "$output" == *"malformed decision entry"* ]] || false
 }
 
 @test "transcript supplies the current receipt when final message is absent" {
@@ -249,27 +105,14 @@ assert_block() {
   [ "$status" -eq 0 ]
 }
 
-@test "architectural receipt requires SURFACED INLINE" {
-  make_dirty_code
-  local architectural="- ${TODAY}T14:00:00Z [L4] [architectural] Keep the dedicated Stop boundary. Reasoning: Ordering is load-bearing. Alternatives considered: Folding into stop-verify."
-  printf '\n%s\n' "$architectural" >>"$PROJECT_DIR/decisions-log.md"
-  run_preserving_log "$(make_envelope "$(message_with_entry 4 "$architectural")")"
+@test "Codex continuation alias short-circuits before validation unless the primary key is present" {
+  printf '%s\n' '{"autonomy":' > "$PROJECT_DIR/.trellis.json"
+  run_preserving_log '{"continuationActive":true}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run_preserving_log '{"stop_hook_active":false,"continuationActive":true}'
   assert_block
-  [[ "$output" == *"missing SURFACED INLINE"* ]] || false
-}
-
-@test "continuation short-circuits before validation" {
-  make_dirty_code
-  run_preserving_log "$(make_envelope "" "" true)"
-  [ "$status" -eq 0 ]
-}
-
-@test "clean worktree with a current DoD marker is substantive" {
-  local message
-  message="$(message_with_entry 4 "$VALID_ENTRY")"
-  message="${message}\n<!-- dod-receipt cmd=\"bats decision-receipt.bats\" exit=0 diff=\"+1/-0 (1 files)\" -->"
-  run_preserving_log "$(make_envelope "$message")"
-  [ "$status" -eq 0 ]
+  [[ "$output" == *malformed* ]] || false
 }
 
 @test "clean read-only turn skips decision validation" {
@@ -281,13 +124,6 @@ assert_block() {
   _se_turn_baseline_publish "$PROJECT_DIR" claude "$sid"
   local env="$(jq -nc --arg m 'Read-only answer.' --arg sid "$sid" '{hook_event_name:"Stop", stop_hook_active:false, last_assistant_message:$m, transcript_path:null, session_id:$sid}')"
   run_preserving_log "$env"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "clean turn with a DoD marker passes when no decision block is emitted" {
-  local message='Done. <!-- dod-receipt cmd="bats decision-receipt.bats" exit=0 diff="+1/-0 (1 files)" -->'
-  run_preserving_log "$(make_envelope "$message")"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
@@ -418,7 +254,7 @@ arm_running_harness() {
 
 prompt_turn() {
   jq -nc --arg sid "$1" --arg cwd "$PROJECT_DIR" '{hook_event_name:"UserPromptSubmit", session_id:$sid, cwd:$cwd, prompt:"hi"}' \
-    | (cd "$PROJECT_DIR" && bash "$BATS_TEST_DIRNAME/../turn-baseline.sh")
+    | (cd "$PROJECT_DIR" && TRELLIS_ROOT="$BATS_TEST_DIRNAME/../../../.." bash "$BATS_TEST_DIRNAME/../turn-baseline.sh")
 }
 
 stop_verify_turn() {

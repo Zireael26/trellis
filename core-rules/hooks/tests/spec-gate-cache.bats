@@ -174,6 +174,7 @@ replace_head() {
 
 @test "Codex save-context-log rewrites only when the transcript or the log changed" {
   local hook="$CODEX_HOOKS_DIR/save-context-log.sh" tx="$BATS_TEST_TMPDIR/t.jsonl" ino
+  export TRELLIS_ROOT="${HOOKS_DIR%/core-rules/hooks}"
   printf '%s\n' '{"type":"user","message":{"role":"user","content":"first ask"}}' > "$tx"
   inode() { ls -i "$REPO_DIR/context-log.md" | awk '{print $1}'; }
   run env CODEX_PROJECT_DIR="$REPO_DIR" bash "$hook" <<< "$(jq -nc --arg t "$tx" '{transcript_path: $t}')"

@@ -5,6 +5,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   export HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis"
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   mkdir -p "$HOME" "$TRELLIS_HOME" "$BATS_TEST_TMPDIR/bin"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   cat > "$BATS_TEST_TMPDIR/bin/pnpm" <<'EOF'
@@ -38,7 +39,7 @@ fixture() {
 prompt() {
   local hook
   if [ "$1" = codex ]; then hook="$CODEX_HOOKS_DIR/turn-baseline.sh"; else hook="$HOOKS_DIR/turn-baseline.sh"; fi
-  run bash "$hook" <<<'{"session_id":"flags-session"}'
+  run env TRELLIS_ROOT="$HOOKS_DIR/../.." bash "$hook" <<<'{"session_id":"flags-session"}'
   [ "$status" -eq 0 ] && [ -z "$output" ]
 }
 

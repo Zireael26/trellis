@@ -133,7 +133,7 @@ EOF
       cp "$REPO_ROOT/core-rules/hooks/lib/deps.sh" \
         "$PAYLOAD/core-rules/hooks/lib/deps.sh"
       cp "$REPO_ROOT/core-rules/hooks/lib/autonomy.sh" \
-        "$PAYLOAD/core-rules/hooks/lib/autonomy.sh"
+        "$REPO_ROOT/core-rules/hooks/lib/session-context-core.sh" "$PAYLOAD/core-rules/hooks/lib/"
       cp "$REPO_ROOT/core-rules/codex/hooks/lib/deps.sh" \
         "$PAYLOAD/core-rules/codex/hooks/lib/deps.sh"
       cp "$REPO_ROOT/core-rules/codex/hooks/lib/autonomy.sh" \

@@ -252,8 +252,9 @@ destroy_attachment_fixture() {
 run_session_context() {
   local candidate="$1" project_dir="$2"
   printf '%s' '{"source":"startup"}' | \
-    TRELLIS_HOME="$TRELLIS_HOME" CLAUDE_PROJECT_DIR="$project_dir" CODEX_PROJECT_DIR="$project_dir" \
-    TRELLIS_RUNTIME_ROOT="$POISON_RUNTIME" bash "$candidate"
+    env TRELLIS_ROOT="${candidate%/core-rules/*}" TRELLIS_HOME="$TRELLIS_HOME" \
+      CLAUDE_PROJECT_DIR="$project_dir" CODEX_PROJECT_DIR="$project_dir" \
+      TRELLIS_RUNTIME_ROOT="$POISON_RUNTIME" bash "$candidate"
 }
 
 teardown() {
@@ -667,7 +668,7 @@ tamper_manifest() {
 # supplied for red/green checks before the release assets are regenerated.
 # The bundle sources whose shipped digests decide whether the asset is current.
 L153_INPUTS="native/trellis-hooks/src/pi_lifecycle.rs core-rules/codex/hooks/session-context.sh
-  scripts/lib/release-stamp.sh scripts/lib/release-store.sh scripts/lib/release_stamp.py
+  core-rules/hooks/lib/session-context-core.sh scripts/lib/release-stamp.sh scripts/lib/release-store.sh scripts/lib/release_stamp.py
   scripts/lib/semver.sh scripts/lib/release_verify.py"
 
 # Prints "ok <asset>" or "skip <cause>"; a broken asset or manifest fails.
@@ -794,10 +795,10 @@ l153_swap_symlink() {
   run l153_companion_state "$native" "$repo" t
   [ "$status" -eq 0 ] && [ "$output" = "ok $native/t/trellis-hooks" ] || { echo "$output"; false; }
   printf 'changed\n' >> "$repo/scripts/lib/semver.sh"
-  printf 'changed\n' >> "$repo/core-rules/codex/hooks/session-context.sh"
+  printf 'changed\n' >> "$repo/core-rules/hooks/lib/session-context-core.sh"
   run l153_companion_state "$native" "$repo" t
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == "skip stale native inputs "*": core-rules/codex/hooks/session-context.sh, scripts/lib/semver.sh" ]] || { echo "$output"; false; }
+  [[ "$output" == "skip stale native inputs "*": core-rules/hooks/lib/session-context-core.sh, scripts/lib/semver.sh" ]] || { echo "$output"; false; }
 
   printf 'x\n' >> "$native/t/trellis-hooks"
   run l153_companion_state "$native" "$repo" t

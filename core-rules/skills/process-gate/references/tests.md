@@ -1,6 +1,10 @@
 # Reference — Tests & coverage
 
-Authoritative source: `engineering-process.md` §7 (Definition of done) and §8.6 (Testing bar).
+Authoritative source: `engineering-process.md` §8 (Definition of done).
+
+## Risk-to-test rule
+
+Start with a real boundary check; use seeded property or differential checks for combinatorial rules and table-driven unit tests for discrete cases. Add a narrow formal proof only when cheaper checks leave material risk.
 
 ## What the gate checks
 
@@ -83,6 +87,8 @@ Falling below floor: **warn** (don't block, but visible in verdict).
 ## Net test-LOC growth ratchet (`P49`)
 
 On non-tag ranges where `base..head` resolves, `check-tests.sh` sums `git diff --numstat` added minus deleted lines across test paths (`*.bats`, `tests/**`, `__tests__/**`, `*test*`, `*spec*`). By default (`PROCESS_GATE_TEST_NET_BUDGET=400`, `PROCESS_GATE_TEST_NET_BUDGET_MODE=warn`), ranges adding more than `+400` net test lines emit a warning nudging table-driven consolidation (or `/test-cleanup`). Set `PROCESS_GATE_TEST_NET_BUDGET_MODE=block` in `local.config.sh` to enforce as a hard failure, or `off` to disable.
+
+On non-tag ranges, touched Bats blocks that only assert the absence of matches in tracked-source greps warn, never block. For a live security or compatibility contract, list the exact repo-relative suite path (one per line) in `tombstone-tests.denylist` beside `local.config.sh` under `.claude/skills/process-gate-local/` or `.agents/skills/process-gate-local/`. Only the range-base copies count.
 
 ## What the gate does NOT enforce
 

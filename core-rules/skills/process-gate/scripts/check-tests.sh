@@ -1341,6 +1341,32 @@ pg_check_net_test_loc() {
 
 pg_check_net_test_loc
 
+# A conservative signal, not a verdict on whether absence is a live contract.
+# The candidate may change the Bats source, but never its own exemptions.
+pg_check_tombstone_tests() {
+  [ "$tag_push" -eq 0 ] && [ -n "$docs_base" ] && [ -n "$docs_head" ] &&
+    [ "$docs_base" != "$docs_head" ] || return 0
+  if git --no-replace-objects diff --quiet --no-ext-diff --no-textconv "$docs_base" "$docs_head" -- '*.bats'; then
+    return 0
+  fi
+  local directory policy excluded="" locations location
+  for directory in .claude .agents; do
+    policy="$directory/skills/process-gate-local/tombstone-tests.denylist"
+    if GIT_NO_REPLACE_OBJECTS=1 pg_base_path "$PROJECT_DIR" "$docs_base" "$policy"; then
+      excluded+="$(git --no-replace-objects show "$docs_base:./$policy" 2>/dev/null || true)"$'\n'
+    fi
+  done
+  locations="$(python3 -I -B "$SKILL_DIR/scripts/lib/tombstone-scan.py" "$docs_base" "$docs_head" \
+    <<< "$excluded" 2>/dev/null)" || return 0
+  [ -n "$locations" ] || return 0
+  while IFS= read -r location; do
+    findings+=("possible tombstone test at $location: only checks absence in tracked source; prefer a live behavioral check")
+  done <<< "$locations"
+  if [ "$worst" = pass ]; then worst=warn; fi
+}
+
+pg_check_tombstone_tests
+
 # Optional report-only mutation spot-check. It considers at most the first 25
 # supported changed test files (C-locale path order), flips exactly one
 # assertion in a disposable local clone, verifies the clone's unmodified control

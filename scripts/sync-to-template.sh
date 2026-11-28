@@ -647,6 +647,9 @@ payload_no_publish=(
   'scripts/tests/fixtures/qualification'
   'scripts/tests/qualification-check.bats'
   'scripts/tests/qualification-record.bats'
+  # The paired runner pins this instance's seat and consumes the private corpus.
+  'scripts/ablate-layer.py'
+  'scripts/tests/test_ablate_layer.py'
 )
 
 # Paths removed from an existing mirror. These are public-tree relative and
@@ -659,6 +662,8 @@ payload_no_publish=(
 # mirror permanently unpublishable, and an entry here with no lint term deletes
 # silently instead of failing loudly.
 delist_prune=(
+  'scripts/ablate-layer.py'
+  'scripts/tests/test_ablate_layer.py'
   'scripts/tests/fixtures/qualification'
   'scripts/tests/qualification-check.bats'
   'scripts/tests/qualification-record.bats'

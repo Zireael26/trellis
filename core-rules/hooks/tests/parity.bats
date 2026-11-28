@@ -158,7 +158,8 @@ mutate_rules() {
       jq --arg p "$pattern" "$filter" "$PARITY_TMP/destructive.orig.json" > "$PARITY_RULES/destructive.json"
       run python3 -I "$RT/scripts/gen-guard-rules.py" --write --root "$RT"
       [ "$status" -eq 1 ] || { echo "generator accepted $pattern at $location: $output"; return 1; }
-      [[ "$output" == gen-guard-rules:* ]] && [[ "$output" != *Traceback* ]]
+      [[ "$output" == gen-guard-rules:* ]] || false
+      [[ "$output" != *Traceback* ]] || false
       cmp "$RT/core-rules/hooks/lib/guard-rules.sh" "$PARITY_TMP/claude.orig.sh"
       cmp "$RT/core-rules/codex/hooks/lib/guard-rules.sh" "$PARITY_TMP/codex.orig.sh"
     done
@@ -167,7 +168,8 @@ mutate_rules() {
     jq --arg p "$boundary" '.rules[10].exempt.identifier_boundary = $p' "$PARITY_TMP/destructive.orig.json" > "$PARITY_RULES/destructive.json"
     run python3 -I "$RT/scripts/gen-guard-rules.py" --write --root "$RT"
     [ "$status" -eq 1 ] || { echo "generator accepted boundary $boundary: $output"; return 1; }
-    [[ "$output" == gen-guard-rules:* ]] && [[ "$output" != *Traceback* ]]
+    [[ "$output" == gen-guard-rules:* ]] || false
+    [[ "$output" != *Traceback* ]] || false
     cmp "$RT/core-rules/hooks/lib/guard-rules.sh" "$PARITY_TMP/claude.orig.sh"
     cmp "$RT/core-rules/codex/hooks/lib/guard-rules.sh" "$PARITY_TMP/codex.orig.sh"
   done
@@ -190,7 +192,7 @@ mutate_rules() {
   [ "$output" = allow ]
 }
 
-@test "parity: a warn budget raised by one fails the escalation cases" {
+@test "parity: a reread warn budget raised by one fails the escalation cases" {
   mutate_rules reread.json '.warn_budget.default += 1 | .warn_budget.by_level |= map_values(. + 1)'
   run parity_reread_run claude "$(claude_hook reread-guard)"
   [ "$status" -ne 0 ]

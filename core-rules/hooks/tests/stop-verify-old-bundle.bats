@@ -17,6 +17,10 @@ make_bundle() {
   mkdir -p "$BUNDLE/lib"
   cp "$source/stop-verify.sh" "$BUNDLE/stop-verify.sh"
   cp "$source/lib/deps.sh" "$BUNDLE/lib/deps.sh"
+  case "$kind" in
+    missing-core) cp "$source/lib/deps-heavy.sh" "$BUNDLE/lib/" ;;
+    *) cp "$REPO_ROOT/core-rules/hooks/lib/stop-verify-core.sh" "$BUNDLE/lib/" ;;
+  esac
   if [ "$kind" = broken ]; then
     printf 'return 1\n' > "$BUNDLE/lib/deps-heavy.sh"
   fi
@@ -53,6 +57,27 @@ assert_transport() {
     if [ "$harness" = codex ]; then
       printf '%s' "$STDOUT" | jq -e '.reason | contains("restart the session")' >/dev/null || return 1
     fi
+  done
+}
+
+@test "native Stop bundles missing only the shared core request restart, without jq" {
+  local harness tool tools="$BATS_TEST_TMPDIR/no-jq-core"
+  mkdir -p "$tools"
+  for tool in bash cat dirname; do
+    ln -s "$(command -v "$tool")" "$tools/$tool"
+  done
+  for harness in claude codex; do
+    make_bundle "$harness" missing-core
+    PATH="$tools" run_bundle
+    assert_transport "$harness" || return 1
+    [[ "$STDERR" == *'restart the session'*'missing lib/stop-verify-core.sh'* ]] || false
+    if [ "$harness" = codex ]; then
+      printf '%s' "$STDOUT" | jq -e '.reason | contains("missing lib/stop-verify-core.sh")' >/dev/null
+      PATH="$tools" run_bundle '{"continuationActive":true}'
+    else
+      PATH="$tools" run_bundle '{"stop_hook_active":true}'
+    fi
+    [ "$status" -eq 0 ] && [ -z "$STDOUT$STDERR" ] || false
   done
 }
 

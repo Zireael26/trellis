@@ -13,7 +13,7 @@ MAPPER = ROOT / "scripts/lib/push-test-map.py"
 CORE = {"scripts/tests/" + name + ".bats" for name in (
     "posix-bootstrap-prologue", "suite-coverage", "push-test-map", "release-tag-consumers",
     "check-process-liveness", "test-fencing", "release-payload-commit", "live-model-roster",
-    "gpt6-roster-sweep", "diff-base-sync", "no-legacy-herdr",
+    "gpt6-roster-sweep", "diff-base-sync",
     # 1.5.1: refuses bare [[ ]] in any Bats suite or helper, which bash 3.2
     # errexit ignores; a narrowed push that edits a suite must still run it.
     "bats-conditionals-lint",

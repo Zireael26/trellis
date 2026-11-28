@@ -33,6 +33,12 @@ Group each test case into one of four dispositions:
 3. **Prune (mock-only / tautological / wording-mirror):** Tests that mock the unit under test and assert mock call counts, re-assert static constants, or grep prose wording that carries no runtime contract. Delete outright or replace with one real behavioral assertion.
 4. **Lighten setup (ceremony reduction, `P50`):** Tests cloning full repositories or re-initializing heavy fixtures per case when an in-memory input, shared read-only `setup_file` fixture, or stateless runner mode (Vitest `isolate: false` / Node `--test`) suffices.
 
+Deletion heuristics:
+
+- **Tombstone / absence-only repo grep:** Delete sweeps that only confirm retired names stay gone. Keep an absence check only when absence is a live security, migration, or compatibility contract.
+- **Same-contract duplicate:** Before adding or keeping a sibling case, name the distinct observable contract or boundary it exercises. Delete cases that add neither; table-drive genuinely distinct cases with shared setup.
+- **Phrase/wording mirror:** Delete checks that only pin prose or headings. If the text drives behavior, verify the resulting decision or output rather than its wording.
+
 ### 3. Execute surgical consolidation
 
 - Apply consolidations and deletions in small, reviewable hunks matching neighbor idioms.
@@ -46,7 +52,7 @@ Group each test case into one of four dispositions:
 Green execution alone is not proof that consolidated tests still guard behavior:
 
 1. Re-run the target suite and confirm all cases pass with equal or non-regressed behavioral coverage.
-2. Temporarily invert one core production condition covered by the consolidated table test (or run `PROCESS_GATE_MUTATION_SPOTCHECK=1` against `core-rules/skills/process-gate/scripts/check-tests.sh`) and verify the consolidated test **fails**, then restore the production line.
+2. Invert a real production condition covered by the consolidated test (or use a frozen production mutant), verify the test **fails**, then restore production. `PROCESS_GATE_MUTATION_SPOTCHECK=1` flips a *test assertion* in JS/Python/Go; it does not mutate production code or cover Bats, and cannot substitute for behavioral proof.
 3. Measure after-pass test count, net LOC delta (`git diff --stat`), and wall-clock speedup.
 
 ### 5. Report receipt
@@ -57,7 +63,7 @@ Emit a concise summary table:
 - **Cases:** `<before> → <after>` (consolidated `<M>`, pruned `<K>`)
 - **Net test LOC:** `+<added> / -<deleted>` (net `-<delta>`)
 - **Wall-clock:** `<before_s>s → <after_s>s`
-- **Verification:** exact test + mutation/inversion command and exit code (`0`)
+- **Verification:** exact baseline and mutant test commands, exit codes, and the assertion the mutant failed.
 
 ## What this command does NOT do
 

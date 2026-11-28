@@ -15,6 +15,7 @@ load helpers
 HOOK="$HOOKS_DIR/stop-verify.sh"
 
 setup() {
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   setup_project_dir
 }
 
@@ -184,6 +185,17 @@ assert_143_stop_block() {
   [ "$status" -eq 0 ]
 }
 
+@test "receipts: accepts a current-turn receipt on an unterminated JSONL record" {
+  make_dirty_code
+  local tx="$BATS_TEST_TMPDIR/transcript.jsonl"
+  printf '%s\n%s' \
+    '{"role":"user","content":"implement add()"}' \
+    '{"role":"assistant","content":"<!-- dod-receipt cmd=test exit=0 diff=+1 --> <!-- follow-ups: none -->"}' > "$tx"
+
+  run bash "$HOOK" <<<"$(make_envelope "$tx")"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 # =========================================================================
 # Done-claim WITHOUT a receipt on a dirty non-doc tree → block (exit 2),
 # step "receipts".
@@ -321,6 +333,17 @@ EOF
   [ "$status" -eq 2 ]
   printf '%s' "$output" | jq -e '.reason | startswith("receipts:")' >/dev/null
   cmp -s "$tx.before" "$tx"
+}
+
+@test "an anchorless Claude transcript cannot certify a receipt, but the pending envelope can" {
+  make_dirty_code
+  local tx="$BATS_TEST_TMPDIR/anchorless.jsonl"
+  printf '%s\n' '{"role":"assistant","content":"Old result. <!-- dod-receipt cmd=true exit=0 diff=+1 --> <!-- follow-ups: none -->"}' > "$tx"
+  run bash "$HOOK" <<<"$(make_envelope_msg "$tx" 'Done.')"
+  [ "$status" -eq 2 ]
+  printf '%s' "$output" | jq -e '.reason | startswith("transcript-unusable:")' >/dev/null
+  run bash "$HOOK" <<<"$(make_envelope_msg "$tx" '<!-- dod-receipt cmd=true exit=0 diff=+1 --> <!-- follow-ups: none -->')"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || false
 }
 
 @test "last message: receipt without marker, transcript lagging → warn, not block (0)" {

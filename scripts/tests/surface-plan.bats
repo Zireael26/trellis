@@ -47,6 +47,22 @@ rewrite_manifest() {
     and ([.artifacts[] | select(.destination == ".claude/rules/trellis.md" and .source == "core-rules/AGENTS.md")] | length) == 1
     and ([.artifacts[] | select(.destination == ".agents/rules/trellis.md" and .source == "core-rules/AGENTS.md")] | length) == 1
     and ([.artifacts[] | select(.destination == ".codex/hooks/lib/spec-gate-core.sh" and .source == "core-rules/hooks/lib/spec-gate-core.sh")] | length) == 1
+    and ([.artifacts[] | select(.kind == "symlink" and .source == "core-rules/hooks/lib/reread-guard-core.sh") | .destination] | sort) == [
+      ".claude/hooks/lib/reread-guard-core.sh",
+      ".codex/hooks/lib/reread-guard-core.sh"
+    ]
+    and ([.artifacts[] | select(.source == "core-rules/hooks/lib/session-context-core.sh" and .kind == "symlink") | .destination] | sort) == [
+      ".claude/hooks/lib/session-context-core.sh", ".codex/hooks/lib/session-context-core.sh"
+    ]
+    and ([.artifacts[] | select(.destination == ".claude/hooks/session-context.sh" and .source == "core-rules/hooks/session-context.sh")] | length) == 1
+    and ([.artifacts[] | select(.destination == ".codex/hooks/session-context.sh" and .source == "core-rules/codex/hooks/session-context.sh")] | length) == 1
+    and ([.artifacts[] | select(.kind == "symlink" and .source_scope == "payload" and .executable
+                               and .source == "core-rules/hooks/lib/code-review-subagent-core.sh") | .destination] | sort)
+      == [".claude/hooks/lib/code-review-subagent-core.sh", ".codex/hooks/lib/code-review-subagent-core.sh"]
+    and ([.artifacts[] | select(.source == "core-rules/hooks/lib/stop-verify-core.sh" and .executable) | .destination] | sort)
+        == [".claude/hooks/lib/stop-verify-core.sh", ".codex/hooks/lib/stop-verify-core.sh"]
+    and ([.artifacts[] | select(.destination | endswith("/hooks/stop-verify.sh")) | .destination] | sort)
+        == [".claude/hooks/stop-verify.sh", ".codex/hooks/stop-verify.sh"]
     and ([.artifacts[] | select(.destination | startswith(".agents/workflows/")) | .destination] | sort) == [
       ".agents/workflows/de-slop.md",
       ".agents/workflows/explore.md",
@@ -59,6 +75,36 @@ rewrite_manifest() {
       ".agents/workflows/test-cleanup.md"
     ]
     and ([.artifacts[] | select(.harness == "pi")] | length) == 0
+  ' >/dev/null
+}
+
+@test "track-read retains both adapter leaves and shares one payload core" {
+  run_plan
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    ([.artifacts[] | select(.source == "core-rules/hooks/lib/track-read-core.sh" and .kind == "symlink") | .destination] | sort) == [
+      ".claude/hooks/lib/track-read-core.sh", ".codex/hooks/lib/track-read-core.sh"
+    ]
+    and any(.artifacts[]; .destination == ".claude/hooks/track-read.sh" and .source == "core-rules/hooks/track-read.sh")
+    and any(.artifacts[]; .destination == ".codex/hooks/track-read.sh" and .source == "core-rules/codex/hooks/track-read.sh")
+  ' >/dev/null || { echo "$output"; false; }
+}
+
+@test "both harnesses receive the five canonical lifecycle cores and keep their hook leaves" {
+  run_plan
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    .artifacts as $a
+    | all(["claude", "codex"][]; . as $h |
+        (if $h == "claude" then "core-rules/hooks/" else "core-rules/codex/hooks/" end) as $leaf_source
+        | all(["post-compact-context", "save-context-log", "inject-primer-index",
+               "primer-capture-nudge", "pr-gate-shiftleft"][]; . as $hook |
+            ([ $a[] | select(.harness == $h and .kind == "symlink" and .executable == true
+                and .destination == ("." + $h + "/hooks/lib/" + $hook + "-core.sh")
+                and .source == ("core-rules/hooks/lib/" + $hook + "-core.sh")) ] | length) == 1
+            and ([ $a[] | select(.harness == $h and .kind == "symlink"
+                and .destination == ("." + $h + "/hooks/" + $hook + ".sh")
+                and .source == ($leaf_source + $hook + ".sh")) ] | length) == 1))
   ' >/dev/null
 }
 

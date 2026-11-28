@@ -121,7 +121,9 @@ make_deciding_reviewer_state() {
   local workspace="${3:-fixture-scope}"
   local pane="${4:-fixture-terminal}"
   local state="$home/.trellis/state/roles-resolved.json"
-  local implementer="${5:-neon-medium}"  # the default roster's subscription-first implementer head
+  local default_impl="neon-medium"
+  [ "$(date +%Y-%m-%d)" \> "2026-12-05" ] || default_impl="sol-xhigh"
+  local implementer="${5:-$default_impl}"  # the default roster's active implementer head
   local resolver
   resolver="$(make_active_release_resolver "$home")"
 
@@ -298,27 +300,29 @@ PY
   teardown_tombstone
 }
 
-@test "pi-review: never consumes a deciding artifact outside hc" {
+assert_review_stays_outside_hc() {
+  local home="$BATS_TEST_TMPDIR/home" marker="$BATS_TEST_TMPDIR/pi-ran" pi_dir claude_dir
   setup_tombstone
-  FAKE_HOME="$(mktemp -d "$BATS_TMPDIR/fakehome.XXXXXX")"
-  STATE="$(make_deciding_reviewer_state "$FAKE_HOME")"
-  MARKER="$(mktemp "$BATS_TMPDIR/nonherdr.XXXXXX")"
-  STUB_DIR="$(make_pi_stub "$MARKER")"
-
-  PATH_BACKUP="$PATH"
-  CLAUDE_DIR="$(make_tombstone_claude)"
-  export PATH="$STUB_DIR:$CLAUDE_DIR:$PATH"
-  run env -u CODE_REVIEWER_CMD -u HC_SCOPE -u HC_TERMINAL_ID \
-    HOME="$FAKE_HOME" TRELLIS_HOME="$FAKE_HOME/.trellis" \
-    bash "$LIB" <<<"$REVIEW_INPUT"
-  export PATH="$PATH_BACKUP"
-
+  make_deciding_reviewer_state "$home" >/dev/null
+  pi_dir="$(make_pi_stub "$marker")"
+  claude_dir="$(make_tombstone_claude)"
+  run env -u CODE_REVIEWER_CMD -u TRELLIS_REVIEW_IN_PROGRESS \
+    -u HC_SCOPE -u HC_TERMINAL_ID -u HERDR_WORKSPACE_ID -u HERDR_PANE_ID -u HERDR_ENV \
+    HOME="$home" TRELLIS_HOME="$home/.trellis" PATH="$pi_dir:$claude_dir:$PATH" \
+    "$@" bash "$LIB" <<<"$REVIEW_INPUT"
   [ "$status" -eq 0 ]
-  grep -q RAN_PI "$MARKER" && { echo "pi should not have run outside hc"; false; }
-  # Outside hc the Claude rung may run; tombstone records that, which is allowed.
-  rm -rf "$FAKE_HOME" "$STUB_DIR" "$CLAUDE_DIR"
-  rm -f "$MARKER"
+  [ ! -s "$marker" ] || { echo "pi should not have run outside hc"; false; }
+  # A wrong hc branch can fail closed before pi runs, so assert the actual non-hc rung.
+  grep -q CLAUDE_REACHED "$TOMBSTONE" || { echo "outside-hc Claude rung not taken: $output"; false; }
   teardown_tombstone
+}
+
+@test "pi-review: never consumes a deciding artifact outside hc" {
+  assert_review_stays_outside_hc
+}
+
+@test "pi-review: legacy HERDR variables do not enter the hc reviewer rung" {
+  assert_review_stays_outside_hc HERDR_WORKSPACE_ID=fixture-scope HERDR_PANE_ID=fixture-terminal HERDR_ENV=1
 }
 
 @test "pi-review: refuses a policy-consistent resolved Anthropic model" {
@@ -631,7 +635,7 @@ deploy_codex_review_hook() {
   hookdir="$(mktemp -d "$BATS_TMPDIR/codexdeploy.XXXXXX")/.codex/hooks"
   mkdir -p "$hookdir/lib"
   cp "$CODEX_HOOKS_DIR/code-review-subagent.sh" "$hookdir/code-review-subagent.sh"
-  cp "$HOOKS_DIR/lib/code-reviewer.sh" "$hookdir/lib/code-reviewer.sh"
+  cp "$HOOKS_DIR/lib/code-review-subagent-core.sh" "$HOOKS_DIR/lib/code-reviewer.sh" "$hookdir/lib/"
   # Standalone copies must carry the trusted resolver introduced by T29 M4.
   # Registered hooks instead resolve it from the immutable payload tree.
   cp "$HOOKS_DIR/../../scripts/lib/trellis-python.sh" "$hookdir/lib/trellis-python.sh"

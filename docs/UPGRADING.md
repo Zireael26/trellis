@@ -11,6 +11,12 @@ executing an upgrade end to end — any harness, with per-step verification, sto
 conditions, and a rollback path — use [AGENT_UPGRADE.md](../AGENT_UPGRADE.md);
 this document is the reference it cites.
 
+## `1.5.x` → `1.6.0` (shared hook cores and verification policy)
+
+Set `TARGET_RELEASE=1.6.0`, [install and verify](#1-install-the-exact-release) the annotated `v1.6.0` release, and [configure the launcher from the verified payload](#reinstalling-the-launcher). Relink the owned user surface if needed and [adopt only the intended projects](#4-adopt-explicitly). Claude and Codex keep their existing hook entrypoint paths; adoption adds the new managed library symlinks for the existing harness set. If adoption reports a conflicting local leaf, resolve it before retrying rather than copying hooks by hand. Run `trellis doctor` and restart open harness sessions. Keep the previous release until those checks pass.
+
+The new test-budget block is local to the Trellis source repo. Attached projects still default to warning, and the diff-time tombstone scanner only warns. The A1 and A2 overlays are not installed as active policy; the A4 friction trial is opt-in.
+
 ## `1.5.4` → `1.5.6` (Neon roster, `/de-slop`, `antigravity` hooks, concurrent gates, scheduled tasks & disk hygiene)
 
 `1.5.6` folds the Gemini 4 Neon roster promotion + `/de-slop` workflow + `$HOME/Library` LaunchAgent ACL fix together with `antigravity` / `agy` `PreInvocation` 20s-timeout and `PreToolUse` empty-reason-deny fixes, pressure-gated 2-slot `process-gate` concurrency, worktree-isolated `spec-gate` markers and `decisions-log.md`, Semgrep minified-bundle carve-out, 5-harness schema-derived scheduled-task materialization + `cadence.json` + `org.trellis.lane-freshness.plist` (23 → 16 tasks), and expanded `disk-janitor` / `trellis gc` / `trellis worktree add --cow-deps`:

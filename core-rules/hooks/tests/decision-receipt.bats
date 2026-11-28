@@ -355,7 +355,7 @@ assert_transport_block() {
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
   local harness missing dir
   for harness in claude codex; do
-    for missing in decision-receipt-core.sh deps.sh autonomy.sh; do
+    for missing in decision-receipt-core.sh deps.sh deps-heavy.sh autonomy.sh; do
       deploy_decision_wrapper "$harness"
       dir="$(dirname "$DEPLOYED_HOOK")"
       mv "$dir/lib/$missing" "$dir/$missing.hidden"

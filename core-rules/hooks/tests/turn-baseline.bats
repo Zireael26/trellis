@@ -21,9 +21,11 @@ load t28-submodule-fixture
 bats_require_minimum_version 1.5.0
 
 BASELINE_HOOK="$HOOKS_DIR/turn-baseline.sh"
+BASELINE_RUNTIME="$HOOKS_DIR/../.."
 STOP_HOOK="$HOOKS_DIR/stop-verify.sh"
 
 setup() {
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   # macOS mktemp -d without a template uses /var/folders even when TMPDIR is
   # fenced. Keep each project under the Bats sandbox and use its physical path.
   PROJECT_DIR="$(mktemp -d "$BATS_TEST_TMPDIR/project.XXXXXX")"
@@ -68,7 +70,7 @@ stop_payload() {
 # Submit a prompt. The hook must stay silent (stdout here becomes prompt
 # context) and must never block the prompt.
 turn_entry() {
-  run bash "$BASELINE_HOOK" <<<"$(prompt_payload "$@")"
+  run env TRELLIS_ROOT="$BASELINE_RUNTIME" bash "$BASELINE_HOOK" <<<"$(prompt_payload "$@")"
   [ "$status" -eq 0 ] || { echo "turn-baseline exited $status: $output"; return 1; }
   [ -z "$output" ] || { echo "turn-baseline printed: $output"; return 1; }
 }
@@ -267,7 +269,7 @@ assert_submodule_receipt_demand() {
   # Isolate changed-file enumeration from the conservative unknown baseline:
   # otherwise its sentinel would mask a missing flag in this function.
   changed_helper="$BATS_TEST_TMPDIR/changed-files.bash"
-  awk '/^_se_changed_files\(\) \{/ { found=1 } /^emit_block\(\)/ { exit } found { print }' "$STOP_HOOK" > "$changed_helper"
+  awk '/^_se_changed_files\(\) \{/ { found=1 } /^emit_block\(\)/ { exit } found { print }' "$HOOKS_DIR/lib/stop-verify-core.sh" > "$changed_helper"
   run bash -c 'source "$1"; source "$2"; PROJECT_DIR="$3"; _se_changed_files' _ "$lib" "$changed_helper" "$PROJECT_DIR"
   [ "$status" -eq 0 ] && printf '%s\n' "$output" | grep -Fxq sub || { echo "$harness/$setting: changed-files omitted gitlink: $output"; return 1; }
 }
@@ -416,9 +418,10 @@ assert_unarmed_docs_only_ignores_untracked_mode_bits() {
     hooks="$HOOKS_DIR"
     [ "$harness" = claude ] || hooks="$CODEX_HOOKS_DIR"
     for malformed in true 42 '["sess-1"]' '{"id":"sess-1"}'; do
-      run bash "$hooks/turn-baseline.sh" <<<"$(prompt_payload)"
-      [ "$status" -eq 0 ] || return 1
-      run bash "$hooks/turn-baseline.sh" <<<"{\"session_id\":$malformed}"
+      run env TRELLIS_ROOT="$BASELINE_RUNTIME" bash "$hooks/turn-baseline.sh" <<<"$(prompt_payload)"
+      [ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+      [ -n "$(find "$TRELLIS_HOME/state/turn-baseline" -name "$harness.*" -type f -print -quit)" ] || return 1
+      run env TRELLIS_ROOT="$BASELINE_RUNTIME" bash "$hooks/turn-baseline.sh" <<<"{\"session_id\":$malformed}"
       [ "$status" -eq 0 ] && [ -z "$output" ] || return 1
       [ -z "$(find "$TRELLIS_HOME/state/turn-baseline" -name "$harness.*" -type f)" ] || return 1
     done
@@ -672,7 +675,7 @@ done
 exec /bin/rm "$@"
 SH
   chmod +x "$shim/rm"
-  PATH="$shim:$PATH" bash "$BASELINE_HOOK" <<<"$(prompt_payload 't30-poison-race')" > "$BATS_TEST_TMPDIR/older.out" 2>&1 & older=$!
+  TRELLIS_ROOT="$BASELINE_RUNTIME" PATH="$shim:$PATH" bash "$BASELINE_HOOK" <<<"$(prompt_payload 't30-poison-race')" > "$BATS_TEST_TMPDIR/older.out" 2>&1 & older=$!
   for ((i=0; i<1000; i++)); do [ ! -f "$T30_POISON_READY" ] || break; sleep 0.01; done
   if [ ! -f "$T30_POISON_READY" ]; then : > "$T30_POISON_GO"; wait "$older" || true; echo 'older publisher did not reach poison snapshot'; return 1; fi
   turn_entry 't30-poison-race'
@@ -717,7 +720,7 @@ done
 exec /bin/mkdir "$@"
 SH
   chmod +x "$shim/mkdir"
-  PATH="$shim:$PATH" bash "$BASELINE_HOOK" <<<"$(prompt_payload 't30-waiting-poison')" > "$BATS_TEST_TMPDIR/waiting.out" 2>&1 & older=$!
+  TRELLIS_ROOT="$BASELINE_RUNTIME" PATH="$shim:$PATH" bash "$BASELINE_HOOK" <<<"$(prompt_payload 't30-waiting-poison')" > "$BATS_TEST_TMPDIR/waiting.out" 2>&1 & older=$!
   for ((i=0; i<1000; i++)); do [ ! -f "$T30_WAIT_READY" ] || break; sleep 0.01; done
   if [ ! -f "$T30_WAIT_READY" ]; then : > "$T30_WAIT_GO"; wait "$older" || true; echo 'older prompt did not reach pre-lock rendezvous'; return 1; fi
   /bin/mkdir "$lock"
@@ -779,7 +782,7 @@ SH
   # Deny appending as well as creating, replacing or removing any state.
   # Restore permissions before making assertions or running the Stop hook.
   chmod 400 "$baseline" "$state/nonces.log"; chmod 500 "$state"
-  run --separate-stderr bash "$BASELINE_HOOK" <<<"$(prompt_payload 't30-no-durable-poison')"
+  run --separate-stderr env TRELLIS_ROOT="$BASELINE_RUNTIME" bash "$BASELINE_HOOK" <<<"$(prompt_payload 't30-no-durable-poison')"
   prompt_status="$status"; prompt_output="$output"
   chmod 700 "$state"; chmod 600 "$baseline" "$state/nonces.log"; rmdir "$state/.nonces.lock"
   [ "$prompt_status" -eq 0 ] || { echo 'failed prompt must not block'; return 1; }
@@ -805,7 +808,7 @@ SH
   mkdir "$plain"; git init --bare -q "$bare"
   for project in "$plain" "$bare"; do
     for script in "$HOOKS_DIR/turn-baseline.sh" "$CODEX_HOOKS_DIR/turn-baseline.sh"; do
-      run --separate-stderr env CLAUDE_PROJECT_DIR="$project" CODEX_PROJECT_DIR="$project" bash "$script" <<<'{"session_id":"non-git"}'
+      run --separate-stderr env TRELLIS_ROOT="$BASELINE_RUNTIME" CLAUDE_PROJECT_DIR="$project" CODEX_PROJECT_DIR="$project" bash "$script" <<<'{"session_id":"non-git"}'
       [ "$status" -eq 0 ] && [ -z "$output" ] && [ -z "$stderr" ] || { echo "$script non-worktree $project was noisy: $status $output $stderr"; return 1; }
     done
   done
@@ -814,9 +817,9 @@ SH
   local shim="$BATS_TEST_TMPDIR/broken-git" script
   mkdir "$shim"; printf '#!/bin/sh\nexit 2\n' > "$shim/git"; chmod 755 "$shim/git"
   for script in "$HOOKS_DIR/turn-baseline.sh" "$CODEX_HOOKS_DIR/turn-baseline.sh"; do
-    run --separate-stderr env PATH="$shim:$PATH" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$script" <<<'{"session_id":"broken-git"}'
+    run --separate-stderr env TRELLIS_ROOT="$BASELINE_RUNTIME" PATH="$shim:$PATH" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$script" <<<'{"session_id":"broken-git"}'
     [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.hookSpecificOutput.additionalContext | contains("next Stop may not detect this turn")' >/dev/null || { echo "$script suppressed uncertain Git failure: $status $output"; return 1; }
-    run --separate-stderr env HOME='' TRELLIS_HOME='' CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$script" <<<'{"session_id":"missing-home"}'
+    run --separate-stderr env TRELLIS_ROOT="$BASELINE_RUNTIME" HOME='' TRELLIS_HOME='' CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$script" <<<'{"session_id":"missing-home"}'
     [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.hookSpecificOutput.additionalContext | contains("next Stop may not detect this turn")' >/dev/null || { echo "$script suppressed missing-home failure: $status $output"; return 1; }
   done
 }

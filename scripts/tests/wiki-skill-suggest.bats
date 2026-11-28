@@ -82,6 +82,7 @@ invoke_session_hook() {
   printf '%s' '{"source":"startup"}' | /usr/bin/env \
     HOME="$TEST_HOME" \
     TRELLIS_HOME="$TEST_TRELLIS_HOME" \
+    TRELLIS_ROOT="$REPO_ROOT" \
     CLAUDE_PROJECT_DIR="$PROJECT" \
     CODEX_PROJECT_DIR="$PROJECT" \
     PATH="$PATH" \

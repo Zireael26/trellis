@@ -27,6 +27,7 @@ REPO_ROOT="$( cd "$BATS_TEST_DIRNAME/../.." && pwd )"
 DOCTOR="$REPO_ROOT/scripts/doctor.sh"
 SHOW_CONFIG="$REPO_ROOT/scripts/show-config.sh"
 SHARED_FIXTURE="$BATS_TEST_DIRNAME/fixtures/shared-infra"
+load helpers/doctor-payload-libs
 # The live canonical clone — what doctor must NOT print when run against a
 # fixture (proves the $TRELLIS_CONFIG override took effect). This is THIS
 # checkout: doctor's legacy mode reports whatever `trellis_root` the config it
@@ -212,7 +213,7 @@ EOF
 }
 
 build_portable_release() {
-  local version="${1:-1.2.3}" manifest command_name hook
+  local version="${1:-1.2.3}" manifest command_name
   PORTABLE_RELEASE_DIR="$PORTABLE_HOME/releases/$version"
   PORTABLE_RELEASE_PAYLOAD="$PORTABLE_RELEASE_DIR/payload"
   manifest="$SANDBOX/portable-release-$version.jsonl"
@@ -289,20 +290,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/githooks/pre-push"
   chmod 755 "$PORTABLE_RELEASE_PAYLOAD/core-rules/githooks/pre-push"
-  # Every lib the manifest declares as an EXPLICIT codex link source has to exist
-  # here: surface-plan treats a declared source as mandatory and exits 4 on the
-  # first one missing, which fails prepare_portable_attachment for the whole suite.
-  # This builder copies a hand-picked set, so a new manifest entry lands here too.
-  for hook in fixture aeo-gate-warn code-reviewer decision-receipt-core slop-patterns spec-gate-core ui-verify-core verification-receipt action-normalize hookspath-check; do
-    printf '#!/usr/bin/env bash\nexit 0\n' \
-      > "$PORTABLE_RELEASE_PAYLOAD/core-rules/hooks/lib/$hook.sh"
-    chmod 755 "$PORTABLE_RELEASE_PAYLOAD/core-rules/hooks/lib/$hook.sh"
-  done
-  # Shared task and verification primitives are explicit manifest link sources.
-  # Keep this minimal payload complete before its immutable tree is sealed.
-  for primitive in task-context.sh task-state.py verification-bash.py guard-supervise.pl; do
-    cp "$REPO_ROOT/core-rules/hooks/lib/$primitive" "$PORTABLE_RELEASE_PAYLOAD/core-rules/hooks/lib/$primitive" || return 1
-  done
+  copy_doctor_payload_libs "$REPO_ROOT" "$PORTABLE_RELEASE_PAYLOAD" || return 1
   printf '#!/usr/bin/env bash\nexit 0\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/codex/hooks/fixture.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' \

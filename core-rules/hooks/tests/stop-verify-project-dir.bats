@@ -17,14 +17,27 @@ setup() {
   printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$A/.codex/hooks.json"
   printf '/.codex/\n' >> "$A/.git/info/exclude"
   export CLAUDE_PROJECT_DIR="$A"
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   unset CODEX_PROJECT_DIR
   BASE="$CODEX_HOOKS_DIR/turn-baseline.sh"
+  export TRELLIS_ROOT="$HOOKS_DIR/../.."
   STOP="$CODEX_HOOKS_DIR/stop-verify.sh"
 }
 
 invoke_from() {
   local cwd="$1" hook="$2" input="$3"
   run bash -c 'cd "$1" && exec /bin/bash "$2"' _ "$cwd" "$hook" <<<"$input"
+}
+
+@test "both Stop adapters block an unavailable project directory" {
+  export CODEX_PROJECT_DIR="$BATS_TEST_TMPDIR/missing-project"
+  local leaf expected
+  for leaf in "$HOOKS_DIR/stop-verify.sh" "$STOP"; do
+    expected=0; [ "$leaf" != "$HOOKS_DIR/stop-verify.sh" ] || expected=2
+    invoke_from "$A" "$leaf" '{}'
+    [ "$status" -eq "$expected" ] || false
+    printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("project directory:"))' >/dev/null
+  done
 }
 
 @test "143-stop inherited Claude checkout cannot silently mask another Codex worktree" {
@@ -117,17 +130,17 @@ invoke_from() {
   invoke_from "$A/pkg" "$BASE" "$event"
   [ "$status" -eq 0 ]
   invoke_from "$A/pkg" "$STOP" "$event"
-  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
+  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]] || false
   # Process cwd alone is not the event cwd and must not contradict the env.
   event='{"session_id":"no-event-cwd","last_assistant_message":"Done."}'
   invoke_from "$B" "$BASE" "$event"
   [ "$status" -eq 0 ]
   invoke_from "$B" "$STOP" "$event"
-  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
+  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]] || false
   export CODEX_PROJECT_DIR="$A"
   event="$(jq -nc --arg cwd "$B" '{session_id:"explicit",cwd:$cwd,last_assistant_message:"Done."}')"
   invoke_from "$B" "$BASE" "$event"
   [ "$status" -eq 0 ]
   invoke_from "$B" "$STOP" "$event"
-  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
+  [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]] || false
 }

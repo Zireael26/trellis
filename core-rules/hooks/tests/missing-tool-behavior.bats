@@ -5,6 +5,7 @@ load helpers
 setup() {
   # Never read the operator's ~/.trellis.
   export TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis-home"
+  export TRELLIS_ROOT="${HOOKS_DIR%/core-rules/hooks}"
 }
 
 make_path_without() {
@@ -92,11 +93,16 @@ assert_missing_tool_notice() {
   assert_missing_tool_notice wiki-skill-suggest git
 }
 
-@test "missing git degrades visibly in primer-capture-nudge" {
+@test "missing git is advisory in primer-capture-nudge: visible in Claude, quiet in Codex" {
   run_hook_without git "$HOOKS_DIR/primer-capture-nudge.sh" '{}'
-
   [ "$status" -eq 0 ]
+  [ -z "$output" ]
   assert_missing_tool_notice primer-capture-nudge git
+
+  run_hook_without git "$CODEX_HOOKS_DIR/primer-capture-nudge.sh" '{}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$stderr" ]
 }
 
 @test "missing python3 degrades visibly in both primer-capture-nudge hooks" {
@@ -108,11 +114,16 @@ assert_missing_tool_notice() {
   done
 }
 
-@test "missing git degrades visibly in session-context" {
-  run_hook_without git "$HOOKS_DIR/session-context.sh" '{"source":"startup"}'
-
-  [ "$status" -eq 0 ]
-  assert_missing_tool_notice session-context git
+@test "missing git degrades visibly in session-context on both harnesses" {
+  local hooks
+  for hooks in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do
+    TRELLIS_ROOT="${HOOKS_DIR%/core-rules/hooks}" \
+      run_hook_without git "$hooks/session-context.sh" '{"source":"startup"}'
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'session-context: git not found' <<<"$stderr")" -eq 1 ]
+    jq -e '.hookSpecificOutput | .hookEventName == "SessionStart" and
+      (.additionalContext | contains("Branch:") | not)' <<<"$output"
+  done
 }
 
 @test "missing sibling lib fails closed in block-destructive (both trees)" {

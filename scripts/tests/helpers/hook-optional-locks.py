@@ -10,7 +10,8 @@ import sys
 source, root, harness = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 status_only = harness.endswith('-status')
 harness = harness.removesuffix('-status')
-shell = os.environ.get('HOOK_OPTIONAL_LOCKS_TEST_BASH', '/bin/bash')
+shell = shutil.which(os.environ.get('HOOK_OPTIONAL_LOCKS_TEST_BASH', '/bin/bash'))
+assert shell
 project = root / 'project'
 project.mkdir()
 real_git = os.environ.get('TRELLIS_TEST_REAL_GIT') or shutil.which('git')
@@ -60,6 +61,8 @@ if args == {real_argv!r} and Path.cwd().resolve() == Path({str(project.resolve()
 os.execv({fenced_git!r}, [{fenced_git!r}] + args)
 ''')
 proxy.chmod(0o755)
+proxy_git = shutil.which('git', path=str(bin_dir))
+assert proxy_git
 env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], GIT_OPTIONAL_LOCKS='1',
            CLAUDE_PROJECT_DIR=str(project), CODEX_PROJECT_DIR=str(project),
            TRELLIS_ROOT=str(source), TRELLIS_HARNESS=harness)
@@ -67,7 +70,8 @@ env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], GIT_OPTIONA
 # fixture; no diagnostic diff/status is run between snapshots below.
 dirty()
 before = snapshot()
-subprocess.run([str(proxy), *real_argv], cwd=project, env=env, check=True, capture_output=True)
+# Owned BATS temp fixture: list-argv (shell=False) invocations below cannot shell-inject.
+subprocess.run([proxy_git, *real_argv], cwd=project, env=env, check=True, capture_output=True)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
 assert snapshot() != before, 'vacuous fixture: optional-lock-enabled Git did not refresh the index'
 trace.unlink()
 dirty()
@@ -77,7 +81,7 @@ payload = json.dumps(dict(stop_hook_active=False, session_id='optional-locks', h
 if harness in ('claude', 'codex'):
     hooks = source / ('core-rules/hooks' if harness == 'claude' else 'core-rules/codex/hooks')
     hook_name = 'session-context.sh' if status_only else 'ui-verify.sh'
-    result = subprocess.run([shell, str(hooks / hook_name)], input=payload, cwd=project, env=env, text=True, capture_output=True)
+    result = subprocess.run([shell, str(hooks / hook_name)], input=payload, cwd=project, env=env, text=True, capture_output=True)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
 else:
     runtime = project / '.trellis/runtime'
     target = runtime / 'core-rules/codex/hooks'
@@ -95,14 +99,15 @@ else:
         primer.write_text('#!/bin/bash\nexit 0\n')
         primer.chmod(0o755)
     shutil.copytree(source / 'core-rules/codex/hooks/lib', target / 'lib')
-    shutil.copy2(source / 'core-rules/hooks/lib/ui-verify-core.sh', target / 'lib/ui-verify-core.sh')
+    core = 'session-context-core.sh' if status_only else 'ui-verify-core.sh'
+    shutil.copy2(source / 'core-rules/hooks/lib' / core, target / 'lib' / core)
     event_dir = root / 'event'
     event_dir.mkdir(mode=0o700)
     event = event_dir / 'event.json'
     event.write_text(json.dumps(dict(schema_version=1,harness='pi',cwd=str(project),phase='lifecycle',native_event=('session_start' if status_only else 'agent_settled'),session_id='optional-locks')))
     event.chmod(0o600)
     env['TRELLIS_ROOT'] = str(runtime)
-    result = subprocess.run([shell, str(source / 'core-rules/pi/hooks/dispatch.sh'), '--event-file', str(event)], cwd=project, env=env, text=True, capture_output=True)
+    result = subprocess.run([shell, str(source / 'core-rules/pi/hooks/dispatch.sh'), '--event-file', str(event)], cwd=project, env=env, text=True, capture_output=True)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
 (root / 'hook.stdout').write_text(result.stdout)
 (root / 'hook.stderr').write_text(result.stderr)
 assert result.returncode == 0, (harness,result.returncode,result.stdout,result.stderr)

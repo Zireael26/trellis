@@ -74,11 +74,10 @@ set -euo pipefail
 # (the … is U+2026 HORIZONTAL ELLIPSIS).
 #
 # RECEIPT_ERE below is copied BYTE-FOR-BYTE from the validating extended-regex
-# in core-rules/hooks/stop-verify.sh (the `grep -Eq` pattern around line 361)
-# and core-rules/codex/hooks/stop-verify.sh (the RECEIPT_RE assignment). A
+# in core-rules/hooks/lib/stop-verify-core.sh (the RECEIPT_RE assignment). A
 # drift-guard test (tests/dual-dialect.bats) extracts the operative literal from
-# all three files and asserts byte-equality — this is the single-source
-# tripwire. Do NOT edit one without the others.
+# both files and asserts byte-equality — this is the single-source
+# tripwire. Do NOT edit one without the other.
 RECEIPT_ERE='<!-- dod-receipt .*cmd=.*exit=[0-9].*diff=.*\+[0-9].*-->'
 
 usage() {

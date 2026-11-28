@@ -2,17 +2,6 @@
   "schema_version": 1,
   "entries": [
     {
-      "path": "core-rules/codex/hooks/code-review-subagent.sh",
-      "sha256": "32afc62be32a335a9239e98eacf41005697d41b00c34e042749835cd10992723",
-      "count": 1,
-      "example_line": 340,
-      "command": "while IFS= read -r -d '' f",
-      "context": "$(while IFS= read -r -d '' f; do [ -f \"$f\" ] && wc -l < \"$f\" 2>/dev/null; done < <(_cr_reviewable_untracked) \\\n  | awk '{ sum += $1 } END { print sum+0 }')",
-      "assignments": [
-        "IFS"
-      ]
-    },
-    {
       "path": "core-rules/codex/hooks/lib/attach-verdict.sh",
       "sha256": "45319f60ad26f93ee4ef2795dde2271cadb022a2781c43dd23ff8a30874a4bbd",
       "count": 1,
@@ -222,17 +211,6 @@
       ]
     },
     {
-      "path": "core-rules/codex/hooks/post-compact-context.sh",
-      "sha256": "5e978b6c38fa9ccd79535d3ae98863299ae0fa82b352c637fdcac3729efa1e68",
-      "count": 1,
-      "example_line": 108,
-      "command": "CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
       "path": "core-rules/codex/hooks/propose-rules.sh",
       "sha256": "e72a56223d8c4a5fd15ca1cda6c14ba20a87465e506931a62514cba143371aa5",
       "count": 1,
@@ -244,40 +222,6 @@
       ]
     },
     {
-      "path": "core-rules/codex/hooks/reread-guard.sh",
-      "sha256": "d82b90458be1b96d6eb055f1e7bb64a25484d24c9301aa6250fda69f734093c5",
-      "count": 1,
-      "example_line": 256,
-      "command": "T=\"$T\" TURN_EPOCH=\"$TURN_EPOCH\" awk -F '\\t' '\n    $2 == ENVIRON[\"T\"] && $1 == ENVIRON[\"TURN_EPOCH\"] { n++ }\n    END { print n+0 }\n  ' \"$WARNS_FILE\" 2>/dev/null",
-      "context": "$(T=\"$T\" TURN_EPOCH=\"$TURN_EPOCH\" awk -F '\\t' '\n    $2 == ENVIRON[\"T\"] && $1 == ENVIRON[\"TURN_EPOCH\"] { n++ }\n    END { print n+0 }\n  ' \"$WARNS_FILE\" 2>/dev/null)",
-      "assignments": [
-        "T",
-        "TURN_EPOCH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/session-context.sh",
-      "sha256": "03028b6e89d1cc80d4a829f91a0bcf8ad71d1c5c303a502848ed18eaf7f4e2c6",
-      "count": 1,
-      "example_line": 748,
-      "command": "CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")/../../../scripts/lib\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")/../../../scripts/lib\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/session-context.sh",
-      "sha256": "5e978b6c38fa9ccd79535d3ae98863299ae0fa82b352c637fdcac3729efa1e68",
-      "count": 1,
-      "example_line": 192,
-      "command": "CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
       "path": "core-rules/codex/hooks/session-start.sh",
       "sha256": "782ce82534833a92a329fb33e63b5a529a42455363e37b792055cc7d6e0f70ac",
       "count": 1,
@@ -286,39 +230,6 @@
       "context": "$(CDPATH='' cd -P -- \"$__ss_project\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/stop-verify.sh",
-      "sha256": "53a25d80fad141e2807fea6cd6901f3a005f9dba59d35b7d88f480bd335c99a8",
-      "count": 1,
-      "example_line": 853,
-      "command": "CDPATH='' cd \"$root\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"$root\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/stop-verify.sh",
-      "sha256": "ae8cda229f4b93187c43d2c18af35b7738986940c7a34732ed8d188699efeb58",
-      "count": 1,
-      "example_line": 1103,
-      "command": "CDPATH='' cd -P \"$top\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P \"$top\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/code-review-subagent.sh",
-      "sha256": "32afc62be32a335a9239e98eacf41005697d41b00c34e042749835cd10992723",
-      "count": 1,
-      "example_line": 349,
-      "command": "while IFS= read -r -d '' f",
-      "context": "$(while IFS= read -r -d '' f; do [ -f \"$f\" ] && wc -l < \"$f\" 2>/dev/null; done < <(_cr_reviewable_untracked) \\\n  | awk '{ sum += $1 } END { print sum+0 }')",
-      "assignments": [
-        "IFS"
       ]
     },
     {
@@ -385,6 +296,17 @@
       "context": "$(CDPATH='' cd -P \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
+      ]
+    },
+    {
+      "path": "core-rules/hooks/lib/code-review-subagent-core.sh",
+      "sha256": "32afc62be32a335a9239e98eacf41005697d41b00c34e042749835cd10992723",
+      "count": 1,
+      "example_line": 263,
+      "command": "while IFS= read -r -d '' f",
+      "context": "$(while IFS= read -r -d '' f; do [ -f \"$f\" ] && wc -l < \"$f\" 2>/dev/null; done < <(_cr_reviewable_untracked) \\\n  | awk '{ sum += $1 } END { print sum+0 }')",
+      "assignments": [
+        "IFS"
       ]
     },
     {
@@ -586,17 +508,6 @@
       ]
     },
     {
-      "path": "core-rules/hooks/post-compact-context.sh",
-      "sha256": "5e978b6c38fa9ccd79535d3ae98863299ae0fa82b352c637fdcac3729efa1e68",
-      "count": 1,
-      "example_line": 108,
-      "command": "CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
       "path": "core-rules/hooks/propose-rules.sh",
       "sha256": "e72a56223d8c4a5fd15ca1cda6c14ba20a87465e506931a62514cba143371aa5",
       "count": 1,
@@ -608,68 +519,12 @@
       ]
     },
     {
-      "path": "core-rules/hooks/reread-guard.sh",
-      "sha256": "d82b90458be1b96d6eb055f1e7bb64a25484d24c9301aa6250fda69f734093c5",
-      "count": 1,
-      "example_line": 219,
-      "command": "T=\"$T\" TURN_EPOCH=\"$TURN_EPOCH\" awk -F '\\t' '\n    $2 == ENVIRON[\"T\"] && $1 == ENVIRON[\"TURN_EPOCH\"] { n++ }\n    END { print n+0 }\n  ' \"$WARNS_FILE\" 2>/dev/null",
-      "context": "$(T=\"$T\" TURN_EPOCH=\"$TURN_EPOCH\" awk -F '\\t' '\n    $2 == ENVIRON[\"T\"] && $1 == ENVIRON[\"TURN_EPOCH\"] { n++ }\n    END { print n+0 }\n  ' \"$WARNS_FILE\" 2>/dev/null)",
-      "assignments": [
-        "T",
-        "TURN_EPOCH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/session-context.sh",
-      "sha256": "5e978b6c38fa9ccd79535d3ae98863299ae0fa82b352c637fdcac3729efa1e68",
-      "count": 1,
-      "example_line": 195,
-      "command": "CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/session-context.sh",
-      "sha256": "c31d9d5e1b5b0bd099695e261261435969b38db539d807c39e2e25e0bae2c9bb",
-      "count": 1,
-      "example_line": 750,
-      "command": "CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")/../../scripts/lib\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"${BASH_SOURCE[0]}\")/../../scripts/lib\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
       "path": "core-rules/hooks/session-start.sh",
       "sha256": "782ce82534833a92a329fb33e63b5a529a42455363e37b792055cc7d6e0f70ac",
       "count": 1,
       "example_line": 39,
       "command": "CDPATH='' cd -P -- \"$__ss_project\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$__ss_project\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/stop-verify.sh",
-      "sha256": "53a25d80fad141e2807fea6cd6901f3a005f9dba59d35b7d88f480bd335c99a8",
-      "count": 1,
-      "example_line": 715,
-      "command": "CDPATH='' cd \"$root\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"$root\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/stop-verify.sh",
-      "sha256": "ae8cda229f4b93187c43d2c18af35b7738986940c7a34732ed8d188699efeb58",
-      "count": 1,
-      "example_line": 965,
-      "command": "CDPATH='' cd -P \"$top\" 2>/dev/null",
-      "context": "$(CDPATH='' cd -P \"$top\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
       ]

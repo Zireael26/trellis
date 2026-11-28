@@ -4,6 +4,7 @@
 load helpers
 
 setup() {
+  export TRELLIS_ROOT="${HOOKS_DIR%/core-rules/hooks}"
   setup_project_dir
   HOOK="$HOOKS_DIR/inject-primer-index.sh"
 }

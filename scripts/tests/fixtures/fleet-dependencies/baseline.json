@@ -17,7 +17,7 @@
     { "ecosystem": "pypi", "name": "fastapi", "lanes": [{ "id": "default", "version": "0.136.1", "projects": ["repo-a", "repo-b"] }] }
   ],
   "security_floors": [
-    { "ecosystem": "npm", "name": "brace-expansion", "projects": ["*"], "branches": [{ "major": 1, "minimum": "1.1.16" }, { "major": 2, "minimum": "2.1.2" }, { "major": 5, "minimum": "5.0.7" }] }
+    { "ecosystem": "npm", "name": "brace-expansion", "projects": ["*"], "branches": [{ "major": 1, "minimum": "1.1.21" }, { "major": 2, "minimum": "2.1.7" }, { "major": 5, "minimum": "5.0.12" }] }
   ],
   "exceptions": []
 }

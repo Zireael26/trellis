@@ -17,6 +17,7 @@ setup() {
   setup_deployed_hook
   BASELINE_HOOK="${HOOK%/*}/turn-baseline.sh"
   cp "$BATS_TEST_DIRNAME/../turn-baseline.sh" "$BASELINE_HOOK"
+  cp "$(_claude_core_lib_dir)/turn-baseline-core.sh" "${HOOK%/*}/lib/"
   chmod +x "$BASELINE_HOOK"
   export TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis-home"
   (
@@ -84,146 +85,23 @@ baseline_file() {
   printf '%s' "$files"
 }
 
-# --- baseline hash portability ------------------------------------------------
+# Fingerprint and hash portability are covered by the canonical suite, which
+# also checks exact parity of the underlying deps-heavy functions and Perl.
 
-# Allowlist only fixture delegates: never inherit a host shasum, sha256sum or
-# env through PATH. perl hashes the fingerprint (run through /usr/bin/env);
-# only the state location still hashes with shasum or sha256sum.
-baseline_hash_path() {
-  local bin="$BATS_TEST_TMPDIR/baseline-hash-bin" tool
-  mkdir -p "$bin"
-  for tool in git awk cut cat perl; do
-    ln -s "$(command -v "$tool")" "$bin/$tool"
-  done
-  printf '%s' "$bin"
-}
+@test "codex: shared core resolves in place but never through project hooks/lib" {
+  local root="$BATS_TEST_DIRNAME/../../../.." in_place="$BATS_TEST_DIRNAME/../turn-baseline.sh"
+  local deploy="${BASELINE_HOOK%/*}" deployment="${BASELINE_HOOK%/*/*/*}"
+  run env TRELLIS_ROOT="$root" bash "$in_place" <<<"$(prompt_payload)"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || false
+  baseline_file >/dev/null
 
-run_baseline_helper() {
-  local bin="$1"
-  shift
-  run env PATH="$bin" "$BASH" -c 'source "$1"; shift; "$@"' _ \
-    "${BASELINE_HOOK%/*}/lib/deps.sh" "$@"
-}
-
-# The fingerprint under the suite's own PATH, which a restricted one must match.
-full_fingerprint() {
-  ( source "${BASELINE_HOOK%/*}/lib/deps.sh" && _se_tree_fingerprint "$PROJECT_DIR" )
-}
-
-# Without a usable state hash the turn state location is unknown, so no
-# baseline can be read and the turn counts as unknown. The fingerprint uses
-# neither tool and must still be the whole one.
-assert_baseline_state_unknown() {
-  local bin="$1" expected
-  expected="$(full_fingerprint)"
-  [[ "$expected" =~ ^[0-9a-f]{40,64}\ [0-9a-f]{64}$ ]] || false
-  run_baseline_helper "$bin" _se_turn_state_dir "$PROJECT_DIR"
-  [ "$status" -ne 0 ] && [ -z "$output" ] ||
-    { echo "unavailable hash produced state: $status $output"; return 1; }
-  run_baseline_helper "$bin" _se_tree_fingerprint "$PROJECT_DIR"
-  [ "$status" -eq 0 ] && [ "$output" = "$expected" ] ||
-    { echo "fingerprint without a state hash: $status $output (want $expected)"; return 1; }
-}
-
-# A fingerprint that cannot be computed is empty and fails, and an empty
-# fingerprint reads unknown: never a partial hash.
-assert_fingerprint_unknown() {
-  local bin="$1" nonce digest
-  nonce="$(printf '%032d' 0)"
-  digest="$(printf '%064d' 0)"
-  run --separate-stderr env PATH="$bin" "$BASH" -c 'source "$1"; _se_tree_fingerprint "$2"' _ \
-    "${BASELINE_HOOK%/*}/lib/deps.sh" "$PROJECT_DIR"
-  [ "$status" -ne 0 ] && [ -z "$output" ] ||
-    { echo "unavailable perl produced fingerprint: $status $output"; return 1; }
-  run_baseline_helper "$bin" _se_turn_baseline_state \
-    "trellis-turn-baseline v2 $nonce unborn $digest" "$output" "$nonce"
+  # An attached adapter with a missing sibling must not fall back into the
+  # deployment's own (project-controlled) hooks/lib.
+  mkdir -p "$deployment/hooks/lib"
+  mv "$deploy/lib/turn-baseline-core.sh" "$deployment/hooks/lib/"
+  run env TRELLIS_ROOT="$root" bash "$BASELINE_HOOK" <<<"$(prompt_payload)"
   [ "$status" -eq 0 ]
-  [ "$output" = unknown ]
-}
-
-@test "codex: sha256sum-only PATH preserves turn state location and full fingerprints" {
-  command -v sha256sum >/dev/null 2>&1 || skip "sha256sum is not installed"
-  local bin expected before
-  bin="$(baseline_hash_path)"
-  ln -s "$(command -v sha256sum)" "$bin/sha256sum"
-  [ ! -e "$bin/shasum" ] && [ ! -e "$bin/env" ]
-  expected="$(cd "$PROJECT_DIR" && pwd -P)"
-  expected="$(printf '%s' "$expected" | sha256sum)"
-  expected="${expected%% *}"
-  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || false
-  run_baseline_helper "$bin" _se_turn_state_dir "$PROJECT_DIR"
-  [ "$status" -eq 0 ]
-  [ "$output" = "$TRELLIS_HOME/state/turn-baseline/${expected:0:16}" ]
-  [ ! -e "$output" ]
-  run_baseline_helper "$bin" _se_tree_fingerprint "$PROJECT_DIR"
-  [ "$status" -eq 0 ]
-  [ "$output" = "$(full_fingerprint)" ]
-  [ "${output%% *}" = "$(git -C "$PROJECT_DIR" rev-parse HEAD)" ]
-  [[ "${output#* }" =~ ^[0-9a-f]{64}$ ]] || false
-  before="$output"
-  run_baseline_helper "$bin" _se_tree_fingerprint "$PROJECT_DIR"
-  [ "$status" -eq 0 ]
-  [ "$output" = "$before" ]
-  printf 'actual edit this turn\n' >> "$PROJECT_DIR/app.js"
-  run_baseline_helper "$bin" _se_tree_fingerprint "$PROJECT_DIR"
-  [ "$status" -eq 0 ]
-  [[ "${output#* }" =~ ^[0-9a-f]{64}$ ]] || false
-  [ "$output" != "$before" ]
-}
-
-@test "codex: missing baseline hash tools leave the state unknown and the fingerprint whole" {
-  local bin
-  bin="$(baseline_hash_path)"
-  assert_baseline_state_unknown "$bin"
-}
-
-@test "codex: failed sha256sum output is not accepted as a turn state location" {
-  local bin
-  bin="$(baseline_hash_path)"
-  cat > "$bin/sha256sum" <<'SH'
-#!/bin/sh
-cat >/dev/null
-printf '%064d  -\n' 0
-exit 1
-SH
-  chmod +x "$bin/sha256sum"
-  assert_baseline_state_unknown "$bin"
-}
-
-@test "codex: existing shasum failure is not retried with sha256sum" {
-  local bin
-  bin="$(baseline_hash_path)"
-  export HASH_FALLBACK_LOG="$BATS_TEST_TMPDIR/hash-fallback.log"
-  cat > "$bin/shasum" <<'SH'
-#!/bin/sh
-cat >/dev/null
-printf '%064d  -\n' 0
-exit 1
-SH
-  cat > "$bin/sha256sum" <<'SH'
-#!/bin/sh
-printf 'fallback\n' >> "$HASH_FALLBACK_LOG"
-cat >/dev/null
-printf '%064d  -\n' 0
-SH
-  chmod +x "$bin/shasum" "$bin/sha256sum"
-  assert_baseline_state_unknown "$bin"
-  [ ! -e "$HASH_FALLBACK_LOG" ]
-}
-
-@test "codex: a missing or failing fingerprint perl leaves the fingerprint unknown" {
-  local bin
-  bin="$(baseline_hash_path)"
-  rm "$bin/perl"
-  assert_fingerprint_unknown "$bin"
-  cat > "$bin/perl" <<'SH'
-#!/bin/sh
-cat >/dev/null
-printf '%064d\n' 0
-exit 1
-SH
-  chmod +x "$bin/perl"
-  assert_fingerprint_unknown "$bin"
+  printf '%s\n' "$output" | jq -e '.hookSpecificOutput.hookEventName == "UserPromptSubmit" and (.hookSpecificOutput.additionalContext | startswith("turn-baseline degraded"))' >/dev/null
 }
 
 @test "codex: no-op turn on a dirty tree: no receipt demand" {
@@ -270,27 +148,6 @@ SH
   assert_receipt_demanded
 }
 
-@test "codex: an edit to a pre-existing untracked file: receipt demanded" {
-  turn_entry
-  printf 'more\n' >> "$PROJECT_DIR/scratch.js"
-  turn_stop
-  assert_receipt_demanded
-}
-
-@test "codex: staged-then-reverted (worktree bytes restored, index changed): receipt demanded" {
-  local before
-  before="$(cat "$PROJECT_DIR/app.js")"
-  turn_entry
-  (
-    cd "$PROJECT_DIR" || exit 1
-    printf 'staged change\n' > app.js
-    git add app.js
-    printf '%s\n' "$before" > app.js
-  )
-  turn_stop
-  assert_receipt_demanded
-}
-
 @test "codex: commit-and-clean turn: receipt demanded although the tree is clean" {
   turn_entry
   ( cd "$PROJECT_DIR" && git add -A && git commit -q -m work )
@@ -299,24 +156,7 @@ SH
   assert_receipt_demanded
 }
 
-@test "codex: a prompt submitted mid-turn cannot launder an earlier edit" {
-  turn_entry
-  printf 'edited before the second prompt\n' >> "$PROJECT_DIR/app.js"
-  turn_entry
-  turn_stop
-  assert_receipt_demanded
-}
-
 @test "codex: missing baseline (the prompt hook was skipped): receipt demanded" {
-  turn_stop
-  assert_receipt_demanded
-}
-
-@test "codex: corrupted baseline: receipt demanded" {
-  local file
-  turn_entry
-  file="$(baseline_file)"
-  printf 'garbage\n' > "$file"
   turn_stop
   assert_receipt_demanded
 }
@@ -411,15 +251,6 @@ SH
   ( cd "$PROJECT_DIR" && git add -A && git commit -q -m clean-start )
   turn_stop
   assert_no_receipt_demand
-}
-
-@test "codex: a symlink retargeted from t-newline to t-newline-newline: receipt demanded" {
-  ln -s $'t\n' "$PROJECT_DIR/link"
-  turn_entry
-  rm "$PROJECT_DIR/link"
-  ln -s $'t\n\n' "$PROJECT_DIR/link"
-  turn_stop
-  assert_receipt_demanded
 }
 
 @test "codex: a valid-looking baseline whose nonce the hook never logged: receipt demanded" {

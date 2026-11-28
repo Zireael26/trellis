@@ -48,6 +48,7 @@ REPO_ROOT="$( cd "$BATS_TEST_DIRNAME/../.." && pwd )"
 DOCTOR="$REPO_ROOT/scripts/doctor.sh"
 WORKTREE_HOOKS="$REPO_ROOT/core-rules/hooks"
 SHARED_FIXTURE="$BATS_TEST_DIRNAME/fixtures/shared-infra"
+load helpers/doctor-payload-libs
 # The repo's configured canonical clone — what doctor must NOT print when run
 # against a fixture (proves the $TRELLIS_CONFIG override took effect).
 # Consumed by the doctor-fix-part1.bats suite that loads this helper.
@@ -437,7 +438,7 @@ run_portable_doctor_fix() {
 }
 
 install_portable_doctor_release() {
-  local repo="$SANDBOX/portable-release" command_name hook
+  local repo="$SANDBOX/portable-release" command_name
   mkdir -p \
     "$repo/core-rules/skills/fixture" \
     "$repo/core-rules/commands/templates" \
@@ -490,17 +491,7 @@ EOF
     printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/core-rules/husky/pre-push"
   fi
   chmod 755 "$repo/core-rules/husky/pre-push"
-  # Mirrors doctor.bats: every lib the manifest declares as an explicit codex link
-  # source is mandatory in the payload, so a new manifest entry lands here too.
-  for hook in fixture aeo-gate-warn code-reviewer decision-receipt-core slop-patterns spec-gate-core ui-verify-core verification-receipt action-normalize hookspath-check; do
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/core-rules/hooks/lib/$hook.sh"
-    chmod 755 "$repo/core-rules/hooks/lib/$hook.sh"
-  done
-  # Shared task and verification primitives are explicit manifest link sources.
-  # Keep this minimal payload complete before its immutable tree is sealed.
-  for primitive in task-context.sh task-state.py verification-bash.py guard-supervise.pl; do
-    cp "$REPO_ROOT/core-rules/hooks/lib/$primitive" "$repo/core-rules/hooks/lib/$primitive" || return 1
-  done
+  copy_doctor_payload_libs "$REPO_ROOT" "$repo" || return 1
   printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/core-rules/codex/hooks/fixture.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/core-rules/codex/hooks/lib/fixture.sh"
   chmod 755 "$repo/core-rules/codex/hooks/fixture.sh" "$repo/core-rules/codex/hooks/lib/fixture.sh"

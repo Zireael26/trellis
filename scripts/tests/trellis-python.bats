@@ -368,6 +368,7 @@ pi_event_file() {  # <json>
     --cwd "$PROJECT" --tasks tasks.md --harness claude >/dev/null
   for hook in core-rules/hooks/session-context.sh core-rules/codex/hooks/session-context.sh; do
     run env PATH="$SHIM_PATH" CLAUDE_PROJECT_DIR="$PROJECT" CODEX_PROJECT_DIR="$PROJECT" \
+      TRELLIS_ROOT="$PROJECT/.trellis/runtime" \
       bash -c 'cd "$1" && exec bash "$2"' _ "$PROJECT" "$PROJECT/.trellis/runtime/$hook" <<<'{"source":"startup"}'
     [ "$status" -eq 0 ] || { echo "$hook: $output"; return 1; }
     [[ "$output" == *"Lane availability: alpha"* ]] || { echo "$hook: $output"; return 1; }
@@ -448,7 +449,8 @@ EOF
   mkdir -p "$deploy/lib"
   cp "$REPO_ROOT/core-rules/codex/hooks/session-context.sh" "$deploy/"
   cp "$REPO_ROOT/core-rules/codex/hooks/lib/"*.sh "$deploy/lib/"
-  cp "$REPO_ROOT/core-rules/hooks/lib/task-context.sh" "$REPO_ROOT/core-rules/hooks/lib/task-state.py" "$deploy/lib/"
+  cp "$REPO_ROOT/core-rules/hooks/lib/session-context-core.sh" "$REPO_ROOT/core-rules/hooks/lib/task-context.sh" \
+    "$REPO_ROOT/core-rules/hooks/lib/task-state.py" "$deploy/lib/"
   # A project-controlled scripts/lib beside the copy must never be sourced.
   mkdir -p "$BATS_TEST_TMPDIR/deploy/scripts/lib" "$BATS_TEST_TMPDIR/scripts/lib"
   printf 'trellis_python() { : >"%s"; return 1; }\n' "$BATS_TEST_TMPDIR/planted" |

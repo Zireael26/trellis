@@ -671,6 +671,7 @@ run_project_checks() {
   local name="$1" proj="$2"
   local rc h
   local codex_missing codex_stale codex_detail csrc cfn cdst csha dsha
+  local codex_manifest codex_links codex_links_ok=1
 
   # Reset plan for this project (caller reads these after the call).
   PLAN_MANUAL=""
@@ -795,15 +796,27 @@ run_project_checks() {
           [ "$csha" != "$dsha" ] && codex_stale="$codex_stale $cfn"
         done
       fi
-      for cfn in code-reviewer.sh ui-verify-core.sh spec-gate-core.sh aeo-gate-warn.sh; do
-        csrc="$CANON/core-rules/hooks/lib/$cfn"
-        [ -f "$csrc" ] || continue
-        cdst="$proj/.codex/hooks/lib/$cfn"
-        if [ ! -f "$cdst" ]; then codex_missing="$codex_missing lib/$cfn"; continue; fi
-        csha="$(shasum -a 256 "$csrc" | awk '{print $1}')"
-        dsha="$(shasum -a 256 "$cdst" | awk '{print $1}')"
-        [ "$csha" != "$dsha" ] && codex_stale="$codex_stale lib/$cfn"
-      done
+      # Shared shell libraries live outside the Codex hook tree. Use the
+      # bundled manifest only when diagnosing a pre-manifest canonical clone.
+      codex_manifest="$CANON/core-rules/inheritance-manifest.json"
+      [ -e "$codex_manifest" ] || codex_manifest="$SCRIPT_DIR/../core-rules/inheritance-manifest.json"
+      if codex_links="$(jq -r '
+        [.harnesses.codex.links[] | select(.source | strings | test("^core-rules/hooks/lib/[^/]+\\.sh$"))]
+        | sort_by(.destination)[] | [.source, .destination] | @tsv
+      ' "$codex_manifest" 2>/dev/null)"; then
+        while IFS=$'\t' read -r csrc cdst; do
+          [ -f "$CANON/$csrc" ] || continue
+          cfn="${cdst#.codex/hooks/}"
+          if [ ! -f "$proj/$cdst" ]; then
+            codex_missing="$codex_missing $cfn"
+          elif ! cmp -s "$CANON/$csrc" "$proj/$cdst"; then
+            codex_stale="$codex_stale $cfn"
+          fi
+        done <<< "$codex_links"
+      else
+        codex_links_ok=0
+        report_line "  " "$HC_WARN" "codex-hooks: cannot read shared-library links from $codex_manifest"
+      fi
       if [ -n "$codex_missing" ] || [ -n "$codex_stale" ]; then
         codex_detail=""
         [ -n "$codex_missing" ] && codex_detail="missing:${codex_missing}"
@@ -811,7 +824,7 @@ run_project_checks() {
         report_line "  " "$HC_WARN" "codex-hooks: drift vs canonical —${codex_detail# }"
         add_hint "$name: Codex hook copies drift — NOT auto-repairable for a legacy direct-link project (sync-codex-hooks.sh reconciles only a registered, attached row through its recorded immutable release). Adopt a release and attach the project: scripts/attach-project.sh attach \"$proj\""
         plan_add PLAN_MANUAL "Codex hook copies drift from canonical — no engine repairs a legacy direct-link project's hooks; attach it (scripts/attach-project.sh attach \"$proj\") so the portable flow owns hook reconciliation"
-      else
+      elif [ "$codex_links_ok" -eq 1 ]; then
         report_line "  " "$HC_OK" "codex-hooks: in sync with canonical"
       fi
     fi
@@ -862,10 +875,10 @@ EOF
   # touch NO PLAN_* accumulator — they stay out of the --fix machinery and never
   # flip the overall exit (WARN tallies into N_WARN, not N_ERROR).
 
-  # reviewer resolvable: WARN only when a review hook is wired but its lib is
-  # missing (silent fail-open). A project that runs no review is OK (no noise).
+  # reviewer resolvable: WARN only when a review hook is wired but its core or
+  # ladder is missing (silent fail-open). No review hook means no warning.
   if emit "  " hc_reviewer_resolvable "$proj" "$CANON"; then :; else
-    add_hint "$name: code-review hook wired but lib/code-reviewer.sh is missing (review silently fails open) — re-seed hooks: scripts/sync-hooks.sh $name"
+    add_hint "$name: code-review hook has missing libraries — migrate then attach to restore the hook libraries: trellis migrate --prepare \"$proj\""
   fi
 
   # ui screenshot path: WARN when a UI project has no resolvable screenshot tool.

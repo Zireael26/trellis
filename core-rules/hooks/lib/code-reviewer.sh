@@ -249,7 +249,7 @@ _det_finding() {
 }
 
 # ---------------------------------------------------------------------------
-# REVIEWER PROMPT — embedded verbatim. KEEP IDENTICAL to agents/code-reviewer.md.
+# REVIEWER PROMPT — canonical embedded runtime text.
 # Quoted heredoc (<<'PROMPT_EOF') so the apostrophe in "turn's" and the JSON
 # schema's double-quotes/braces survive byte-for-byte with no expansion.
 # (propose-rules.sh avoided apostrophes via single-quotes; a verbatim prompt

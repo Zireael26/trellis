@@ -14,6 +14,7 @@ setup() {
   setup_project_dir "$BATS_TEST_TMPDIR"
   PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd -P)"
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   # Fake tools live in an ignored directory inside the worktree: reuse binds
   # only programs whose whole closure it can see (the ignored digest covers
   # them). Their call log lives outside, so logging never changes the tree.
@@ -130,16 +131,16 @@ receipt_files() {
   done
 }
 
-# Exercise the actual key assembler from each wrapper with independently
+# Exercise the shared key assembler with either harness's deps and independently
 # variable helper outputs. This isolates each ingredient from overlapping
 # real-world inputs; the end-to-end reuse tests below cover actual helpers.
 assert_key_ingredients() {
   local h="$1" hook source_file field fields
   hook="$(hook_for "$h")"
   source_file="$BATS_TEST_TMPDIR/stop-key-$h.bash"
-  awk '/^_se_stop_key\(\) \{/ { found=1 } /^# _se_check_job / { exit } found { print }' "$hook" > "$source_file"
+  awk '/^_se_stop_key\(\) \{/ { found=1 } /^# _se_check_job / { exit } found { print }' "$HOOKS_DIR/lib/stop-verify-core.sh" > "$source_file"
   grep -q '^_se_stop_key() {' "$source_file" || { echo "$h: could not extract key function"; return 1; }
-  fields='fingerprint cwd-physical cwd-logical check-id check-form check-dir check-command check2-id check2-form check2-dir check2-command tool-closure shell-closure package-digest package-argument package-config eslint-version env ignored stat-wrapper stat-deps stat-receipt stat-pm stat-policy stat-pyenv stat-rustup'
+  fields='fingerprint cwd-physical cwd-logical check-id check-form check-dir check-command check2-id check2-form check2-dir check2-command tool-closure shell-closure package-digest package-argument package-config eslint-version env ignored stat-wrapper stat-core stat-deps stat-heavy stat-attachment stat-receipt stat-pm stat-policy stat-pyenv stat-rustup'
   [ -z "${T28_KEY_FIELD:-}" ] || fields="$T28_KEY_FIELD"
   for field in $fields; do
     run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} bash "$HOOKS_DIR/tests/t28-stop-key-fixture.bash" \
@@ -231,13 +232,13 @@ assert_degraded_never_reuses_pass() {
   run_stop "$h"; [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h initial check: $output"; return 1; }
   run_stop "$h"; [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 1 ] || { echo "$h control pass did not reuse: $output"; return 1; }
   baseline="$hooks/turn-baseline.sh"
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" bash "$baseline" <<<"{\"session_id\":\"$sid\"}"
   [ "$status" -eq 0 ] || { echo "$h prompt failed: $output"; return 1; }
   state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
   key="$(bash -c 'source "$1"; _se_state_key "" "$2"' _ "$hooks/lib/deps.sh" "$sid")"
   mkdir "$state/.nonces.lock"
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" bash "$baseline" <<<"{\"session_id\":\"$sid\"}"
   rmdir "$state/.nonces.lock"
   [ "$status" -eq 0 ] && [ -n "$(find "$state" -name ".poison.$h.$key.*" -print -quit)" ] || { echo "$h failed to poison session: $output"; return 1; }
@@ -536,7 +537,7 @@ EOF
   printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}' > "$PROJECT_DIR/$settings"
   printf '/%s\n' "$settings" >> "$PROJECT_DIR/.git/info/exclude"
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
-    CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$prompt" <<<'{"session_id":"interrupted"}'
+    CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_ROOT="$HOOKS_DIR/../.." bash "$prompt" <<<'{"session_id":"interrupted"}'
   [ "$status" -eq 0 ] || { echo "$h: prompt failed: $output"; return 1; }
   baseline="$(find "$TRELLIS_HOME/state/turn-baseline" -type f -name "$h.*")"
   [ -f "$baseline" ] || { echo "$h: prompt baseline missing"; return 1; }

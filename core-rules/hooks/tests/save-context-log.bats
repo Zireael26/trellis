@@ -8,6 +8,7 @@ HOOK="$HOOKS_DIR/save-context-log.sh"
 CODEX_HOOK="$CODEX_HOOKS_DIR/save-context-log.sh"
 
 setup() {
+  export TRELLIS_ROOT="${HOOKS_DIR%/core-rules/hooks}"
   setup_project_dir
 }
 
@@ -108,6 +109,31 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"save-context-log"* ]] || false
   [ ! -f "$PROJECT_DIR/context-log.md" ]
+}
+
+@test "todo input stays harness-specific: Claude file, Codex override then Codex and Claude files" {
+  local log="$PROJECT_DIR/context-log.md" override="$BATS_TEST_TMPDIR/todos.json"
+  mkdir -p "$PROJECT_DIR/.claude" "$PROJECT_DIR/.codex"
+  printf '%s\n' '[{"status":"pending","content":"claude-todo"}]' > "$PROJECT_DIR/.claude/todos.json"
+  printf '%s\n' '[{"status":"pending","content":"codex-todo"}]' > "$PROJECT_DIR/.codex/todos.json"
+  printf '%s\n' '[{"status":"pending","content":"override-todo"}]' > "$override"
+
+  run env TODOS_FILE="$override" bash "$HOOK" <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$(grep -oE '(claude|codex|override)-todo' "$log")" = claude-todo ]
+
+  run env TODOS_FILE="$override" bash "$CODEX_HOOK" <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$(grep -oE '(claude|codex|override)-todo' "$log")" = override-todo ]
+
+  run env -u TODOS_FILE bash "$CODEX_HOOK" <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$(grep -oE '(claude|codex|override)-todo' "$log")" = codex-todo ]
+
+  rm "$PROJECT_DIR/.codex/todos.json"
+  run env -u TODOS_FILE bash "$CODEX_HOOK" <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$(grep -oE '(claude|codex|override)-todo' "$log")" = claude-todo ]
 }
 
 # Per-section jq status: invalid todos must be visible, not silent omission
@@ -252,18 +278,12 @@ EOF
 }
 
 # Guard: adjacent temp directory proves atomic same-filesystem rename; single mktemp -d and fixed private names inside
-@test "guard: temp directory is adjacent for atomic rename (canonical)" {
-  grep -Fq 'mktemp -d "${OUT}.tmp' "$HOOK"
-  [ "$(grep -c 'mktemp' "$HOOK")" -eq 1 ]
-  grep -Fq 'TMPDIR}/' "$HOOK"
-  grep -Fq 'rm -rf "${TMPDIR:?}"' "$HOOK"
-}
-
-@test "guard: temp directory is adjacent for atomic rename (codex)" {
-  grep -Fq 'mktemp -d "${OUT}.tmp' "$CODEX_HOOK"
-  [ "$(grep -c 'mktemp' "$CODEX_HOOK")" -eq 1 ]
-  grep -Fq 'TMPDIR}/' "$CODEX_HOOK"
-  grep -Fq 'rm -rf "${TMPDIR:?}"' "$CODEX_HOOK"
+@test "guard: temp directory in the shared writer is adjacent for atomic rename" {
+  local core="$HOOKS_DIR/lib/save-context-log-core.sh"
+  grep -Fq 'mktemp -d "${OUT}.tmp' "$core"
+  [ "$(grep -c 'mktemp' "$core")" -eq 1 ]
+  grep -Fq 'TMPDIR}/' "$core"
+  grep -Fq 'rm -rf "${TMPDIR:?}"' "$core"
 }
 
 @test "guard: mktemp -d setup failure logs and exits 0 (canonical)" {

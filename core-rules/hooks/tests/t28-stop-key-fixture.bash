@@ -15,10 +15,13 @@ PROJECT_DIR="$3" FIXTURE="$4" FIELD="$5" KEY_SOURCE="$2"
 export HOME="$FIXTURE/home" RUSTUP_HOME="$FIXTURE/rustup"
 mkdir -p "$HOME/.pyenv" "$RUSTUP_HOME" "$FIXTURE/files" "$PROJECT_DIR/child"
 ln -s "$PROJECT_DIR/child" "$FIXTURE/child-link"
+__se_wrapper="$FIXTURE/files/stop-verify.sh"
 __se_lib="$FIXTURE/files/deps.sh"
+__se_av_lib="$FIXTURE/files/attach-verdict.sh"
 __se_vr_lib="$FIXTURE/files/verification-receipt.sh"
 __se_pm_lib="$FIXTURE/files/pm.sh"
-for file in "$__se_lib" "$__se_vr_lib" "$__se_pm_lib" "$PROJECT_DIR/.trellis.json" \
+for file in "$__se_wrapper" "$__se_lib" "${__se_lib%/*}/deps-heavy.sh" "$__se_av_lib" \
+  "$__se_vr_lib" "$__se_pm_lib" "$PROJECT_DIR/.trellis.json" \
   "$HOME/.pyenv/version" "$RUSTUP_HOME/settings.toml"; do
   printf 'original\n' > "$file"
 done
@@ -66,8 +69,11 @@ case "$FIELD" in
   eslint-version) ESLINT_VERSION='eslint-two' ;;
   env) export T28_KEY_FIXTURE_ENV=after ;;
   ignored) T28_IGNORED='ignored-two' ;;
-  stat-wrapper) printf '# changed\n' >> "$KEY_SOURCE" ;;
+  stat-wrapper) printf 'changed\n' >> "$__se_wrapper" ;;
+  stat-core) printf '# changed\n' >> "$KEY_SOURCE" ;;
   stat-deps) printf 'changed\n' >> "$__se_lib" ;;
+  stat-heavy) printf 'changed\n' >> "${__se_lib%/*}/deps-heavy.sh" ;;
+  stat-attachment) printf 'changed\n' >> "$__se_av_lib" ;;
   stat-receipt) printf 'changed\n' >> "$__se_vr_lib" ;;
   stat-pm) printf 'changed\n' >> "$__se_pm_lib" ;;
   stat-policy) printf 'changed\n' >> "$PROJECT_DIR/.trellis.json" ;;

@@ -14,8 +14,8 @@ TREES="core-rules/hooks core-rules/codex/hooks"
 # Hooks and libraries that use deps-heavy.sh (they load it eagerly). Every other
 # hook or library that sources deps.sh is light and must never reference a
 # moved function.
-HEAVY_USERS="stop-verify.sh post-edit-verify.sh turn-baseline.sh ui-verify.sh save-context-log.sh
-spec-gate.sh spec-gate-core.sh decision-receipt-core.sh"
+HEAVY_USERS="stop-verify-core.sh post-edit-verify.sh turn-baseline.sh turn-baseline-core.sh ui-verify.sh save-context-log.sh
+spec-gate.sh spec-gate-core.sh decision-receipt-core.sh save-context-log-core.sh"
 
 setup() {
   SANDBOX="$(mktemp -d)"

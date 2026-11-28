@@ -208,6 +208,17 @@ SH
   [ ! -d "$PROJECT_DIR/.codex/.reread-state" ]
 }
 
+@test "track-read rejects a newline in the event cwd before normalizing a relative path" {
+  local cwd="$PROJECT_DIR/line"$'\n'"break" envelope
+  mkdir -p "$cwd"
+  envelope=$(jq -nc --arg cwd "$cwd" \
+    '{cwd:$cwd,session_id:"unsafe-base",tool_name:"Read",tool_input:{file_path:"./file.txt"}}')
+  run bash "$TRACK_READ" <<<"$envelope"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"TAB/NEWLINE"* ]] || { echo "$output"; false; }
+  [ ! -d "$PROJECT_DIR/.codex/.reread-state" ]
+}
+
 @test "Codex hooks source the one shared normalizer and never carry a copy" {
   local hook n=0
   # A function of the normalizer defined anywhere else is a copy that can drift.

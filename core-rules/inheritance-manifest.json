@@ -262,6 +262,11 @@
           "executable": true
         },
         {
+          "source": "core-rules/hooks/lib/code-review-subagent-core.sh",
+          "destination": ".codex/hooks/lib/code-review-subagent-core.sh",
+          "executable": true
+        },
+        {
           "source": "core-rules/hooks/lib/code-reviewer.sh",
           "destination": ".codex/hooks/lib/code-reviewer.sh",
           "executable": true
@@ -272,13 +277,63 @@
           "executable": true
         },
         {
+          "source": "core-rules/hooks/lib/decision-receipt-envelope.sh",
+          "destination": ".codex/hooks/lib/decision-receipt-envelope.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/turn-baseline-core.sh",
+          "destination": ".codex/hooks/lib/turn-baseline-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/reread-guard-core.sh",
+          "destination": ".codex/hooks/lib/reread-guard-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/inject-primer-index-core.sh",
+          "destination": ".codex/hooks/lib/inject-primer-index-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/post-compact-context-core.sh",
+          "destination": ".codex/hooks/lib/post-compact-context-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/pr-gate-shiftleft-core.sh",
+          "destination": ".codex/hooks/lib/pr-gate-shiftleft-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/primer-capture-nudge-core.sh",
+          "destination": ".codex/hooks/lib/primer-capture-nudge-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/save-context-log-core.sh",
+          "destination": ".codex/hooks/lib/save-context-log-core.sh",
+          "executable": true
+        },
+        {
           "source": "core-rules/hooks/lib/slop-patterns.sh",
           "destination": ".codex/hooks/lib/slop-patterns.sh",
           "executable": true
         },
         {
+          "source": "core-rules/hooks/lib/session-context-core.sh",
+          "destination": ".codex/hooks/lib/session-context-core.sh",
+          "executable": true
+        },
+        {
           "source": "core-rules/hooks/lib/spec-gate-core.sh",
           "destination": ".codex/hooks/lib/spec-gate-core.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/stop-verify-core.sh",
+          "destination": ".codex/hooks/lib/stop-verify-core.sh",
           "executable": true
         },
         {
@@ -294,6 +349,11 @@
         {
           "source": "core-rules/hooks/lib/action-normalize.sh",
           "destination": ".codex/hooks/lib/action-normalize.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/track-read-core.sh",
+          "destination": ".codex/hooks/lib/track-read-core.sh",
           "executable": true
         },
         {

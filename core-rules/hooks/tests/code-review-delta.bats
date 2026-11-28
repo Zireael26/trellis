@@ -49,7 +49,7 @@ marker_dir() { if [ "$1" = codex ]; then printf '%s/.codex' "$PROJECT_DIR"; else
 markers() { find "$(marker_dir "$1")" -maxdepth 1 -type f -name '.review-done-*' 2>/dev/null | wc -l | tr -d ' '; }
 state_files() { find "$TRELLIS_HOME/state/code-review" -type f -name "$1" 2>/dev/null | wc -l | tr -d ' '; }
 
-# In place, the Codex hook finds the shared reviewer only under its runtime root.
+# In place, the Codex hook finds the shared core and ladder under its runtime root.
 review() {
   if [ "$1" = codex ]; then
     TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)" run_with_stderr "$(hook_for "$1")" '{}'
@@ -93,6 +93,25 @@ review() {
     payload_diff "$n" | grep -q 'outside_marker = 42'
     payload_diff "$n" | grep -q 'local_one = 1'
     [ "$(markers "$h")" -eq 1 ]
+  done
+}
+
+@test "review from a linked worktree uses the main checkout's policy, decisions log and marker root" {
+  local worktree="$BATS_TEST_TMPDIR/linked" f h n=0
+  git -C "$PROJECT_DIR" worktree add -q --detach "$worktree" HEAD
+  printf '%s\n' '{"project_id":"review-fixture","autonomy":4}' > "$PROJECT_DIR/.trellis.json"
+  printf '%s\n' 'canonical decision' > "$PROJECT_DIR/decisions-log.md"
+  export CLAUDE_PROJECT_DIR="$worktree" CODEX_PROJECT_DIR="$worktree"
+  for f in one two three; do printf 'linked_%s = 1\n' "$f" > "$worktree/$f.py"; done
+  for h in claude codex; do
+    review "$h"
+    [ "$status" -eq 0 ]
+    n=$((n + 1))
+    [ "$(calls)" -eq "$n" ]
+    jq -e '.autonomy_level == 4 and (.decisions_log | contains("canonical decision"))
+           and (.diff | contains("linked_three"))' "$STUB_DIR/payload.$n" >/dev/null
+    [ "$(markers "$h")" -eq 1 ]
+    [ ! -d "$worktree/.$h" ]
   done
 }
 
@@ -154,6 +173,22 @@ review() {
   done
 }
 
+@test "doc-only changes skip shell autonomy resolution on both adapters" {
+  local f h
+  for f in alpha beta gamma delta; do
+    mv "$PROJECT_DIR/$f.py" "$PROJECT_DIR/$f.md"
+  done
+  # An empty directory is unreadable as policy without relying on uid/modes,
+  # and it doesn't introduce a non-doc Git path into this turn.
+  mkdir "$PROJECT_DIR/.trellis.json"
+  for h in claude codex; do
+    review "$h"
+    [ "$status" -eq 0 ]
+    [ -z "$output$stderr" ]
+  done
+  [ "$(calls)" -eq 0 ]
+}
+
 @test "143-stop review still skips small untracked changes" {
   teardown_project_dir
   PROJECT_DIR="$BATS_TEST_TMPDIR/small"
@@ -183,17 +218,6 @@ review() {
   run payload_diff 2
   [[ "$output" != *'def alpha'* ]] || false
   [[ "$output" != *'gamma.py'* ]] || false
-}
-
-@test "after a completed review the next one sees only the delta (codex)" {
-  review codex
-  [ "$(calls)" -eq 1 ]
-  printf 'def epsilon():\n    return 5\n' >> "$PROJECT_DIR/beta.py"
-  review codex
-  [ "$(calls)" -eq 2 ]
-  payload_diff 2 | grep -q '+def epsilon'
-  run payload_diff 2
-  [[ "$output" != *'def alpha'* ]] || false
 }
 
 @test "a commit that leaves the reviewed tree unchanged is not reviewed again" {

@@ -3,7 +3,7 @@ AEO contract, static, and entrypoint	4
 POSIX bootstrap prologues	1
 bats core-rules/codex/hooks/tests/action-normalize.bats	27
 bats core-rules/codex/hooks/tests/code-review-block.bats	55
-bats core-rules/codex/hooks/tests/decision-receipt.bats	45
+bats core-rules/codex/hooks/tests/decision-receipt.bats	20
 bats core-rules/codex/hooks/tests/fail-counter.bats	14
 bats core-rules/codex/hooks/tests/hook-output-contract.bats	29
 bats core-rules/codex/hooks/tests/hookspath-guard.bats	10
@@ -14,7 +14,7 @@ bats core-rules/codex/hooks/tests/session-context-autonomy.bats	4
 bats core-rules/codex/hooks/tests/stop-verify-receipts.bats	22
 bats core-rules/codex/hooks/tests/stop-verify-rollout.bats	7
 bats core-rules/codex/hooks/tests/truncation-check.bats	1
-bats core-rules/codex/hooks/tests/turn-baseline.bats	109
+bats core-rules/codex/hooks/tests/turn-baseline.bats	59
 bats core-rules/hooks/tests/aeo-gate-warn.bats	14
 bats core-rules/hooks/tests/block-destructive.bats	11
 bats core-rules/hooks/tests/code-review-block.bats	75
@@ -126,7 +126,6 @@ bats scripts/tests/check-decisions-log.bats	1
 bats scripts/tests/check-process-liveness.bats	25
 bats scripts/tests/claude-code-version.bats	3
 bats scripts/tests/claude-settings-hooks.bats	15
-bats scripts/tests/code-reviewer-parity.bats	0
 bats scripts/tests/codex-effort-preflight.bats	6
 bats scripts/tests/codex-hooks-enabled.bats	2
 bats scripts/tests/codex-inplace-resolution.bats	26
@@ -247,7 +246,6 @@ bats scripts/tests/native-cargo-home.bats	29
 bats scripts/tests/native-hooks-delivery.bats	835
 bats scripts/tests/native-pair-acl.bats	0
 bats scripts/tests/native-stage-scope.bats	112
-bats scripts/tests/no-legacy-herdr.bats	1
 bats scripts/tests/non-trellis-inert.bats	43
 bats scripts/tests/onboard-project.bats	6
 bats scripts/tests/orchestrate-meta-mirror.bats	1

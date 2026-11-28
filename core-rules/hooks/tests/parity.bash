@@ -6,14 +6,16 @@
 # table:
 #   destructive  allow | warn:<rule-id> | deny:<rule-id>, comma-joined in order
 #                (a warn followed by a deny reads "warn:env-read,deny:exfil-pipe")
-#   reread       allow | warn:<n>/<budget>:<path> | block:<path>, ";"-joined in
-#                order (one hook call can warn on several patch targets)
+#   reread       allow | warn:<n>/<budget>:<path> | block:<path> | error:autonomy-policy,
+#                ";"-joined in order (one call can warn on several patch targets).
+#                warn_rows checks the exact shell TSV rows at the seeded key;
+#                "clock" substitutes for the positive timestamp of an override.
 #   track_read   skip | record:<path>, ";"-joined
 # <path> is the normalized target with the sandbox project spelled {project}.
 #
-# Expectations: a string applies to every engine; an object names engines, and
-# pi falls back to codex (pi runs the Codex guards). An engine with no entry is
-# not checked for that case.
+# Expectations: a string applies everywhere. An object names engines; pi-shell
+# runs the Codex hook with Pi state, and falls back to codex. The separate pi
+# entry describes the in-process oracle and also falls back to codex.
 #
 # Callers set PARITY_TMP (scratch dir), PARITY_RULES (rules dir) and, for the
 # reread sections, PARITY_PROJECT (a git work tree). Each *_run function prints
@@ -27,7 +29,7 @@ PARITY_CASES="${PARITY_CASES:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pari
 parity_expectations() {
   jq -j --arg s "$1" --arg e "$2" '
     def exp: if type == "string" then .
-      else (.[$e] // (if $e == "pi" then .codex else null end) // "") end;
+      else (.[$e] // (if $e == "pi-shell" or $e == "pi" then .codex else null end) // "") end;
     .[$s] | to_entries[] | (.value.expect | exp) as $x | select($x != "")
     | .value.id, "\u0000", (.key | tostring), "\u0000", $x, "\u0000",
       ('"${3:-empty}"' | ., "\u0000")' "$PARITY_CASES"
@@ -150,13 +152,14 @@ parity_reset_state() {
   local engine=$1 index=$2 section=$3 sdir key f
   sdir=$(parity_state_dir "$engine")
   find "${PARITY_PROJECT:?}" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-  mkdir -p "$sdir"
   key=$(parity_key "$(jq -r --argjson i "$index" --arg s "$section" '.[$s][$i].key_source // "parity-session"' "$PARITY_CASES")")
   while IFS= read -r -d '' f; do
     f="$PARITY_PROJECT/$f"
     mkdir -p "$(dirname "$f")"
     printf 'x\n' > "$f"
   done < <(jq -j --argjson i "$index" --arg s "$section" '.[$s][$i].files[]? | ., "\u0000"' "$PARITY_CASES")
+  # A fixture may replace the expected directory with a file.
+  [ -e "$sdir" ] || mkdir -p "$sdir"
   jq -j --argjson i "$index" --arg s "$section" --arg p "$PARITY_PROJECT" '
     .[$s][$i] as $c
     | ($c.epoch_raw // (if $c.turn_epoch then ($c.turn_epoch | tostring) + "\n" else "" end)),
@@ -217,18 +220,37 @@ parity_reread_decision() {
     doc=$(jq -nc --arg r "$reason" '{decision: "block", reason: $r}')
     { [ "$PARITY_RC" -eq 2 ] && [[ $PARITY_ERR == *"$reason"* ]]; } || doc=
   fi
-  if [ -n "$doc" ] && [ "$PARITY_OUT" = "$doc" ] && [[ $reason =~ $re_block ]]; then
-    path=${BASH_REMATCH[1]}
-    printf '%s' "${events:+$events;}block:$(parity_relpath "$path")"
-    return
+  if [ -n "$doc" ] && [ "$PARITY_OUT" = "$doc" ]; then
+    if [[ $reason =~ $re_block ]]; then
+      path=${BASH_REMATCH[1]}
+      printf '%s' "${events:+$events;}block:$(parity_relpath "$path")"
+      return
+    elif [ "$reason" = 'reread-guard: autonomy policy unavailable; restore read access and retry' ]; then
+      printf '%s' "${events:+$events;}error:autonomy-policy"
+      return
+    fi
   fi
   printf 'malformed(rc=%s out=%s)' "$PARITY_RC" "$PARITY_OUT"
 }
 
+parity_warn_rows() {
+  local file expected actual
+  expected=$(jq -c --argjson i "$2" '.reread[$i].warn_rows' "$PARITY_CASES")
+  [ "$expected" != null ] || return 0
+  file="$(parity_state_dir "$1")/$(parity_key "$(jq -r --argjson i "$2" '.reread[$i].key_source // "parity-session"' "$PARITY_CASES")").warns.tsv"
+  [ -f "$file" ] || file=/dev/null
+  actual=$(jq -Rsc --arg p "$PARITY_PROJECT" '
+    if . == "" then [] else rtrimstr("\n") | split("\n") | map(split("\t") |
+      [ (.[0] | tonumber) as $t | if (.[1] | startswith("OVERRIDE:")) and $t > 0 then "clock" else $t end,
+        (.[1] | split($p) | join("{project}")), .[2:][] ]) end' "$file") || return 1
+  [ "$actual" = "$expected" ] || { echo "warn rows: expected $expected, got $actual"; return 1; }
+}
+
 # parity_reread_run <engine> <hook>
 parity_reread_run() {
-  local engine=$1 hook=$2 id index expect steps n got all checked=0 fails=0
+  local engine=$1 hook=$2 id index expect steps n got all checked=0 fails=0 expectation_engine="$1"
   local -a envs
+  [ "$engine" != pi ] || expectation_engine=pi-shell
   while IFS= read -r -d '' id && IFS= read -r -d '' index && IFS= read -r -d '' expect; do
     parity_reset_state "$engine" "$index" reread
     envs=()
@@ -243,9 +265,12 @@ parity_reread_run() {
     done
     checked=$((checked + 1))
     [ "$all" = "$expect" ] || { echo "$engine $id: expected $expect, got $all"; fails=$((fails + 1)); }
-  done < <(parity_expectations reread "$engine")
-  echo "checked $checked"
-  [ "$checked" -gt 0 ] && [ "$fails" -eq 0 ]
+    parity_warn_rows "$engine" "$index" || { echo "$engine $id: warning side effects differed"; fails=$((fails + 1)); }
+  done < <(parity_expectations reread "$expectation_engine")
+  local total
+  total=$(jq '.reread | length' "$PARITY_CASES")
+  echo "checked $checked/$total"
+  [ "$checked" -eq "$total" ] && [ "$checked" -gt 0 ] && [ "$fails" -eq 0 ]
 }
 
 # --- track-read -----------------------------------------------------------

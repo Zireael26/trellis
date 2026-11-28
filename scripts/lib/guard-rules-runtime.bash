@@ -135,14 +135,31 @@ _gr_icase() {
 
 # _gr_with_rules <function> <args>...
 #   Runs a generated rule function in the C locale, with its own line state,
-#   and restores the caller's nocasematch setting afterwards.
+#   and restores the caller's LC_ALL (set-vs-unset), nocasematch and noglob
+#   settings afterwards. Avoids `local LC_ALL=C` and skips resetting LC_ALL to
+#   unset/empty inside a forked subshell when LANG is also unset/empty (which
+#   triggers macOS setlocale(LC_ALL, "") post-fork crashes in Bash 5.3).
 _gr_with_rules() {
-  local LC_ALL=C _gr_text='' nocase=0 rc
+  local _gr_text='' nocase=0 noglob=0 rc
+  local _gr_lc_changed=0 _gr_lc_set=${LC_ALL+x} _gr_lc_old=${LC_ALL-}
   local -a _gr_lines
+  case $- in *f*) noglob=1 ;; esac
   shopt -q nocasematch && nocase=1
+  if [ "$_gr_lc_old" != C ] && [ "$_gr_lc_old" != POSIX ]; then
+    LC_ALL=C
+    _gr_lc_changed=1
+  fi
   "$@"
   rc=$?
   _gr_icase "$nocase"
+  if [ "$noglob" = 1 ]; then set -f; else set +f; fi
+  if [ "$_gr_lc_changed" = 1 ]; then
+    if [ -n "$_gr_lc_old" ]; then
+      LC_ALL=$_gr_lc_old
+    elif [ -n "${LANG-}" ] || [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
+      if [ "$_gr_lc_set" = x ]; then LC_ALL=''; else unset LC_ALL; fi
+    fi
+  fi
   return "$rc"
 }
 
@@ -151,8 +168,27 @@ _gr_with_rules() {
 #   so a decision document reads byte for byte as when jq printed it.
 _gr_json_str() {
   local s=$1 out='' c i
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
+  case $s in
+    *\\*|*\"*)
+      # Dense quote/backslash substitutions are quadratic in Bash 3.2: bound each
+      # pass to 256-character slices, then join once without a here-string.
+      if [ "${#s}" -gt 256 ]; then
+        local chunk offset=0 len=${#s} count=0 IFS=''
+        local -a pieces=()
+        while [ "$offset" -lt "$len" ]; do
+          chunk=${s:offset:256}
+          chunk=${chunk//\\/\\\\}
+          chunk=${chunk//\"/\\\"}
+          pieces[count]=$chunk
+          count=$((count + 1))
+          offset=$((offset + 256))
+        done
+        s=${pieces[*]+"${pieces[*]}"}
+      else
+        s=${s//\\/\\\\}
+        s=${s//\"/\\\"}
+      fi ;;
+  esac
   case $s in
     *[$'\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037\177']*)
       for ((i = 0; i < ${#s}; i++)); do

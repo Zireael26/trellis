@@ -30,8 +30,7 @@ setup() {
   # The two canonical stop-verify sources, for the drift-guard. From tests/:
   #   .. -> skills/execute ; ../../.. -> core-rules ; then hooks/ and codex/hooks/.
   CORE_RULES="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
-  STOP_VERIFY="$CORE_RULES/hooks/stop-verify.sh"
-  CODEX_STOP_VERIFY="$CORE_RULES/codex/hooks/stop-verify.sh"
+  STOP_VERIFY="$CORE_RULES/hooks/lib/stop-verify-core.sh"
   WORK="$(mktemp -d)"
   # A well-formed receipt: filled exit + filled diff, single line.
   RECEIPT='<!-- dod-receipt cmd="bats tests/foo.bats" exit=0 diff="+12/-3 (2 files)" -->'
@@ -510,26 +509,14 @@ EOF
 }
 
 # ===========================================================================
-# DRIFT-GUARD — extract the operative ERE from THREE files, assert byte-equal.
+# DRIFT-GUARD — extract the operative ERE from each policy owner.
 # ===========================================================================
-@test "DRIFT-GUARD: canonical receipt ERE is byte-identical in tick.sh and BOTH stop-verify.sh copies" {
-  [ -f "$SCRIPT" ]
-  [ -f "$STOP_VERIFY" ]
-  [ -f "$CODEX_STOP_VERIFY" ]
-  # Extract the OPERATIVE single-quoted literal from each file (the assignment
-  # in tick.sh / codex stop-verify, and the `grep -Eq '...'` pattern in the
-  # Claude stop-verify). The ERE contains no single-quote, so the
-  # single-quote-delimited capture is unambiguous across all three surrounding
-  # syntaxes. NOT a hardcoded 4th copy — each value is pulled from its file.
-  a="$(grep -o "'<!-- dod-receipt[^']*'" "$SCRIPT"            | head -1 | sed "s/^'//; s/'$//")"
-  b="$(grep -o "'<!-- dod-receipt[^']*'" "$STOP_VERIFY"       | head -1 | sed "s/^'//; s/'$//")"
-  c="$(grep -o "'<!-- dod-receipt[^']*'" "$CODEX_STOP_VERIFY" | head -1 | sed "s/^'//; s/'$//")"
-  # Each extraction must be non-empty (a missing literal would silently pass an
-  # "" == "" comparison).
+@test "DRIFT-GUARD: receipt ERE is byte-identical in tick.sh and the shared Stop core" {
+  local a b
+  a="$(grep -o "'<!-- dod-receipt[^']*'" "$SCRIPT" | head -1)"
+  b="$(grep -o "'<!-- dod-receipt[^']*'" "$STOP_VERIFY" | head -1)"
   [ -n "$a" ]
-  [ -n "$b" ]
-  [ -n "$c" ]
-  [ "$a" = "$b" ] && [ "$b" = "$c" ]
+  [ "$a" = "$b" ]
 }
 
 # ===========================================================================

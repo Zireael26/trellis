@@ -229,7 +229,8 @@ core-rules/skills/orchestrate/recipes/digest-adopt.wf.js|specs/
 scripts/verify-conductor-spec-inventory.mjs|specs/
 scripts/lib/trellis.config.schema.json|specs/
 trellis.config.json|specs/
-scripts/build-native-hooks.sh|native/'
+scripts/build-native-hooks.sh|native/
+scripts/ablate-layer.py|core-rules/evals/layer-ablation/'
 
 list_prefixes() {
   sed -e '/^#/d' -e '/^$/d' "$1/core-rules/payload-exclude.txt"

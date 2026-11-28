@@ -58,7 +58,9 @@ deploy_hooks() {
   if [ "$harness" = claude ]; then src="$HOOKS_DIR"; else src="$CODEX_HOOKS_DIR"; fi
   mkdir -p "$deploy/lib"
   cp "$src/stop-verify.sh" "$deploy/stop-verify.sh"
+  cp "$HOOKS_DIR/lib/stop-verify-core.sh" "$deploy/lib/"
   cp "$src/session-context.sh" "$deploy/session-context.sh"
+  cp "$HOOKS_DIR/lib/session-context-core.sh" "$deploy/lib/"
   cp "$src/lib/deps.sh" "$deploy/lib/deps.sh"
   cp "$src/lib/deps-heavy.sh" "$deploy/lib/deps-heavy.sh"
   cp "$src/lib/pm.sh" "$deploy/lib/pm.sh"
@@ -312,19 +314,19 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   hooks="$payload/codex/hooks"
   mkdir -p "$payload/codex" "$payload/hooks/lib"
   cp -R "$CODEX_HOOKS_DIR" "$hooks"
-  cp "$CORE_LIB" "$payload/hooks/lib/verification-receipt.sh"
+  cp "$CORE_LIB" "$HOOKS_DIR/lib/session-context-core.sh" "$HOOKS_DIR/lib/stop-verify-core.sh" "$payload/hooks/lib/"
   [ ! -e "$hooks/lib/verification-receipt.sh" ]
   seed_argv_check
   fake_exit 0
   fake_out ""
 
-  run_stop "$hooks/stop-verify.sh"
+  run_stop "$hooks/stop-verify.sh" TRELLIS_ROOT="${payload%/core-rules}"
   [ "$status" -eq 0 ]
   [ "$(call_count)" -eq 1 ]
   [ "$(receipt_count)" -eq 1 ]
   [ "$(jq -r '.harness' "$(one_receipt)")" = codex ]
 
-  run_session "$hooks/session-context.sh"
+  run_session "$hooks/session-context.sh" TRELLIS_ROOT="${payload%/core-rules}"
   [ "$status" -eq 0 ]
   printf '%s\n' "$CONTEXT" | grep -q 'historical execution; current applicability unknown; reusable:no'
   printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff: exit 0 (codex, HEAD '

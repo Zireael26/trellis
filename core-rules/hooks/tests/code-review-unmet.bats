@@ -19,7 +19,6 @@
 load helpers
 
 HOOK="$HOOKS_DIR/code-review-subagent.sh"
-CORE_LIB_DIR="$HOOKS_DIR/lib"
 
 # Curated PATH: standard tools the hook + ladder need, never `pi` or `claude`.
 make_reviewerless_bindir() {
@@ -135,51 +134,4 @@ teardown() {
   export PATH="$PATH_BACKUP"
   [ "$status" -eq 0 ]
   [ "$(marker_count)" -eq 1 ]
-}
-
-# --- Codex twin: same contract through the deployed .codex layout ---------
-deploy_codex_hook() {
-  local deploy hookdir
-  deploy="$(mktemp -d "$BATS_TEST_TMPDIR/deploy.XXXXXX")"
-  hookdir="$deploy/.codex/hooks"
-  mkdir -p "$hookdir/lib" "$deploy/scripts/lib"
-  # The copied hook has no TRELLIS_ROOT; carry the real installation-relative
-  # resolver too, rather than making the fixture rely on PATH Python.
-  cp "$CORE_LIB_DIR/../../../scripts/lib/trellis-python.sh" "$deploy/scripts/lib/trellis-python.sh"
-  cp "$CODEX_HOOKS_DIR/code-review-subagent.sh" "$hookdir/code-review-subagent.sh"
-  cp "$CORE_LIB_DIR/code-reviewer.sh"           "$hookdir/lib/code-reviewer.sh"
-  cp "$CODEX_HOOKS_DIR/lib/deps.sh"             "$hookdir/lib/deps.sh"
-  cp "$CODEX_HOOKS_DIR/lib/deps-heavy.sh"             "$hookdir/lib/deps-heavy.sh"
-  cp "$CODEX_HOOKS_DIR/lib/pm.sh"               "$hookdir/lib/pm.sh"
-  cp "$CODEX_HOOKS_DIR/lib/autonomy.sh"         "$hookdir/lib/autonomy.sh"
-  chmod +x "$hookdir/code-review-subagent.sh" "$hookdir/lib/code-reviewer.sh"
-  printf '%s' "$hookdir/code-review-subagent.sh"
-}
-
-codex_marker_count() {
-  find "$PROJECT_DIR" -maxdepth 2 -type f -name '.review-done-*' | wc -l | tr -d ' '
-}
-
-@test "unmet (Codex): inside hc with no pi, no marker" {
-  CODEX_HOOK="$(deploy_codex_hook)"
-  unset CLAUDE_PROJECT_DIR
-  export CODEX_PROJECT_DIR="$PROJECT_DIR" HC_SCOPE=fixture-scope HC_TERMINAL_ID=fixture-terminal PATH="$BIN"
-  run_with_stderr "$CODEX_HOOK" '{}'
-  export PATH="$PATH_BACKUP"
-  [ "$status" -eq 0 ]
-  [ "$(codex_marker_count)" -eq 0 ] || { echo "marker written; stderr: $stderr"; return 1; }
-}
-
-@test "control (Codex): a rung-1 override with status completed still writes the marker" {
-  CODEX_HOOK="$(deploy_codex_hook)"
-  STUB="$BATS_TEST_TMPDIR/reviewer-codex-completed"
-  printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null 2>&1 || true' \
-    'printf "%s\n" "{\"status\":\"completed\",\"findings\":[]}"' > "$STUB"
-  chmod +x "$STUB"
-  unset CLAUDE_PROJECT_DIR
-  export CODEX_PROJECT_DIR="$PROJECT_DIR" CODE_REVIEWER_CMD="$STUB" PATH="$BIN"
-  run_with_stderr "$CODEX_HOOK" '{}'
-  export PATH="$PATH_BACKUP"
-  [ "$status" -eq 0 ]
-  [ "$(codex_marker_count)" -eq 1 ]
 }

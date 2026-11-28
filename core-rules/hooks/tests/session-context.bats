@@ -13,6 +13,7 @@ CODEX_HOOK="$CODEX_HOOKS_DIR/session-context.sh"
 setup() {
   # Never read the operator's ~/.trellis; hookspath_ctx overrides per call.
   export TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis-home"
+  export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   setup_project_dir
 }
 
@@ -20,10 +21,8 @@ teardown() {
   teardown_project_dir
 }
 
-# Extract additionalContext from the hook's JSON output. Claude wraps it in
-# hookSpecificOutput; Codex emits it flat. Try Claude shape first, fall back.
 extract_ctx() {
-  printf '%s' "$1" | jq -r '.hookSpecificOutput.additionalContext // .additionalContext // ""'
+  printf '%s' "$1" | jq -r '.hookSpecificOutput.additionalContext // ""'
 }
 
 run_hook() {
@@ -266,8 +265,6 @@ hookspath_ctx() {
 }
 
 @test "R4.1: the Codex copy warns in place through the declared runtime" {
-  export TRELLIS_ROOT
-  TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   hookspath_fixture
   git -C "$PROJECT_DIR" config --local core.hooksPath .husky/_
   hookspath_ctx "$CODEX_HOOK"
@@ -308,8 +305,6 @@ write_session_status() {
 
 @test "A4: FAILED and blocked attachment checks give one WARN line with the remedy, in both copies" {
   local hook
-  export TRELLIS_ROOT
-  TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   status_fixture
   for hook in "$HOOK" "$CODEX_HOOK"; do
     write_session_status failed
@@ -327,8 +322,6 @@ write_session_status() {
 # so every remedy is introduced as an operator remedy, never as an imperative.
 @test "every drift and attachment-check remedy is marked as an operator remedy, in both copies" {
   local hook state op='Operator remedy (report it; never run it yourself): '
-  export TRELLIS_ROOT
-  TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   status_fixture
   for hook in "$HOOK" "$CODEX_HOOK"; do
     for state in failed blocked-by-journal pending stale; do

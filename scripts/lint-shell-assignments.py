@@ -14,9 +14,7 @@ substitutions. The migrated helpers below reject ALL in-shell locale assignments
 Bash 5.3 can crash on runtime locale changes after fork, including save/restore.
 Use locale-independent byte tests or `env LC_ALL=C command` instead. The only
 declaration exception is the exact native-pinned semver.sh digest and command;
-that native input awaits a rebuild. The exact _gr_with_rules bodies also retain
-C-locale regex/nocasematch semantics pending native-path work, without adding a
-subprocess on every tool call. Other legacy assignments retain the existing
+that native input awaits a rebuild. Other legacy assignments retain the existing
 redirected-substitution rule (see docs/evidence/153-locale-local.md).
 
 This is a bounded lexical scanner, NOT a Bash parser or an execution proof.
@@ -75,12 +73,6 @@ MIGRATED_LOCALE_HELPERS = {
     "sg_parse_local_config", "parse_config_data",
 }
 PINNED_SEMVER_SHA256 = "94c8ae45918a99490575014c7930b8bb22196c1ab6c839e229c7d2222eab2f82"
-# C-locale regex/nocasematch semantics; native follow-up, not per-tool forks.
-PINNED_RULE_MATCHER_SHA256 = "d17f5213dc807baf6494c6e9abfef048dec8cfb23af128cc282a72fa868d0468"
-RULE_MATCHER_PATHS = {
-    "scripts/lib/guard-rules-runtime.bash", "core-rules/hooks/lib/guard-rules.sh",
-    "core-rules/codex/hooks/lib/guard-rules.sh",
-}
 
 
 class Token:
@@ -533,15 +525,6 @@ def inventory(paths):
                     and hit["command"] == 'local left="$1" right="$2" LC_ALL=C'
                     and hit["assignments"] == ["LC_ALL"]):
                 continue
-            if (name in RULE_MATCHER_PATHS
-                    and hit["command"] == "local LC_ALL=C _gr_text='' nocase=0 rc"
-                    and hit["assignments"] == ["LC_ALL"]):
-                matcher = re.search(r"(?ms)^_gr_with_rules\(\) \{\n.*?^\}", text)
-                if (matcher and text.count("\n", 0, matcher.start()) + 1 <= hit["line"]
-                        < text.count("\n", 0, matcher.end()) + 1
-                        and hashlib.sha256(matcher[0].encode("utf-8", "surrogateescape")).hexdigest()
-                        == PINNED_RULE_MATCHER_SHA256):
-                    continue
             key = (name, fingerprint(hit["command"], hit["context"]))
             if key not in entries:
                 entries[key] = {"path": name, "sha256": key[1], "count": 0,

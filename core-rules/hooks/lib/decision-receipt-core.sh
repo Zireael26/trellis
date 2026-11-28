@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
 # Shared forward-only validator for high-autonomy decision receipts.
-# Sourced by the Claude/Codex wrappers. Bash 3.2 compatible; never writes
-# decisions-log.md.
+# Bash 3.2 compatible; never writes decisions-log.md. Adapters supply the
+# terminating _dr_block and _dr_infrastructure_block transport functions.
 
-_dr_infrastructure_block() {
-  echo "decision-receipt: $1" >&2
-  exit 2
-}
-
-_dr_block() {
-  local reason="$1"
-  jq -nc --arg reason "decision-receipt: ${reason}" '{decision: "block", reason: $reason}'
-  exit 2
+_dr_emit_block() {
+  jq -nc --arg reason "decision-receipt: $1" '{decision: "block", reason: $reason}'
 }
 
 _dr_turn_text() {
@@ -73,10 +66,10 @@ _dr_validate_entry() {
     || _dr_block "rendered decision entry is absent from canonical-root decisions-log.md"
 }
 
-# decision_receipt_run <claude|codex|pi> — the harness actually running.
+# decision_receipt_run <claude|codex|pi|antigravity> <Stop envelope>
 decision_receipt_run() {
-  local harness="$1"
-  local lib_dir deps_lib autonomy_lib input stop_active project_dir repo_root
+  local harness="$1" input="$2"
+  local lib_dir deps_lib autonomy_lib stop_active project_dir repo_root
   local transcript transcript_text last_message turn_text receipt_text dirty
   local session_id transcript_path_raw _dr_key _dr_sdir _dr_baseline_ok _dr_head_moved
   local _dr_f _dr_lines _dr_hs _dr_heads _dr_current
@@ -100,7 +93,6 @@ decision_receipt_run() {
   _se_require_jq "decision-receipt"
   case "$harness" in claude|codex|pi|antigravity) ;; *) _dr_infrastructure_block "unknown harness '$harness' — re-run sync-hooks" ;; esac
 
-  input=$(cat 2>/dev/null || true)
   stop_active=$(printf '%s' "$input" | jq -ers '
     if length != 1 or (.[0] | type != "object") then error("invalid Stop envelope")
     else .[0] | if has("stop_hook_active") then

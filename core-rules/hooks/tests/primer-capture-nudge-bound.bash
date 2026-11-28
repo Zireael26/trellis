@@ -35,6 +35,9 @@ pcn_prepare_hook() {
   local deploy="$BATS_TEST_TMPDIR/primer-hook-copy"
   mkdir -p "$deploy"
   cp -R "${HOOK%/*}/lib" "$deploy/lib"
+  if [ ! -f "$deploy/lib/primer-capture-nudge-core.sh" ] && [ -n "${TRELLIS_ROOT:-}" ]; then
+    cp "$TRELLIS_ROOT/core-rules/hooks/lib/primer-capture-nudge-core.sh" "$deploy/lib/"
+  fi
   cp "$PRIMER_TEST_HOOK" "$deploy/primer-capture-nudge.sh"
   HOOK="$deploy/primer-capture-nudge.sh"
 }

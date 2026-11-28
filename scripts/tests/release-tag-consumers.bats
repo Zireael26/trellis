@@ -49,8 +49,7 @@ scripts/tests/test_tag_push_reuse.py|2|bf6d6c6fae0f6146|T31 fixtures: one valid 
 scripts/tests/test_full_trace.py|2|6dd620a2450f57ea|T32 fixtures: captured fd and relative tag-path operands; no tag discovery or release choice
 core-rules/hooks/trellis-worktree-remove.sh|1|b1520ea92ca3ed9c|worktree remove gate: merged-branch check between HEAD and a commit, never walks tags
 core-rules/hooks/lib/spec-gate-core.sh|6|c8e100318c515c7a|spec-gate range validation: ancestry between push-range base/head, integrated merge commit, recorded diff-base and declaring commit; never reads a tag
-core-rules/hooks/code-review-subagent.sh|3|a58ca3e4f87b1023|delta review: is-ancestor between the last reviewed HEAD and HEAD, and between reviewed commit oids, never reads a tag
-core-rules/codex/hooks/code-review-subagent.sh|3|09f01e1b758f5ba0|codex twin: the same delta-review ancestry check between two commits
+core-rules/hooks/lib/code-review-subagent-core.sh|3|b5ffb07b31098a0d|delta review: is-ancestor between the last reviewed HEAD and HEAD, and between reviewed commit oids, never reads a tag
 core-rules/skills/herdr-foreman/scripts/accept-branch.sh|1|abcaa62ca08b5f1f|is-ancestor between two branch SHAs, no tag involved
 core-rules/skills/process-gate/scripts/lib/diff-base.sh|1|f2894e8dac5d879b|is-ancestor between two commits for base refinement, no tag involved
 scripts/verify-conductor-spec-inventory.mjs|2|b24ec11275dc1812|is-ancestor between main refs, no tag involved

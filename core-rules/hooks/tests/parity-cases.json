@@ -2664,7 +2664,8 @@
           }
         }
       ],
-      "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt"
+      "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt",
+      "warn_rows": [[1000, "{project}/a.txt"], [1000, "{project}/a.txt"]]
     },
     {
       "id": "autonomy-4",
@@ -2693,7 +2694,8 @@
           }
         }
       ],
-      "expect": "warn:1/1:{project}/a.txt | block:{project}/a.txt"
+      "expect": "warn:1/1:{project}/a.txt | block:{project}/a.txt",
+      "warn_rows": [[1000, "{project}/a.txt"]]
     },
     {
       "id": "autonomy-5",
@@ -2815,24 +2817,14 @@
     },
     {
       "id": "read-at-turn-boundary",
-      "reads": [
-        [
-          1000,
-          "{project}/a.txt"
-        ]
-      ],
-      "files": [
-        "a.txt"
-      ],
+      "note": "A current read wins even when this turn's warn budget is exhausted; do not append or clear warnings.",
+      "reads": [[1000, "{project}/a.txt"]],
+      "warns": [[1000, "{project}/a.txt"], [1000, "{project}/a.txt"]],
+      "files": ["a.txt"],
       "turn_epoch": 1000,
-      "envelope": {
-        "session_id": "parity-session",
-        "tool_name": "Edit",
-        "tool_input": {
-          "file_path": "{project}/a.txt"
-        }
-      },
-      "expect": "allow"
+      "envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}},
+      "expect": "allow",
+      "warn_rows": [[1000, "{project}/a.txt"], [1000, "{project}/a.txt"]]
     },
     {
       "id": "new-file",
@@ -3199,21 +3191,32 @@
     },
     {
       "id": "override",
-      "env": {
-        "TRELLIS_REREAD_OVERRIDE": "1"
-      },
-      "files": [
-        "a.txt"
-      ],
+      "env": {"TRELLIS_REREAD_OVERRIDE": "1"},
+      "files": ["a.txt"],
       "turn_epoch": 1000,
-      "envelope": {
-        "session_id": "parity-session",
-        "tool_name": "Edit",
-        "tool_input": {
-          "file_path": "{project}/a.txt"
-        }
-      },
-      "expect": "allow"
+      "envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/d/../a.txt"}},
+      "expect": "allow",
+      "warn_rows": [["clock", "OVERRIDE:{project}/a.txt"]]
+    },
+    {
+      "id": "unavailable-autonomy-policy",
+      "note": "A directory in place of policy fails closed, not as a reread-state error. Claude denies via JSON/exit 0; Codex also emits the reason on stderr and exits 2.",
+      "files": ["a.txt", ".trellis.json/placeholder"],
+      "envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}},
+      "expect": "error:autonomy-policy",
+      "warn_rows": []
+    },
+    {
+      "id": "unavailable-state-directory",
+      "note": "Shell advice repeats without consuming budget when state cannot be written. The in-process Pi oracle has no TSV I/O and consumes its memory budget.",
+      "files": ["a.txt", ".claude/.reread-state", ".codex/.reread-state", ".pi/.reread-state"],
+      "autonomy": 4,
+      "steps": [
+        {"envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}}},
+        {"envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}}}
+      ],
+      "expect": {"claude": "warn:1/1:{project}/a.txt | warn:1/1:{project}/a.txt", "codex": "warn:1/1:{project}/a.txt | warn:1/1:{project}/a.txt", "pi": "warn:1/1:{project}/a.txt | block:{project}/a.txt"},
+      "warn_rows": []
     },
     {
       "id": "transcript-key",
@@ -3692,6 +3695,15 @@
         }
       },
       "expect": "allow"
+    },
+    {
+      "id": "patch-rename-over-existing-file",
+      "note": "Claude sees no outer file_path; Codex checks an existing rename destination even when the source was read. Pi's in-process oracle only evaluates the source of a legacy rename it cannot emit.",
+      "reads": [[2000, "{project}/a.txt"]],
+      "files": ["a.txt", "z.txt"],
+      "turn_epoch": 1000,
+      "envelope": {"session_id": "parity-session", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Update File: a.txt\n*** Move to: z.txt\n@@\n-x\n+y\n*** End Patch"}},
+      "expect": {"claude": "allow", "codex": "warn:1/2:{project}/z.txt", "pi": "allow"}
     },
     {
       "id": "patch-malformed",

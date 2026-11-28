@@ -1097,24 +1097,28 @@ hc_turbo_outputs() {
 # `claude -p` would spawn N side-effecting LLM calls. The 3-rung ladder's rung 3
 # (deterministic regex) ALWAYS resolves, so "no reviewer at any rung" is
 # structurally impossible. The meaningful inheritance-health condition is a
-# review hook wired with a MISSING sibling lib: the wired hook then can't source
-# the ladder and the review silently fails open. So WARN ONLY when the review
-# hook IS present AND lib/code-reviewer.sh is absent; a project that legitimately
-# runs no review (no review hook) is OK with no warning (no manufactured noise).
+# deployed review hook wired with a MISSING sibling core or ladder: review
+# silently fails open. Check both Claude and Codex, but only where the review
+# hook is present. A project with no review hook is OK (no manufactured noise).
 # The <canonical> arg ($2) is part of the standard signature but unused here.
 hc_reviewer_resolvable() {
-  local proj="$1"
-  local hook="$proj/.claude/hooks/code-review-subagent.sh"
-  local lib="$proj/.claude/hooks/lib/code-reviewer.sh"
-  if [ ! -f "$hook" ]; then
+  local proj="$1" dir lib wired=false missing=""
+  for dir in .claude/hooks .codex/hooks; do
+    [ -f "$proj/$dir/code-review-subagent.sh" ] || continue
+    wired=true
+    for lib in code-reviewer.sh code-review-subagent-core.sh; do
+      [ -f "$proj/$dir/lib/$lib" ] || missing="${missing:+$missing; }$dir/lib/$lib MISSING"
+    done
+  done
+  if [ "$wired" = false ]; then
     echo "reviewer-resolvable: no review hook wired — project runs no code-review (OK)"
     return "$HC_OK"
   fi
-  if [ ! -f "$lib" ]; then
-    echo "reviewer-resolvable: code-review hook wired but lib/code-reviewer.sh MISSING — review silently fails open (re-seed hooks)"
+  if [ -n "$missing" ]; then
+    echo "reviewer-resolvable: code-review hook wired but $missing — review silently fails open"
     return "$HC_WARN"
   fi
-  echo "reviewer-resolvable: review hook + reviewer lib both present"
+  echo "reviewer-resolvable: wired review hooks have their core and reviewer libs"
   return "$HC_OK"
 }
 

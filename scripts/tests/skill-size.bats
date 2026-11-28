@@ -301,6 +301,20 @@ PY
   [[ "$output" == *"FAILED (2 Skill roots checked)"* ]] || { echo "$output"; false; }
 }
 
+@test "the canonical checker warns above 300 lines without failing, even without a final newline" {
+  local collection="$SANDBOX/skills" manifest="$SANDBOX/skills/long/SKILL.md"
+  mkdir -p "$collection/long"
+  awk 'BEGIN { for (i=0; i<300; i++) print "short" }' > "$manifest"
+  run "$CHECK" "$collection"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *WARNING* ]] || false
+
+  printf 'last line' >> "$manifest"
+  run "$CHECK" "$collection"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"WARNING:"*"SKILL.md has 301 lines (soft limit: 300)"* ]] || false
+}
+
 @test "all size copies enforce Unicode scalar limits and exact-budget UTF-8" {
   make_skill "$SANDBOX/non-scalar" 1
   make_skill "$SANDBOX/non-scalar-after-nul" 1
@@ -336,7 +350,7 @@ PY
   # fixtures are written; Bats and its output capture remain outside it.
   run /usr/bin/sandbox-exec -p "$profile" /bin/bash -c 'cat <<< probe'
   [ "$status" -ne 0 ]
-  [[ "$output" == *"cannot create temp file"* ]]
+  [[ "$output" == *"cannot create temp file"* ]] || false
   make_skill "$PROJECT/.claude/skills/over" 65537
   for lib in "$LIB" "$REPO_ROOT/core-rules/hooks/lib/skill-size.sh" \
       "$REPO_ROOT/core-rules/codex/hooks/lib/skill-size.sh"; do

@@ -66,7 +66,7 @@ teardown() {
 }
 
 run_gate() {
-  run bash -c "cd '$PROJECT_DIR' && '$SCRIPT' --range=HEAD~1..HEAD"
+  run bash -c 'cd "$1" && shift && bash "$@"' _ "$PROJECT_DIR" "$SCRIPT" "${1:---range=HEAD~1..HEAD}" "${@:2}"
 }
 
 @test "default test timeout allows a full suite plus database-lock wait" {
@@ -1591,23 +1591,73 @@ SH
   [ "$order" = "typecheck,lint,tests" ] || { echo "order=$order; $output"; false; }
 }
 
+fixture_commit() {
+  git -C "$PROJECT_DIR" add -A && git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm fixture
+}
+
+@test "tombstones distinguish touched absence sweeps from live contracts in a nested project" {
+  export PROCESS_GATE_TYPECHECK_CMD=: PROCESS_GATE_LINT_CMD=: PROCESS_GATE_TEST_CMD=:
+  local project="$PROJECT_DIR/app" policy=.claude/skills/process-gate-local/tombstone-tests.denylist probe n=0
+  mkdir -p "$project/${policy%/*}" "$project/tests"
+  printf '%s\n' 'app/tests/credentials.bats' > "$project/$policy"
+  printf '@test "retired ID" {\n  run git grep -q OLD_ID\n  [ "$status" -eq 1 ]\n  run ! git -C "$REPO" grep -q OLD_ID\n}\n\n@test "untouched sibling" {\n  ! git grep -q UNTOUCHED\n}\n\n@test "runtime check removed" {\n  [ -s "$receipt" ]\n  ! git grep -q ANOTHER_RETIRED_ID\n}\n' > "$project/tests/retired.bats"
+  fixture_commit
+  perl -ni -e 's/OLD_ID/OTHER_ID/; print unless /receipt/' "$project/tests/retired.bats"
+  printf '@test "no credential tracked" {\n  ! git grep -q PRIVATE_KEY\n}\n' > "$project/tests/credentials.bats"
+  printf '%s\n' 'app/tests/retired.bats' > "$project/$policy"
+  awk '/^@test "render: check-slop exiting nonzero/ { copy=1 } copy; copy && /^}$/ { exit }' \
+    "$BATS_TEST_DIRNAME/run-all-mode.bats" > "$project/tests/runtime.bats"
+  [ -s "$project/tests/runtime.bats" ]
+  for probe in 'git grep -L REQUIRED' 'git ls-files | xargs grep --files-without-match REQUIRED' \
+    'git ls-files | xargs grep RETIRED | grep -L REQUIRED' 'git ls-files | grep -vE "^(core|docs)/"' \
+    'git -C "$FIXTURE" grep -q RETIRED' 'git -C "$BATS_TEST_TMPDIR/repo" grep -q RETIRED'; do
+    printf '@test "contract %d" {\n  hits="$(%s)"\n  [ -z "$hits" ]\n}\n' "$((++n))" "$probe"
+  done > "$project/tests/contracts.bats"
+  # First block and tracked-file helper lifted from the retired no-legacy-herdr.bats.
+  cat > "$project/no-legacy-herdr.bats" <<'BATS'
+live_files() {
+  git -C "$REPO_ROOT" ls-files -- core-rules scripts .pi AGENT_PI_SETUP.md gotchas.md docs \
+    ':!docs/UPGRADING.md' ':!docs/adr' ':!docs/specs' ':!docs/plans'
+}
+
+BATS
+  printf '%s\n' '@test "no live file calls the old herdr CLI" {' >> "$project/no-legacy-herdr.bats"
+  cat >> "$project/no-legacy-herdr.bats" <<'BATS'
+  local hits
+  hits="$(cd "$REPO_ROOT" && live_files | xargs grep -nIE '\bherdr (pane|agent|tab|workspace|machine|server)\b' -- 2>/dev/null |
+    grep -vE '^(scripts/tests/no-legacy-herdr\.bats|core-rules/skills/herdr-foreman/tests/foreman-start-hc\.bats|core-rules/hooks/tests/pi-review-route\.bats):' || true)"
+  [ -z "$hits" ] || { echo "$hits"; false; }
+}
+BATS
+  fixture_commit
+  : > "$project/tests/retired.bats" # The working copy is not the range head.
+  export CLAUDE_PROJECT_DIR="$project"
+  run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | awk '/possible tombstone test/ { print $5; if ($0 !~ /only checks absence in tracked source/) print $0 }')" = $'app/no-legacy-herdr.bats:6:\napp/tests/retired.bats:1:\napp/tests/retired.bats:11:' ] || { echo "$output"; false; }
+  run_gate --range=HEAD~1..HEAD --tag-push
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run_gate --range=HEAD..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "P49: net test-LOC growth ratchet warns over +400, honors block/off modes, and ignores non-test files" {
   mkdir -p "$PROJECT_DIR/src" "$PROJECT_DIR/tests"
+  local attachment="$PROJECT_DIR/.claude/skills/process-gate-local"
+  mkdir -p "$attachment"
+  printf '%s\n' PROCESS_GATE_TYPECHECK_CMD=: PROCESS_GATE_LINT_CMD=: PROCESS_GATE_TEST_CMD=: > "$attachment/local.config.sh"
+  fixture_commit
   # 500 lines in non-test src file must NOT trigger the test ratchet.
   perl -e 'print "const x$_ = $_;\n" for 1..500' > "$PROJECT_DIR/src/app.ts"
-  git -C "$PROJECT_DIR" add src/app.ts
-  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
-    -c commit.gpgsign=false commit -qm "feat: large src file"
-  export PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true
+  fixture_commit
   run_gate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" != *"net test LOC"* ]] || { echo "$output"; false; }
 
   # +405 net lines in tests/big.test.ts exceeds default +400 budget -> WARN (exit 2).
   perl -e 'print "it(\"case $_\", () => {});\n" for 1..405' > "$PROJECT_DIR/tests/big.test.ts"
-  git -C "$PROJECT_DIR" add tests/big.test.ts
-  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
-    -c commit.gpgsign=false commit -qm "test: bloated suite"
+  fixture_commit
   run_gate
   [ "$status" -eq 2 ] || { echo "$output"; false; }
   [[ "$output" == *"net test LOC +405 exceeds budget +400; consolidate redundant cases or set PROCESS_GATE_TEST_NET_BUDGET"* ]] || { echo "$output"; false; }

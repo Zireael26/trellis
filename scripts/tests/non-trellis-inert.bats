@@ -139,7 +139,9 @@ run_inert_attachment_command() {
   t25_no_attachment_warning "$output"
   assert_manifest_clone_stays_inert "$project_before" "$home_before" "$git_before"
 
-  run t25_run_session_start "$CODEX_SESSION_START" "$T25_PROJECT"
+  # Bind the in-place Codex adapter to the tree it executes from, not the clone.
+  run t25_inert_env env TRELLIS_ROOT="$REPO_ROOT" CODEX_PROJECT_DIR="$T25_PROJECT" \
+    bash "$CODEX_SESSION_START" <<<'{"source":"startup"}'
 
   [ "$status" -eq 0 ]
   t25_no_attachment_warning "$output"
