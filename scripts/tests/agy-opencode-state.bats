@@ -105,6 +105,105 @@ registry_harnesses() {
   jq -c '.projects["personal/agy-state-fixture"].checkouts | to_entries[0].value.harnesses' "$TRELLIS_HOME/registry.json"
 }
 
+assert_exclude_block() {
+  local owner="$1" state_excludes="$2"
+  local expected="$SANDBOX/expected.block" recorded="$SANDBOX/recorded.block"
+  jq -r --argjson state "$state_excludes" '
+    "# --- Trellis local attachment exclude block ---",
+    (["/.trellis/runtime"] + [.artifacts[] | select(.kind != "parent") | "/" + .path] + $state | unique | .[]),
+    "# --- end Trellis local attachment exclude block ---"
+  ' "$owner" > "$expected"
+  jq -rj '.exclude.managed_block_base64 | @base64d' "$owner" > "$recorded"
+  diff -u "$expected" "$recorded"
+  cat "$SANDBOX/exclude.prefix" "$expected" "$SANDBOX/exclude.tail" > "$SANDBOX/exclude.expected"
+  diff -u "$SANDBOX/exclude.expected" "$PROJECT/.git/info/exclude"
+}
+
+@test "legacy state exclude blocks pass doctor and partial detach before release adopt migrates them" {
+  local legacy_version=9.8.0 legacy_src="$SANDBOX/legacy-release" legacy_payload owner journal plan state
+  local exclude="$PROJECT/.git/info/exclude"
+  mkdir -p "$legacy_src"
+  cp -R "$RELEASE_SOURCE/core-rules" "$RELEASE_SOURCE/scripts" "$legacy_src/"
+  printf '%s\n' "$legacy_version" > "$legacy_src/core-rules/VERSION"
+
+  # Keep the harness surface identical and restore the planner/renderer
+  # interface from before state_excludes was introduced in b8874b674.
+  python3 -I - "$legacy_src/scripts" <<'PY'
+import sys
+from pathlib import Path
+
+scripts = Path(sys.argv[1])
+for relative, field in (
+    ("lib/surface-plan.sh", b", state_excludes: $state_excludes"),
+    ("attach-project.sh", b"    + .state_excludes\n"),
+):
+    path = scripts / relative
+    source = path.read_bytes()
+    assert source.count(field) == 1, relative
+    path.write_bytes(source.replace(field, b""))
+PY
+  release_fixture_install "$HOME" "$TRELLIS_HOME" "$legacy_version" "$legacy_src"
+  legacy_payload="$TRELLIS_HOME/releases/$legacy_version/payload"
+  plan="$(bash "$legacy_payload/scripts/lib/surface-plan.sh" --payload "$legacy_payload" --harness antigravity --harness opencode)"
+  printf '%s\n' "$plan" | jq -e 'has("state_excludes") | not' >/dev/null
+
+  printf '# project-authored rule\n*.scratch\n' > "$SANDBOX/exclude.prefix"
+  : > "$SANDBOX/exclude.tail"
+  cp "$SANDBOX/exclude.prefix" "$exclude"
+  run bash "$legacy_payload/scripts/attach-project.sh" attach --fleet personal --release "$legacy_version" \
+    --harness antigravity --harness opencode "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  wait_for_attach_postjobs_at "$PROJECT" "$legacy_payload"
+  owner="$(owner_file)"
+  assert_exclude_block "$owner" '[]'
+
+  run "$LAUNCHER" doctor --project agy-state-fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"managed excludes: exact immutable native-surface block and surrounding user bytes match ownership"* ]] ||
+    { echo "$output"; false; }
+
+  printf '# user tail\n/.claude/.fail-counter\n' > "$SANDBOX/exclude.tail"
+  cat "$SANDBOX/exclude.tail" >> "$exclude"
+  run env ATTACHMENT_FAULT_PHASE=detach-exclude-before bash "$REPO_ROOT/scripts/attach-project.sh" \
+    detach --home "$TRELLIS_HOME" --harness opencode "$PROJECT"
+  [ "$status" -ne 0 ]
+  journal="$(find "$TRELLIS_HOME/state/attachment-journals" -name 'detach-*.json' -print)"
+  jq -e '.external.exclude_action == "rewrite"' "$journal" >/dev/null
+  run bash -c '. "$1"; _attachment_detach_journal_valid "$2"' _ "$REPO_ROOT/scripts/lib/attachment.sh" "$journal"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run bash -c '. "$1"; _attachment_detach_python_filters journal-valid "$2"' _ "$REPO_ROOT/scripts/lib/attachment.sh" "$journal"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  run "$LAUNCHER" detach --harness opencode "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$journal" ]
+  [ ! -e "$PROJECT/.opencode/opencode.json" ]
+  [ -f "$PROJECT/.agents/hooks.json" ]
+  [ "$(registry_harnesses)" = '["antigravity"]' ]
+  jq -e --arg release "$legacy_version" '.release == $release and .harnesses == ["antigravity"]' "$owner" >/dev/null
+  assert_exclude_block "$owner" '[]'
+  run "$LAUNCHER" doctor --project agy-state-fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"managed excludes: exact immutable native-surface block matches; surrounding user bytes drifted"* ]] ||
+    { echo "$output"; false; }
+
+  plan="$(bash "$PAYLOAD/scripts/lib/surface-plan.sh" --payload "$PAYLOAD" --harness antigravity)"
+  state="$(printf '%s\n' "$plan" | jq -ce '.state_excludes | select(type == "array" and length > 0)')"
+  run "$LAUNCHER" release adopt 9.9.9 --project agy-state-fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  jq -e '.release == "9.9.9" and .harnesses == ["antigravity"]' "$owner" >/dev/null
+  assert_exclude_block "$owner" "$state"
+  run "$LAUNCHER" doctor --project agy-state-fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"managed excludes: exact immutable native-surface block matches; surrounding user bytes drifted"* ]] ||
+    { echo "$output"; false; }
+
+  run "$LAUNCHER" detach "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cat "$SANDBOX/exclude.prefix" "$SANDBOX/exclude.tail" > "$SANDBOX/exclude.expected"
+  diff -u "$SANDBOX/exclude.expected" "$exclude"
+}
+
 @test "partial detach across antigravity and opencode in both orders rewrites exclude, keeps doctor green, and restores exclude on final detach" {
   # Order A: detach opencode first, keep antigravity
   printf '# pre-attach user rule\n*.scratch\n' > "$PROJECT/.git/info/exclude"

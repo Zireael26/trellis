@@ -22,6 +22,7 @@ run_case() {
         case "$T12_RETRY_CONTROL_MODE:$count" in
           once:1|continuous:*) echo BAD-UNPUBLISHED-SENTINEL; return 75 ;;
           file:*) echo BAD-UNPUBLISHED-SENTINEL; return 76 ;;
+          registry-once:1|registry:*) echo BAD-UNPUBLISHED-SENTINEL; return 74 ;;
           clean:*) echo clean; return 3 ;;
           *) echo clean; return 0 ;;
         esac
@@ -38,3 +39,5 @@ run_case once 0 2 clean || exit 11
 run_case continuous 4 3 'state directory kept changing' || exit 12
 run_case file 4 1 'guarded input changed' || exit 13
 run_case clean 3 1 clean || exit 14
+run_case registry-once 0 2 clean || exit 15
+run_case registry 4 3 'registry changed during diagnostic' || exit 16

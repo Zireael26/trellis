@@ -62,7 +62,7 @@ PY
 }
 
 @test "read-only roster agents retain explicit isolation off" {
-  for name in Explore Plan astra-ro gemini-ro haiku-ro security-reviewer sol-ro; do
+  for name in Explore Plan astra-ro haiku-ro security-reviewer sol-ro; do
     run frontmatter_value "$AGENTS/$name.md" isolation
     [ "$status" -eq 0 ] || { printf '%s.md is missing isolation metadata\n' "$name" >&2; false; }
     [ "$output" = off ] || { printf '%s.md isolation is %s, expected off\n' "$name" "$output" >&2; false; }

@@ -9,8 +9,7 @@ from typing import Any
 from .capture import CaptureResult, atomic_write, capture_command
 from .models import canonical_json
 
-SCANNER_PACKAGE = "geo-optimizer-skill==4.16"
-SCANNER_VERSION = "4.16"
+SCANNER_PACKAGE = "geo-optimizer-skill==4.31.2"
 
 
 def scanner_argv(url: str) -> list[str]:

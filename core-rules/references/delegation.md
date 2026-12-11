@@ -132,6 +132,26 @@ on unit shape, so same-shape units should land on one lane anyway; mix lanes whe
 units genuinely differ, not for variety. This is a scheduling preference with no
 correctness cost: it changes which agent runs a unit, never what that agent can do.
 
+## Fewer, longer-lived agents
+
+Owner direction 2026-12-07, from the token audit: most spend in a fan-out is cold
+agents re-reading context another agent already holds.
+
+- **Batch same-shape units per agent.** Give one agent a work order of several
+  same-shape units that share files or context, not one agent per unit. Split
+  only where units share no context or need separate worktrees.
+- **Reuse before you respawn.** When follow-up work lands on context a live or
+  finished agent already holds, continue that agent — `SendMessage` for a Claude
+  teammate, `hc send` for a pi agent — before spawning a fresh one.
+- **A fresh context is still required for independent review.** Reuse an agent
+  for more of the same work, never to review its own output.
+- **Reuse does not suspend teardown.** Keep an agent warm only while more work
+  for it is queued this turn; once none is, `TaskStop` it (or `hc kill` then
+  `hc rm`) as § Flat Agent lifecycle requires.
+- **Route each agent by the Claude-family routing rule.** Opus high, Opus medium
+  for judgement fan-out, Haiku xhigh for mechanical units at or under 100K
+  context (`core-rules/references/model-routing.md`).
+
 ## Routing to an executor node
 
 - When a dispatchable executor node is available, route classified

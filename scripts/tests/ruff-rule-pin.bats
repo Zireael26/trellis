@@ -3,7 +3,7 @@
 #
 # Both gate rows ran bare `ruff check`, so the rule set was whatever the
 # resolved binary enabled by default. With no config anywhere, ruff 0.16.7
-# enables a wider set than 0.15.5 (CI's pin) and failed every PR gate with 35
+# enables a wider set than 0.15.5 (the CI pin at the time) and failed every PR gate with 35
 # findings that 0.15.5 does not report. The pin is `--isolated` (no config
 # discovery) plus an explicit `--select`, in both rows.
 #

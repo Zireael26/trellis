@@ -31,6 +31,7 @@ invoke_from() {
 
 @test "both Stop adapters block an unavailable project directory" {
   export CODEX_PROJECT_DIR="$BATS_TEST_TMPDIR/missing-project"
+  export CLAUDE_PROJECT_DIR="$CODEX_PROJECT_DIR"
   local leaf expected
   for leaf in "$HOOKS_DIR/stop-verify.sh" "$STOP"; do
     expected=0; [ "$leaf" != "$HOOKS_DIR/stop-verify.sh" ] || expected=2
@@ -53,13 +54,16 @@ invoke_from() {
   invoke_from "$A" "$STOP" '{"session_id":"mismatch","last_assistant_message":"Done."}'
   [ "$status" -eq 0 ]
   printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("project directory"))' >/dev/null
-  # A new prompt from the intended checkout clears the stale mismatch.
-  event="$(jq -nc --arg cwd "$A/pkg" '{session_id:"mismatch",cwd:$cwd,last_assistant_message:"Done. <!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}')"
+  # A new prompt from the intended checkout clears the stale mismatch. The
+  # Stop still reads this turn as unknown and A has no checks, so it may owe a
+  # receipt (its commits could not be inspected), never the mismatch block.
+  event="$(jq -nc --arg cwd "$A/pkg" '{session_id:"mismatch",cwd:$cwd,last_assistant_message:"Done."}')"
   invoke_from "$A/pkg" "$BASE" "$event"
   [ "$status" -eq 0 ]
   invoke_from "$A/pkg" "$STOP" "$event"
   [ "$status" -eq 0 ]
-  [[ "$output" != *'"decision":"block"'* ]] || false
+  [[ "$output" != *'project directory'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'"decision":"block"'* ]] || printf '%s' "$output" | jq -e '.reason | startswith("receipts:")' >/dev/null
 }
 
 @test "T30 Codex mismatch never appends while the nonce lock is held" {
@@ -111,7 +115,7 @@ invoke_from() {
   [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("project directory"))' >/dev/null || { echo "mismatch was not retained: $output"; return 1; }
 }
 
-@test "143-stop distinct linked worktrees are not treated as the same checkout" {
+@test "143-stop resolves a linked worktree without consuming the inherited checkout state" {
   local other="$BATS_TEST_TMPDIR/linked" event
   # Separate flags: the suite's Git fence parses worktree options one by one.
   git -C "$A" worktree add -q -b linked "$other"
@@ -119,9 +123,17 @@ invoke_from() {
   invoke_from "$other" "$BASE" "$event"
   [ "$status" -eq 0 ]
   printf 'linked change\n' > "$other/app.js"
+  # A configured check that cannot run (an ESLint config, no node_modules)
+  # keeps the receipts block this case observes; a repo with no checks passes
+  # as unverified. Both files are excluded (info/exclude is shared).
+  printf '{"name":"linked-fx","devDependencies":{"left-pad":"1.3.0"}}\n' > "$other/package.json"
+  printf '{}\n' > "$other/.eslintrc.json"
+  printf '/package.json\n/.eslintrc.json\n' >> "$A/.git/info/exclude"
   invoke_from "$other" "$STOP" "$event"
   [ "$status" -eq 0 ]
-  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("project directory"))' >/dev/null
+  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("receipts"))' >/dev/null
+  [ -f "$other/.codex/.fail-counter" ]
+  [ ! -f "$A/.codex/.fail-counter" ]
 }
 
 @test "143-stop explicit Codex project and a same-worktree subdirectory remain authoritative" {

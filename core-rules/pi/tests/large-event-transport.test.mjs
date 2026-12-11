@@ -23,7 +23,7 @@ function fixture(t) {
   copyFileSync(supervisor, resolve(cwd, '.trellis/runtime/core-rules/hooks/lib/guard-supervise.pl'));
   writeFileSync(resolve(cwd, '.trellis/runtime/trellis.config.json'), '{}');
   writeFileSync(resolve(cwd, '.agents/rules/trellis.md'), 'Scratch policy');
-  for (const name of ['block-destructive.sh', 'pr-gate-shiftleft.sh', 'truncation-check.sh']) {
+  for (const name of ['block-destructive.sh', 'pr-gate-shiftleft.sh']) {
     writeFileSync(resolve(cwd, '.trellis/runtime/core-rules/codex/hooks', name), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
   }
   const calls = [], handlers = new Map();

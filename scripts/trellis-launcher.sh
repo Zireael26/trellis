@@ -384,9 +384,10 @@ launcher_validate_machine_config() {
       and ((has("shared_infra_root") | not) or (.shared_infra_root | absolute_safe_path));
 
     # The heavy supervisor owns slot typing (spec 054). A bad
-    # process_gate_slots value must reach it for diagnosis and a cap of 1.
+    # process_gate_slots value must reach it for diagnosis and a cap of 1;
+    # so must the process-gate overflow tuning keys.
     # The Stop hook alone types projects (spec 072).
-    closed_object(["schema_version", "source_root", "release_remote", "active_cli_release", "default_fleet", "fleets"]; ["$schema", "heavy_slots", "heavy_light_slots", "process_gate_slots", "projects"])
+    closed_object(["schema_version", "source_root", "release_remote", "active_cli_release", "default_fleet", "fleets"]; ["$schema", "heavy_slots", "heavy_light_slots", "process_gate_slots", "process_gate_max_hold_seconds", "process_gate_overflow_load_per_cpu", "process_gate_overflow_disk_floor_gib", "process_gate_overflow_disk_floor_pct", "projects"])
     and ((has("$schema") | not) or (."$schema" | no_controls and length > 0))
     and .schema_version == 1
     and (.source_root | absolute_safe_path)
@@ -4692,6 +4693,8 @@ sub gate_status {
   my $last = read_gate_record('last') // {};
   my $reason = $last->{reason} // 'none';
   $reason = 'none' unless $reason =~ /\A(?:same-repo|ordinary-full|load|memory|swap|disk|probe-unknown|stagger|config|gate-full|none)\z/;
+  my $detail = ($reason ne 'none' && defined $last->{detail} && !ref($last->{detail})
+    && $last->{detail} =~ /\A[\x20-\x7e]{1,160}\z/) ? " ($last->{detail})" : '';
   my $effective = 1;
   my $sole = $primary // $overflow;
   if ($n->{gate} == 2 && (!$overflow || (defined $overflow->{slot} && $overflow->{slot} <= $n->{heavy}))) {
@@ -4702,7 +4705,7 @@ sub gate_status {
       $effective = 2;
     }
   }
-  print "process_gate_slots=$n->{gate} effective_process_gate_slots=$effective last-denial=$reason\n";
+  print "process_gate_slots=$n->{gate} effective_process_gate_slots=$effective last-denial=$reason$detail\n";
   for my $row (['primary', $primary], ['overflow', $overflow]) {
     my ($kind, $r) = @$row;
     my $label = "process-gate $kind";
@@ -4715,9 +4718,17 @@ sub gate_status {
       my $borrow = $kind eq 'overflow' ? " borrowed=slot-$r->{slot}" : '';
       my $drain = $kind eq 'overflow' && $effective == 1 ? ' (draining)' : '';
       my $where = defined $r->{worktree} ? ' worktree=' . shell_quote($r->{worktree}) : '';
-      print "$label: held$drain$borrow", ($info ? " pid=$info->[0]" : ''), "$where\n";
+      print "$label: held$drain$borrow", ($info ? " pid=$info->[0]" : ''), $where, holder_commit($info), "\n";
     }
   }
+}
+
+# The commit a process-gate holder is testing, from the PG_TESTS_HEAD its
+# argv carries, so a waiting caller can tell whose push holds the slot.
+sub holder_commit {
+  my $info = shift;
+  return '' unless $info && $info->[3] =~ /(?:\A|\s)PG_TESTS_HEAD=([0-9a-f]{7,64})(?=\s|\z)/;
+  return " commit=$1";
 }
 
 # Bash %q-compatible quoting, so the info file's argv field round-trips through
@@ -4776,7 +4787,7 @@ if ($mode eq 'status') {
       }
       my $info = read_info($p, $i);
       if ($info) {
-        print "$label $i: held$retired lane=$info->[1] pid=$info->[0] since=$info->[2] argv=$info->[3]\n";
+        print "$label $i: held$retired lane=$info->[1] pid=$info->[0] since=$info->[2]", holder_commit($info), " argv=$info->[3]\n";
       } else {
         print "$label $i: held$retired unknown\n";
       }
@@ -4932,8 +4943,8 @@ sub metadata_one {
 }
 sub metadata_valid {
   my ($v) = @_;
-  # Leave process_gate_slots for the heavy supervisor to diagnose and clamp.
-  return 0 unless metadata_closed($v,[qw(schema_version source_root release_remote active_cli_release default_fleet fleets)],['$schema',qw(heavy_slots heavy_light_slots process_gate_slots projects)]);
+  # Leave process_gate_slots and the overflow tuning keys for the heavy supervisor to diagnose.
+  return 0 unless metadata_closed($v,[qw(schema_version source_root release_remote active_cli_release default_fleet fleets)],['$schema',qw(heavy_slots heavy_light_slots process_gate_slots process_gate_max_hold_seconds process_gate_overflow_load_per_cpu process_gate_overflow_disk_floor_gib process_gate_overflow_disk_floor_pct projects)]);
   return 0 if exists($v->{'$schema'}) && !(metadata_clean($v->{'$schema'}) && length($v->{'$schema'}));
   return 0 unless metadata_one($metadata_schema_literal);
   return 0 unless metadata_absolute($v->{source_root}) && metadata_clean($v->{release_remote}) && length($v->{release_remote});

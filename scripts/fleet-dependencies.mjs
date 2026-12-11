@@ -3,8 +3,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
+const MAX_LOCKFILE_BYTES = 64 * 1024 * 1024
+const JS_LOCKFILES = new Map([
+  ['pnpm-lock.yaml', { manager: 'pnpm', parse: parsePnpmLock }],
+  ['package-lock.json', { manager: 'npm', parse: parseNpmLock }],
+  ['bun.lock', { manager: 'bun', parse: parseBunLock }],
+])
+const JS_LOCK_MANAGERS = [...JS_LOCKFILES.values()].map(({ manager }) => manager)
 const SKIP_SEGMENTS = [
   'node_modules/', '.next/', '.nuxt/', '.turbo/', '.codex/', '.claude/worktrees/',
   '.git/', 'dist/', 'build/', 'out/', 'target/', 'Library/PackageCache/', '.venv/',
@@ -28,7 +36,7 @@ const REGISTRY_STATE_EXIT = 4
 
 const VALUE_OPTIONS = new Set([
   'baseline', 'ledger', 'ref', 'project', 'output', 'vulnerability-report',
-  'today', 'home', 'fleet',
+  'today', 'home', 'fleet', 'snapshot',
 ])
 const RETIRED_OPTIONS = new Set(['registry', 'blacklist', 'projects-root'])
 
@@ -131,6 +139,52 @@ function listLocalRegistry(selection) {
   return snapshot
 }
 
+// A scheduled task materializes the registry once (snapshot.json) and pins the
+// run to it, so the roster cannot drift while the run is going and the slow
+// `registry.sh list` is not paid again per invocation. The file alone is not
+// authority: it is accepted only beside a ready materialization manifest that
+// names it, matches its digest and fleet, and agrees with its row counts, so a
+// stale, edited or foreign listing never evaluates as the registry.
+function readRegistrySnapshot(file, selection) {
+  const manifestPath = path.join(path.dirname(file), 'manifest.json')
+  if (!fs.existsSync(manifestPath)) fail(`registry snapshot ${file} has no sibling materialization manifest.json`, REGISTRY_STATE_EXIT)
+  // A link could point either file at another materialization's contents.
+  for (const candidate of [file, manifestPath]) {
+    if (fs.lstatSync(candidate).isSymbolicLink()) fail(`${candidate} is a symlink; a materialized ${path.basename(candidate)} must be a regular file`, REGISTRY_STATE_EXIT)
+  }
+  const manifest = readJson(manifestPath)
+  if (manifest?.schema_version !== 1) fail(`materialization manifest ${manifestPath} has schema_version ${manifest?.schema_version ?? 'missing'}; expected 1`, REGISTRY_STATE_EXIT)
+  if (typeof manifest.task !== 'string' || !manifest.task) fail(`materialization manifest ${manifestPath} names no task`, REGISTRY_STATE_EXIT)
+  if (manifest.status !== 'ready') fail(`materialization manifest ${manifestPath} is not ready (status ${manifest?.status ?? 'missing'})`, REGISTRY_STATE_EXIT)
+  if (manifest.files?.snapshot !== path.basename(file)) fail(`materialization manifest ${manifestPath} does not name ${path.basename(file)} as its snapshot`, REGISTRY_STATE_EXIT)
+  if (manifest.fleet !== selection.fleet) fail(`registry snapshot ${file} is for fleet ${manifest.fleet ?? '(none)'}, not the selected fleet ${selection.fleet}`)
+  const bytes = fs.readFileSync(file)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  if (manifest.snapshot?.sha256 !== digest) fail(`registry snapshot ${file} sha256 ${digest} does not match its manifest (${manifest.snapshot?.sha256 ?? 'none'})`, REGISTRY_STATE_EXIT)
+  let snapshot
+  try {
+    snapshot = JSON.parse(bytes.toString('utf8'))
+  } catch (error) {
+    fail(`registry snapshot ${file} is not valid JSON: ${error.message}`)
+  }
+  if (snapshot?.schema_version !== 1 || !Array.isArray(snapshot.entries)) {
+    fail(`registry snapshot ${file} is not a schema_version 1 listing with entries`)
+  }
+  // The same partial-listing guard the live path applies: the identity_error
+  // rows that would raise class 4 must be exactly the ones the materializer
+  // recorded, and the listing must be the whole recorded listing.
+  const counts = {
+    entry_count: snapshot.entries.length,
+    identity_error_entry_count: snapshot.entries.filter((row) => row?.availability === REGISTRY_STATE_AVAILABILITY).length,
+    unavailable_entry_count: snapshot.entries.filter((row) => row?.availability === 'unavailable').length,
+  }
+  for (const [field, actual] of Object.entries(counts)) {
+    if (manifest.snapshot[field] !== actual) fail(`registry snapshot ${file} has ${field} ${actual}; its manifest records ${manifest.snapshot[field] ?? 'none'}`, REGISTRY_STATE_EXIT)
+  }
+  if (snapshot.entries.some((row) => row?.fleet !== selection.fleet)) fail(`registry snapshot ${file} carries rows outside fleet ${selection.fleet}`, REGISTRY_STATE_EXIT)
+  return snapshot
+}
+
 function unavailableRegistryRow(row) {
   return {
     fleet: row.fleet ?? null,
@@ -163,26 +217,23 @@ function registryIneligibility(row) {
 
 function localRegistryProjects(snapshot, selection, requestedProject) {
   const fleetRows = snapshot.entries.filter((row) => row.fleet === selection.fleet)
-  // A registry state error is a property of the REGISTRY, not of the selection.
-  // Computing it from the filtered rows let a `--project P` run whose own row is
-  // healthy exit 0 while the registry was corrupt, so it is computed here from
-  // the full fleet listing and reported and aggregated regardless of P.
-  const stateErrors = fleetRows
+  // Only state errors in SELECTED rows raise the class. A fleet-wide run selects
+  // every row; a `--project P` run selects P's rows, and a sibling's corrupt row
+  // (a deleted scratch worktree, say) is still reported, as info, so it is
+  // never silent but cannot fail P's verdict. Rows are reported, never repaired.
+  const fleetStateErrors = fleetRows
     .filter((row) => row.availability === REGISTRY_STATE_AVAILABILITY)
     .map(unavailableRegistryRow)
+  const stateErrors = requestedProject
+    ? fleetStateErrors.filter((row) => row.project === requestedProject)
+    : fleetStateErrors
+  const outsideSelection = fleetStateErrors.filter((row) => !stateErrors.includes(row))
   let rows = fleetRows
   if (requestedProject) {
     rows = rows.filter((row) => row.project_id === requestedProject)
     if (rows.length === 0) {
-      // A plain typo over a clean registry stays a usage error. When the
-      // registry ALSO carries identity-validation failures, exiting 2 here would
-      // discard every state error computed above — the corrupt registry would go
-      // unreported because the caller mistyped a project name. Report the rows
-      // and take the higher class.
-      const message = `project is not registered in local fleet ${selection.fleet}: ${requestedProject}`
-      if (stateErrors.length === 0) fail(message)
-      reportUnavailable(stateErrors)
-      fail(message, REGISTRY_STATE_EXIT)
+      reportOutsideSelection(outsideSelection)
+      fail(`project is not registered in local fleet ${selection.fleet}: ${requestedProject}`)
     }
   }
   const unavailable = rows
@@ -196,6 +247,7 @@ function localRegistryProjects(snapshot, selection, requestedProject) {
       root: row.root,
       checkout_id: row.checkout_id ?? null,
       worktree_id: row.worktree_id ?? null,
+      git_common_dir: typeof row.git_common_dir === 'string' ? row.git_common_dir : null,
     }))
   if (requestedProject && projects.length === 0) {
     const details = [...new Set(rows.map(registryIneligibility))].join('; ')
@@ -208,7 +260,72 @@ function localRegistryProjects(snapshot, selection, requestedProject) {
       selectionStateError ? REGISTRY_STATE_EXIT : 1,
     )
   }
-  return { projects, unavailable, stateErrors }
+  const registeredNames = new Set(fleetRows.map((row) => row.project_id))
+  return { projects, unavailable, stateErrors, outsideSelection, registeredNames }
+}
+
+function reportOutsideSelection(rows) {
+  for (const row of rows) {
+    console.error(`INFO registry-state-outside-selection ${row.fleet}/${row.project}: ${row.root ?? '(no recorded worktree root)'} (${row.availability})`)
+  }
+}
+
+function gitLine(root, gitArgs) {
+  return execFileSync('git', ['-C', root, ...gitArgs], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+}
+
+// Every worktree of a clone shares its refs, so evaluating `origin/main` once
+// per worktree row repeated each finding (134 rows for one project). Rows collapse
+// to one evaluation per project + git common dir + resolved commit; the collapsed
+// rows stay visible on the evaluated entry. A fetch or ref that fails marks the
+// project incomplete and the run continues, instead of ending the fleet run.
+function selectEvaluationRows(rows, ref, fetch) {
+  if (ref === 'worktree') return { projects: rows, incomplete: [] }
+  const fetchBranch = fetch ? ref.slice('origin/'.length) : null
+  const incomplete = []
+  const markIncomplete = (members, reason) => {
+    for (const row of members) incomplete.push({ project: row.name, fleet: row.fleet, root: row.root, reason })
+  }
+  const clones = new Map()
+  for (const row of rows) {
+    let commonDir = row.git_common_dir
+    if (!commonDir) {
+      try {
+        commonDir = gitLine(row.root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+      } catch {
+        markIncomplete([row], 'not a readable git worktree')
+        continue
+      }
+    }
+    const key = `${row.name}\0${commonDir}`
+    if (!clones.has(key)) clones.set(key, { commonDir, members: [] })
+    clones.get(key).members.push(row)
+  }
+  const evaluated = new Map()
+  for (const { commonDir, members } of clones.values()) {
+    if (fetch) {
+      try {
+        execFileSync('git', ['-C', members[0].root, 'fetch', '--no-tags', 'origin', `+refs/heads/${fetchBranch}:refs/remotes/origin/${fetchBranch}`], { stdio: 'ignore', timeout: 30_000 })
+      } catch {
+        markIncomplete(members, `fresh origin/${fetchBranch} fetch failed`)
+        continue
+      }
+    }
+    for (const row of members) {
+      let commit
+      try {
+        commit = gitLine(row.root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+      } catch {
+        markIncomplete([row], `${ref} does not resolve to a commit`)
+        continue
+      }
+      const key = `${row.name}\0${commonDir}\0${commit}`
+      const existing = evaluated.get(key)
+      if (existing) existing.collapsed_rows.push({ root: row.root, checkout_id: row.checkout_id, worktree_id: row.worktree_id })
+      else evaluated.set(key, { ...row, commit, collapsed_rows: [] })
+    }
+  }
+  return { projects: [...evaluated.values()], incomplete }
 }
 
 function cleanVersion(value) {
@@ -294,7 +411,26 @@ class ProjectSource {
   read(file) {
     if (!this.has(file)) return null
     if (this.ref === 'worktree') return fs.readFileSync(path.join(this.root, file), 'utf8')
-    return execFileSync('git', ['-C', this.root, 'show', `${this.ref}:${file}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    return execFileSync('git', ['-C', this.root, 'show', `${this.ref}:${file}`], { encoding: 'utf8', maxBuffer: MAX_LOCKFILE_BYTES })
+  }
+
+  readLock(file) {
+    let fd
+    try {
+      if (this.ref !== 'worktree') return this.read(file)
+      const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+      fd = fs.openSync(path.join(this.root, file), flags)
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size > MAX_LOCKFILE_BYTES) throw new Error('invalid lockfile size or type')
+      const bytes = Buffer.alloc(stat.size)
+      const count = fs.readSync(fd, bytes)
+      if (count !== stat.size || fs.fstatSync(fd).size !== count) throw new Error('lockfile size changed')
+      return bytes.toString('utf8')
+    } catch {
+      throw new UnreadableManifest(`${file}: could not read a regular lockfile up to 64 MiB`)
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
+    }
   }
 }
 
@@ -309,22 +445,23 @@ function parsePnpmImporters(text) {
   let bucket = null
   let dependency = null
   for (const line of text.split(/\r?\n/)) {
-    if (line === 'importers:') {
+    if (/^importers:[ \t]*(?:\{\})?[ \t]*$/.test(line)) {
       inImporters = true
       continue
     }
-    if (inImporters && /^\S/.test(line) && line !== 'importers:') break
+    if (inImporters && /^\S/.test(line)) break
     if (!inImporters) continue
-    let match = line.match(/^  ([^ ].*):\s*$/)
+    let match = line.match(/^  (\S.*?):[ \t]*(?:\{\})?[ \t]*$/)
     if (match) {
-      importer = unquoteYamlKey(match[1])
+      importer = new Map()
+      resolved.set(unquoteYamlKey(match[1]), importer)
       bucket = null
       dependency = null
       continue
     }
-    match = line.match(/^    ([^ ].*):\s*$/)
-    if (match && ['dependencies', 'devDependencies', 'optionalDependencies'].includes(match[1])) {
-      bucket = match[1]
+    match = line.match(/^    (\S[^:]*):/)
+    if (match) {
+      bucket = ['dependencies', 'devDependencies', 'optionalDependencies'].includes(match[1])
       dependency = null
       continue
     }
@@ -335,54 +472,170 @@ function parsePnpmImporters(text) {
     }
     match = line.match(/^        version:\s*(.+?)\s*$/)
     if (match && importer && dependency) {
-      const version = cleanVersion(match[1])
-      if (version) resolved.set(`${importer}\0${dependency}`, version)
+      const version = cleanVersion(match[1].split('(')[0])
+      if (version) importer.set(dependency, version)
     }
   }
   return resolved
 }
 
-function parsePnpmGraph(text) {
-  const resolved = new Map()
+function addGraphVersion(graph, name, version) {
+  if (!graph.has(name)) graph.set(name, new Set())
+  graph.get(name).add(version)
+}
+
+function parsePnpmGraph(text, graph) {
   let inPackages = false
   for (const line of text.split(/\r?\n/)) {
-    if (line === 'packages:' || line === 'snapshots:') {
+    if (/^(?:packages|snapshots):[ \t]*$/.test(line)) {
       inPackages = true
       continue
     }
     if (inPackages && /^\S/.test(line)) inPackages = false
     if (!inPackages) continue
-    const match = line.match(/^  ['"]?(.+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\([^:]+\))?['"]?:\s*$/)
+    const match = line.match(/^  ['"]?((?:@[^/\s]+\/)?[^@/\s'"]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\([^:]+\))?['"]?:\s*(?:\{\})?$/)
     if (!match) continue
-    const name = match[1]
-    if (!resolved.has(name)) resolved.set(name, new Set())
-    resolved.get(name).add(match[2])
+    addGraphVersion(graph, match[1], match[2])
   }
-  return resolved
 }
 
-function parseNpmLock(text) {
-  const lock = JSON.parse(text)
-  const resolved = new Map()
-  for (const [key, value] of Object.entries(lock.packages ?? {})) {
-    if (!value?.version || !key.includes('node_modules/')) continue
-    const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)
-    const existing = resolved.get(name)
-    if (!existing || compareVersions(value.version, existing) > 0) resolved.set(name, value.version)
+function parsePnpmLock(file, text) {
+  const documents = text.split(/^---[ \t]*(?:#.*)?\r?$/m)
+  if (documents.length > 1 && documents[0].split(/\r?\n/).every((line) => {
+    const trimmed = line.trim()
+    return !trimmed || trimmed.startsWith('#')
+  })) documents.shift()
+  for (const document of documents) {
+    if (!/^lockfileVersion:[ \t]*(['"]?)\d+(?:\.\d+)?\1[ \t]*\r?$/m.test(document)) {
+      throw new UnreadableManifest(`${file}: no valid lockfileVersion header in a YAML document`)
+    }
   }
-  return resolved
+  // pnpm adds a boot document ahead of the project document. Runtime
+  // resolutions come from the latter; both contribute to the floor checks.
+  const project = documents.at(-1)
+  const needsImporters = documents.length > 1 || /^importers:/m.test(project)
+  if (needsImporters && !/^importers:[ \t]*(?:\{\})?[ \t]*\r?$/m.test(project)) {
+    throw new UnreadableManifest(`${file}: no readable project importers`)
+  }
+  const importers = parsePnpmImporters(project)
+  const graph = new Map()
+  for (const document of documents) parsePnpmGraph(document, graph)
+  return {
+    graph,
+    covers: (workspace) => importers.has(workspace),
+    resolve: (workspace, name) => importers.get(workspace)?.get(name),
+  }
 }
 
-function npmGraph(text) {
-  const lock = JSON.parse(text)
-  const resolved = new Map()
-  for (const [key, value] of Object.entries(lock.packages ?? {})) {
-    if (!value?.version || !key.includes('node_modules/')) continue
-    const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)
-    if (!resolved.has(name)) resolved.set(name, new Set())
-    resolved.get(name).add(value.version)
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseNpmLock(file, text) {
+  const lock = parseJsonFile(file, text)
+  if (!isRecord(lock?.packages)) {
+    throw new UnreadableManifest(`${file}: no readable npm packages table`)
   }
-  return resolved
+  const { packages } = lock
+  const graph = new Map()
+  for (const [key, value] of Object.entries(packages)) {
+    if (!isRecord(value) || (value.name !== undefined && typeof value.name !== 'string') ||
+        (value.version !== undefined && typeof value.version !== 'string')) {
+      throw new UnreadableManifest(`${file}: invalid npm package entry`)
+    }
+    const installedName = key.match(/(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/)?.[1]
+    if (installedName && typeof value.version === 'string') {
+      addGraphVersion(graph, value.name ?? installedName, value.version)
+    }
+  }
+  return {
+    graph,
+    covers: (workspace) => workspace === '.' || Object.hasOwn(packages, workspace),
+    resolve(workspace, name) {
+      // Resolve a dependency from the owning workspace's installed path,
+      // including hoisted entries. Other packages may install another version.
+      for (let dir = workspace; ; dir = path.posix.dirname(dir)) {
+        const key = path.posix.join(dir, 'node_modules', name)
+        if (Object.hasOwn(packages, key)) return packages[key].version
+        if (dir === '.') return undefined
+      }
+    },
+  }
+}
+
+function normalizeJsonc(file, text) {
+  // Match strings before comments, replacing comments with whitespace so
+  // adjacent tokens stay distinct. JSON.parse handles the remaining grammar.
+  const string = /"(?:[^"\\]|\\[\s\S])*"/.source
+  const comment = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/.source
+  const stripped = text.replace(new RegExp(`${string}|${comment}`, 'g'), (token) => {
+    if (token.startsWith('"')) return token
+    if (token.startsWith('/*') && (token.length < 4 || !token.endsWith('*/'))) {
+      throw new UnreadableManifest(`${file}: unterminated JSONC comment`)
+    }
+    return ' '
+  })
+  const trailingComma = /,\s*(?=[}\]])/.source
+  return stripped.replace(new RegExp(`${string}|${trailingComma}`, 'g'), (token, offset) => {
+    if (!token.startsWith(',')) return token
+    let previous = offset - 1
+    while (previous >= 0 && /\s/.test(stripped[previous])) previous--
+    return previous >= 0 && !'{[:,'.includes(stripped[previous]) ? '' : token
+  })
+}
+
+function parseBunLock(file, text) {
+  const lock = parseJsonFile(file, normalizeJsonc(file, text))
+  if (![0, 1, 2, 3].includes(lock?.lockfileVersion) || !isRecord(lock.workspaces) ||
+      !isRecord(lock.workspaces['']) || (lock.packages !== undefined && !isRecord(lock.packages))) {
+    throw new UnreadableManifest(`${file}: invalid or unsupported Bun text lockfile`)
+  }
+  const { workspaces, packages = {} } = lock
+  const installed = new Map()
+  const graph = new Map()
+  for (const [key, tuple] of Object.entries(packages)) {
+    if (!Array.isArray(tuple) || typeof tuple[0] !== 'string') {
+      throw new UnreadableManifest(`${file}: invalid Bun package entry`)
+    }
+    const match = tuple[0].match(/^((?:@[^/\s]+\/)?[^@\s/]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/)
+    // Workspace, URL and local references can have no version in the lock.
+    installed.set(key, match?.[2])
+    if (match) addGraphVersion(graph, match[1], match[2])
+  }
+  for (const metadata of Object.values(workspaces)) {
+    if (!isRecord(metadata) || (metadata.unresolved !== undefined && !Array.isArray(metadata.unresolved))) {
+      throw new UnreadableManifest(`${file}: invalid Bun workspace entry`)
+    }
+  }
+  return {
+    graph,
+    covers: (workspace) => Object.hasOwn(workspaces, workspace === '.' ? '' : workspace),
+    resolve(workspace, name) {
+      const metadata = workspaces[workspace === '.' ? '' : workspace]
+      if (metadata.unresolved?.includes(name)) return undefined
+      if (workspace !== '.' && typeof metadata.name === 'string') {
+        const workspaceLink = `${metadata.name}@workspace:${workspace}`
+        const prefix = packages[metadata.name]?.[0] === workspaceLink ? '' : './'
+        const key = `${prefix}${metadata.name}/${name}`
+        if (installed.has(key)) return installed.get(key)
+      }
+      return installed.get(name)
+    },
+  }
+}
+
+function resolveJsWorkspace(locks, workspace, packageManager) {
+  const declared = String(packageManager ?? '').split('@')[0]
+  const preference = JS_LOCK_MANAGERS.includes(declared) ? [declared] : JS_LOCK_MANAGERS
+  for (let dir = workspace; ; dir = path.posix.dirname(dir)) {
+    const importer = path.posix.relative(dir, workspace) || '.'
+    for (const manager of preference) {
+      const lock = locks.get(dir)?.get(manager)
+      if (lock?.covers(importer)) return (name) => lock.resolve(importer, name)
+    }
+    // A lock beside the manifest makes this an independent install scope.
+    if (dir === '.' || (dir === workspace && locks.has(dir))) return () => undefined
+  }
 }
 
 function mergeGraph(target, ecosystem, source) {
@@ -444,35 +697,46 @@ function parsePyproject(text) {
   return dependencies
 }
 
+// A manifest or lockfile that cannot be parsed leaves the project without a
+// verdict: evaluating the rest of its tree would report a partial graph as clean.
+class UnreadableManifest extends Error {}
+
+function parseJsonFile(file, text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new UnreadableManifest(`${file}: invalid JSON`)
+  }
+}
+
 function collectProject(project, ref) {
   const source = new ProjectSource(project.root, ref)
   const files = source.listFiles()
   const records = []
   const warnings = []
-  const pnpmText = source.read('pnpm-lock.yaml')
-  const pnpmResolved = pnpmText ? parsePnpmImporters(pnpmText) : new Map()
-  const rootNpmLock = source.read('package-lock.json')
-  const npmResolved = rootNpmLock ? parseNpmLock(rootNpmLock) : new Map()
   const resolvedGraph = new Map()
-  if (pnpmText) mergeGraph(resolvedGraph, 'npm', parsePnpmGraph(pnpmText))
-  if (rootNpmLock) mergeGraph(resolvedGraph, 'npm', npmGraph(rootNpmLock))
+  const jsLocks = new Map()
+  for (const file of files) {
+    const format = JS_LOCKFILES.get(path.posix.basename(file))
+    if (!format) continue
+    const lock = format.parse(file, source.readLock(file))
+    const dir = path.posix.dirname(file)
+    if (!jsLocks.has(dir)) jsLocks.set(dir, new Map())
+    jsLocks.get(dir).set(format.manager, lock)
+    mergeGraph(resolvedGraph, 'npm', lock.graph)
+  }
 
   for (const manifestPath of files.filter((file) => file.endsWith('package.json'))) {
-    let manifest
-    try {
-      manifest = JSON.parse(source.read(manifestPath))
-    } catch (error) {
-      warnings.push(`${manifestPath}: invalid package.json (${error.message})`)
-      continue
-    }
-    const workspace = path.posix.dirname(manifestPath) === '.' ? '.' : path.posix.dirname(manifestPath)
+    const manifest = parseJsonFile(manifestPath, source.read(manifestPath))
+    const workspace = path.posix.dirname(manifestPath)
+    const resolve = resolveJsWorkspace(jsLocks, workspace, manifest.packageManager)
     for (const bucket of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
       for (const [name, range] of Object.entries(manifest[bucket] ?? {})) {
         if (String(range).startsWith('workspace:')) continue
         const peer = bucket === 'peerDependencies'
-        const resolved = peer
-          ? null
-          : pnpmResolved.get(`${workspace}\0${name}`) ?? npmResolved.get(name) ?? cleanVersion(range)
+        // No lock entry means no resolved version: the declared range is not a
+        // resolution, and reporting it as one hid unlocked trees as drift values.
+        const resolved = peer ? null : resolve(name) ?? null
         records.push({ project: project.name, workspace, ecosystem: 'npm', name, range: String(range), bucket, peer, resolved })
       }
     }
@@ -481,7 +745,9 @@ function collectProject(project, ref) {
   const pythonLocks = files.filter((file) => /(^|\/)uv\.lock$/.test(file))
   const pythonResolvedByDir = new Map()
   for (const lockPath of pythonLocks) {
-    const parsed = parsePythonLock(source.read(lockPath))
+    const lockText = source.read(lockPath)
+    if (!/^version\s*=/m.test(lockText)) throw new UnreadableManifest(`${lockPath}: no version header`)
+    const parsed = parsePythonLock(lockText)
     pythonResolvedByDir.set(path.posix.dirname(lockPath), parsed)
     mergeGraph(resolvedGraph, 'pypi', parsed)
   }
@@ -489,17 +755,24 @@ function collectProject(project, ref) {
     const workspace = path.posix.dirname(manifestPath) === '.' ? '.' : path.posix.dirname(manifestPath)
     const resolvedMap = pythonResolvedByDir.get(workspace) ?? pythonResolvedByDir.get('.') ?? new Map()
     for (const dependency of parsePyproject(source.read(manifestPath))) {
-      records.push({ project: project.name, workspace, ecosystem: 'pypi', peer: false, resolved: resolvedMap.get(dependency.name) ?? cleanVersion(dependency.range), ...dependency })
+      records.push({ project: project.name, workspace, ecosystem: 'pypi', peer: false, resolved: resolvedMap.get(dependency.name) ?? null, ...dependency })
     }
   }
 
-  const rootManifest = files.includes('package.json') ? JSON.parse(source.read('package.json')) : {}
+  const hasRootManifest = files.includes('package.json')
+  const rootManifest = hasRootManifest ? parseJsonFile('package.json', source.read('package.json')) : {}
+  const pinFile = (file) => source.read(file)?.trim().replace(/^v/, '') || null
+  const toolVersionsNode = source.read('.tool-versions')?.match(/^\s*(?:nodejs|node)\s+v?(\S+)/m)?.[1] ?? null
+  const nodePin = pinFile('.nvmrc') ?? pinFile('.node-version') ?? toolVersionsNode
+  // A tree with no root package.json and no node pin is not a node project at
+  // its root; the node lane does not apply to it.
+  const notApplicableToolchains = !hasRootManifest && !nodePin ? ['node'] : []
   const toolchains = {
-    node: source.read('.nvmrc')?.trim() ?? cleanVersion(rootManifest.engines?.node),
+    node: nodePin ?? cleanVersion(rootManifest.engines?.node),
     pnpm: String(rootManifest.packageManager ?? '').startsWith('pnpm@') ? String(rootManifest.packageManager).slice(5) : null,
     npm: String(rootManifest.packageManager ?? '').startsWith('npm@') ? String(rootManifest.packageManager).slice(4) : null,
   }
-  return { ...project, records, resolvedGraph, toolchains, warnings }
+  return { ...project, records, resolvedGraph, toolchains, notApplicableToolchains, warnings }
 }
 
 function validateBaselineShape(baseline) {
@@ -543,9 +816,12 @@ function laneFor(entry, project, workspace) {
   })[0]
 }
 
-function checkBaseline(baseline, projects, today) {
+function checkBaseline(baseline, projects, today, registeredNames) {
   const errors = validateBaselineShape(baseline)
   const findings = []
+  const info = []
+  const evaluatedNames = new Set(projects.map((project) => project.name))
+  const unregistered = new Map()
   const allRecords = projects.flatMap((project) => project.records)
   const shared = new Map()
   for (const record of allRecords) {
@@ -597,7 +873,23 @@ function checkBaseline(baseline, projects, today) {
       }
     }
     for (const lane of entry.lanes.filter((candidate) => candidate.required)) {
-      for (const projectName of lane.projects.filter((name) => name !== '*')) {
+      // A "*" lane requires the dependency of every evaluated project that no
+      // other lane of this package names explicitly.
+      const claimedElsewhere = new Set(entry.lanes.filter((other) => other !== lane).flatMap((other) => other.projects ?? []))
+      const required = new Set(lane.projects.filter((name) => name !== '*'))
+      if (lane.projects.includes('*')) {
+        for (const name of evaluatedNames) if (!claimedElsewhere.has(name)) required.add(name)
+      }
+      for (const projectName of required) {
+        // Only projects this run evaluated can be missing a dependency. A lane
+        // project absent from the local registry is a baseline note, not drift.
+        if (!evaluatedNames.has(projectName)) {
+          if (!registeredNames.has(projectName)) {
+            if (!unregistered.has(projectName)) unregistered.set(projectName, [])
+            unregistered.get(projectName).push(`${entry.ecosystem}:${entry.name}#${lane.id}`)
+          }
+          continue
+        }
         const present = allRecords.some((record) => record.project === projectName && record.ecosystem === entry.ecosystem && record.name === entry.name && !record.peer)
         if (!present) findings.push({ severity: 'error', type: 'missing-required-dependency', project: projectName, ecosystem: entry.ecosystem, package: entry.name, expected: lane.version, lane: lane.id })
       }
@@ -607,6 +899,7 @@ function checkBaseline(baseline, projects, today) {
     for (const project of projects) {
       const lane = laneFor(entry, project.name, '.')
       if (!lane) continue
+      if (project.notApplicableToolchains.includes(entry.name)) continue
       const current = project.toolchains[entry.name]
       const excepted = exceptionFor(baseline, { project: project.name, workspace: '.', ecosystem: 'toolchain', name: entry.name }, today)
       if (excepted) continue
@@ -616,7 +909,10 @@ function checkBaseline(baseline, projects, today) {
       }
     }
   }
-  return { errors, findings }
+  for (const [project, lanes] of unregistered) {
+    info.push({ severity: 'info', type: 'unregistered-baseline-project', project, lanes })
+  }
+  return { errors, findings, info }
 }
 
 function snapshotBaseline(seed, projects) {
@@ -755,7 +1051,7 @@ function reportUnavailable(unavailable) {
 // or not the selector included them, so a consumer reading the JSON alone can
 // attribute the exit. `unavailable` keeps its meaning: rows inside the selection
 // that were not eligible.
-function renderFindings(result, projects, unavailable, stateErrors, json) {
+function renderFindings(result, projects, unavailable, stateErrors, incomplete, registryNotes, json) {
   const payload = {
     projects: projects.map((project) => ({
       name: project.name,
@@ -763,18 +1059,29 @@ function renderFindings(result, projects, unavailable, stateErrors, json) {
       root: project.root,
       checkout_id: project.checkout_id,
       worktree_id: project.worktree_id,
+      commit: project.commit ?? null,
+      collapsed_rows: project.collapsed_rows ?? [],
+      not_applicable_toolchains: project.notApplicableToolchains,
       warnings: project.warnings,
     })),
     unavailable,
     state_errors: stateErrors,
+    incomplete,
     ...result,
+    info: [...registryNotes, ...result.info],
   }
   if (json) console.log(JSON.stringify(payload, null, 2))
   else {
     for (const error of result.errors) console.error(`ERROR schema: ${error}`)
     for (const finding of result.findings) console.error(`ERROR ${finding.type}: ${JSON.stringify(finding)}`)
-    console.log(`fleet dependency check: ${result.findings.length} finding(s), ${result.errors.length} schema error(s), ${projects.length} available worktree(s)`)
+    for (const project of projects) for (const warning of project.warnings) console.error(`WARNING ${project.fleet}/${project.name}: ${warning}`)
+    for (const note of result.info) console.error(`INFO ${note.type}: ${JSON.stringify(note)}`)
+    console.log(`fleet dependency check: ${result.findings.length} finding(s), ${result.errors.length} schema error(s), ${incomplete.length} incomplete row(s), ${projects.length} evaluated worktree(s)`)
   }
+}
+
+function reportIncomplete(incomplete) {
+  for (const row of incomplete) console.error(`INCOMPLETE ${row.fleet}/${row.project}: ${row.root} (${row.reason})`)
 }
 
 function usage() {
@@ -792,6 +1099,7 @@ shared-package baseline. Tracked registry and blacklist Markdown are not inputs.
 
 Options: --baseline PATH --ledger PATH --home PATH --fleet NAME
          --ref REF|worktree --project ID --output PATH --json --fetch
+         --snapshot PATH (check/apply only: materialized listing beside a ready manifest.json)
          --vulnerability-report PATH`)
 }
 
@@ -872,23 +1180,30 @@ if (!['check', 'snapshot', 'apply', 'ledger-sync'].includes(args.command)) {
   usage()
   fail(`unknown command: ${args.command}`)
 }
+// A pinned registry listing is read-only evidence for checks; a baseline or
+// ledger written from it would outlive the materialization it came from.
+if (args.snapshot && ['snapshot', 'ledger-sync'].includes(args.command)) {
+  fail(`--snapshot is only accepted by check and apply; ${args.command} writes an artifact and must read the live registry`)
+}
 
 const selection = resolveRegistrySelection(args)
-const registrySnapshot = listLocalRegistry(selection)
-const { projects: registryProjects, unavailable, stateErrors } = localRegistryProjects(registrySnapshot, selection, args.project)
+const registrySnapshot = args.snapshot ? readRegistrySnapshot(path.resolve(args.snapshot), selection) : listLocalRegistry(selection)
+const { projects: registryProjects, unavailable, stateErrors, outsideSelection, registeredNames } = localRegistryProjects(registrySnapshot, selection, args.project)
+if (outsideSelection.length > 0 && !args.json) reportOutsideSelection(outsideSelection)
+const registryNotes = outsideSelection.map((row) => ({ severity: 'info', type: 'registry-state-outside-selection', ...row }))
 if (unavailable.length > 0 && !args.json) reportUnavailable(unavailable)
-// Rows that failed registry identity validation are reported and skipped, but
-// they still raise the final exit class; every other row is evaluated normally.
-// `stateErrors` spans the WHOLE fleet listing, so a `--project P` run over a
-// healthy P still reports and aggregates a sibling's corrupt row instead of
-// exiting 0 over a registry it knows is broken. Rows already printed as part of
-// the selection are not printed twice.
+// Selected rows that failed registry identity validation are reported and
+// skipped, but they still raise the final exit class; every other row is
+// evaluated normally. Rows already printed as part of the selection are not
+// printed twice.
 const unreportedStateErrors = stateErrors.filter(
   (row) => !unavailable.some((seen) => seen.project === row.project && seen.root === row.root),
 )
 if (unreportedStateErrors.length > 0 && !args.json) reportUnavailable(unreportedStateErrors)
 const registryStateErrors = stateErrors.length
-const findingsExit = (found) => (registryStateErrors > 0 ? REGISTRY_STATE_EXIT : (found ? 1 : 0))
+let incomplete = []
+// An incomplete project has no verdict, so the run is never clean while one exists.
+const findingsExit = (found) => (registryStateErrors > 0 ? REGISTRY_STATE_EXIT : (found || incomplete.length > 0 ? 1 : 0))
 // The artifact-writing commands used to end in a hard `process.exit(0)`, which
 // bypassed `findingsExit` and made a class-4 registry state error vanish at
 // exactly the point where it gets PERSISTED: a baseline or ledger derived from a
@@ -906,18 +1221,33 @@ function refuseOnRegistryState(artifact) {
     REGISTRY_STATE_EXIT,
   )
 }
-if (args.fetch) {
-  if (args.ref === 'worktree') fail('--fetch cannot be combined with --ref worktree')
-  for (const project of registryProjects) {
-    try {
-      execFileSync('git', ['-C', project.root, 'fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { stdio: 'ignore', timeout: 30_000 })
-    } catch {
-      fail(`fresh origin/main fetch failed for ${project.name}; dependency evaluation aborted before reading mutable project state`, 1)
+if (args.fetch && args.ref === 'worktree') fail('--fetch cannot be combined with --ref worktree')
+// --fetch refreshes exactly the remote-tracking ref it then evaluates.
+if (args.fetch && !/^origin\/[^\s:^~]+$/.test(args.ref)) fail(`--fetch requires an origin/<branch> ref; ${args.ref} has no origin branch to refresh`)
+const selected = selectEvaluationRows(registryProjects, args.ref, args.fetch)
+incomplete = selected.incomplete
+const projects = selected.projects.flatMap((project) => {
+  try {
+    return [collectProject(project, project.commit ?? args.ref)]
+  } catch (error) {
+    if (!(error instanceof UnreadableManifest)) throw error
+    for (const row of [project, ...(project.collapsed_rows ?? [])]) {
+      incomplete.push({ project: project.name, fleet: project.fleet, root: row.root, reason: `unreadable dependency manifest: ${error.message}` })
     }
+    return []
   }
-}
-const projects = registryProjects.map((project) => collectProject(project, args.ref))
+})
+if (incomplete.length > 0 && !args.json) reportIncomplete(incomplete)
+const warned = projects.some((project) => project.warnings.length > 0)
 const baseline = readJson(baselinePath)
+
+// The artifact is still written from the projects that resolved, but the exit
+// class says it was derived from a partial roster.
+function warnPartialArtifact(artifact) {
+  if (incomplete.length === 0) return
+  if (args.json) reportIncomplete(incomplete)
+  console.error(`${artifact} derived without ${incomplete.length} incomplete row(s); exit 1 marks it partial`)
+}
 
 if (args.command === 'snapshot') {
   refuseOnRegistryState('a dependency baseline')
@@ -925,27 +1255,29 @@ if (args.command === 'snapshot') {
   const output = `${JSON.stringify(snapshot, null, 2)}\n`
   if (args.output) fs.writeFileSync(path.resolve(args.output), output)
   else process.stdout.write(output)
-  process.exit(0)
+  warnPartialArtifact('dependency baseline')
+  process.exit(findingsExit(false))
 }
 
-const result = checkBaseline(baseline, projects, today)
+const result = checkBaseline(baseline, projects, today, registeredNames)
 if (args.command === 'ledger-sync') {
   refuseOnRegistryState('a remediation ledger')
   const ledger = syncLedger(readJson(ledgerPath), result, args.vulnerability_report ? path.resolve(args.vulnerability_report) : null)
   const output = `${JSON.stringify(ledger, null, 2)}\n`
   if (args.output) fs.writeFileSync(path.resolve(args.output), output)
   else process.stdout.write(output)
-  process.exit(0)
+  warnPartialArtifact('remediation ledger')
+  process.exit(findingsExit(false))
 }
 if (args.command === 'apply') {
   const drifts = result.findings.filter((finding) => ['version-drift', 'missing-toolchain-pin', 'toolchain-drift'].includes(finding.type))
-  if (args.json) console.log(JSON.stringify({ project: args.project ?? null, unavailable, state_errors: stateErrors, changes: drifts }, null, 2))
+  if (args.json) console.log(JSON.stringify({ project: args.project ?? null, unavailable, state_errors: stateErrors, incomplete, info: [...registryNotes, ...result.info], changes: drifts }, null, 2))
   else {
     console.log('Read-only apply plan; update manifests, regenerate the authoritative lock, then run `trellis deps check`.')
     for (const drift of drifts) console.log(`${drift.project} ${drift.workspace ?? '.'}: ${drift.package ?? drift.toolchain} ${drift.resolved ?? drift.current ?? '(missing)'} -> ${drift.expected} [${drift.lane}]`)
   }
-  process.exit(findingsExit(drifts.length > 0))
+  process.exit(findingsExit(drifts.length > 0 || warned))
 }
 
-renderFindings(result, projects, unavailable, stateErrors, args.json)
-process.exit(findingsExit(result.errors.length > 0 || result.findings.length > 0))
+renderFindings(result, projects, unavailable, stateErrors, incomplete, registryNotes, args.json)
+process.exit(findingsExit(result.errors.length > 0 || result.findings.length > 0 || warned))

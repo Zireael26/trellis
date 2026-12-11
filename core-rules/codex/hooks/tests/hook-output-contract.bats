@@ -51,8 +51,6 @@ setup() {
     printf 'x\n' > app.py
   )
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
-  # Keeps code-review-subagent.sh from launching a live reviewer on the dirty tree.
-  export TRELLIS_REVIEW_OVERRIDE=1
   unset CLAUDE_PROJECT_DIR
 }
 
@@ -217,10 +215,6 @@ run_registered() {
     "{\"session_id\":\"s1\",\"turn_id\":\"t1\",\"transcript_path\":null,\"cwd\":\"$PROJECT_DIR\",\"hook_event_name\":\"Stop\",\"model\":\"gpt-6-astra\",\"stop_hook_active\":false,\"last_assistant_message\":\"done\"}"
 }
 
-@test "attach-only wiki-skill-suggest is enumerated once from both manifests" {
-  [ "$(registered_hooks PostToolUse | grep -cx 'wiki-skill-suggest.sh')" -eq 1 ]
-}
-
 @test "registered hook enumeration fails on an unrecognised command form" {
   local manifest_copy="$BATS_TEST_TMPDIR/hooks.json"
   cp "$CODEX_DIR/hooks.json" "$manifest_copy"
@@ -278,6 +272,16 @@ stop_payload() {
       last_assistant_message:$message}'
 }
 
+# A configured check that cannot run (an ESLint config with declared
+# dependencies, no node_modules) keeps a code change blocking as receipts; a
+# repo with no checks passes as unverified, and a test script alone is a
+# deferral that passes. The files are git-excluded so they are not changes.
+make_checks_unrunnable() {
+  printf '{"name":"unrunnable-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/.eslintrc.json"
+  printf 'package.json\n.eslintrc.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+}
+
 run_stop() {
   local hook="$1" payload="$2"
   run --separate-stderr bash -c 'cd "$1" && printf "%s" "$2" | bash "$3"' \
@@ -329,17 +333,19 @@ assert_tool_block() {
   [[ "$stderr" == *'BLOCKED edit'* ]] || false
 }
 
-@test "post-edit-verify PostToolUse lint failure sends feedback to stderr" {
+@test "post-edit-verify PostToolUse formatter failure warns on stderr without blocking" {
+  printf '{"schema_version":1,"project_id":"codex-fx","post_edit":{"format_on_save":true}}\n' > "$PROJECT_DIR/.trellis.json"
   printf 'x = 1\n' > "$PROJECT_DIR/edited.py"
   local bindir="$BATS_TEST_TMPDIR/bin" payload
   mkdir -p "$bindir"
-  printf '#!/bin/sh\necho fixture-lint >&2\nexit 1\n' > "$bindir/ruff"
+  printf '#!/bin/sh\necho fixture-format >&2\nexit 1\n' > "$bindir/ruff"
   chmod +x "$bindir/ruff"
   payload="$(jq -nc --arg cwd "$PROJECT_DIR" \
     '{cwd:$cwd,tool_name:"Edit",tool_input:{file_path:"edited.py"},tool_response:{success:true}}')"
   run --separate-stderr env PATH="$bindir:$PATH" bash "$DEPLOY/post-edit-verify.sh" <<<"$payload"
-  assert_tool_block PostToolUse
-  [[ "$stderr" == *'fixture-lint'* ]] || false
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *'fixture-format'* ]] || false
 }
 
 # Curated path has the real tools needed to start the hooks, but no jq.
@@ -366,7 +372,7 @@ no_jq_path() {
         run --separate-stderr env -u TRELLIS_NO_JQ_DEGRADE PATH="$path" \
           /bin/bash "$DEPLOY/$hook" <<<"$(stop_payload)"
       fi
-      if [ "$hook" = spec-gate.sh ] || [ "$hook" = decision-receipt.sh ]; then
+      if [ "$hook" = spec-gate.sh ]; then
         [ "$status" -eq 0 ]
         assert_codex_output Stop "$output"
         printf '%s' "$output" | jq -e '.decision == "block" and (.reason | length > 0)' >/dev/null
@@ -412,10 +418,16 @@ no_jq_path() {
   run --separate-stderr env CODEX_PROJECT_DIR="$missing" bash "$DEPLOY/stop-verify.sh" \
     <<<"$(stop_payload)"
   assert_run_block
-  [[ "$output" == *'could not enter configured project directory'* ]] || false
+  # 8cdd56fdd scoped Stop resolution to the active worktree: a configured
+  # project directory that does not exist is unresolvable, so the block reads
+  # "could not resolve the active worktree" (the Claude-side
+  # stop-verify-project-dir.bats case pins the same behavior) instead of the
+  # retired "could not enter configured project directory" cd-failure text.
+  [[ "$output" == *'project directory: could not resolve the active worktree'* ]] || false
 }
 
 @test "stop-verify receipts block has Codex output and retains fail-counter" {
+  make_checks_unrunnable
   run_stop stop-verify.sh "$(stop_payload)"
   assert_run_block
   printf '%s' "$output" | jq -e '.reason | startswith("receipts:")' >/dev/null
@@ -432,26 +444,6 @@ no_jq_path() {
   UI_SHOT_CMD=true PATH="$bindir:$PATH" run_stop ui-verify.sh "$(stop_payload)"
   assert_run_block
   [[ "$output" == *'screenshot produced no artifact'* ]] || false
-}
-
-@test "code-review critical finding blocks with Codex output and no marker" {
-  printf 'unsafe = true\n' > "$PROJECT_DIR/app.py"
-  git -C "$PROJECT_DIR" add app.py
-  local reviewer="$BATS_TEST_TMPDIR/reviewer.sh"
-  printf '#!/bin/sh\nprintf '\''%%s\\n'\'' '\''{"findings":[{"severity":"critical","file":"app.py","msg":"fixture critical"}]}'\''\n' > "$reviewer"
-  chmod +x "$reviewer"
-  unset TRELLIS_REVIEW_OVERRIDE
-  CODE_REVIEWER_CMD="$reviewer" REVIEW_MIN_FILES=1 run_stop code-review-subagent.sh "$(stop_payload)"
-  assert_run_block
-  [[ "$output" == *'fixture critical'* ]] || false
-  [ -z "$(find "$PROJECT_DIR/.codex" -maxdepth 1 -name '.review-done-*' -print 2>/dev/null)" ]
-}
-
-@test "decision-receipt shared-core block is remapped by Codex wrapper" {
-  printf '{"autonomy":4}\n' > "$PROJECT_DIR/.trellis.config.json"
-  run_stop decision-receipt.sh "$(stop_payload $'Done.\n\n## Decisions made (L5)\n\n- bad\n')"
-  assert_run_block
-  [[ "$output" == *'decision-receipt:'* ]] || false
 }
 
 @test "missing-core Stop blocks (spec 055 R1.3) keep Codex output" {
@@ -506,6 +498,7 @@ no_jq_path() {
 @test "M2: exit-2 mutation on deployed Stop fixture is rejected and restored" {
   local hook="$DEPLOY/stop-verify.sh" original="$BATS_TEST_TMPDIR/stop-verify-original.sh"
   cp "$hook" "$original"
+  make_checks_unrunnable
   # Mutate only the deployed fixture, never the source. Restore before the
   # test ends even though each Bats test has its own deployment directory.
   perl -0pi -e 's/(^_sv_block\(\) \{\n[^\n]*\n  )exit 0(?=\n\})/${1}exit 2/m or die "no Stop block exit found"' "$hook"

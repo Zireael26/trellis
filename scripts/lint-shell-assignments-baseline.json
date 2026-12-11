@@ -81,8 +81,8 @@
     {
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "20d8933520a3c0b8cd1c7182c5e9c7ea777527a4bad5d81ca9a6f44de4087063",
-      "count": 2,
-      "example_line": 1516,
+      "count": 1,
+      "example_line": 1542,
       "command": "CDPATH='' cd -P \"$releases\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$releases\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -211,17 +211,6 @@
       ]
     },
     {
-      "path": "core-rules/codex/hooks/propose-rules.sh",
-      "sha256": "e72a56223d8c4a5fd15ca1cda6c14ba20a87465e506931a62514cba143371aa5",
-      "count": 1,
-      "example_line": 339,
-      "command": "while IFS= read -r f",
-      "context": "$(git ls-files --others --exclude-standard 2>/dev/null | grep -vE '^\\.(claude|codex)/' \\\n    | while IFS= read -r f; do [ -f \"$f\" ] && wc -l < \"$f\" 2>/dev/null; done \\\n    | awk '{ sum += $1 } END { print sum+0 }')",
-      "assignments": [
-        "IFS"
-      ]
-    },
-    {
       "path": "core-rules/codex/hooks/session-start.sh",
       "sha256": "782ce82534833a92a329fb33e63b5a529a42455363e37b792055cc7d6e0f70ac",
       "count": 1,
@@ -299,17 +288,6 @@
       ]
     },
     {
-      "path": "core-rules/hooks/lib/code-review-subagent-core.sh",
-      "sha256": "32afc62be32a335a9239e98eacf41005697d41b00c34e042749835cd10992723",
-      "count": 1,
-      "example_line": 263,
-      "command": "while IFS= read -r -d '' f",
-      "context": "$(while IFS= read -r -d '' f; do [ -f \"$f\" ] && wc -l < \"$f\" 2>/dev/null; done < <(_cr_reviewable_untracked) \\\n  | awk '{ sum += $1 } END { print sum+0 }')",
-      "assignments": [
-        "IFS"
-      ]
-    },
-    {
       "path": "core-rules/hooks/lib/code-reviewer.sh",
       "sha256": "4dda001f931818310f12e02d1de0d957150e579be57fa3b2a8cb84608e935088",
       "count": 1,
@@ -345,8 +323,8 @@
     {
       "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "20d8933520a3c0b8cd1c7182c5e9c7ea777527a4bad5d81ca9a6f44de4087063",
-      "count": 2,
-      "example_line": 1500,
+      "count": 1,
+      "example_line": 1526,
       "command": "CDPATH='' cd -P \"$releases\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$releases\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -505,17 +483,6 @@
       "context": "$(CDPATH='' cd \"$path\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/propose-rules.sh",
-      "sha256": "e72a56223d8c4a5fd15ca1cda6c14ba20a87465e506931a62514cba143371aa5",
-      "count": 1,
-      "example_line": 339,
-      "command": "while IFS= read -r f",
-      "context": "$(git ls-files --others --exclude-standard 2>/dev/null | grep -vE '^\\.(claude|codex)/' \\\n    | while IFS= read -r f; do [ -f \"$f\" ] && wc -l < \"$f\" 2>/dev/null; done \\\n    | awk '{ sum += $1 } END { print sum+0 }')",
-      "assignments": [
-        "IFS"
       ]
     },
     {

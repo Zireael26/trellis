@@ -262,23 +262,8 @@
           "executable": true
         },
         {
-          "source": "core-rules/hooks/lib/code-review-subagent-core.sh",
-          "destination": ".codex/hooks/lib/code-review-subagent-core.sh",
-          "executable": true
-        },
-        {
           "source": "core-rules/hooks/lib/code-reviewer.sh",
           "destination": ".codex/hooks/lib/code-reviewer.sh",
-          "executable": true
-        },
-        {
-          "source": "core-rules/hooks/lib/decision-receipt-core.sh",
-          "destination": ".codex/hooks/lib/decision-receipt-core.sh",
-          "executable": true
-        },
-        {
-          "source": "core-rules/hooks/lib/decision-receipt-envelope.sh",
-          "destination": ".codex/hooks/lib/decision-receipt-envelope.sh",
           "executable": true
         },
         {
@@ -304,11 +289,6 @@
         {
           "source": "core-rules/hooks/lib/pr-gate-shiftleft-core.sh",
           "destination": ".codex/hooks/lib/pr-gate-shiftleft-core.sh",
-          "executable": true
-        },
-        {
-          "source": "core-rules/hooks/lib/primer-capture-nudge-core.sh",
-          "destination": ".codex/hooks/lib/primer-capture-nudge-core.sh",
           "executable": true
         },
         {

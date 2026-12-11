@@ -1165,9 +1165,10 @@ trellis_home_validate_config() {
       and ((has("shared_infra_root") | not) or (.shared_infra_root | absolute_safe_path));
 
     # The heavy supervisor owns slot typing (spec 054). A bad
-    # process_gate_slots value must reach it for diagnosis and a cap of 1.
+    # process_gate_slots value must reach it for diagnosis and a cap of 1;
+    # so must the process-gate overflow tuning keys.
     # The Stop hook alone types projects (spec 072).
-    closed_object(["schema_version", "source_root", "release_remote", "active_cli_release", "default_fleet", "fleets"]; ["$schema", "heavy_slots", "heavy_light_slots", "process_gate_slots", "projects"])
+    closed_object(["schema_version", "source_root", "release_remote", "active_cli_release", "default_fleet", "fleets"]; ["$schema", "heavy_slots", "heavy_light_slots", "process_gate_slots", "process_gate_max_hold_seconds", "process_gate_overflow_load_per_cpu", "process_gate_overflow_disk_floor_gib", "process_gate_overflow_disk_floor_pct", "projects"])
     and ((has("$schema") | not) or (.["$schema"] | no_machine_controls and length > 0))
     and .schema_version == 1
     and (.source_root | absolute_safe_path)

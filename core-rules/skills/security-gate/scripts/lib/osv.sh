@@ -404,7 +404,23 @@ def yaml_records(text):
         parents.append([indent, value or ("sequence item" if key is None else ""), None, None])
         if value.startswith(("|", ">")): block_indent = indent
         records.append((indent, key, value))
+    roots = [key for indent, key, _ in records if indent == 0]
+    if len(roots) != len(set(roots)):
+        raise ValueError("duplicate YAML root key")
     return records
+
+
+def yaml_children(records, index):
+    parent_indent = records[index][0]
+    if index + 1 == len(records) or records[index + 1][0] <= parent_indent:
+        return
+    child_indent = records[index + 1][0]
+    for child in range(index + 1, len(records)):
+        indent, key, _ = records[child]
+        if indent <= parent_indent:
+            break
+        if indent == child_indent:
+            yield child, key
 
 
 def block_mapping(records, index):
@@ -412,6 +428,48 @@ def block_mapping(records, index):
     return value == "{}" or (not value and index + 1 < len(records)
                             and records[index + 1][0] > indent
                             and records[index + 1][1] is not None)
+
+
+def pnpm_importers(records):
+    for index, (indent, key, value) in enumerate(records):
+        if indent != 0 or key != "importers" or value:
+            continue
+        entries = list(yaml_children(records, index))
+        keys = {key for _, key in entries}
+        if len(keys) != len(entries) or "<<" in keys:
+            raise ValueError("ambiguous pnpm importers")
+        return entries
+    return []
+
+
+def pnpm_project_records(text):
+    documents = re.split(r"^---(?:[ \t]+(?:#.*)?)?$", text, flags=re.MULTILINE)
+    if len(documents) > 1 and all(not line.strip() or line.lstrip().startswith("#")
+                                  for line in documents[0].splitlines()):
+        documents = documents[1:]
+    if len(documents) > 2:
+        raise ValueError("unsupported pnpm lockfile document count")
+    parsed = [yaml_records(document) for document in documents]
+    if len(parsed) == 1:
+        return parsed[0]
+    if not all(
+        any(indent == 0 and key == "lockfileVersion" for indent, key, _ in records)
+        for records in parsed
+    ):
+        raise ValueError("missing pnpm lockfileVersion")
+    # The first document is the pnpm 12 bootstrap when its only importer
+    # is the root and its only importer fields carry bootstrap dependencies.
+    bootstrap, project = parsed
+    importers = pnpm_importers(bootstrap)
+    if len(importers) != 1 or importers[0][1] != ".":
+        raise ValueError("missing pnpm bootstrap importer")
+    fields = list(yaml_children(bootstrap, importers[0][0]))
+    keys = {key for _, key in fields}
+    if (not keys or len(keys) != len(fields)
+            or not keys <= {"configDependencies", "packageManagerDependencies"}
+            or not all(block_mapping(bootstrap, index) for index, _ in fields)):
+        raise ValueError("invalid pnpm bootstrap importer")
+    return project
 
 
 def cargo_glob_matches(rel, pattern):
@@ -442,26 +500,12 @@ def ancestor_member(lock, manifest):
             data = jsonc_load(text) if name == "bun.lock" else json.loads(text)
             members = data.get("workspaces" if name == "bun.lock" else "packages")
             return isinstance(members, dict) and isinstance(members.get(rel), dict)
-        if name in ("pnpm-lock.yaml", "yarn.lock"):
+        if name == "pnpm-lock.yaml":
+            records = pnpm_project_records(text)
+            return any(key == rel and block_mapping(records, index)
+                       for index, key in pnpm_importers(records))
+        if name == "yarn.lock":
             records = yaml_records(text)
-            # Duplicate root keys make membership ambiguous; never accept them.
-            roots = [key for indent, key, _ in records if indent == 0]
-            if len(roots) != len(set(roots)): return False
-            if name == "pnpm-lock.yaml":
-                for i, (indent, key, value) in enumerate(records):
-                    if indent != 0 or key != "importers" or value: continue
-                    children = []
-                    for j in range(i + 1, len(records)):
-                        child_indent, child_key, _ = records[j]
-                        if child_indent == 0: break
-                        children.append((j, child_indent, child_key))
-                    if not children: return False
-                    level = min(indent for _, indent, _ in children)
-                    keys = [key for _, indent, key in children if indent == level]
-                    if len(keys) != len(set(keys)) or "<<" in keys: return False
-                    return any(key == rel and block_mapping(records, j)
-                               for j, indent, key in children if indent == level)
-                return False
             for i, (indent, key, _) in enumerate(records):
                 if indent != 0 or not key or not block_mapping(records, i): continue
                 for descriptor in key.split(", "):

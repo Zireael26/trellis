@@ -1,0 +1,9 @@
+Trellis Pi web search
+
+The extension uses the hosted Codex Responses web search tool. Its request and
+event formats follow the Codex client and the OpenAI Responses web search
+documentation. No upstream source is bundled.
+
+https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/tools/hosted_spec.rs
+https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/codex-api/src/sse/responses.rs
+https://developers.openai.com/api/docs/guides/tools-web-search

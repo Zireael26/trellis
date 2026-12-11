@@ -210,6 +210,8 @@ scripts/lint-shell-assignments-baseline.json'
 # its own ls-files listing; it never reads that tree.
 # The runner's verdict also binds the source checkout's native/trellis-hooks/
 # Cargo.lock, only for scripts/run-tests-local.py (native_cargo_identity).
+# The CI-only prose line-citation lint scans native/trellis-hooks/src when the
+# source checkout has it and skips the directory when absent ([ -d ] guard).
 SCAN_EXEMPT_PAIRS='core-rules/hooks/lib/spec-gate-core.sh|specs/
 scripts/check-gate-inventory.sh|scripts/tests/
 scripts/lib/push-test-map.py|scripts/tests/
@@ -230,6 +232,7 @@ scripts/verify-conductor-spec-inventory.mjs|specs/
 scripts/lib/trellis.config.schema.json|specs/
 trellis.config.json|specs/
 scripts/build-native-hooks.sh|native/
+scripts/check-prose-line-citations.sh|native/
 scripts/ablate-layer.py|core-rules/evals/layer-ablation/'
 
 list_prefixes() {

@@ -8,6 +8,8 @@ setup() {
   mkdir -p "$HOME"
   setup_deployed_hook
   printf 'const sum = (a, b) => a + b;\n' > "$PROJECT_DIR/app.js"
+  # Exclude check-fixture scaffolding so it never joins the hashed file set.
+  printf 'package.json\n.eslintrc.json\nbiome.json\nnode_modules/\n' >> "$PROJECT_DIR/.git/info/exclude"
 }
 
 stop_input() {
@@ -18,14 +20,33 @@ assert_state() {
   local harness="$1" state="$PROJECT_DIR/$2/.fail-counter" tx_a="$BATS_TEST_TMPDIR/a.jsonl" tx_b="$BATS_TEST_TMPDIR/b.jsonl"
   printf '%s\n' '{"role":"user","content":"Request A"}' '{"role":"assistant","content":"Done A"}' > "$tx_a"
   printf '%s\n' '{"role":"user","content":"Request B"}' '{"role":"assistant","content":"Done B"}' > "$tx_b"
+  # Option A: a test script alone is deferred to the push gate, so Stop passes
+  # with an unverified deferred receipt and does not write a failure counter.
+  printf '{"name":"deferred-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$PROJECT_DIR/package.json"
+  run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result 0' "$tx_a")"
+  [ "$status" -eq 0 ] && [ ! -e "$state" ] || false
+  printf '%s' "$output" | jq -e 'keys == ["systemMessage"] and (.systemMessage | contains("deferred to the push gate"))' >/dev/null
+  jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and .deferred == ["package test script"]' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
+  # Adding an ESLint config with no node_modules makes lint unrunnable
+  # ("dependencies not installed"), so Stop blocks as receipts and records the counter.
+  printf '{}\n' > "$PROJECT_DIR/.eslintrc.json"
   run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result A' "$tx_a")"
   [ "$status" -eq 0 ] && [ -f "$state" ] || false
-  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("re-read top-down") | not)' >/dev/null
+  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:")) and (.reason | contains("dependencies not installed")) and (.reason | contains("re-read top-down") | not)' >/dev/null
   # The unignored counter file and changed payload must not change the hash.
   run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result B' "$tx_b")"
   [ "$status" -eq 0 ] || false
   printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("re-read top-down"))' >/dev/null
-  run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input '<!-- dod-receipt cmd=true exit=0 diff=+1 --> <!-- follow-ups: none -->' "$tx_b")"
+  # Checks that run and pass (Biome shim, no test script) record the receipt;
+  # the pass clears the counter.
+  rm -f "$PROJECT_DIR/.eslintrc.json"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  printf '{"name":"passing-fx"}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/biome.json"
+  printf '#!/bin/sh\nexit 0\n' > "$PROJECT_DIR/node_modules/.bin/biome"
+  chmod +x "$PROJECT_DIR/node_modules/.bin/biome"
+  run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result C' "$tx_b")"
   [ "$status" -eq 0 ] && [ -z "$output" ] && [ ! -e "$state" ] || false
 }
 

@@ -39,7 +39,30 @@ make_envelope() {
   fi
 }
 
-# A done-claim transcript with NO receipt → drives the receipts gate to block.
+# A configured check that cannot run: an ESLint config with declared
+# dependencies and no node_modules reports "dependencies not installed", so
+# the receipts gate blocks the code change. The files are git-excluded so they
+# never join the hashed file set. (A repo with no checks at all passes as
+# unverified; a test script alone is a deferral, which passes.)
+make_checks_unrunnable() {
+  printf '{"name":"unrunnable-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/.eslintrc.json"
+  mkdir -p "$PROJECT_DIR/.git/info"
+  printf 'package.json\n.eslintrc.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+}
+
+# Checks that run and pass: stop-verify records the receipt itself.
+make_checks_passing() {
+  # Biome runs at Stop and passes; with no test script nothing is deferred.
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  printf '{"name":"passing-fx"}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/biome.json"
+  printf '#!/bin/sh\nexit 0\n' > "$PROJECT_DIR/node_modules/.bin/biome"
+  chmod +x "$PROJECT_DIR/node_modules/.bin/biome"
+  printf 'node_modules/\npackage.json\nbiome.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+}
+
+# A done-claim transcript (chat markers are inert; kept as a realistic envelope).
 write_transcript_no_receipt() {
   local path="$1"
   cat > "$path" <<'EOF'
@@ -48,36 +71,13 @@ write_transcript_no_receipt() {
 EOF
 }
 
-# A transcript with a CURRENT-turn receipt → receipts gate passes (rm STATE_FILE).
-write_transcript_current_receipt() {
-  local path="$1"
-  cat > "$path" <<'EOF'
-{"type":"user","message":{"role":"user","content":"please implement add()"}}
-{"type":"assistant","message":{"role":"assistant","content":"Done. <!-- dod-receipt cmd=\"node app.js\" exit=0 diff=\"+1/-0 (1 files)\" -->"}}
-EOF
-}
-
-# Prepend a temp dir with an `npx` stub that always fails → the hook's
-# `npx --no-install tsc --noEmit` typecheck step blocks. Echoes the dir so the
-# caller can clean it up. The hook never calls `tsc` directly, only via `npx`.
-make_failing_npx_dir() {
-  local dir
-  dir="$(mktemp -d "$BATS_TMPDIR/npxstub.XXXXXX")"
-  {
-    printf '%s\n' '#!/usr/bin/env bash'
-    printf '%s\n' 'echo "error TS1005: synthetic typecheck failure" >&2'
-    printf '%s\n' 'exit 1'
-  } > "$dir/npx"
-  chmod +x "$dir/npx"
-  printf '%s' "$dir"
-}
-
 # =========================================================================
 # Same-file-set: two consecutive RECEIPTS blocks on the same {app.js} set →
 # the SECOND block reason carries the escalation; the FIRST does not.
 # =========================================================================
 @test "fail-counter: same file set → 2nd consecutive receipts block escalates" {
   seed_todos_none
+  make_checks_unrunnable
   echo "function add(a,b){return a+b}" > "$PROJECT_DIR/app.js"
   local tx="$BATS_TEST_TMPDIR/transcript.jsonl"
   write_transcript_no_receipt "$tx"
@@ -97,6 +97,7 @@ make_failing_npx_dir() {
 # =========================================================================
 @test "fail-counter: different file set resets count → no escalation" {
   seed_todos_none
+  make_checks_unrunnable
   echo "function add(a,b){return a+b}" > "$PROJECT_DIR/app.js"
   local tx="$BATS_TEST_TMPDIR/transcript.jsonl"
   write_transcript_no_receipt "$tx"
@@ -114,31 +115,31 @@ make_failing_npx_dir() {
 }
 
 # =========================================================================
-# Pass resets: a receipts block, then a clean PASS (receipt supplied this turn
-# on the SAME dirty set) → the .fail-counter STATE file is removed.
+# Pass resets: a receipts block, then a clean PASS (checks made runnable and
+# passing on the SAME dirty set, so stop-verify records the receipt) → the .fail-counter STATE file is removed.
 # (Clean-tree exit does NOT rm the state file by design; the resolving signal is
 # the receipts gate passing — line that rm's STATE_FILE on receipt-found.)
 # =========================================================================
 @test "fail-counter: a block then a receipt-pass removes the state file" {
   seed_todos_none
+  make_checks_unrunnable
   echo "function add(a,b){return a+b}" > "$PROJECT_DIR/app.js"
   local tx_block="$BATS_TEST_TMPDIR/block.jsonl"
-  local tx_pass="$BATS_TEST_TMPDIR/pass.jsonl"
   write_transcript_no_receipt "$tx_block"
-  write_transcript_current_receipt "$tx_pass"
 
   run bash "$HOOK" <<<"$(make_envelope "$tx_block")"
   [ "$status" -eq 2 ]
   [ -f "$PROJECT_DIR/$STATE_REL" ]
 
-  run bash "$HOOK" <<<"$(make_envelope "$tx_pass")"
+  make_checks_passing
+  run bash "$HOOK" <<<"$(make_envelope "$tx_block")"
   [ "$status" -eq 0 ]
   [ ! -f "$PROJECT_DIR/$STATE_REL" ]
 }
 
 # =========================================================================
 # Fires on repeated TYPECHECK failure too (not only receipts): tsconfig.json +
-# a .ts file at PROJECT_DIR root, with a stubbed `npx` that always fails. Two
+# a .ts file at PROJECT_DIR root, with a compiler that fails typechecking. Two
 # consecutive same-file-set blocks → escalation injected on the second. The
 # typecheck step blocks at Step 2 (before receipts), so no transcript needed.
 # =========================================================================
@@ -146,12 +147,15 @@ make_failing_npx_dir() {
   seed_todos_none
   echo '{"compilerOptions":{"noEmit":true}}' > "$PROJECT_DIR/tsconfig.json"
   echo 'export const x: number = "nope"' > "$PROJECT_DIR/index.ts"
-  # An installed project: without node_modules the typecheck is "unavailable".
-  mkdir -p "$PROJECT_DIR/node_modules"
-
-  local npxdir
-  npxdir="$(make_failing_npx_dir)"
-  PATH_BACKUP="$PATH"; export PATH="$npxdir:$PATH"
+  # The compiler can inventory the package before the actual typecheck fails.
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  cat > "$PROJECT_DIR/node_modules/.bin/tsc" <<'SH'
+#!/bin/sh
+case " $* " in *" --listFilesOnly "*) printf '%s\n' "$PWD/index.ts"; exit 0 ;; esac
+printf '%s\n' 'error TS1005: synthetic typecheck failure' >&2
+exit 1
+SH
+  chmod +x "$PROJECT_DIR/node_modules/.bin/tsc"
 
   run bash "$HOOK" <<<"$(make_envelope)"
   [ "$status" -eq 2 ]
@@ -162,6 +166,4 @@ make_failing_npx_dir() {
   [ "$status" -eq 2 ]
   printf '%s' "$output" | jq -e '.reason | startswith("typecheck (tsc):")' >/dev/null
   [[ "$output" == *"$ESCALATION"* ]] || { echo "$output"; false; }
-
-  export PATH="$PATH_BACKUP"; rm -rf "$npxdir"
 }

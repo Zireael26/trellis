@@ -88,9 +88,9 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical carries the dod-receipt grammar anchor (Tier-0
-  # hc_receipt_grammar_present greps for the literal `dod-receipt`).
-  printf '# Parent engineering rules\n\n<!-- dod-receipt cmd= exit=0 diff= -->\n' \
+  # A healthy canonical documents the hook-recorded receipt (Tier-0
+  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
+  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do

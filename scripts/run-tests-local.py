@@ -12,6 +12,9 @@ TRELLIS_LOCAL_GATE_DEADLINE explicitly overrides the 7200-second default,
 up to 14400 seconds. TRELLIS_LOCAL_GATE_RESERVE scales the cleanup reserve in
 tests; TRELLIS_GATE_STATE_DIR isolates durable quarantine records in tests.
 The default reserve is 60 seconds and the default TERM grace is 5 seconds.
+TRELLIS_LOAD_GUARD caps shard admissions so the 1-minute load plus the
+concurrent shards stays under it (default 40, never above the heavy-gate
+overflow threshold); TRELLIS_LOAD_GUARD_TEST_LOADAVG names a fake load file.
 
 Spec 066 process: START provenance precedes admission and the first planner;
 <aggregate>.provenance.jsonl retains caller and effective fenced shard snapshots
@@ -79,6 +82,111 @@ def select_shard_count() -> int:
     if not 1 <= count <= MAX_SHARD_COUNT:
         raise ValueError(message)
     return count
+
+
+def _heavy_load_per_cpu() -> Optional[float]:
+    # Mirror heavy-supervisor.pl gate_tuning for load_per_cpu: the caller
+    # variable TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU wins over
+    # process_gate_overflow_load_per_cpu in $TRELLIS_HOME/config.json
+    # (default ~/.trellis/config.json); absent means 6. An invalid or
+    # unreadable value refuses the overflow there; here it yields None,
+    # which caps admission to one shard. heavy-supervisor.pl opens
+    # config.json with O_NOFOLLOW and validates it is a JSON object before
+    # consulting the env var, so an existing symlinked, non-object, or
+    # otherwise unreadable config fails safe here even when env is set.
+    # A missing config keeps the env/default path for standalone runs.
+    home = os.environ.get("TRELLIS_HOME") or str(Path.home() / ".trellis")
+    config = Path(home) / "config.json"
+    data = None
+    if config.is_symlink():
+        return None
+    if config.exists():
+        try:
+            fd = os.open(str(config), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_NONBLOCK", 0))
+        except OSError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            with os.fdopen(fd, encoding="utf-8") as stream:
+                fd = -1  # The stream now owns the descriptor.
+                text = stream.read()
+        except (OSError, ValueError):
+            return None
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+    raw = os.environ.get("TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU")
+    if raw is not None:
+        if re.fullmatch(r"(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,3})?", raw) and float(raw) > 0:
+            return float(raw)
+        return None
+    if data is None or "process_gate_overflow_load_per_cpu" not in data:
+        return 6.0
+    value = data["process_gate_overflow_load_per_cpu"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or not 0 < value <= 9999.999 or abs(value * 1000 - round(value * 1000)) > 1e-9:
+        return None
+    return float(value)
+
+
+def load_guard(cpus: Optional[int] = None) -> float:
+    # Same threshold heavy-supervisor.pl observe_pressure computes:
+    # max_load = load_per_cpu * effective CPUs. The local suite guard is
+    # that threshold capped by TRELLIS_LOAD_GUARD (default 40), so a
+    # caller can only tighten it relative to the heavy gate.
+    raw = os.environ.get("TRELLIS_LOAD_GUARD")
+    if raw is None:
+        requested = 40.0
+    else:
+        try:
+            requested = float(raw)
+        except ValueError as exc:
+            raise ValueError("TRELLIS_LOAD_GUARD must be a positive number") from exc
+        if not math.isfinite(requested) or requested <= 0:
+            raise ValueError("TRELLIS_LOAD_GUARD must be a positive number")
+    per_cpu = _heavy_load_per_cpu()
+    if per_cpu is None:
+        return 0.0
+    return min(requested, per_cpu * (cpus if cpus is not None else (os.cpu_count() or 1)))
+
+
+def _load_1m() -> float:
+    fake = os.environ.get("TRELLIS_LOAD_GUARD_TEST_LOADAVG")
+    if fake:
+        try:
+            value = float(Path(fake).read_text(encoding="utf-8").split()[0])
+        except (OSError, ValueError, IndexError):
+            return math.inf
+        return value if math.isfinite(value) and value >= 0 else math.inf
+    try:
+        value = float(os.getloadavg()[0])
+    except (AttributeError, OSError, ValueError, IndexError, TypeError):
+        return math.inf
+    return value if math.isfinite(value) and value >= 0 else math.inf
+
+
+def load_capped_concurrency(desired: int, load: Optional[float] = None,
+                            guard: Optional[float] = None) -> int:
+    # Current 1-minute load plus the new jobs must stay under the guard;
+    # never fewer than one job, so a loaded machine still makes progress.
+    if desired < 1:
+        raise ValueError("desired concurrency must be at least 1")
+    if guard is None:
+        guard = load_guard()
+    if load is None:
+        load = _load_1m()
+    if not math.isfinite(guard) or not math.isfinite(load) or load < 0:
+        return 1
+    return max(1, min(desired, int(guard - load)))
 
 
 SHARD_COUNT = _default_shard_count()
@@ -1716,7 +1824,9 @@ def _usage() -> str:
 def main(argv: Sequence[str]) -> int:
     global SHARD_COUNT
     for name, value in sorted(os.environ.items()):
-        if name.startswith("TRELLIS_LOCAL_GATE_") or name in ("TRELLIS_GATE_STATE_DIR", "TRELLIS_TEST_SHARDS"):
+        if name.startswith("TRELLIS_LOCAL_GATE_") or name in (
+                "TRELLIS_GATE_STATE_DIR", "TRELLIS_TEST_SHARDS", "TRELLIS_LOAD_GUARD",
+                "TRELLIS_LOAD_GUARD_TEST_LOADAVG", "TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU"):
             print("run-tests-local: seam active {}={}".format(name, value), file=sys.stderr)
     if argv in (["-h"], ["--help"]):
         print(_usage())
@@ -1740,6 +1850,8 @@ def main(argv: Sequence[str]) -> int:
         return 64
     try:
         SHARD_COUNT = select_shard_count()
+        # Status/reap paths launch no shards and need no load guard.
+        loaded_guard = None if argv in (["--runs-status"], ["--runs-reap"]) else load_guard()
     except ValueError as exc:
         print("run-tests-local: {}".format(exc), file=sys.stderr)
         return 64
@@ -1944,29 +2056,34 @@ def main(argv: Sequence[str]) -> int:
         # Only shards are niced: the planner above keeps inherited priority.
         shard_prefix, priority = _shard_priority(environment)
         emit({"phase": "shard-priority", "priority": priority}, aggregate)
-        for shard in range(1, SHARD_COUNT + 1):
-            state.check()
-            output_path = run_root / "shard-{}.out".format(shard)
-            receipt_path = run_root / "shard-{}.tsv".format(shard)
-            receipt_path.write_text(RECEIPT_HEADER + "\n", encoding="utf-8")
-            entry = {"shard": shard, "output": output_path, "receipt": receipt_path,
-                     "started": time.monotonic(), "finished": None, "process": None}
-            shards.append(entry)
-            with output_path.open("wb") as stream:
-                shard_environment = environment.copy()
-                shard_environment["TRELLIS_TEST_TSV"] = str(receipt_path)
-                shard_environment["TRELLIS_TEST_PROVENANCE_RECEIPT"] = str(aggregate)
-                try:
-                    entry["process"] = _spawn(data, record_path, sentinel_fd, processes,
-                        [*shard_prefix, "bash", str(runner), "--scope=local", "--shard={}/{}".format(shard, SHARD_COUNT), *selected],
-                        root, shard_environment, stream)
-                except OSError as exc:
-                    stream.write("run-tests-local: could not start shard {}: {}\n".format(shard, exc).encode())
-        while any(entry["process"] is not None and observe_exit(entry["process"]) is None for entry in shards):
-            state.check()
+        pending = list(range(1, SHARD_COUNT + 1))
+        while pending or any(e["process"] is not None and observe_exit(e["process"]) is None for e in shards):
             for entry in shards:
                 if entry["process"] is not None and observe_exit(entry["process"]) is not None and entry["finished"] is None:
                     entry["finished"] = time.monotonic()
+            running = [e for e in shards if e["process"] is not None and observe_exit(e["process"]) is None]
+            # Add shards only as the current load allows under the guard.
+            if pending and len(running) < load_capped_concurrency(SHARD_COUNT, guard=loaded_guard):
+                shard = pending.pop(0)
+                state.check()
+                output_path = run_root / "shard-{}.out".format(shard)
+                receipt_path = run_root / "shard-{}.tsv".format(shard)
+                receipt_path.write_text(RECEIPT_HEADER + "\n", encoding="utf-8")
+                entry = {"shard": shard, "output": output_path, "receipt": receipt_path,
+                         "started": time.monotonic(), "finished": None, "process": None}
+                shards.append(entry)
+                with output_path.open("wb") as stream:
+                    shard_environment = environment.copy()
+                    shard_environment["TRELLIS_TEST_TSV"] = str(receipt_path)
+                    shard_environment["TRELLIS_TEST_PROVENANCE_RECEIPT"] = str(aggregate)
+                    try:
+                        entry["process"] = _spawn(data, record_path, sentinel_fd, processes,
+                            [*shard_prefix, "bash", str(runner), "--scope=local", "--shard={}/{}".format(shard, SHARD_COUNT), *selected],
+                            root, shard_environment, stream)
+                    except OSError as exc:
+                        stream.write("run-tests-local: could not start shard {}: {}\n".format(shard, exc).encode())
+                continue
+            state.check()
             time.sleep(0.02)
         _replay_output(shards)
         for entry in shards:

@@ -2,27 +2,17 @@ stage	seconds
 AEO contract, static, and entrypoint	4
 POSIX bootstrap prologues	1
 bats core-rules/codex/hooks/tests/action-normalize.bats	27
-bats core-rules/codex/hooks/tests/code-review-block.bats	55
-bats core-rules/codex/hooks/tests/decision-receipt.bats	20
 bats core-rules/codex/hooks/tests/fail-counter.bats	14
 bats core-rules/codex/hooks/tests/hook-output-contract.bats	29
 bats core-rules/codex/hooks/tests/hookspath-guard.bats	10
-bats core-rules/codex/hooks/tests/primer-capture-nudge.bats	62
-bats core-rules/codex/hooks/tests/propose-rules.bats	33
 bats core-rules/codex/hooks/tests/reread-guard.bats	22
 bats core-rules/codex/hooks/tests/session-context-autonomy.bats	4
 bats core-rules/codex/hooks/tests/stop-verify-receipts.bats	22
 bats core-rules/codex/hooks/tests/stop-verify-rollout.bats	7
-bats core-rules/codex/hooks/tests/truncation-check.bats	1
 bats core-rules/codex/hooks/tests/turn-baseline.bats	59
 bats core-rules/hooks/tests/aeo-gate-warn.bats	14
 bats core-rules/hooks/tests/block-destructive.bats	11
-bats core-rules/hooks/tests/code-review-block.bats	75
-bats core-rules/hooks/tests/code-review-delta.bats	91
-bats core-rules/hooks/tests/code-review-marker.bats	9
-bats core-rules/hooks/tests/code-review-unmet.bats	15
 bats core-rules/hooks/tests/code-reviewer-ladder.bats	6
-bats core-rules/hooks/tests/decision-receipt.bats	60
 bats core-rules/hooks/tests/fail-counter.bats	12
 bats core-rules/hooks/tests/guard-rules.bats	7
 bats core-rules/hooks/tests/guard-supervise.bats	138
@@ -37,8 +27,6 @@ bats core-rules/hooks/tests/pi-review-route.bats	55
 bats core-rules/hooks/tests/post-compact-task.bats	4
 bats core-rules/hooks/tests/post-edit-verify-eslint.bats	9
 bats core-rules/hooks/tests/pr-gate-shiftleft.bats	9
-bats core-rules/hooks/tests/primer-capture-nudge.bats	67
-bats core-rules/hooks/tests/propose-rules.bats	36
 bats core-rules/hooks/tests/reread-guard.bats	17
 bats core-rules/hooks/tests/save-context-log.bats	17
 bats core-rules/hooks/tests/session-context-autonomy.bats	33
@@ -59,7 +47,6 @@ bats core-rules/hooks/tests/stop-verify-reuse.bats	1612
 bats core-rules/hooks/tests/stop-verify.bats	60
 bats core-rules/hooks/tests/task-context.bats	10
 bats core-rules/hooks/tests/task-state.bats	20
-bats core-rules/hooks/tests/truncation-check.bats	1
 bats core-rules/hooks/tests/turn-baseline.bats	731
 bats core-rules/hooks/tests/ui-verify.bats	56
 bats core-rules/hooks/tests/verification-bash.bats	21
@@ -124,6 +111,8 @@ bats scripts/tests/bats-jobs.bats	3
 bats scripts/tests/blacklist-parser.bats	8
 bats scripts/tests/check-decisions-log.bats	1
 bats scripts/tests/check-process-liveness.bats	25
+bats scripts/tests/check-project-agents-md.bats	1
+bats scripts/tests/check-prose-line-citations.bats	1
 bats scripts/tests/claude-code-version.bats	3
 bats scripts/tests/claude-settings-hooks.bats	15
 bats scripts/tests/codex-effort-preflight.bats	6
@@ -189,6 +178,7 @@ bats scripts/tests/doctor-part4.bats	82
 bats scripts/tests/doctor-part5.bats	273
 bats scripts/tests/doctor-part6.bats	226
 bats scripts/tests/doctor-part7.bats	239
+bats scripts/tests/doctor-project-rules.bats	4
 bats scripts/tests/doctor-relink-verdict.bats	220
 bats scripts/tests/doctor-test-runner-exposure.bats	98
 bats scripts/tests/doctor-toolchain-provenance.bats	76
@@ -385,7 +375,6 @@ bats scripts/tests/w2-trusted-python.bats	12
 bats scripts/tests/w2-user-detach-render.bats	0
 bats scripts/tests/weekly-battery.bats	9
 bats scripts/tests/wiki-skill-promotion.bats	38
-bats scripts/tests/wiki-skill-suggest.bats	4
 bats scripts/tests/workflow-stage-integrity.bats	2
 bats scripts/tests/worktree-add-convention.bats	11
 bats scripts/tests/worktree-create-once.bats	217
@@ -424,3 +413,4 @@ node --test core-rules/pi/tests/task-compact-context.test.mjs	3
 node --test core-rules/pi/tests/turn-baseline.test.mjs	0
 recipe routing lint	0
 shellcheck (CI scope, severity=warning)	272
+prose line citations	1

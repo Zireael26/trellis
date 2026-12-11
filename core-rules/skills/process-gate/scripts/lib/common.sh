@@ -106,27 +106,135 @@ pg_base_entry() {
   return "$status"
 }
 
+# In-process cache of pg_base_entry results for immutable commit SHAs. Keys are
+# "<no_replace>|<git_dir>|<dir>|<commit>|<path>" so replace-object toggles or
+# repository overrides never share state; paths containing delimiters or
+# newlines skip caching.
+_PG_BASE_CACHE=$'\n'
+
+_pg_base_cache_ok() {
+  case "$2" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) [[ "$2" =~ ^[0-9a-f]{64}$ ]] || return 1 ;;
+  esac
+  case "${GIT_NO_REPLACE_OBJECTS:-}${GIT_DIR:-}$1$3" in
+    *$'\n'*|*"|"*|*"="*) return 1 ;;
+  esac
+  return 0
+}
+
+_pg_base_cache_get() {
+  _pg_base_cache_ok "$1" "$2" "$3" || return 1
+  local key="${GIT_NO_REPLACE_OBJECTS:-}|${GIT_DIR:-}|$1|$2|$3=" tail
+  case "$_PG_BASE_CACHE" in
+    *$'\n'"$key"*)
+      tail="${_PG_BASE_CACHE#*$'\n'"$key"}"
+      _PG_BASE_CACHED="${tail%%$'\n'*}"
+      return 0 ;;
+  esac
+  return 1
+}
+
+_pg_base_cache_put() {
+  _pg_base_cache_ok "$1" "$2" "$3" || return 0
+  local key="${GIT_NO_REPLACE_OBJECTS:-}|${GIT_DIR:-}|$1|$2|$3="
+  case "$_PG_BASE_CACHE" in
+    *$'\n'"$key"*) return 0 ;;
+  esac
+  _PG_BASE_CACHE="${_PG_BASE_CACHE}${key}$4"$'\n'
+}
+
 # pg_base_path <dir> <commit> <path>: pg_base_entry for <path> after walking
 # its ancestors in the BASE tree, never the working tree. Every ancestor must
 # be a tree: one that is absent makes the path absent (rc 1); a symlink,
 # submodule or file on the way, or a failed lookup, is unsupported (rc 2).
 # Otherwise the leaf's own rc: 0 regular blob, 1 absent, 3 tree, 2 other.
 pg_base_path() {
-  local prefix="" part rest="$3" rc
+  local prefix="" part rest="$3" rc leaf_rc="" canonical=true
+  case "$3" in
+    ''|/*|*/|*//*|.|..|./*|../*|*/.|*/..|*/./*|*/../*) canonical=false ;;
+  esac
+  if [ "$canonical" = true ]; then
+    # Check any already-known ancestor in memory before spawning git.
+    while :; do
+      case "$rest" in
+        */*) part="${rest%%/*}"; rest="${rest#*/}" ;;
+        *) break ;;
+      esac
+      prefix="${prefix:+$prefix/}$part"
+      if _pg_base_cache_get "$1" "$2" "$prefix"; then
+        case "$_PG_BASE_CACHED" in
+          3) ;;
+          1) return 1 ;;
+          *) return 2 ;;
+        esac
+      fi
+    done
+    if _pg_base_cache_get "$1" "$2" "$3"; then
+      # Only decisive once every ancestor is also cached as a tree.
+      local leaf_cached="$_PG_BASE_CACHED" all_cached=true a_prefix="" a_part a_rest="$3"
+      while :; do
+        case "$a_rest" in
+          */*) a_part="${a_rest%%/*}"; a_rest="${a_rest#*/}" ;;
+          *) break ;;
+        esac
+        a_prefix="${a_prefix:+$a_prefix/}$a_part"
+        if ! _pg_base_cache_get "$1" "$2" "$a_prefix" || [ "$_PG_BASE_CACHED" != 3 ]; then
+          all_cached=false; break
+        fi
+      done
+      if [ "$all_cached" = true ]; then
+        return "$leaf_cached"
+      fi
+    fi
+    # Query the leaf first: in Git's tree object model, ls-tree can resolve a
+    # canonical relative path only when every ancestor entry is a 040000 tree.
+    leaf_rc=0
+    pg_base_entry "$1" "$2" "$3" || leaf_rc=$?
+    case "$leaf_rc" in
+      0|3)
+        prefix=""; rest="$3"
+        while :; do
+          case "$rest" in
+            */*) part="${rest%%/*}"; rest="${rest#*/}" ;;
+            *) break ;;
+          esac
+          prefix="${prefix:+$prefix/}$part"
+          _pg_base_cache_put "$1" "$2" "$prefix" 3
+        done
+        _pg_base_cache_put "$1" "$2" "$3" "$leaf_rc"
+        return "$leaf_rc"
+        ;;
+      2) return 2 ;;
+    esac
+  fi
+
+  prefix=""; rest="$3"
   while :; do
     case "$rest" in
       */*) part="${rest%%/*}"; rest="${rest#*/}" ;;
       *) break ;;
     esac
     prefix="${prefix:+$prefix/}$part"
-    rc=0
-    pg_base_entry "$1" "$2" "$prefix" || rc=$?
+    if [ "$canonical" = true ] && _pg_base_cache_get "$1" "$2" "$prefix"; then
+      rc="$_PG_BASE_CACHED"
+    else
+      rc=0
+      pg_base_entry "$1" "$2" "$prefix" || rc=$?
+      if [ "$canonical" = true ] && [ "$rc" != 2 ]; then
+        _pg_base_cache_put "$1" "$2" "$prefix" "$rc"
+      fi
+    fi
     case "$rc" in
       3) ;;
       1) return 1 ;;
       *) return 2 ;;
     esac
   done
+  if [ -n "$leaf_rc" ]; then
+    _pg_base_cache_put "$1" "$2" "$3" "$leaf_rc"
+    return "$leaf_rc"
+  fi
   pg_base_entry "$1" "$2" "$3"
 }
 

@@ -96,12 +96,16 @@ const AGENT_FAMILIES = {
   'fable-medium': 'anthropic', 'fable-high': 'anthropic',
   'security-reviewer': 'openai',
   'ox-alpha': 'stealth', 'ox-alpha-go': 'stealth', 'ox-alpha-zen': 'stealth',
-  gemini: 'google', flash: 'google', 'hydrogen-low': 'google',
-  neon: 'google', 'neon-low': 'google', 'neon-medium': 'google', 'neon-xhigh': 'google',
-  carbon: 'google',
   muse: 'meta', 'muse-2': 'meta', 'muse-3': 'meta',
   deepseek: 'deepseek', 'deepseek-2': 'deepseek', 'deepseek-3': 'deepseek',
+  glm: 'zhipu', 'glm-high': 'zhipu', 'glm-max': 'zhipu',
 }
+// Old routing receipts can still supply a family override for these Pi seats.
+const RETIRED_PI_AGENTS = new Set([
+  'gemini', 'gemini-ro', 'flash', 'argon', 'carbon', 'carbon-high',
+  'hydrogen-low', 'hydrogen-medium', 'hydrogen-high',
+  'neon', 'neon-low', 'neon-medium', 'neon-xhigh',
+])
 function familyOf(agent) {
   if (typeof agent !== 'string') return null
   const key = agent.trim()
@@ -165,6 +169,8 @@ function extractExplicitRouting() {
 function resolveRoutingStatus() {
   const { authorAgent, reviewerAgent, authorFamily, reviewerFamily, authorFamilyExplicit, reviewerFamilyExplicit, authorDerived, reviewerDerived } = extractExplicitRouting()
   if (!authorAgent || !reviewerAgent) return { degraded: true, reason: 'missing-routing', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'author and reviewer routing required for auto-execution' }
+  const retired = [authorAgent, reviewerAgent].find(agent => RETIRED_PI_AGENTS.has(agent.toLowerCase()))
+  if (retired) return { degraded: true, reason: 'retired-agent', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'retired agent cannot be dispatched: ' + retired }
   if (authorFamilyExplicit && authorDerived && authorFamilyExplicit !== authorDerived) return { degraded: true, reason: 'family-mismatch', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'author family override conflicts with known agent family: ' + authorAgent + ' is ' + authorDerived + ' not ' + authorFamilyExplicit }
   if (reviewerFamilyExplicit && reviewerDerived && reviewerFamilyExplicit !== reviewerDerived) return { degraded: true, reason: 'family-mismatch', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'reviewer family override conflicts with known agent family: ' + reviewerAgent + ' is ' + reviewerDerived + ' not ' + reviewerFamilyExplicit }
   if (!authorFamily || !reviewerFamily) return { degraded: true, reason: 'unknown-family', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'unknown family for ' + (!authorFamily ? String(authorAgent) : String(reviewerAgent)) }

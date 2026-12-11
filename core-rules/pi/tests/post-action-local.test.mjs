@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { linkSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { localPostAction, slopPolicy, scanSlop } from '../extensions/trellis.ts';
 import { resolve } from 'node:path';
@@ -74,53 +74,51 @@ for (const language of ['ts', 'py', 'go', 'rs', 'java']) {
   });
 }
 
-test('ordered edit batch joins delayed lint, continues after failure, then tracks and suggests wiki', async t => {
+test('ordered edit batch joins delayed formatter when opted in, continues after failure, then tracks', async t => {
   const f = await deliveredFixture(t);
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
   mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
-  writeFileSync(resolve(f.cwd, 'node_modules/.bin/eslint'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default []');
+  writeFileSync(resolve(f.cwd, 'node_modules/.bin/prettier'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}');
   writeFileSync(resolve(f.cwd, 'file.ts'), 'const bad = value as any;\n');
-  writeFileSync(resolve(f.cwd, 'gotchas.md'), 'gotcha');
   const calls = [];
   let release, completed = false, credits = 0;
   f.pi.exec = async (command, args) => {
-    if (command.endsWith('/eslint')) {
-      calls.push('lint');
+    if (command.endsWith('/prettier')) {
       if (args[0] === '--version') return ok;
-      return new Promise(done => { release = () => done({ ...ok, code: 1, stdout: 'lint sentinel' }); });
+      calls.push('format');
+      return new Promise(done => { release = () => done({ ...ok, code: 1, stdout: 'format sentinel' }); });
     }
-    calls.push(args.includes('--is-inside-work-tree') ? 'wiki' : 'slop');
+    calls.push('slop');
     if (args.includes('--show-prefix')) return { ...ok, stdout: '' };
     if (args.includes('--verify')) return { ...ok, code: 1 };
     return ok;
   };
   const event = batchEvent(f, './file.ts');
-  event.action.targets.push({ operation: 'update', path: 'gotchas.md' });
   const pending = localPostAction(f.pi, event, batchContext(f), () => { calls.push('track'); credits++; }).then(value => { completed = true; return value; });
   assert.equal(completed, false);
-  assert.deepEqual(calls, ['lint']);
+  assert.deepEqual(calls, ['format']);
   release();
   const decision = await pending;
   assert.equal(decision.decision, 'warn');
-  assert.match(decision.reason, /lint sentinel/);
-  assert.match(decision.context, /ts-as-any[\s\S]*wiki-skill-suggest/);
-  assert.ok(calls.indexOf('slop') > calls.indexOf('lint'));
+  assert.match(decision.reason, /format sentinel/);
+  assert.match(decision.context, /ts-as-any/);
+  assert.ok(calls.indexOf('slop') > calls.indexOf('format'));
   assert.ok(calls.indexOf('track') > calls.lastIndexOf('slop'));
-  assert.ok(calls.indexOf('wiki') > calls.indexOf('track'));
   assert.equal(credits, 1);
   assert.equal(completed, true);
 });
 
-test('crashed member does not skip later tracking/wiki; skip flag and failed edit never duplicate credit', async t => {
+test('crashed member does not skip later tracking; skip flag and failed edit never duplicate credit', async t => {
   const f = await deliveredFixture(t);
-  writeFileSync(resolve(f.cwd, 'gotchas.md'), 'gotcha');
+  writeFileSync(resolve(f.cwd, 'file.ts'), 'const bad = value as any;\n');
   let credits = 0;
-  f.pi.exec = async () => { throw new Error('wiki crash sentinel'); };
-  const event = batchEvent(f, './gotchas.md');
+  f.pi.exec = async () => { throw new Error('slop crash sentinel'); };
+  const event = batchEvent(f, './file.ts');
   const result = await localPostAction(f.pi, event, batchContext(f), () => { credits++; throw new Error('track crash sentinel'); });
   assert.equal(result.capability_status, 'unknown');
   assert.equal(result.decision, 'warn');
-  assert.match(result.reason, /track-read.sh: unknown — track crash sentinel[\s\S]*wiki-skill-suggest.sh: unknown — wiki crash sentinel/);
+  assert.match(result.reason, /slop-tripwire.sh: unknown — slop crash sentinel[\s\S]*track-read.sh: unknown — track crash sentinel/);
   assert.equal(credits, 1);
   await localPostAction(f.pi, { ...event, in_process_read_tracking: true }, batchContext(f), () => credits++);
   await localPostAction(f.pi, { ...event, result: { status: 'failed' } }, batchContext(f), () => credits++);
@@ -155,61 +153,63 @@ for (const path of ['file.md', 'file.ts', 'gotchas.md', './gotchas.md']) {
   });
 }
 
-test('real lint retains the shared 300 second dispatcher budget and late findings', async t => {
+test('real formatter retains the shared 300 second dispatcher budget and late diagnostics when opted in', async t => {
   const f = await deliveredFixture(t);
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
   mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
-  writeFileSync(resolve(f.cwd, 'node_modules/.bin/eslint'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default []');
+  writeFileSync(resolve(f.cwd, 'node_modules/.bin/prettier'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}');
   writeFileSync(resolve(f.cwd, 'file.ts'), 'const value = 1;');
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const budgets = [];
   f.pi.exec = async (command, args, options) => {
     budgets.push(options.timeout);
-    if (command.endsWith('/eslint') && args[0] === '--quiet') {
+    if (command.endsWith('/prettier') && args[0] === '--write') {
       if (options.timeout <= 20_000) return { ...ok, killed: true, code: 1 };
       now += 25_000; // Virtual elapsed time, not a timing measurement/sleep.
-      return { ...ok, code: 1, stdout: 'slow-linter finding sentinel', stderr: 'linter stderr sentinel' };
+      return { ...ok, code: 1, stdout: 'slow-formatter finding sentinel', stderr: 'formatter stderr sentinel' };
     }
-    return { ...ok, code: command.endsWith('/eslint') ? 0 : 1 };
+    return { ...ok, code: command.endsWith('/prettier') ? 0 : 1 };
   };
   const result = await localPostAction(f.pi, batchEvent(f, 'file.ts', { in_process_read_tracking: true }), batchContext(f));
   assert.equal(result.capability_status, 'advisory');
   assert.equal(result.decision, 'warn');
-  assert.match(result.reason, /slow-linter finding sentinel/);
-  assert.match(result.reason, /linter stderr sentinel/);
+  assert.match(result.reason, /slow-formatter finding sentinel/);
+  assert.match(result.reason, /formatter stderr sentinel/);
   assert.equal(budgets[0], 300_000);
   assert.ok(budgets.slice(1).every(timeout => timeout === 275_000), 'all later external work shares the remaining batch deadline');
 });
 
-test('eslint keeps non-installing canonical resolution instead of a different global executable', async t => {
+test('prettier keeps non-installing canonical npx resolution when local binary is absent', async t => {
   const f = await deliveredFixture(t);
-  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default []');
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}');
   writeFileSync(resolve(f.cwd, 'file.ts'), 'text');
   mkdirSync(resolve(f.cwd, 'tools'));
-  for (const name of ['npx', 'eslint']) writeFileSync(resolve(f.cwd, 'tools', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(resolve(f.cwd, 'tools', 'npx'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const previous = process.env.PATH;
   process.env.PATH = resolve(f.cwd, 'tools');
   t.after(() => { process.env.PATH = previous; });
   const calls = [];
-  f.pi.exec = async (command, args) => { calls.push({ command, args }); return args.includes('--quiet') ? { ...ok, code: 1, stdout: 'resolved-eslint sentinel' } : ok; };
+  f.pi.exec = async (command, args) => { calls.push({ command, args }); return args.includes('--write') ? { ...ok, code: 1, stdout: 'resolved-prettier sentinel' } : ok; };
   const result = await localPostAction(f.pi, batchEvent(f, 'file.ts', { in_process_read_tracking: true }), batchContext(f));
-  assert.match(result.reason, /resolved-eslint sentinel/);
-  assert.deepEqual(calls.filter(call => call.command.endsWith('/npx')).map(call => call.args.slice(0, 3)), [['--no-install', 'eslint', '--version'], ['--no-install', 'eslint', '--quiet']]);
-  assert.ok(calls.every(call => !call.command.endsWith('/eslint')));
+  assert.match(result.reason, /resolved-prettier sentinel/);
+  assert.deepEqual(calls.filter(call => call.command.endsWith('/npx')).map(call => call.args.slice(0, 3)), [['--no-install', 'prettier', '--version'], ['--no-install', 'prettier', '--write']]);
 });
 
-test('one crashed target cannot discard earlier findings or skip later targets', async t => {
+test('one crashed target cannot discard earlier diagnostics or skip later targets', async t => {
   const f = await deliveredFixture(t);
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
   mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
-  writeFileSync(resolve(f.cwd, 'node_modules/.bin/eslint'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default []');
+  writeFileSync(resolve(f.cwd, 'node_modules/.bin/prettier'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}');
   for (const name of ['first', 'second', 'third']) writeFileSync(resolve(f.cwd, `${name}.ts`), 'data as any\n');
   f.pi.exec = async (command, args) => {
-    if (command.endsWith('/eslint')) {
+    if (command.endsWith('/prettier')) {
       if (args[0] === '--version') return ok;
       if (args[1].endsWith('second.ts')) throw new Error('second-target crash');
-      return { ...ok, code: 1, stdout: `lint-${args[1]}` };
+      return { ...ok, code: 1, stdout: `fmt-${args[1]}` };
     }
     if (args.includes('--show-prefix') && args.at(-1) === '--show-prefix') return ok;
     return { ...ok, code: 1 };
@@ -219,12 +219,12 @@ test('one crashed target cannot discard earlier findings or skip later targets',
   const result = await localPostAction(f.pi, event, batchContext(f));
   assert.equal(result.capability_status, 'unknown');
   assert.match(result.reason, /second-target crash/);
-  assert.match(result.reason, /lint-.*first.ts/);
-  assert.match(result.reason, /lint-.*third.ts/);
+  assert.match(result.reason, /fmt-.*first.ts/);
+  assert.match(result.reason, /fmt-.*third.ts/);
   assert.match(result.context, /first.ts[\s\S]*third.ts/);
 });
 
-test('tracking promises are joined and failures remain visible before wiki returns', async t => {
+test('tracking promises are joined and failures remain visible before batch returns', async t => {
   const f = await deliveredFixture(t);
   writeFileSync(resolve(f.cwd, 'file.md'), 'text');
   let release, finished = false;
@@ -237,15 +237,6 @@ test('tracking promises are joined and failures remain visible before wiki retur
   assert.match(result.reason, /async tracking sentinel/);
   const absent = await localPostAction(f.pi, batchEvent(f, 'file.md'), batchContext(f));
   assert.match(absent.reason, /tracking callback unavailable/);
-});
-
-test('wiki identity includes aliases rather than only the gotchas basename', async t => {
-  const f = await deliveredFixture(t);
-  writeFileSync(resolve(f.cwd, 'gotchas.md'), 'gotcha');
-  linkSync(resolve(f.cwd, 'gotchas.md'), resolve(f.cwd, 'alias.md'));
-  f.pi.exec = async () => ok;
-  const result = await localPostAction(f.pi, batchEvent(f, './alias.md', { in_process_read_tracking: true }), batchContext(f));
-  assert.match(result.context, /wiki-skill-suggest/);
 });
 
 test('hunk trailing function text cannot replace the added-line coordinate', async t => {
@@ -323,24 +314,76 @@ test('post snapshot errors remain model-visible even when notification also thro
   assert.match(post.content.at(-1).text, /capability: unknown[\s\S]*post snapshot sentinel/);
 });
 
-test('Go without an owning module retains its degradation diagnostic', async t => {
+test('Go without gofmt on PATH retains its degradation diagnostic when opted in', async t => {
   const f = await deliveredFixture(t);
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
   writeFileSync(resolve(f.cwd, 'file.go'), 'package main\n');
-  f.pi.exec = async () => ({ ...ok, code: 1 });
-  const result = await localPostAction(f.pi, batchEvent(f, 'file.go', { in_process_read_tracking: true }), batchContext(f));
-  assert.equal(result.decision, 'warn');
-  assert.match(result.reason, /post-edit-verify.sh stderr: .*skipping Go lint.*no owning go.mod found/);
-});
-
-test('missing git retains the wiki advisory degradation diagnostic', async t => {
-  const f = await deliveredFixture(t);
-  writeFileSync(resolve(f.cwd, 'file.md'), 'text');
   const previous = process.env.PATH;
   process.env.PATH = '';
   t.after(() => { process.env.PATH = previous; });
-  const result = await localPostAction(f.pi, batchEvent(f, 'file.md', { in_process_read_tracking: true }), batchContext(f));
+  f.pi.exec = async () => ({ ...ok, code: 1 });
+  const result = await localPostAction(f.pi, batchEvent(f, 'file.go', { in_process_read_tracking: true }), batchContext(f));
   assert.equal(result.decision, 'warn');
-  assert.match(result.reason, /wiki-skill-suggest.sh stderr: wiki-skill-suggest: git not found; degrading to no-op/);
+  assert.match(result.reason, /post-edit-verify\.sh stderr: post-edit-verify: gofmt not found on PATH; Go format skipped/);
+});
+
+test('without post_edit.format_on_save true, post-action skips formatters and linters', async t => {
+  const f = await deliveredFixture(t);
+  mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
+  writeFileSync(resolve(f.cwd, 'node_modules/.bin/prettier'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(resolve(f.cwd, 'node_modules/.bin/eslint'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}');
+  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default []');
+  writeFileSync(resolve(f.cwd, 'file.ts'), 'const ok = 1;\n');
+  const tools = [];
+  f.pi.exec = async (command) => { tools.push(command); return ok; };
+  const result = await localPostAction(f.pi, batchEvent(f, 'file.ts', { in_process_read_tracking: true }), batchContext(f));
+  assert.equal(result.decision, 'allow');
+  assert.equal(result.reason, undefined);
+  assert.ok(tools.every(cmd => !cmd.includes('prettier') && !cmd.includes('eslint')));
+});
+
+test('localPostAction formats JS/TS files inside a linked git worktree when opted in', async t => {
+  const f = await deliveredFixture(t);
+  const git = (cwd, args) => {
+    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git(f.cwd, ['init', '-q']);
+  git(f.cwd, ['config', 'user.email', 'pi-wt@example.invalid']);
+  git(f.cwd, ['config', 'user.name', 'Pi Worktree']);
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}');
+  git(f.cwd, ['add', '.prettierrc']);
+  git(f.cwd, ['commit', '-qm', 'init prettier config']);
+  // Keep .trellis.json untracked at the main checkout so common-root opt-in fallback is also exercised.
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-wt', post_edit: { format_on_save: true } }));
+
+  const wt = resolve(f.base, 'linked-worktree');
+  git(f.cwd, ['worktree', 'add', '-q', '-b', 'bpev-pi-wt', wt]);
+  mkdirSync(resolve(wt, '.trellis'), { recursive: true });
+  symlinkSync(f.runtime, resolve(wt, '.trellis/runtime'));
+  mkdirSync(resolve(wt, 'node_modules/.bin'), { recursive: true });
+  mkdirSync(resolve(wt, 'src'), { recursive: true });
+  writeFileSync(resolve(wt, 'node_modules/.bin/prettier'), '#!/bin/sh\n[ "$1" = "--version" ] && exit 0\nprintf "wt-formatted\\n" > "$2"\n', { mode: 0o755 });
+  writeFileSync(resolve(wt, 'src/a.ts'), 'const   x =  1;\n');
+
+  const prettierCalls = [];
+  const origExec = f.pi.exec;
+  f.pi.exec = async (command, args, options) => {
+    if (command.endsWith('/prettier')) prettierCalls.push({ command, args, cwd: options.cwd });
+    return origExec(command, args, options);
+  };
+
+  const result = await localPostAction(
+    f.pi,
+    { ...batchEvent(f, 'src/a.ts', { in_process_read_tracking: true }), cwd: wt },
+    { cwd: wt, signal: f.ctx.signal },
+  );
+  assert.equal(result.decision, 'allow');
+  assert.equal(prettierCalls.length, 1);
+  assert.equal(prettierCalls[0].cwd, realpathSync.native(wt));
+  assert.deepEqual(prettierCalls[0].args, ['--write', resolve(wt, 'src/a.ts')]);
+  assert.equal(readFileSync(resolve(wt, 'src/a.ts'), 'utf8'), 'wt-formatted\n');
 });
 
 test('a result without its matching pending input cannot grant read credit', async t => {

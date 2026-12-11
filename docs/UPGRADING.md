@@ -11,6 +11,49 @@ executing an upgrade end to end — any harness, with per-step verification, sto
 conditions, and a rollback path — use [AGENT_UPGRADE.md](../AGENT_UPGRADE.md);
 this document is the reference it cites.
 
+> **Moving off native releases before `1.6.2` (`1.5.0`–`1.6.1`):** pre-`1.6.2` native companions bound project events to `$TRELLIS_HOME/config.json`'s `active_cli_release` instead of the project's attached release (`1.5.0`–`1.5.2` bound every project event, including Pi completion and lifecycle; `1.5.3`–`1.6.1` bound Claude, Codex, `antigravity`, and Pi `post_action` project events), and each project executes its own pinned companion binary. When switching `active_cli_release` away from any pre-`1.6.2` native release, run `trellis configure --release <target>` and immediately run `trellis release adopt <target>` in one uninterrupted batch for every moving project; any pre-`1.6.2` native project left behind will have its `active_cli_release`-bound hook events refused (`attachment owner record does not match this project and release`, including Pi completion and lifecycle on `1.5.0`–`1.5.2`) until it is adopted or detached. From `1.6.2` onward, project companions bind to the project's own attached release (matched to the running companion's `bin/native/<version>/` release), so `trellis configure` no longer breaks projects remaining on `1.6.2` or later when the machine moves ahead.
+
+## `1.6.1` → `1.6.2` (per-turn hooks cut, project-release binding, opt-in formatter)
+
+Set `TARGET_RELEASE=1.6.2`, [install and verify](#1-install-the-exact-release) the annotated `v1.6.2` release, then move the machine in **one batch**: [configure the launcher from the verified payload](#reinstalling-the-launcher) and immediately [adopt](#4-adopt-explicitly) every project that moves, with lanes paused. Run `trellis doctor` and restart open harness sessions. Keep `1.6.1` until those checks pass.
+
+**Why a batch.** Native companions from `1.5.0` through `1.6.1` check project hook events against the machine's `active_cli_release` instead of the project's attached release, and each project runs its own pinned companion. So the moment `configure` switches the machine to `1.6.2`, every project still on `1.6.1` or earlier has its hook events refused by its own old companion (`attachment owner record does not match this project and release`; on `PreToolUse` every tool call is denied) until it is adopted or detached. Adopting first is not an option either: adoption runs the active CLI's planner and needs the `1.6.2` companion that `configure` stages. Pause every lane on the machine, then run configure and the adopts back to back, without waiting on other work in between:
+
+```sh
+TARGET_RELEASE=1.6.2
+"$TRELLIS" release install "$TARGET_RELEASE" --remote "$RELEASE_REMOTE" &&
+"$TRELLIS" release verify "$TARGET_RELEASE" &&
+"$TRELLIS" configure --release "$TARGET_RELEASE" \
+  --launcher-template "$TRELLIS_HOME/releases/$TARGET_RELEASE/payload/scripts/trellis-launcher.sh" &&
+"$TRELLIS" release adopt "$TARGET_RELEASE" --fleet "$FLEET" &&   # or a reviewed list of --project calls, run straight through
+"$TRELLIS" doctor --fleet "$FLEET"
+```
+
+A project deliberately left behind (frozen or parked) stays refused while the machine is on `1.6.2`; adopt or detach it before anyone works in it again. To roll back, run `configure --release 1.6.1` and then `release adopt 1.6.1` for the affected projects in the same batch.6.2` companions do not depend on `active_cli_release`, so projects still on `1.6.2` keep working while that runs. From `1.6.2` on this no longer happens: `1.6.2` companions bind each project's events to the project's own attached release (matched to the companion's `bin/native/<version>/` directory), so a later `configure` leaves projects on `1.6.2` or later working and they can be adopted one at a time.
+
+`1.6.2` removes per-turn hooks: the `code-review-subagent` and `decision-receipt` Stop checks, the `wiki-skill-suggest` and `primer-capture-nudge` advisories, the Pi `required-post-action` latch, and the dead `truncation-check`, `skill-size-preflight` and `propose-rules` scripts. `SessionStart` no longer injects the primer index; run `/primer-check` for drift. `execute`'s `tick.sh` no longer takes a `dod-receipt` argument (optional `--cmd`, `--exit`, `--diff` instead). `post-edit-verify` never blocks and is off by default.
+
+Before or immediately after adopting `1.6.2`:
+
+1. **Check the re-rendered settings:** adoption between native-bearing releases rebuilds each project's owned `.claude/settings.local.json`, `.codex/hooks.json` and `.agents/hooks.json` from the `1.6.2` templates, so the dropped hook registrations disappear without a detach/attach; keys you added outside the owned set survive. If adopt refuses because an owned position was edited since attach, restore that position (or move the edit outside the owned set) and adopt again. Projects still on legacy shell-hook settings keep the add-only behaviour; re-render them with detach + attach.
+2. **Opt in to the post-edit formatter where wanted:** `post-edit-verify` is now an opt-in, non-blocking formatter (`biome`/`prettier`, `ruff format`, `rustfmt`, `gofmt`; never a linter). For a project that formats on save, add `"post_edit": { "format_on_save": true }` to its tracked `.trellis.json`, commit it, then re-run `release adopt` (or detach + attach) so Claude's async registration is rendered. Without the key, nothing formats after edits and lint findings surface only through `stop-verify` and the push gate.
+3. **Update `tick.sh` callers:** local scripts or prompts that pass a `<!-- dod-receipt ... -->` fourth argument to `tick.sh` must drop it or switch to `--cmd`/`--exit`/`--diff`.
+4. **Point primer reads at `/primer-check`:** the session-start primer index is gone; projects with `.claude/primers/INDEX.md` keep their primers, which are read on demand.
+
+## `1.6.0` → `1.6.1` (Stop defers tests, receipt markers retired, process-gate headroom)
+
+Set `TARGET_RELEASE=1.6.1`, [install and verify](#1-install-the-exact-release) the annotated `v1.6.1` release, and [configure the launcher from the verified payload](#reinstalling-the-launcher). [Adopt only the intended projects](#4-adopt-explicitly), run `trellis doctor`, and restart open harness sessions. Keep `1.6.0` until those checks pass.
+
+Stop no longer runs test suites: it names each deferred suite and the push gate runs it, so a slow suite can no longer time the Stop hook out. Stop also no longer reads `dod-receipt` or `follow-ups` markers from the transcript; the receipt is what the hook records. The process-gate overflow disk floor defaults to the larger of 20 GiB and 5% of the volume; override it per machine with `process_gate_overflow_disk_floor_gib` and `process_gate_overflow_disk_floor_pct` in `$TRELLIS_HOME/config.json` (see `core-rules/references/shared-resources.md`). Preview a registry cleanup with `trellis registry deregister --dry-run` before removing rows, and retire the owner record of a worktree removed while attached with `trellis recover --discard-orphan-owner`, which `trellis doctor` names after each such warning.
+
+Before or immediately after adopting `1.6.1`:
+
+1. **Remove retired `stop_checks.fast` entries:** if `$TRELLIS_HOME/config.json` sets `projects.<root>.stop_checks.fast`, remove `stop_checks` (without loosening `config.json`'s `0600` mode; see [Optional host setting: a faster Stop test step](#optional-host-setting-a-faster-stop-test-step)) and move any custom test coverage into tracked `PROCESS_GATE_TEST_CMD` in `process-gate-local/local.config.sh`. In `1.6.1`, `stop-verify` never runs `stop_checks.fast` and blocks code-changing Stops while it is set.
+2. **Refresh the machine roster:** if `$TRELLIS_HOME/roster.json` exists, run `"$TRELLIS" roster discover --fleet "$FLEET" --write` so retired Gemini seats and standalone `agy` routes are dropped from automated routing.
+3. **Verify Pi Codex login for web search:** Pi `trellis_web_search` now uses Codex hosted search (`openai-codex`) with no fallback provider; ensure an active ChatGPT Codex login in Pi where web search is used.
+4. **Refresh the `lane-freshness` collector (if installed):** on hosts running `org.trellis.lane-freshness`, copy `$TRELLIS_HOME/releases/1.6.1/payload/scripts/lane-freshness.py` to `$TRELLIS_HOME/state/lane-freshness/lane-freshness.py` (`chmod 700`) so retired provider entries and errors are filtered out.
+5. **Re-materialize scheduled tasks:** run `"$TRELLIS" task materialize --fleet "$FLEET" <task>` for each scheduled task on this host to pick up the terminal run-receipt contract, `dep-major-upgrade-watch` registry watchlist, updated `test-health` / `dep-currency` / `conductor` prompts, and `security-baseline`'s private `--output-dir`.
+
 ## `1.5.x` → `1.6.0` (shared hook cores and verification policy)
 
 Set `TARGET_RELEASE=1.6.0`, [install and verify](#1-install-the-exact-release) the annotated `v1.6.0` release, and [configure the launcher from the verified payload](#reinstalling-the-launcher). Relink the owned user surface if needed and [adopt only the intended projects](#4-adopt-explicitly). Claude and Codex keep their existing hook entrypoint paths; adoption adds the new managed library symlinks for the existing harness set. If adoption reports a conflicting local leaf, resolve it before retrying rather than copying hooks by hand. Run `trellis doctor` and restart open harness sessions. Keep the previous release until those checks pass.
@@ -491,10 +534,14 @@ where a command supports it.
 `trellis attach --user` manages the machine-level user surface from an
 installed, verified release. It is separate from project attachments: it takes
 no project path, fleet, or harness selector. The manifest's `user` group links
-release skills into harness discovery roots alongside two `.claude/` leaves and
-the `.claude/settings.json` render: `herdr-foreman` for all three harnesses
-(`.claude/skills` and the shared `.agents/skills` root Codex and pi both read)
-and `trellis-computer-use` for pi only (`.pi/agent/skills`).
+release skills into harness discovery roots alongside four `.claude/` leaves
+(`.claude/hooks/herdr-foreman-session.sh`,
+`.claude/hooks/trellis-worktree-create.sh`,
+`.claude/hooks/trellis-worktree-remove.sh`, and
+`.claude/output-styles/trellis-orchestration.md`) and the `.claude/settings.json`
+render: `herdr-foreman` across `.claude/skills`, the shared `.agents/skills`
+root Codex and pi both read, and `.gemini/config/skills` for `antigravity`, plus
+`trellis-computer-use` for pi only (`.pi/agent/skills`).
 
 The normal first attach uses the active release (or an explicitly selected
 installed release):
@@ -742,6 +789,17 @@ Choose **one** selector form. Each selected attachment is preflighted against
 its ownership record and the verified target release before its local runtime
 anchor changes.
 
+Adoption re-renders owned settings whenever either generation is native-bearing
+(ships `core-rules/native/artifacts.json`): `.claude/settings.local.json`,
+`.codex/hooks.json` and `.agents/hooks.json` are rebuilt from the target
+release's templates, so registrations the new template drops disappear and
+registrations it adds appear without a detach/attach cycle. Keys outside the
+recorded owned set survive, and adoption refuses (changing nothing) when an
+owned position was edited since attach. Attach's owned-leaf overlap refusal
+still applies to a user-owned `permissions.deny`. A legacy-to-legacy adoption
+never rewrites rendered settings; for those older pairs the detach/attach
+re-render described in the dated sections below still applies.
+
 ### One project
 
 ```sh
@@ -952,31 +1010,44 @@ refused by name with the journal kept.
 ### Reinstalling the launcher
 
 Caller-PATH forwarding (the operator's toolchain reaching `attach`, `onboard`,
-`worktree` and `doctor`) lives in the stable launcher, and `configure` refuses
-to overwrite an installed launcher that differs from its template. A release
-that changes the launcher therefore reaches a machine only through this
-explicit reinstall. `doctor` WARNs with `launcher currency` until the installed
-launcher is byte-identical to the active release's
-`scripts/trellis-launcher.sh`.
+`worktree` and `doctor`) lives in the stable launcher. For releases carrying
+`core-rules/native/artifacts.json` (`1.5.0+`), `configure` stages the host's
+native `trellis-hooks` companion under
+`$TRELLIS_HOME/bin/native/<version>/<target>/<sha256>/trellis-hooks`, renders
+`scripts/trellis-launcher.sh` with the companion path, SHA-256 and version pins
+(leaving those slots blank only on platforms without a native asset), writes an
+immutable ownership ledger copy at
+`$TRELLIS_HOME/bin/launchers/<sha256>/trellis`, and replaces
+`$HOME/.local/bin/trellis` in place whenever the existing file matches a
+recorded ledger entry or the raw template; `configure` refuses (exit `3`) an
+unrecognized or customized launcher. `trellis doctor`
+checks `launcher currency` against that rendered launcher, staged companion and
+ownership ledger on native hosts (reporting an ERROR on mismatch), and compares
+`$HOME/.local/bin/trellis` directly against the active release's
+`scripts/trellis-launcher.sh` on non-native fallback hosts (reporting a WARN
+when they differ).
 
 ```sh
 : "${TARGET_RELEASE:?Set the active release version}"
-PAYLOAD_LAUNCHER="${TRELLIS_HOME:-$HOME/.trellis}/releases/$TARGET_RELEASE/payload/scripts/trellis-launcher.sh"
-# 1. The operator moves the installed launcher aside (keep it until step 4 passes).
-mv "$HOME/.local/bin/trellis" "$HOME/.local/bin/trellis.before-$TARGET_RELEASE"
-# 2. Install the release's own launcher. Name the template explicitly: without
-#    --launcher-template, configure installs the source checkout's copy.
-"$HOME/.local/bin/trellis.before-$TARGET_RELEASE" configure --release "$TARGET_RELEASE" \
+: "${TRELLIS_HOME:=$HOME/.trellis}"
+PAYLOAD_LAUNCHER="$TRELLIS_HOME/releases/$TARGET_RELEASE/payload/scripts/trellis-launcher.sh"
+# 1. If the existing launcher predates the 1.5.0 ownership ledger (or was
+#    customized), move it aside to "$HOME/.local/bin/trellis.before-$TARGET_RELEASE"
+#    (keep it until step 4 passes) and invoke that moved-aside copy in step 2.
+#    Otherwise configure replaces a ledger-owned launcher in place.
+# 2. Install and pin the release's own launcher. Name --launcher-template
+#    explicitly: omitting it reads source_root's scripts/trellis-launcher.sh.
+"$HOME/.local/bin/trellis" configure --home "$TRELLIS_HOME" --release "$TARGET_RELEASE" \
   --launcher-template "$PAYLOAD_LAUNCHER"
-# 3. Both must match the payload's launcher.
-cmp "$HOME/.local/bin/trellis" "$PAYLOAD_LAUNCHER"
-shasum -a 256 "$HOME/.local/bin/trellis" "$PAYLOAD_LAUNCHER"
+# 3. Verify launcher currency (rendered companion pin + ownership ledger on
+#    native hosts; raw template equality on non-native fallback hosts).
+"$HOME/.local/bin/trellis" doctor --home "$TRELLIS_HOME"
 ```
 
 4. Run `trellis worktree sync <path>` on a scratch attached worktree, then
    `trellis doctor`: it must show no `toolchain provenance` WARN for that
    worktree (its recorded toolchain is not the sanitized control PATH) and no
-   `launcher currency` WARN. Only then remove the moved-aside launcher.
+   `launcher currency` ERROR or WARN. Only then remove any moved-aside launcher.
 
 A record that already holds the sanitized control PATH makes every push from
 its worktree refuse with `toolchain is the sanitized control PATH`. Repair it
@@ -1051,7 +1122,8 @@ A probe that cannot answer, such as an unreadable record or a failed process
 check, refuses too (exit `4`); a reference exits `3`. An unavailable row with a
 genuinely absent root that records only other versions does not block. For one that blocks, restore its
 root, or deregister it with
-`trellis registry deregister --fleet NAME --worktree-root PATH`, then run the
+`trellis registry deregister --fleet NAME --worktree-root PATH` (add `--dry-run`
+first to preview `would deregister:` rows without writing), then run the
 dry-run again. To free a version a project still pins, adopt that project
 onto another release first.
 
@@ -1747,36 +1819,17 @@ release-tmp` finds the release uninstalled.
 
 ## Optional host setting: a faster Stop test step
 
-From spec 072, the Stop hook can run a faster suite in place of its detected
-test step (`npm test`, `pytest`, `cargo test`, `go test ./...`) for a project
-you name. It is a host setting only, in the machine config, never in the
-repository: a `stop_checks` key in `.trellis.json` or anywhere else in the
-checkout is ignored, because a same-user agent can write it.
+> **Retired in `1.6.1`:** `projects.<root>.stop_checks.fast` is retired starting in `1.6.1`. `stop-verify` never runs it and blocks code-changing Stops while a trusted `config.json` sets it, and `trellis doctor` reports configured entries as retired (`INFO`). Do not add `stop_checks.fast` on `1.6.1` or later; delete any existing `projects.<root>.stop_checks` entry using the mode-preserving removal snippet below and declare project test commands through tracked `PROCESS_GATE_TEST_CMD` in `process-gate-local/local.config.sh`.
 
-```json
-{
-  "projects": {
-    "/Users/you/projects/app": { "stop_checks": { "fast": "pnpm vitest run --changed" } }
-  }
-}
-```
+Before `1.6.1` (`1.4.0`–`1.6.0`, spec 072), `projects.<root>.stop_checks.fast`
+in `$TRELLIS_HOME/config.json` (keyed by `pwd -P` of the project's main
+checkout) ran a host-local test command from the project root in place of the
+Stop hook's detected test suite when `config.json` was user-owned with mode
+`0600` or stricter. Fast runs never wrote or reused a Stop pass receipt, and the
+pre-push and merge gates ignored the setting.
 
-- The key is the physical path of the project's main checkout (`pwd -P` in
-  it); linked worktrees of that project use the same entry.
-- The value is one line of 1–1024 printable characters. It runs from the
-  project root. Typecheck and lint still run, a fast run is never reused and
-  never writes a pass receipt, and the pre-push and merge gates ignore it.
-- It is honoured only while `config.json` is a regular file you own with mode
-  0600 or stricter, in a directory with no group or other write bit. Anything
-  else, or a malformed value, runs the detected suite and says so in the Stop
-  advisory. `trellis doctor` lists projects with a fast suite (INFO) and warns
-  when the hook would ignore one.
-- Add `projects` only once both `active_cli_release` and the stable launcher
-  are on a release that accepts it. Older CLIs validate `config.json` as a
-  closed object and stop with `machine config failed schema-aware validation`.
-  Remove the key before rolling back to such a release.
-
-Edit the file without loosening its mode:
+Remove an existing `projects.<root>.stop_checks` entry without loosening
+`config.json`'s mode:
 
 ```sh
 (
@@ -1784,15 +1837,13 @@ Edit the file without loosening its mode:
   : "${TRELLIS_HOME:=$HOME/.trellis}"
   root="$(cd /path/to/project && pwd -P)"
   tmp="$(umask 077 && mktemp "$TRELLIS_HOME/.config.XXXXXX")"
-  jq --arg r "$root" --arg c 'pnpm vitest run --changed' \
-    '.projects[$r].stop_checks.fast = $c' "$TRELLIS_HOME/config.json" > "$tmp"
+  jq --arg r "$root" \
+    'if .projects[$r] then .projects[$r] |= del(.stop_checks) else . end' \
+    "$TRELLIS_HOME/config.json" > "$tmp"
   mv "$tmp" "$TRELLIS_HOME/config.json"
   trellis doctor
 )
 ```
-
-To stop using it, delete `projects.<root>.stop_checks` (or the whole
-`projects` key) the same way.
 
 ## `1.3.19` → `1.3.20` adoption
 
@@ -3006,7 +3057,7 @@ Before a compatibility or cutover release is pushed or published:
 
 1. pass the release package, integrity, migration, three-harness, security, and
    process gates;
-2. inspect `VERSION`, annotated tag, release record, and public mirror diff;
+2. inspect `core-rules/VERSION`, annotated tag, release record, and public mirror diff;
 3. confirm the private source `origin.pushurl` points only at the private
    repository, and public `upstream` is fetch-only there;
 4. publish public material from the reviewed mirror/publishing checkout;
@@ -3023,7 +3074,27 @@ tracking local machine state.
 `trellis attach` refuses with `orphan-owner-record` when an owner record under
 `$TRELLIS_HOME/state/attachments/<checkout>/` names a worktree that Git no
 longer lists for that checkout, usually one that was pruned after its registry
-row was dropped. Attach never deletes such a record. Move it aside with its mode
+row was dropped. Attach never deletes such a record.
+
+When the worktree directory is gone too (reason `missing`, for example after
+`git worktree remove` on an attached worktree), retire the record with the
+supported command that `trellis doctor` prints after the warning, naming any
+surviving checkout of the same repository:
+
+```sh
+trellis recover --discard-orphan-owner <worktree-id> <surviving-checkout-root>
+```
+
+It re-proves the record's binding to that checkout, refuses a present or still
+listed root, a malformed record, an in-flight journal or progress log, a held
+worktree lock, or a record that manages shared exclude or hooks state with no
+other verified committed owner, then clears only that registry `attachment_id`
+(the row is kept) and moves the record, bytes and mode kept, to
+`$TRELLIS_HOME/backups/stale-owner-records-<YYYYMMDD>/`. It never overwrites an
+archive. Do not hand-edit registry JSON.
+
+For a `not-a-worktree` record (the pruned directory is still on disk), or when
+the command refuses a sole manager, move the record aside by hand with its mode
 kept, then attach again:
 
 ```sh

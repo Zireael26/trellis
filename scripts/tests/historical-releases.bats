@@ -117,7 +117,7 @@ PY
   historical_releases_copy_or_build "$BATS_TEST_TMPDIR/stale"
   historical_releases_prepare "$RUN_ROOT"
   chmod u+w "$TRELLIS_TEST_HISTORICAL_RELEASES"
-  rm "$TRELLIS_TEST_HISTORICAL_RELEASES/.complete"
+  rm -f "$TRELLIS_TEST_HISTORICAL_RELEASES/.complete"
   historical_releases_copy_or_build "$BATS_TEST_TMPDIR/incomplete"
   [ "$(wc -l < "$BUILD_LOG" | tr -d ' ')" -eq 5 ]
   [ "$TRELLIS_TEST_HISTORICAL_RELEASES" != "$cache" ]

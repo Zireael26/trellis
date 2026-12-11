@@ -5,11 +5,11 @@ implements it one tickable unit at a time. It is the same loop on Claude and on
 Codex. `execute` **never merges**.
 
 For per-turn cadence and the autonomy slider, see [`autonomy.md`](../../../autonomy.md);
-for the per-unit verify→receipt→tick mechanics, see
+for the per-unit verify→tick mechanics, see
 [`verification-step.md`](verification-step.md). This file specifies the *outer
 loop*: how to read a task list, locate a unit, and where checkbox mutation goes.
-The receipt grammar is **not** redefined here — it is the `dod-receipt` marker in
-`CLAUDE.md` *Definition of done*.
+The `tick.sh` CLI contract (`--cmd` / `--exit` / `--diff`, all optional) is
+defined in `scripts/tick.sh`.
 
 ## Input shapes — two file kinds, three checkbox shapes, two checkbox loci
 
@@ -67,7 +67,7 @@ over; `tick.sh` detects which locus the matched line is.
 | ID | Task | Est. | Depends | Covers (spec §3 criterion) | Status |
 |----|------|------|---------|------|--------|
 | T1 | Add execute to onboard-project.sh | ~2h | — | §3.1 | [ ] |
-| T2 | Document the receipt grammar | ~1h | T1 | §3.2 | [ ] |
+| T2 | Document the tick contract | ~1h | T1 | §3.2 | [ ] |
 ```
 
 - The `analyze` skill reads the **Covers** and **Depends** columns, so the table
@@ -78,9 +78,9 @@ over; `tick.sh` detects which locus the matched line is.
 ### Shape 2 — Flat LIST `specs/NNN/tasks.md` (dogfood divergence)
 
 ```
-## Phase 0 — Seeding machinery + canonical receipt contract
+## Phase 0 — Seeding machinery + canonical tick contract
 - [x] `scripts/onboard-project.sh` — add `execute` to both blocks.
-- [ ] `core-rules/hooks.md` — document the receipt marker grammar.
+- [ ] `core-rules/hooks.md` — document the verification contract.
 ```
 
 - Headers are `## Phase <N> — <title>` (em-dash U+2014).
@@ -116,8 +116,8 @@ over; `tick.sh` detects which locus the matched line is.
 
 Read the file once. Collect every **unchecked** box in **document order** —
 LIST lines (`- [ ]`) and TABLE rows with a `[ ]` Status cell alike. Checked
-boxes (`- [x]`, or a `[x]` Status cell) are already done — skip them. The
-receipt that authorized each prior tick lives in the **transcript**, not in the
+boxes (`- [x]`, or a `[x]` Status cell) are already done — skip them. Verification
+evidence for each prior tick lives in the **transcript** and tick log, not in the
 file (the tasks file carries only the flipped checkbox — see §4), so there is
 nothing to read back from a checked box. Document order is the execution order;
 do not reorder.
@@ -126,7 +126,7 @@ do not reorder.
 
 The checkbox is the single unit common to every shape — a LIST `- [ ]` line or a
 TABLE `[ ]` Status cell — and it is the unit of **acceptance**: of verification
-evidence, of receipt, and of tick. It is not, by itself, a dispatch boundary.
+evidence and of tick. It is not, by itself, a dispatch boundary.
 
 - **Group by coherence, not by count.** An execution unit is however much work
   is coherent to do in one go: a single box, or a bounded group of boxes that
@@ -136,8 +136,8 @@ evidence, of receipt, and of tick. It is not, by itself, a dispatch boundary.
   be done directly rather than dispatched. Grouping is an execution convenience
   and nothing more.
 - **Each covered box still stands alone at acceptance.** Every box in a group
-  keeps its own `(section, locator)`, its own sufficient green evidence and its
-  own receipt before its tick. A group's shared verification run counts for a
+  keeps its own `(section, locator)` and its own sufficient green evidence
+  before its tick. A group's shared verification run counts for a
   box only when that run actually exercises that box's acceptance — otherwise
   the box needs its own. **Never tick a box whose acceptance nothing evidenced.**
   A group member that fails stays unchecked while its siblings proceed.
@@ -150,8 +150,8 @@ evidence, of receipt, and of tick. It is not, by itself, a dispatch boundary.
 ### 3. Locator derivation — a `(section, locator)` pair per box
 
 For each box, derive a **`(section, locator)` pair** that selects **exactly one**
-unchecked box. `tick.sh <tasks-file> <section> <locator> <receipt>` first scopes
-the search to `<section>` (lines from the matching `## ` header to the next `## `
+unchecked box. `tick.sh <tasks-file> <section> <locator> [--cmd ...] [--exit ...] [--diff ...]`
+first scopes the search to `<section>` (lines from the matching `## ` header to the next `## `
 header; an empty `""` means the whole file), then within that scope requires
 **exactly one** unchecked box to match `<locator>`: 0 matches → exit 4, >1 →
 exit 5, file unchanged either way. The **section** is what disambiguates
@@ -191,7 +191,7 @@ with or without its leading `## ` does; level is not part of the match.
   also works because `T<N>` IDs are doc-unique by construction, but `## Tasks` is
   the airtight default. This is the primary shape.
 - **Flat LIST `tasks.md`** → section = the enclosing header's **complete line**,
-  e.g. `` `## Phase 0 — Seeding machinery + canonical receipt contract` ``;
+  e.g. `` `## Phase 0 — Seeding machinery + canonical tick contract` ``;
   locator = the backtick **file-path** (e.g. `core-rules/hooks.md`). The path MUST
   be Phase-scoped: the same path can recur across phases, and only the section
   makes it unique. Pass the **full Phase header line** so the exact-equality scope
@@ -215,48 +215,37 @@ section, the task list is malformed — surface it rather than risk the wrong bo
 This is the entire point of the shared loop. **The loop NEVER edits a checkbox by
 hand.** Every flip from `[ ]` to `[x]` — LIST line or TABLE Status cell, any
 shape — is delegated to
-`scripts/tick.sh <tasks-file> <section> <locator> <receipt>`. One mutation path,
-one receipt-validation point, no per-shape edit code to drift apart.
+`scripts/tick.sh <tasks-file> <section> <locator> [--cmd <cmd>] [--exit <rc>] [--diff <diff>]`.
+One mutation path, no per-shape edit code to drift apart.
 
 `tick.sh` is the load-bearing isolation point (R1):
 
-- It validates the receipt against the canonical ERE (copied byte-for-byte from
-  `core-rules/hooks/stop-verify.sh`) and **writes nothing without a valid
-  receipt** (exit 3). A receipt containing a newline is rejected outright (also
-  exit 3).
+- It validates any optional `--cmd`/`--exit`/`--diff` fields (rejecting values
+  containing a newline or a non-integer `--exit` with exit 3, file byte-unchanged).
 - It scopes to `<section>` and locates the single matching unchecked box
   (exit 4 = none, exit 5 = ambiguous; file byte-unchanged in both).
 - On exactly one match it flips **only that one checkbox** — the LIST line's
   leading `- [ ]` → `- [x]`, or the TABLE row's **last** cell `[ ]` → `[x]` —
-  and writes back atomically. **It appends nothing.** The receipt is recorded in
-  the transcript (where the Stop hook checks it — see §5), never written into the
-  tasks file; the single flipped checkbox is the *only* byte change.
+  writes back atomically, and logs any supplied evidence fields. **It appends
+  nothing.** Verification evidence is reported in the transcript and never written
+  into the tasks file; the single flipped checkbox is the *only* byte change.
 - Idempotent: a locator that already points at a checked box is a no-op (exit 0).
 
-The loop's job is to feed it a unique `(section, locator)` pair and a valid
-receipt — never to touch the markdown itself.
+The loop's job is to feed it a unique `(section, locator)` pair (plus optional
+evidence fields) — never to touch the markdown itself.
 
-Why receipt validation lives in `tick.sh` and not in the Stop hook: within a
-single `execute` turn the Stop hook fires once, at end of turn — it does not gate
-each per-task tick. If the no-receipt-no-tick invariant lived only in prose, a
-mid-turn tick could land without a receipt and the turn could still pass. Putting
-it in `tick.sh` makes the invariant **structural for "a well-formed receipt is
-present at tick time"** — that, and only that, is what tick.sh can guarantee. It
-is *not* a guarantee that the verify passed: the canonical ERE accepts any
-`exit=<digit>`, so `exit=1` (a red verify) is just as well-formed as `exit=0`.
 The **"never tick a red verify" rule is loop discipline**, owned by
-[`verification-step.md`](verification-step.md), not enforced by `tick.sh`.
+[`verification-step.md`](verification-step.md), not enforced by `tick.sh` (`tick.sh`
+accepts omitted flags or `--exit 1` without refusing).
 
-### 5. Verification + receipt (per unit)
+### 5. Verification + tick (per unit)
 
-Each box is verified and a receipt emitted before its tick. Mechanics —
-what command to run, how to read its exit code, how to compute the diff line
-counts, and the in-body advisory cores — live in
-[`verification-step.md`](verification-step.md), not here. The receipt's
-machine-readable form is the `dod-receipt` marker defined in `CLAUDE.md`
-*Definition of done*; the loop passes
-that exact marker string as `tick.sh`'s **fourth** argument and also surfaces it
-in the turn transcript, which is where the Stop hook validates it.
+Each box is verified before its tick. Mechanics — what command to run, how to
+read its exit code, and how to compute the diff line counts — live in
+[`verification-step.md`](verification-step.md), not here. The loop passes the
+optional `--cmd`, `--exit`, and `--diff` flags to `tick.sh` and reports the
+command, exit code and diff in the turn message. The Stop hook does not read chat
+text; it records its own verification state from the checks it runs.
 
 ### 6. Termination — stop conditions and hand-off
 
@@ -270,9 +259,9 @@ The loop stops on any of **three** conditions:
 - **A task's verify is red** — a box whose verification command failed is
   **never silently skipped**. The failure (command, exit code, output) is
   surfaced and the loop **halts or defers per `autonomy.md`** (cite it; do not
-  restate the level matrix). The red box is not ticked — a non-zero `exit=` is
-  well-formed to `tick.sh` but ticking it is forbidden by loop discipline (§4,
-  and [`verification-step.md`](verification-step.md) *Failed verify*).
+  restate the level matrix). The red box is not ticked — ticking a non-zero exit
+  is forbidden by loop discipline (§4, and
+  [`verification-step.md`](verification-step.md) *Failed verify*).
 
 **When no level is explicitly configured.** Resolve the level the canonical way —
 `autonomy.md` defines the precedence and the default (L3) that applies when a
@@ -286,12 +275,3 @@ On the two completion conditions `execute` **hands off to the `process-gate`
 skill** and stops. `execute` builds and ticks; it does not run the pre-PR gate
 itself and it **never merges** to `main`. Merge is downstream of the gate's
 verdict and outside this skill entirely.
-
-## In-body advisory cores
-
-When `execute` runs its in-body review/UI cores mid-loop, it follows
-[`verification-step.md`](verification-step.md) — the single source for canonical-
-root resolution, the core-lib probe, and the advisory-skip when no core is
-present. Those reviews are advisory and write no marker; the
-`.review-done-<hash>` idempotency marker belongs to the Stop hook alone. The loop
-does not re-specify any of that here.

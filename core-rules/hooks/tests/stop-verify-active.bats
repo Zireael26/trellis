@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # T28: real, active failing verifier toolchains, not fake runners. Each case
 # drives both canonical shell adapters and requires the tool's own diagnostic.
+# A real failing test suite never runs at Stop: it is named for the push gate
+# and its sentinel proves it was not started.
 # Missing host tools are reported as skips; no package or tool is installed.
 load helpers
 
@@ -56,14 +58,27 @@ assert_active_block() {
   done
 }
 
-@test "T28 active pnpm and Node failing test blocks both adapters" {
+# assert_active_deferred <names> — Stop passes without starting the failing
+# suite, whose test writes $PROJECT_DIR/.t28-suite-ran, and names it.
+assert_active_deferred() {
+  local hook
+  for hook in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
+    run bash "$hook" <<<'{}'
+    [ "$status" -eq 0 ] || { echo "$hook: $status: $output"; return 1; }
+    [[ "$output" != *'"decision":"block"'* ]] || { echo "$hook: $output"; return 1; }
+    [[ "$output" == *"tests deferred to the push gate, not run at Stop: $1."* ]] || { echo "$hook: $output"; return 1; }
+    [ ! -e "$PROJECT_DIR/.t28-suite-ran" ] || { echo "$hook started the suite"; return 1; }
+  done
+}
+
+@test "T28 active pnpm and Node failing test is deferred, never run" {
   command -v pnpm >/dev/null 2>&1 || skip 'pnpm is not installed on this host'
   command -v node >/dev/null 2>&1 || skip 'Node is not installed on this host'
   pnpm --version >/dev/null 2>&1 || skip 'installed pnpm cannot run offline in the sandbox'
   printf '%s\n' '{"package_manager":"pnpm"}' > "$PROJECT_DIR/.trellis.json"
-  printf '%s\n' '{"name":"t28-active","private":true,"scripts":{"test":"node test.mjs"}}' > "$PROJECT_DIR/package.json"
-  printf '%s\n' 'console.error("T28_NODE_TEST_FAILED"); process.exit(17);' > "$PROJECT_DIR/test.mjs"
-  assert_active_block 'test (pnpm run test):' 'T28_NODE_TEST_FAILED'
+  printf '%s\n' '{"name":"t28-active","private":true,"scripts":{"test":"node test.cjs"}}' > "$PROJECT_DIR/package.json"
+  printf '%s\n' 'require("fs").writeFileSync(".t28-suite-ran", ""); process.exit(17);' > "$PROJECT_DIR/test.cjs"
+  assert_active_deferred 'package test script'
 }
 
 @test "T28 active TypeScript typecheck blocks both adapters" {
@@ -115,7 +130,7 @@ assert_active_block() {
   assert_active_block 'lint (ruff):' 'F401'
 }
 
-@test "T28 active pytest failure blocks both adapters" {
+@test "T28 active pytest failure is deferred, never run" {
   if [ "${T28_USE_UV_PYTEST:-0}" = 1 ]; then
     # Keep uv's temporary environment alive for the complete pytest run.
     # This thin test launcher execs the real cached pytest, with no network;
@@ -128,42 +143,47 @@ assert_active_block() {
     command -v pytest >/dev/null 2>&1 || skip 'pytest is not installed on this host'
   fi
   printf '%s\n' '[pytest]' 'cache_dir = /dev/null' > "$PROJECT_DIR/pytest.ini"
-  printf '%s\n' 'def test_t28_failure():' '    assert False, "T28_PYTEST_FAILED"' > "$PROJECT_DIR/test_failure.py"
-  assert_active_block 'test (' 'T28_PYTEST_FAILED'
+  printf '%s\n' 'def test_t28_failure():' '    open(".t28-suite-ran", "w").close()' '    assert False' > "$PROJECT_DIR/test_failure.py"
+  assert_active_deferred pytest
 }
 
-@test "T28 active pinned Rust cargo check failure blocks both adapters" {
+# cargo check and Clippy run a crate's build script: project code that could
+# start a suite. Stop defers both, so the script never runs.
+@test "T28 active Rust build script never runs: cargo check and Clippy are deferred with cargo test" {
   command -v cargo >/dev/null 2>&1 || skip 'cargo is not installed on this host'
-  command -v rustup >/dev/null 2>&1 || skip 'rustup is unavailable for the pinned Rust toolchain'
-  rustup run 1.97.1 rustc --version >/dev/null 2>&1 || skip 'pinned Rust 1.97.1 is not installed on this host'
   mkdir -p "$PROJECT_DIR/src"
   printf '%s\n' '[package]' 'name = "t28_active"' 'version = "0.1.0"' 'edition = "2021"' > "$PROJECT_DIR/Cargo.toml"
+  printf '%s\n' 'fn main() { std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/.t28-suite-ran"), "").unwrap(); }' > "$PROJECT_DIR/build.rs"
   printf '%s\n' 'pub fn broken() -> usize { "not a number" }' > "$PROJECT_DIR/src/lib.rs"
-  assert_active_block 'typecheck (cargo check):' 'E0308'
+  assert_active_deferred 'cargo test'
+  [[ "$output" == *'checks that run project build code deferred to the push gate, not run at Stop: cargo check, cargo clippy.'* ]] || { echo "$output"; false; }
 }
 
-@test "T28 active pinned Rust cargo test failure blocks both adapters" {
+@test "T28 active pinned Rust cargo test failure is deferred, never run" {
   command -v cargo >/dev/null 2>&1 || skip 'cargo is not installed on this host'
   command -v rustup >/dev/null 2>&1 || skip 'rustup is unavailable for the pinned Rust toolchain'
   rustup run 1.97.1 rustc --version >/dev/null 2>&1 || skip 'pinned Rust 1.97.1 is not installed on this host'
   cargo +1.97.1 clippy --version >/dev/null 2>&1 || skip 'pinned Rust clippy is not installed on this host'
   mkdir -p "$PROJECT_DIR/src"
   printf '%s\n' '[package]' 'name = "t28_active"' 'version = "0.1.0"' 'edition = "2021"' > "$PROJECT_DIR/Cargo.toml"
-  printf '%s\n' '#[test]' 'fn failing_test() { panic!("T28_RUST_TEST_FAILED"); }' > "$PROJECT_DIR/src/lib.rs"
-  assert_active_block 'test (cargo test --quiet):' 'T28_RUST_TEST_FAILED'
+  printf '%s\n' '#[test]' 'fn failing_test() { std::fs::write(".t28-suite-ran", "").unwrap(); panic!(); }' > "$PROJECT_DIR/src/lib.rs"
+  assert_active_deferred 'cargo test'
 }
 
-@test "T28 active Go test failure blocks both adapters" {
+@test "T28 active Go test failure is deferred, never run" {
   command -v go >/dev/null 2>&1 || skip 'Go is not installed on this host'
   printf '%s\n' 'module example.invalid/t28' '' 'go 1.20' > "$PROJECT_DIR/go.mod"
-  printf '%s\n' 'package t28' 'import "testing"' 'func TestT28Failure(t *testing.T) { t.Fatal("T28_GO_TEST_FAILED") }' > "$PROJECT_DIR/active_test.go"
-  assert_active_block 'test (go test ./...):' 'T28_GO_TEST_FAILED'
+  printf '%s\n' 'package t28' 'import ("os"; "testing")' 'func TestT28Failure(t *testing.T) { os.WriteFile(".t28-suite-ran", nil, 0o600); t.Fatal() }' > "$PROJECT_DIR/active_test.go"
+  assert_active_deferred 'go test'
 }
 
 @test "T28 active golangci-lint failure blocks both adapters" {
   command -v go >/dev/null 2>&1 || skip 'Go is not installed on this host'
   command -v golangci-lint >/dev/null 2>&1 || skip 'golangci-lint is not installed on this host'
   printf '%s\n' 'module example.invalid/t28' '' 'go 1.20' > "$PROJECT_DIR/go.mod"
+  printf 'package t28\n' > "$PROJECT_DIR/active.go"
+  git -C "$PROJECT_DIR" add go.mod active.go
+  git -C "$PROJECT_DIR" commit -qm go
   printf '%s\n' 'package t28' 'func t28NeverUsed() {}' > "$PROJECT_DIR/active.go"
   assert_active_block 'lint (golangci-lint):' 't28NeverUsed'
 }

@@ -3,7 +3,6 @@
 HOOKS_DIR="$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)"
 MODEL_HOOK="$HOOKS_DIR/skill-preload-guard.sh"
 SLASH_HOOK="$HOOKS_DIR/skill-slash-guard.sh"
-PREFLIGHT_HOOK="$HOOKS_DIR/skill-size-preflight.sh"
 
 setup() {
   SANDBOX="$(mktemp -d "$BATS_TMPDIR/skill-preload.XXXXXX")"
@@ -452,32 +451,6 @@ PY
   done
 }
 
-@test "SessionStart preflight warns only for oversized and ambiguous roots" {
-  make_skill "$PROJECT/.claude/skills/large" 65537
-  make_skill "$USER_HOME/.claude/plugins/cache/vendor/one/1.0.0/skills/duplicate" 1
-  make_skill "$USER_HOME/.claude/plugins/cache/vendor/two/1.0.0/skills/duplicate" 1
-  make_named_skill "$USER_HOME/.claude/plugins/cache/vendor/three/1.0.0/skills/declared-one" "declared-duplicate" 128
-  make_named_skill "$USER_HOME/.claude/plugins/cache/vendor/four/1.0.0/skills/declared-two" "declared-duplicate" 128
-
-  run_hook "$PREFLIGHT_HOOK" '{"hook_event_name":"SessionStart","source":"startup"}'
-  [ "$status" -eq 0 ]
-  jq -e '
-    .hookSpecificOutput.hookEventName == "SessionStart"
-    and (.hookSpecificOutput.additionalContext | contains("warning only at SessionStart"))
-    and (.hookSpecificOutput.additionalContext | contains("oversized: '\''large'\''"))
-    and (.hookSpecificOutput.additionalContext | contains("ambiguous: '\''duplicate'\''"))
-    and (.hookSpecificOutput.additionalContext | contains("ambiguous: '\''declared-duplicate'\''"))
-    and (.hookSpecificOutput | has("permissionDecision") | not)
-  ' <<<"$output" >/dev/null
-}
-
-@test "SessionStart preflight stays silent when all roots are bounded and unique" {
-  make_skill "$PROJECT/.claude/skills/small" 65536
-  run_hook "$PREFLIGHT_HOOK" '{"hook_event_name":"SessionStart","source":"resume"}'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
 @test "canonical settings wire exact Skill and slash expansion matchers" {
   local settings="$HOOKS_DIR/../templates/claude-settings.json"
   # B0-5 runs the guard through the guard-supervise.pl sh entry; the guard
@@ -489,7 +462,5 @@ PY
       .matcher == "Skill" and any(.hooks[]; .command | startswith("/bin/sh -c ") and endswith(" " + $tail)))
     and any(.hooks.UserPromptExpansion[];
       .matcher == ".*" and any(.hooks[]; .command | startswith("/bin/sh -c ") and endswith(" " + $slash_tail)))
-    and (any(.hooks.SessionStart[].hooks[];
-      .command | contains("skill-size-preflight")) | not)
   ' "$settings" >/dev/null
 }

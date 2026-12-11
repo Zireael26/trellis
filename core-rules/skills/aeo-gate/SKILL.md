@@ -5,7 +5,7 @@ description: Deterministic AEO scanner for mapped public sites. Provides a full 
 
 # aeo-gate
 
-Trellis-owned, harness-neutral AEO gate. It wraps `geo-optimizer-skill==4.16` and adds checkout/domain proof, crawler probes, raw no-JavaScript inspection, full-graph JSON-LD analysis, evidence grading, triage, stable deltas, and checksummed evidence.
+Trellis-owned, harness-neutral AEO gate. It wraps `geo-optimizer-skill` and adds checkout/domain proof, crawler probes, raw no-JavaScript inspection, full-graph JSON-LD analysis, evidence grading, triage, stable deltas, and checksummed evidence.
 
 The accepted contract is `specs/033-aeo-gate/spec.md`. That spec wins if this file drifts.
 
@@ -33,7 +33,7 @@ The accepted contract is `specs/033-aeo-gate/spec.md`. That spec wins if this fi
 ## Toolchain
 
 - Python 3.11+ standard library.
-- `uvx --from geo-optimizer-skill==4.16 geo audit ...` for the pinned upstream scan.
+- `uvx --from geo-optimizer-skill==4.31.2 geo audit ...` for the pinned upstream scan.
 - Optional `llm` CLI for bounded finding triage and deep review. Both are disabled unless explicitly requested, local inference is the default, and a remote provider requires a mode-specific confirmation flag. Scheduled execution never invokes either model path.
 
 Missing or wrong tool versions fail closed. Tests use fixture scanner JSON and local HTML, never production domains.

@@ -141,14 +141,9 @@ def cases(cfg, policy_bytes, scope, terminal, nonce):
             scope, terminal, nonce, **kw,
         )
 
-    # Owner roster 2026-11-10: five families exist (openai, anthropic, google,
-    # meta, deepseek), so beside a producer and a reviewer in two of them three
-    # refuter families remain and a healthy panel is 3/3 once the prepaid
-    # OpenCode Go seats (muse, deepseek) are live. Implementers come from the
-    # implementer chain (anthropic or openai) and every verdict seat from its
-    # own role's chain, since the validators reject any row outside policy.
-    # Neon is the primary Google reviewer; case b seats its Carbon fallback.
-    healthy_seats = ["deepseek", "muse", "opus"]
+    # The portable roster leaves two refuter families after the producer and
+    # reviewer are excluded. A short panel can still have independent seats.
+    healthy_seats = ["deepseek", "opus"]
     out = []
 
     def add(case, expect, implementer, why, artifact, resolver=True):
@@ -157,31 +152,30 @@ def cases(cfg, policy_bytes, scope, terminal, nonce):
     add("a", "accept", "haiku",
         "merge reviewer sol-xhigh shares the security reviewer sol-xhigh's "
         "family (openai)",
-        art("haiku", "neon", "sol-xhigh", "sol-xhigh",
-            ["deepseek", "muse", "sol"]))
+        art("haiku", "muse", "sol-xhigh", "sol-xhigh", ["deepseek", "sol"]))
     add("b", "accept", "sol-xhigh",
         "refuter seat opus shares the security and merge family (anthropic); "
-        "Carbon reviews and the Go seats complete a 3/3 panel",
-        art("sol-xhigh", "carbon", "opus", "opus", healthy_seats))
+        "Muse reviews and the two remaining families form a short panel",
+        art("sol-xhigh", "muse", "opus", "opus", healthy_seats))
     add("c", "reject", "haiku",
         "security reviewer sol-xhigh shares the reviewer sol's family",
         art("haiku", "sol", "sol-xhigh", "sol-xhigh",
-            ["deepseek", "muse", "gemini"]))
+            ["deepseek", "muse"]))
     add("d-reviewer", "reject", "sol-xhigh",
         "reviewer sol shares the producer sol-xhigh's family",
         art("sol-xhigh", "sol", "opus", "opus", healthy_seats))
     add("d-merge", "reject", "sol-xhigh",
         "merge reviewer sol-xhigh shares the producer sol-xhigh's family",
-        art("sol-xhigh", "neon", "opus", "sol-xhigh", healthy_seats))
+        art("sol-xhigh", "muse", "opus", "sol-xhigh", healthy_seats))
     add("d-refuter", "reject", "sol-xhigh",
         "refuter seat sol shares the producer sol-xhigh's family",
-        art("sol-xhigh", "neon", "opus", "opus", ["opus", "sol"]))
+        art("sol-xhigh", "muse", "opus", "opus", ["opus", "sol"]))
     add("e", "reject", "sol-xhigh",
-        "refuter seat gemini shares the reviewer neon's family (google)",
-        art("sol-xhigh", "neon", "opus", "opus", ["opus", "gemini"]))
+        "refuter seat muse-2 shares the reviewer muse's family (meta)",
+        art("sol-xhigh", "muse", "opus", "opus", ["opus", "muse-2"]))
     add("f", "reject", "sol-xhigh",
-        "refuter seats gemini and neon-low are both family google",
-        art("sol-xhigh", None, "opus", "opus", ["gemini", "neon-low", "opus"]))
+        "refuter seats muse and muse-2 are both family meta",
+        art("sol-xhigh", None, "opus", "opus", ["muse", "muse-2", "opus"]))
     # 1.3.4 layout: every verdict family distinct from every other, so the
     # merge reviewer had no candidate and, with the three families then left,
     # the refuter none either. No launcher field, as in an artifact written before
@@ -192,13 +186,13 @@ def cases(cfg, policy_bytes, scope, terminal, nonce):
             ("sol-xhigh", "same-family"),
         ],
         "refuter": [
-            ("gemini", "verdict-family-in-use"),
-            ("neon-low", "verdict-family-in-use"),
+            ("muse", "verdict-family-in-use"),
+            ("muse-2", "verdict-family-in-use"),
             ("sol", "same-family"),
             ("opus", "verdict-family-in-use"),
         ],
     }
-    old = art("sol-xhigh", "neon", "opus", None, [],
+    old = art("sol-xhigh", "muse", "opus", None, [],
               launcher=False, refusals=old_refusals)
     assert old["degraded_roles"] == ["merge_reviewer", "refuter"]
     add("g", "accept", "sol-xhigh",
@@ -206,39 +200,39 @@ def cases(cfg, policy_bytes, scope, terminal, nonce):
         old)
     # Launcher binding (SC4): optional, but when present it is the catalog
     # harness's value and a chosen row agrees with its trail.
-    forged = art("sol-xhigh", "neon", "opus", "opus", healthy_seats)
+    forged = art("sol-xhigh", "muse", "opus", "opus", healthy_seats)
     forged["roles"]["merge_reviewer"]["chosen"]["launcher"] = "pi"
     forged["roles"]["merge_reviewer"]["trail"][0]["launcher"] = "pi"
     add("h-launcher-forged", "reject", "sol-xhigh",
         "the opus merge row claims launcher pi; its catalog harness is "
         "claude-code", forged)
-    split = art("sol-xhigh", "neon", "opus", "opus", healthy_seats)
+    split = art("sol-xhigh", "muse", "opus", "opus", healthy_seats)
     del split["roles"]["merge_reviewer"]["trail"][0]["launcher"]
     add("h-launcher-split", "reject", "sol-xhigh",
         "the opus merge chosen row says apex but its trail entry has no "
         "launcher", split)
     # Every eligible verdict fallback obeys the rules, not only the chosen row.
     add("i-fallbacks-ok", "accept", "sol-xhigh",
-        "eligible fallbacks in allowed families: reviewer gemini behind neon",
-        art("sol-xhigh", ["neon", "gemini"], ["opus"], ["opus"], ["opus"]))
+        "eligible fallbacks in allowed families: reviewer DeepSeek behind Muse",
+        art("sol-xhigh", ["muse", "deepseek"], ["opus"], ["opus"], ["opus"]))
     add("i-reviewer-trail", "reject", "sol-xhigh",
-        "reviewer neon is chosen but sol, the producer's family, is an "
+        "reviewer muse is chosen but sol, the producer's family, is an "
         "eligible fallback",
-        art("sol-xhigh", ["neon", "sol"], "opus", "opus", healthy_seats))
+        art("sol-xhigh", ["muse", "sol"], "opus", "opus", healthy_seats))
     # Exercise rule 1 on security_reviewer's eligible fallback trail.
     add("i-security-trail", "reject", "sol-xhigh",
         "security reviewer's eligible fallback sol-xhigh shares the "
         "producer's family",
-        art("sol-xhigh", "neon", ["opus", "sol-xhigh"], "opus", healthy_seats))
+        art("sol-xhigh", "muse", ["opus", "sol-xhigh"], "opus", healthy_seats))
     add("i-merge-trail", "reject", "sol-xhigh",
         "merge reviewer's eligible fallback sol-xhigh shares the producer's "
         "family",
-        art("sol-xhigh", "neon", "opus", ["opus", "sol-xhigh"], healthy_seats))
+        art("sol-xhigh", "muse", "opus", ["opus", "sol-xhigh"], healthy_seats))
     add("e-late", "reject", "sol-xhigh",
         "valid refuter seats followed by an eligible entry in the reviewer's "
         "family",
-        art("sol-xhigh", "neon", "opus", "opus",
-            healthy_seats + ["gemini"], healthy_seats))
+        art("sol-xhigh", "muse", "opus", "opus",
+            healthy_seats + ["muse-2"], healthy_seats))
     unbound = json.loads(json.dumps(old))
     unbound["roles_policy"]["roles_sha256"] = hashlib.sha256(
         policy_bytes + b"\n"

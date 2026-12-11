@@ -145,21 +145,9 @@
           },
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/decision-receipt.sh",
-            "timeout": 15,
-            "statusMessage": "Checking decision receipts..."
-          },
-          {
-            "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-verify.sh",
             "timeout": 300,
             "statusMessage": "Running final verification..."
-          },
-          {
-            "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/code-review-subagent.sh",
-            "timeout": 120,
-            "statusMessage": "Code review on diff..."
           },
           {
             "type": "command",

@@ -480,6 +480,21 @@ canonicalize_registry_snapshot() {
       and (.url? | safe_text)
       and (.marker_file? | safe_relative_marker)
       and (.marker? | safe_text);
+    # Keep only string fields; the watchlist renderer validates each item so a
+    # malformed one is named in a planned error instead of silently vanishing.
+    def dep_watch_items($fields):
+      if type == "array" then map(
+        if type == "object" then
+          . as $item
+          | reduce $fields[] as $field ({};
+              .[$field] = ($item[$field] | if type == "string" then . else null end))
+        else {} end
+      ) else false end;
+    def dep_watch_shape:
+      if type == "object" then {
+        entries: ((.entries // []) | dep_watch_items(["package", "ecosystem", "target", "target_set", "reasoning"])),
+        overrides: ((.overrides // []) | dep_watch_items(["package", "ecosystem", "target", "reason"]))
+      } else false end;
     # The registry schema intentionally allows extension metadata. A task
     # snapshot is agent-visible local state, so retain only fields this task
     # contract consumes and reconstruct them field-by-field.
@@ -520,7 +535,13 @@ canonicalize_registry_snapshot() {
             marker_file: $metadata.task_targets["aeo-baseline"].marker_file,
             marker: $metadata.task_targets["aeo-baseline"].marker
           }
-        } else . end;
+        } else . end
+      | if (
+          ($metadata.task_targets? | type) == "object"
+          and ($metadata.task_targets["dep-major-upgrade-watch"] != null)
+        ) then .task_targets["dep-major-upgrade-watch"] =
+          ($metadata.task_targets["dep-major-upgrade-watch"] | dep_watch_shape)
+        else . end;
     def entry:
       type == "object"
       and (.fleet | fleet_name and . == $fleet)
@@ -953,6 +974,140 @@ EOF
   AEO_COMPATIBILITY="ready"
   return 0
 }
+
+# Append the concrete dep-major-upgrade-watch entries below the verified
+# release policy text. They come only from snapshot metadata:
+# metadata.task_targets["dep-major-upgrade-watch"] is
+# {entries: [{package, ecosystem, target, target_set, reasoning}],
+#  overrides: [{package, ecosystem, target, reason}]}. An entry is fleet-wide
+# and may be declared by any project; an override applies to its own project.
+render_dep_major_watchlist() {
+  local snapshot="${1:-}" watchlist="${2:-}" errors_file="${3:-}"
+  local plan="" detail="" package_count=0
+
+  if [ -L "$snapshot" ] || [ ! -f "$snapshot" ] ||
+     [ -L "$watchlist" ] || [ ! -f "$watchlist" ] ||
+     [ -L "$errors_file" ] || [ ! -f "$errors_file" ]; then
+    materialize_error "watchlist rendering requires a regular snapshot, staged watchlist, and planned-error file"
+    return "$TRELLIS_EX_STATE"
+  fi
+  plan="$(dirname "$watchlist")/.dep-watch-plan.json"
+  if ! jq -S '
+    def safe_text:
+      type == "string" and length > 0 and (test("[[:cntrl:]]") | not);
+    def safe_package:
+      type == "string" and test("^[A-Za-z0-9@][A-Za-z0-9@._/+-]{0,213}$");
+    def safe_ecosystem:
+      type == "string" and test("^[a-z0-9][a-z0-9._-]{0,31}$");
+    def safe_date:
+      type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+    def valid_entry:
+      (.package | safe_package) and (.ecosystem | safe_ecosystem)
+      and (.target | safe_text) and (.target_set | safe_date)
+      and (.reasoning | safe_text);
+    def valid_override:
+      (.package | safe_package) and (.ecosystem | safe_ecosystem)
+      and (.target | safe_text) and (.reason | safe_text);
+    def watch_key: "metadata.task_targets[\"dep-major-upgrade-watch\"]";
+    [ .entries
+      | group_by(.project_key)[]
+      | select(any(.[]; .status == "detached") | not)
+      | select(any(.[]; (.excluded // false) | not))
+      | {project: .[0].project_id, watch: ((.[0].metadata.task_targets // {})["dep-major-upgrade-watch"])}
+      | select(.watch != null)
+    ] | sort_by(.project) as $projects
+    | [ $projects[] | .project as $project
+        | (.watch.entries? | arrays)[] | select(valid_entry) | . + {project: $project}
+      ] as $entries
+    | [ $projects[] | .project as $project
+        | (.watch.overrides? | arrays)[] | select(valid_override) | . + {project: $project}
+      ] as $overrides
+    | ($entries | group_by(.ecosystem, .package) | map({
+        ecosystem: .[0].ecosystem,
+        package: .[0].package,
+        targets: (map({target, target_set, reasoning}) | unique),
+        projects: (map(.project) | unique)
+      })) as $packages
+    | {
+        packages: $packages,
+        overrides: ($overrides | unique_by(.project, .ecosystem, .package)),
+        errors: (
+          [ $projects[] | .project as $project | .watch as $watch
+            | if ($watch | type) != "object" then
+                "\($project): \(watch_key) must be an object"
+              else
+                (if $watch.entries == false then "\($project): \(watch_key).entries must be an array" else empty end),
+                (if $watch.overrides == false then "\($project): \(watch_key).overrides must be an array" else empty end),
+                ($watch.entries | arrays | to_entries[] | select(.value | valid_entry | not)
+                  | "\($project): \(watch_key).entries[\(.key)] requires package, ecosystem, target, target_set (YYYY-MM-DD), and reasoning"),
+                ($watch.overrides | arrays | to_entries[] | select(.value | valid_override | not)
+                  | "\($project): \(watch_key).overrides[\(.key)] requires package, ecosystem, target, and reason")
+              end
+          ]
+          + [ $packages[] | select(.targets | length > 1)
+              | "\(.package) (\(.ecosystem)): conflicting \(watch_key) entries from \(.projects | join(", "))" ]
+          + [ $overrides[] | . as $override
+              | select(any($entries[]; .ecosystem == $override.ecosystem and .package == $override.package) | not)
+              | "\(.project): override for \(.package) (\(.ecosystem)) has no matching \(watch_key) entry" ]
+          + [ $overrides | group_by(.project, .ecosystem, .package)[]
+              | select((map({target, reason}) | unique | length) > 1)
+              | "\(.[0].project): conflicting overrides for \(.[0].package) (\(.[0].ecosystem))" ]
+        )
+      }
+  ' "$snapshot" > "$plan"; then
+    rm -f "$plan"
+    return "$TRELLIS_EX_STATE"
+  fi
+
+  package_count="$(jq '.packages | length' "$plan")" || {
+    rm -f "$plan"
+    return "$TRELLIS_EX_STATE"
+  }
+  if [ "$package_count" -eq 0 ]; then
+    append_planned_error "$errors_file" "watchlist materialization: no watchlist entries in local registry metadata; declare metadata.task_targets[\"dep-major-upgrade-watch\"].entries on at least one active project" || {
+      rm -f "$plan"
+      return "$TRELLIS_EX_UNAVAILABLE"
+    }
+  fi
+  while IFS= read -r detail; do
+    [ -n "$detail" ] || continue
+    append_planned_error "$errors_file" "watchlist materialization: $detail" || {
+      rm -f "$plan"
+      return "$TRELLIS_EX_UNAVAILABLE"
+    }
+  done <<EOF
+$(jq -r '.errors[]' "$plan")
+EOF
+  if [ -s "$errors_file" ]; then
+    rm -f "$plan"
+    return 0
+  fi
+
+  if ! jq -r '
+    .overrides as $overrides
+    | "",
+      "## Rendered local entries",
+      "",
+      "Generated from local registry metadata in snapshot.json. Do not edit; materialize again after local registry changes.",
+      (.packages[] as $package
+        | "",
+          "### \($package.package)  (\($package.ecosystem))",
+          "",
+          "- Target: \($package.targets[0].target)",
+          "- Target set: \($package.targets[0].target_set)",
+          "- Target reasoning: \($package.targets[0].reasoning)",
+          "- Per-project overrides:",
+          ([ $overrides[] | select(.ecosystem == $package.ecosystem and .package == $package.package) ]
+            | if length == 0 then "  - none"
+              else .[] | "  - \(.project): \(.target) (\(.reason))" end))
+  ' "$plan" >> "$watchlist"; then
+    rm -f "$plan"
+    return "$TRELLIS_EX_STATE"
+  fi
+  rm -f "$plan"
+  chmod 600 "$watchlist" 2>/dev/null || return "$TRELLIS_EX_UNAVAILABLE"
+}
+
 publish_stage() {
   local fleet_dir="${1:-}" fleet="${2:-}" stage="${3:-}" task="${4:-}"
   local fleet_identity="${5:-}" stage_identity="${6:-}" stage_name=""
@@ -1416,6 +1571,11 @@ EOF
     prepare_aeo_compatibility "$stage/snapshot.json" "$stage" "$errors_file" || return "$?"
   else
     AEO_COMPATIBILITY="not-applicable"
+  fi
+  # Runs only after the staged policy text has been verified byte-for-byte
+  # against the pinned manifest above; the rendered entries are local state.
+  if [ "$task" = "dep-major-upgrade-watch" ]; then
+    render_dep_major_watchlist "$stage/snapshot.json" "$stage/watchlist.md" "$errors_file" || return "$?"
   fi
   entry_count="$(jq -r '.entries | length' "$stage/snapshot.json")" || return "$TRELLIS_EX_STATE"
   # `unavailable` counts only absent roots. A row that failed identity

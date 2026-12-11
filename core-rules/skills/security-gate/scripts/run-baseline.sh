@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Mode 1 — baseline scan.
 # Runs Semgrep, OSV-scanner, Gitleaks; merges into a normalized JSONL stream;
-# optionally pipes through the LLM triage prompt; writes <project>/audits/<date>-baseline-<project>.{md,json}.
+# optionally pipes through the LLM triage prompt; writes <date>-baseline-<project>.{md,json}.
 #
-# Usage: run-baseline.sh [<project-dir>] [--profile=<name>] [--no-llm]
+# Usage: run-baseline.sh [<project-dir>] [--profile=<name>] [--no-llm] [--output-dir=<absolute-directory>]
 #
 # Exit 0: every engine completed, or its scanner proved there was nothing to
 # scan (OSV exit 128 with no package sources: not applicable). Exit 2: the baseline was
@@ -35,10 +35,13 @@ sg_path_sanitize || exit 1
 PROJECT_DIR=""
 PROFILE_OVERRIDE=""
 NO_LLM=0
+OUTPUT_DIR=""
 for arg in "$@"; do
   case "$arg" in
     --profile=*) PROFILE_OVERRIDE="${arg#--profile=}" ;;
     --no-llm)    NO_LLM=1 ;;
+    --output-dir=/*) OUTPUT_DIR="${arg#--output-dir=}" ;;
+    --output-dir|--output-dir=*) echo "--output-dir requires an absolute directory" >&2; exit 64 ;;
     --*)         echo "unknown flag: $arg" >&2; exit 64 ;;
     *)           PROJECT_DIR="$arg" ;;
   esac
@@ -174,31 +177,48 @@ if [ -n "${SECURITY_GATE_SHELLCHECK_EXCLUDE_GLOBS:-}" ]; then
   set +f
 fi
 AUDIT_DIR_REL="${SECURITY_GATE_AUDIT_DIR:-audits}"
-case "$AUDIT_DIR_REL" in
-  /*) echo "fail: SECURITY_GATE_AUDIT_DIR must be relative: $AUDIT_DIR_REL" >&2; exit 1 ;;
-esac
-case "/$AUDIT_DIR_REL/" in
-  */../*) echo "fail: SECURITY_GATE_AUDIT_DIR contains a parent segment: $AUDIT_DIR_REL" >&2; exit 1 ;;
-esac
-# Resolve and check each existing directory before creating its next child:
-# mkdir -p on a project symlink could otherwise create directories outside.
-AUDIT_DIR="$(builtin cd -P "$PROJECT_DIR" && builtin pwd -P)" || exit 1
-IFS=/ builtin read -r -a _sg_audit_parts <<< "$AUDIT_DIR_REL"
-for _sg_part in ${_sg_audit_parts[@]+"${_sg_audit_parts[@]}"}; do
-  case "$_sg_part" in ''|.) continue ;; esac
-  _sg_audit_next="$AUDIT_DIR/$_sg_part"
-  if [ ! -d "$_sg_audit_next" ]; then
-    if [ -e "$_sg_audit_next" ] || [ -L "$_sg_audit_next" ] || ! mkdir "$_sg_audit_next"; then
-      echo "fail: cannot create audit directory: $_sg_audit_next" >&2; exit 1
+if [ -n "$OUTPUT_DIR" ]; then
+  # This opt-in belongs to the caller, not the scanned project's config.
+  # Check the resolved existing ancestor before creating missing directories.
+  AUDIT_DIR="$("$PYTHON3_BIN" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$OUTPUT_DIR")" || exit 1
+  _sg_ancestor="$AUDIT_DIR"
+  while [ ! -d "$_sg_ancestor" ]; do
+    _sg_ancestor="${_sg_ancestor%/*}"
+    [ -n "$_sg_ancestor" ] || _sg_ancestor=/
+  done
+  if sg_inside "$_sg_ancestor" "$PROJECT_DIR"; then
+    echo "fail: --output-dir must resolve outside the project: $OUTPUT_DIR" >&2; exit 1
+  fi
+  if ! mkdir -p "$AUDIT_DIR"; then
+    echo "fail: cannot create audit directory: $AUDIT_DIR" >&2; exit 1
+  fi
+else
+  case "$AUDIT_DIR_REL" in
+    /*) echo "fail: SECURITY_GATE_AUDIT_DIR must be relative: $AUDIT_DIR_REL" >&2; exit 1 ;;
+  esac
+  case "/$AUDIT_DIR_REL/" in
+    */../*) echo "fail: SECURITY_GATE_AUDIT_DIR contains a parent segment: $AUDIT_DIR_REL" >&2; exit 1 ;;
+  esac
+  # Resolve and check each existing directory before creating its next child:
+  # mkdir -p on a project symlink could otherwise create directories outside.
+  AUDIT_DIR="$(builtin cd -P "$PROJECT_DIR" && builtin pwd -P)" || exit 1
+  IFS=/ builtin read -r -a _sg_audit_parts <<< "$AUDIT_DIR_REL"
+  for _sg_part in ${_sg_audit_parts[@]+"${_sg_audit_parts[@]}"}; do
+    case "$_sg_part" in ''|.) continue ;; esac
+    _sg_audit_next="$AUDIT_DIR/$_sg_part"
+    if [ ! -d "$_sg_audit_next" ]; then
+      if [ -e "$_sg_audit_next" ] || [ -L "$_sg_audit_next" ] || ! mkdir "$_sg_audit_next"; then
+        echo "fail: cannot create audit directory: $_sg_audit_next" >&2; exit 1
+      fi
     fi
-  fi
-  _sg_audit_physical="$(builtin cd -P "$_sg_audit_next" && builtin pwd -P)" || exit 1
-  if ! sg_inside "$_sg_audit_physical" "$PROJECT_DIR"; then
-    echo "fail: audit directory resolves outside project: $_sg_audit_next -> $_sg_audit_physical" >&2
-    exit 1
-  fi
-  AUDIT_DIR="$_sg_audit_physical"
-done
+    _sg_audit_physical="$(builtin cd -P "$_sg_audit_next" && builtin pwd -P)" || exit 1
+    if ! sg_inside "$_sg_audit_physical" "$PROJECT_DIR"; then
+      echo "fail: audit directory resolves outside project: $_sg_audit_next -> $_sg_audit_physical" >&2
+      exit 1
+    fi
+    AUDIT_DIR="$_sg_audit_physical"
+  done
+fi
 DATE_TAG="$(date +%Y-%m-%d)"
 TS_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 OUT_MD="$AUDIT_DIR/${DATE_TAG}-baseline-${PROJECT_NAME}.md"
@@ -238,7 +258,7 @@ echo ">> security-gate baseline"
 echo "   project:   $PROJECT_NAME"
 echo "   path:      $PROJECT_DIR"
 echo "   profile:   $PROFILE"
-echo "   audit dir: $AUDIT_DIR_REL"
+echo "   audit dir: $AUDIT_DIR"
 echo "   config:    $([ "$CFG_LOADED" = 1 ] && echo loaded || echo defaults)"
 echo
 
@@ -564,7 +584,7 @@ AGG_RC=0
   "$PROJECT_NAME" "$PROFILE" "$TS_ISO" \
   "${SEMGREP_VER:-unknown}" "${OSV_VER:-unknown}" "${GITLEAKS_VER:-unknown}" \
   "$LLM_PROVIDER_USED" "$LLM_MODEL_USED" "$TRIAGE_USED" "${ENGINES[@]}" <<'PY' || AGG_RC=$?
-import json, sys, os, tempfile
+import json, os, re, sys, tempfile
 merged_p, historical_p, triage_p, previous_p, json_p, md_p = sys.argv[1:7]
 
 
@@ -595,14 +615,14 @@ engines = {}
 args = sys.argv[16:]
 
 
-def reason(err_p, marker=" did not complete: "):
-    # The wrapper's last "<engine> did not complete: <why>" line, if any.
+def reason(err_p, prefix, limit=200):
+    # The wrapper's last line with the requested diagnostic prefix, if any.
     found = ""
     try:
         with open(err_p, encoding="utf-8", errors="replace") as fh:
             for ln in fh:
-                if marker in ln:
-                    found = ln.split(marker, 1)[1].strip()[:200]
+                if ln.startswith(prefix):
+                    found = ln[len(prefix):].strip()[:limit]
     except OSError:
         pass
     return found
@@ -612,13 +632,14 @@ for name, rc, out_p, err_p in zip(args[0::4], args[1::4], args[2::4], args[3::4]
     if rc == "not-applicable":
         # The wrapper proved there was nothing to scan; it never ran a scanner.
         engines[name] = {"status": "not_applicable", "exit": 3,
-                         "detail": reason(err_p, ": not applicable: ") or "nothing to scan"}
+                         "detail": reason(err_p, f"{name}: not applicable: ") or "nothing to scan"}
         continue
     engine = {"status": "ok", "exit": int(rc)}
     if engine["exit"] != 0:
         engine["status"] = "failed"
-        if reason(err_p):
-            engine["detail"] = reason(err_p)
+        detail = reason(err_p, f"{name} did not complete: ", None if name == "semgrep" else 200)
+        if detail:
+            engine["detail"] = detail
     elif not os.path.isfile(out_p):
         engine.update(status="invalid_output", detail="no output file")
     else:
@@ -633,8 +654,17 @@ for name, rc, out_p, err_p in zip(args[0::4], args[1::4], args[2::4], args[3::4]
                 if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                     engine.update(status="invalid_output", detail=f"line {n} is not a finding object")
                     break
+    if name == "semgrep":
+        bundle_notice = "PartialParsing skipped (minified/generated bundle): "
+        waived = reason(err_p, "semgrep: " + bundle_notice, None)
+        if waived:
+            engine["notice"] = bundle_notice + waived
     engines[name] = engine
-complete = all(e["status"] in ("ok", "not_applicable") for e in engines.values())
+# A waived partial parse leaves part of a file unscanned, and the waiver rests
+# on a filename the scanned repository chooses: keep the findings and the
+# notice for owner review, but never call the baseline complete.
+partial = [n for n, e in engines.items() if e.get("notice")]
+complete = all(e["status"] in ("ok", "not_applicable") for e in engines.values()) and not partial
 not_applicable = [n for n, e in engines.items() if e["status"] == "not_applicable"]
 
 def load_jsonl(p):
@@ -779,6 +809,12 @@ sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 kept_sorted = sorted(kept, key=lambda f: (sev_order.get(f.get("severity", "low"), 9), f.get("tool", ""), f.get("rule", "")))
 
 def line(s=""): out_lines.append(s)
+
+def code_span(text):
+    # File paths may contain Markdown syntax, including backticks.
+    delimiter = "`" * (1 + max(map(len, re.findall(r"`+", text)), default=0))
+    return f"{delimiter} {text} {delimiter}"
+
 out_lines = []
 line(f"# security-gate baseline — {project}")
 line()
@@ -795,9 +831,14 @@ for name, e in engines.items():
     elif e["status"] == "not_applicable":
         line(f"- {name}: not applicable ({e['detail']})")
     elif e["status"] == "failed":
-        line(f"- {name}: **failed** (exit {e['exit']})" + (f": {e['detail']}" if e.get("detail") else ""))
+        detail = e.get("detail")
+        if detail and name == "semgrep":
+            detail = code_span(detail)
+        line(f"- {name}: **failed** (exit {e['exit']})" + (f": {detail}" if detail else ""))
     else:
         line(f"- {name}: **invalid output** ({e['detail']})")
+    if e.get("notice"):
+        line(f"  - {code_span(e['notice'])}")
 line()
 line("## Summary")
 line()
@@ -814,7 +855,8 @@ line(f"- historical severity (kept + no-llm-pass): " + " · ".join(f"**{k}**: {v
 line()
 na_note = (" Not applicable: " + ", ".join(not_applicable) + ".") if not_applicable else ""
 if not complete:
-    missing = ", ".join(n for n, e in engines.items() if e["status"] not in ("ok", "not_applicable"))
+    missing = ", ".join([n for n, e in engines.items() if e["status"] not in ("ok", "not_applicable")]
+                        + [f"{n} (partial parse waived)" for n in partial])
     line(f"Verdict: **incomplete** — {missing} did not complete, so the findings below are partial and cannot show that the current tree has none.{na_note}")
 elif doc['summary']['total_raw'] == 0:
     line("Verdict: **clean current tree** — no gating findings produced by any scanner." + na_note)
@@ -889,7 +931,8 @@ if triage_used:
 write_report(md_p, "\n".join(out_lines) + "\n")
 if not complete:
     print("baseline incomplete: " + "; ".join(
-        f"{n} {e['status'].replace('_', ' ')} (exit {e['exit']})" for n, e in engines.items() if e["status"] not in ("ok", "not_applicable")))
+        [f"{n} {e['status'].replace('_', ' ')} (exit {e['exit']})" for n, e in engines.items() if e["status"] not in ("ok", "not_applicable")]
+        + [f"{n} partial parse waived (owner review required)" for n in partial]))
     sys.exit(2)
 PY
 

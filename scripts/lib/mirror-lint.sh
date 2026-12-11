@@ -525,63 +525,17 @@ lint_mirror() {
   done < <(export LC_ALL=C; mirror_lint_grep "$mirror_dir" "$scan_dir" -aHnoE \
     "$home_route_re" "$home_url_re" "$home_path_re" "$home_candidate_re" | tr '\000' '\t')
 
-  # Preserve the historical-record boundary for the retired AntiGravity
-  # harness. Three tokens name LIVE, publishable things and are stripped before
-  # the stale-reference check: `google-antigravity` (the OMP provider id),
-  # `pi-antigravity` (the pi provider extension package on npm), and the bare
-  # lowercase `antigravity` (the pi provider id, as used in `/login antigravity`
-  # and `--list-models antigravity`). Each is stripped only as a whole token —
-  # adjacent identifier characters still mark it stale.
-  #
-  # Case is the discriminator that makes this safe: the retired harness was
-  # always written `AntiGravity`/`Antigravity` in prose, so anything left after
-  # stripping the three lowercase tokens still fails, including every
-  # capitalised form. Public docs must therefore name the live provider by its
-  # lowercase id rather than in prose caps.
-  #
-  # Spec 047 ships a live, public, antigravity-backed web-search adapter whose
-  # public contract is unavoidably capitalised: the environment-variable names
-  # it reads, its exported transport symbol, the provider host fragment, the
-  # wire `ideType` value, and the provider's own spelling in error text and
-  # attribution. Lower-casing any of them breaks the shipped feature.
-  #
-  # The allowance is PATH-SCOPED to the adapter, its runner and its one public
-  # guide, which documents the same env contract, and every extra
-  # token is an exact whole string, never a prefix class. A global allowance was
-  # rejected: it would let a retired-harness reference through anywhere in the
-  # tree. `AntiGravity` still fails everywhere, including inside the scope, and
-  # the private-path, fleet-identity and proxy-token rules are untouched. This
-  # is an allowance, not a skip — the check still runs on these files.
-  #
-  # Spec 053 adds a second, narrower scope on the same terms: the one tracked
-  # file `core-rules/pi/extensions/trellis-web-search.ts`, which the public pi
-  # guide installs and which must stay byte-identical to the operator's live
-  # copy, so its capitalised spellings cannot be edited away.
-
+  # The lowercase id names the standalone harness in current operator
+  # surfaces. Retired Pi provider and package identifiers stay in history.
+  # Match whole tokens so a provider prefix or suffix cannot use the exception.
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     rel="${f#"$mirror_dir"/}"
     case "$rel" in
       docs/adr/*|docs/specs/*|CHANGELOG.md|scripts/lib/mirror-lint.sh|scripts/tests/mirror-lint.bats|scripts/sync-to-template.sh) ;;
       *)
-        # Path-scoped extra tokens for the Spec 047 adapter's public contract.
-        mirror_allowed_tokens='google-antigravity pi-antigravity antigravity'
+        mirror_allowed_tokens='antigravity'
         case "$rel" in
-          core-rules/pi/web-search/*|scripts/pi-web-search-tests.sh|docs/pi-web-search.md)
-            mirror_allowed_tokens="ANTIGRAVITY_RUNTIME_MODEL ANTIGRAVITY_USER_AGENT \
-ANTIGRAVITY_HUB_VERSION ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_HUB_ARCH \
-ANTIGRAVITY_BASE_URL createAntigravityTransport ANTIGRAVITY_HUB_OS \
-ANTIGRAVITY_HUB_CL ANTIGRAVITY_API antigravity-api Antigravity-backed \
-ANTIGRAVITY_ ANTIGRAVITY Antigravity $mirror_allowed_tokens"
-            ;;
-          # Spec 053 C6: the always-loaded pi web-search extension, tracked
-          # byte-identical to the operator's live copy. Exactly one file and
-          # four exact whole tokens, the compound identifiers first so the bare
-          # capitalised form never sees their suffix. No ANTIGRAVITY_ prefix.
-          core-rules/pi/extensions/trellis-web-search.ts)
-            mirror_allowed_tokens="antigravityError searchAntigravity \
-Antigravity ANTIGRAVITY $mirror_allowed_tokens"
-            ;;
           # Spec 072 T32: the generated release-metadata audit lists every ADR
           # a traced suite reads, by path. docs/adr/* is release metadata by
           # design (trace-release-metadata.py META), and the ADR itself is
@@ -607,9 +561,7 @@ $mirror_allowed_tokens"
         if /usr/bin/env LC_ALL=C tr '\000' '\n' < "$scan_file" | awk -v allowed_tokens="$mirror_allowed_tokens" '
           {
             line = $0
-            # Longest first: pi-/google- prefixes must be consumed before the
-            # bare id, or the bare-id pass would see their suffix as a match
-            # with an identifier character before it and call it stale.
+            # Match the longer, path-scoped exceptions before the bare id.
             n = split(allowed_tokens, allowed, /[ \t\n]+/)
             for (i = 1; i <= n; i++) {
               if (allowed[i] == "") continue

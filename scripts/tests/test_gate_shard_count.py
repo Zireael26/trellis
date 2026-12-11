@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -49,6 +50,117 @@ class ShardCountTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(GATE.main(["--runs-status"]), 0)
             self.assertEqual(GATE.SHARD_COUNT, 16)
+
+
+class LoadGuardTests(unittest.TestCase):
+    def _env(self, directory, load=None, **extra):
+        env = {"TRELLIS_HOME": directory, "TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU": "6"}
+        if load is not None:
+            path = Path(directory) / "loadavg"
+            path.write_text("{} 0.00 0.00\n".format(load))
+            env["TRELLIS_LOAD_GUARD_TEST_LOADAVG"] = str(path)
+        env.update(extra)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_fake_load_caps_concurrency_and_never_below_one(self):
+        with tempfile.TemporaryDirectory() as directory, self._env(directory, load=38.0), \
+                mock.patch.object(GATE.os, "getloadavg", side_effect=AssertionError("fake load must win")):
+            # Guard 40 (default) on 14 CPUs: heavy threshold is 6*14=84, so 40 binds.
+            self.assertEqual(GATE.load_guard(cpus=14), 40.0)
+            self.assertEqual(GATE.load_capped_concurrency(12), 2)
+        for load, expected in ((39.5, 1), (40.0, 1), (999.0, 1), (0.0, 12), (37.9, 2)):
+            with self.subTest(load=load), tempfile.TemporaryDirectory() as directory, self._env(directory, load=load):
+                self.assertEqual(GATE.load_capped_concurrency(12), expected)
+
+    def test_guard_never_exceeds_heavy_load_per_cpu_threshold(self):
+        with tempfile.TemporaryDirectory() as directory, self._env(directory, load=6.0, TRELLIS_LOAD_GUARD="100"):
+            self.assertEqual(GATE.load_guard(cpus=14), 84.0)
+        with tempfile.TemporaryDirectory() as directory, self._env(
+                directory, load=6.0, TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU="1"):
+            self.assertEqual(GATE.load_guard(cpus=14), 14.0)
+            self.assertEqual(GATE.load_capped_concurrency(12), 8)
+
+    def test_guard_reads_heavy_config_key_and_rejects_bad_guard_env(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "config.json").write_text('{"process_gate_overflow_load_per_cpu": 2}')
+            with mock.patch.dict(os.environ, {"TRELLIS_HOME": directory}, clear=True):
+                self.assertEqual(GATE.load_guard(cpus=10), 20.0)
+        with tempfile.TemporaryDirectory() as directory, self._env(directory, load=1.0, TRELLIS_LOAD_GUARD="lots"):
+            with self.assertRaises(ValueError):
+                GATE.load_guard(cpus=14)
+        with tempfile.TemporaryDirectory() as directory, self._env(directory, load=1.0, TRELLIS_LOAD_GUARD="0"):
+            with self.assertRaises(ValueError):
+                GATE.load_guard(cpus=14)
+
+    def test_non_object_config_fails_safe(self):
+        # heavy-supervisor.pl refuses the overflow for any non-HASH
+        # config; here that means load_guard 0.0 and one shard, not 6.0.
+        for text in ("[]", "null", '"bad"', "123"):
+            with self.subTest(config=text), tempfile.TemporaryDirectory() as directory:
+                Path(directory, "config.json").write_text(text)
+                with mock.patch.dict(os.environ, {"TRELLIS_HOME": directory}, clear=True):
+                    self.assertEqual(GATE.load_guard(cpus=14), 0.0)
+                    self.assertEqual(GATE.load_capped_concurrency(12, load=1.0), 1)
+        # An object without the key keeps the 6.0 default.
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "config.json").write_text("{}")
+            with mock.patch.dict(os.environ, {"TRELLIS_HOME": directory}, clear=True):
+                self.assertEqual(GATE.load_guard(cpus=14), 40.0)
+
+    def test_negative_load_fails_safe(self):
+        # A negative load must never expand guard-load into headroom.
+        with tempfile.TemporaryDirectory() as directory, self._env(directory, load=-10.0):
+            self.assertEqual(GATE.load_capped_concurrency(12), 1)
+        # The review repro: invalid heavy tuning (guard 0.0) plus a
+        # negative fake load used to admit 10 shards.
+        with tempfile.TemporaryDirectory() as directory, self._env(
+                directory, load=-10.0, TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU="6.0000"):
+            self.assertEqual(GATE.load_guard(cpus=14), 0.0)
+            self.assertEqual(GATE.load_capped_concurrency(12), 1)
+        self.assertEqual(GATE.load_capped_concurrency(12, load=-10.0, guard=40.0), 1)
+        self.assertEqual(GATE.load_capped_concurrency(12, load=math.inf, guard=40.0), 1)
+        self.assertEqual(GATE.load_capped_concurrency(12, load=1.0, guard=math.inf), 1)
+
+    def test_symlinked_config_fails_safe_before_env(self):
+        # heavy-supervisor.pl opens config.json with O_NOFOLLOW and
+        # validates it before the env var, so any symlinked config --
+        # dangling or pointing at a valid object -- caps to one shard
+        # even when TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU is valid.
+        for target in ("real-config.json", "missing-target.json"):
+            for env in ({}, {"TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU": "6"}):
+                with self.subTest(target=target, env=env), tempfile.TemporaryDirectory() as directory:
+                    Path(directory, "real-config.json").write_text(
+                        '{"process_gate_overflow_load_per_cpu": 2}')
+                    os.symlink(target, Path(directory, "config.json"))
+                    with mock.patch.dict(os.environ, {"TRELLIS_HOME": directory, **env}, clear=True):
+                        self.assertEqual(GATE.load_guard(cpus=14), 0.0)
+                        self.assertEqual(GATE.load_capped_concurrency(12, load=1.0), 1)
+        # Ordering also covers non-object configs when env is set.
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "config.json").write_text("[]")
+            with mock.patch.dict(os.environ, {
+                    "TRELLIS_HOME": directory,
+                    "TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU": "6"}, clear=True):
+                self.assertEqual(GATE.load_guard(cpus=14), 0.0)
+        # A valid object config does not block env precedence, and a
+        # missing config still falls through to env/default.
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "config.json").write_text('{"process_gate_overflow_load_per_cpu": 2}')
+            with mock.patch.dict(os.environ, {
+                    "TRELLIS_HOME": directory,
+                    "TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU": "1"}, clear=True):
+                self.assertEqual(GATE.load_guard(cpus=14), 14.0)
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.dict(os.environ, {
+                    "TRELLIS_HOME": directory,
+                    "TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU": "6"}, clear=True):
+                self.assertEqual(GATE.load_guard(cpus=14), 40.0)
+
+    def test_invalid_heavy_tuning_caps_to_one(self):
+        with tempfile.TemporaryDirectory() as directory, self._env(
+                directory, load=1.0, TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU="6.0000"):
+            self.assertEqual(GATE.load_guard(cpus=14), 0.0)
+            self.assertEqual(GATE.load_capped_concurrency(12), 1)
 
 
 class HistoricalRecordTests(unittest.TestCase):

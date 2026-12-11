@@ -12,7 +12,7 @@ The active user's request defines the task and overrides conflicting workflow gu
 - When given a plan, follow it exactly. If a real problem appears, say so in one sentence — then wait or proceed-and-log per the active autonomy level.
 - For non-trivial features, resolve implementation, UX, and tradeoffs before coding. Use context and existing authorization first; ask focused questions only for consequential choices still open.
 - **Mandatory feature pipeline (opt-in, default off).** When effective portable policy enables `mandatory_pipeline` (tracked declaration: `.trellis.json`), a branch whose net gated diff exceeds the size floor cannot be pushed without a spec triad, a size-capped `/surgical` declaration, or a logged `/surgical --emergency`; sub-floor work stays surgical-default. Deterministic and harness-identical, but not a bright-line guardrail — *who answers* the intake interview follows the autonomy slider. `engineering-process.md` §14.7, `core-rules/hooks.md`.
-- Never attempt a multi-file refactor in one response; break into phases under a **soft, autonomy-scoped ceiling** — ~7 files at L1–L3, widening at L4/L5. `code-review-subagent` fires at ≥3 files / ≥200 lines. Complete, verify (hooks enforce), get approval per the active autonomy level, continue.
+- Never attempt a multi-file refactor in one response; break into phases under a **soft, autonomy-scoped ceiling** — ~7 files at L1–L3, widening at L4/L5. Complete, verify (hooks enforce), get approval per the active autonomy level, continue.
 - Don't hide confusion: when interpretations would materially change the work, surface the choice; resolve routine ambiguity yourself per the active autonomy level.
 - Before coding, frame each task as a verifiable goal: bug → reproducing test fails then passes; refactor → tests green before and after; new behavior → explicit acceptance check per step.
 
@@ -54,22 +54,18 @@ The active user's request defines the task and overrides conflicting workflow gu
 
 ## Definition of done
 
-- Receipts required when declaring done: report the verification command you ran, its exit code, and the diff lines that prove the change. Stop hooks enforce `.git/trellis-local/last-verified.json` (hook-recorded verification receipt keyed on worktree tree, toolchain, and planned checks).
-- Receipt evidence must come from executing or diffing the artifact, never agent self-report. Where a skill has an eval, prefer a judge that runs/diffs it over one reading the transcript ([Fable Method](https://github.com/Sahir619/fable-method#results-at-a-glance)).
-- Follow-ups required at completion boundaries — a spec status flip (DECIDED/SHIPPED), a PR open, or completing a substantive unit: end with a `Follow-ups` prose block, items drawn ONLY from context already read this session, never new exploration. Format, capture, routing: `core-rules/references/follow-ups.md`.
 - Open todos mean not done: complete `in_progress`/`pending` `TodoWrite` items or defer/abandon with a reason. The Stop hook enforces this.
 - Live teammates mean not done. A named teammate you spawned is a held resource: engine-run workflow agents auto-terminate, named teammates do not — call `TaskStop` in the same turn that accepts, supersedes, fails, or abandons the work; never defer teardown, never originate `shutdown_request`. Naming, flat roster, teardown: `core-rules/references/delegation.md`.
-- On edit-heavy turns a code-review subagent runs against the diff. Resolve findings or explicitly acknowledge and defer them.
-- For UI-visible changes, verify visually: run the dev server, take a computer-use screenshot (fallback: headless Playwright), attach it — logically verified is not visually verified.
+- For UI-visible changes, verify visually: run the dev server, take a headless Playwright screenshot (fallback: computer-use), attach it — logically verified is not visually verified.
 - For framework changes, verify built/runtime behavior, not source-level intent; config, rendering, generated types, bundling, CSS, and browser-security semantics can diverge after build.
-- Tests must fail when business intent changes, not just when an implementation detail moves. A test you can't break by inverting the requirement is wrong; receipts prove the assertion ran, not that it asserts anything load-bearing.
-- Match verification to the changed behavior and complete required gates. Reuse passing evidence for an unchanged artifact; broaden or repeat checks only after changes, failures, or unresolved concerns. Reversible prose edits need inspection, not tests that merely assert their wording.
+- Tests must fail when business intent changes, not just when an implementation detail moves. A test you can't break by inverting the requirement is wrong; passing checks prove the assertion ran, not that it asserts anything load-bearing.
+- Match verification to the changed behavior and complete required gates (`stop-verify` records `.git/trellis-local/last-verified.json` keyed on worktree tree, toolchain, and planned checks; verify by executing or diffing the artifact, never self-report). Reuse passing evidence for an unchanged artifact; broaden or repeat checks only after changes, failures, or unresolved concerns. Reversible prose edits need inspection, not tests that merely assert their wording.
 
 ## Debugging
 
 - Work from raw error data — don't guess; if a bug report has no output, ask. Never claim anything about code you haven't opened; if the user names a file, read it before answering.
 - For any long-running process (dev server, test watcher, build, log tail), use the `monitor` tool — never `tail -f`, polling loops, or repeated Bash calls.
-- If a fix doesn't work after two attempts, stop. Read the whole relevant section top-down and escalate effort (`/effort xhigh` or your harness's equivalent — `xhigh` is the ceiling; `max` buys little for far more reasoning) before the next attempt. Name the assumption the evidence just falsified; make the next attempt test a different one.
+- After three failed rounds on the same check, stop and report (**three-round cap**, `core-rules/loop-safety.md`). Between rounds, read the whole relevant section top-down, escalate effort within the model's cap (`high` for Opus and Fable; see `references/model-routing.md`), name the assumption the evidence just falsified, and make the next attempt test a different one.
 - Provider defaults, local config, and docs are hypotheses until probed in the target runtime. Before declaring a deploy or integration ready, verify actual region, image, environment, credentials, runtime binary, and protocol behavior; cloud provisioning also needs target-region capability and quota.
 
 ## Credentials
@@ -87,12 +83,13 @@ A token shared by several projects has ONE canonical source, exported from your 
 Default: human-attention-first — judge a reply by what its reader takes away. Open with the conclusion; keep every point the reader needs, compress each, add nothing more. Precision floors: numbers, thresholds, versions, and scoped conditions stated exactly — no widened scope, no dropped figure, no one-sided report of a contested fact. Warnings stay attached to what they qualify, cut last. Deliverables ship bare, no framing prose; an explicit depth request lifts brevity for that reply. Full doctrine: `core-rules/references/communication.md`.
 
 - When the user says "yes," "do it," or "push," execute — don't repeat the plan. While the operator watches, be terse: TodoWrite carries in-flight state, the diff the result — don't narrate what they show.
-- An unattended run's final message (overnight, cron, background, any long stretch since the operator last spoke) is their first look at everything: a re-grounding, not a continuation — outcome first, complete sentences, terms spelled out, no shorthand or invented labels. Include `## Decisions made (L<n>)` when decisions were taken and a `Follow-ups` block.
+- Keep going: continue until blocked on input only the operator can provide or until a hard-to-undo action; end runs with **Blocked on me** / **Changed** / **Found**.
+- An unattended run's final message (overnight, cron, background, any long stretch since the operator last spoke) is their first look at everything: a re-grounding, not a continuation — outcome first, complete sentences, terms spelled out, no shorthand or invented labels. Include `## Decisions made (L<n>)` when decisions were taken.
 - Flag real problems up front, never buried under "here's what I did."
 
 ## Autonomy
 
-Trellis ships a **responsibility slider** (L1–L5, default L3) controlling *who answers* interactive gates — user or agent. All gates and quality controls fire at every level; the level changes only the consultation surface. Bright-line guardrails (hard hooks, destructive ops, external messages, secrets, DoD receipts, code-review subagent, untrusted-content boundary) stay mandatory at every level; architectural decisions surface inline mid-turn even at L5. At L4/L5, consequential decisions taken on the user's behalf go to `<project-root>/decisions-log.md` (never touched by `save-context-log`) and render as `## Decisions made (L<n>)` when taken (routine turns with no decision do not log filler).
+Trellis ships a **responsibility slider** (L1–L5, default L3) controlling *who answers* interactive gates — user or agent. All gates and quality controls fire at every level; the level changes only the consultation surface. Bright-line guardrails (one fresh-context review per change before merge; `stop-verify` plus the push gate; `ui-verify` kept; destructive ops; external messages; secrets; untrusted-content boundary) stay mandatory at every level; architectural decisions surface inline mid-turn even at L5. At L4/L5, consequential decisions taken on the user's behalf go to `<project-root>/decisions-log.md` (never touched by `save-context-log`) and render as `## Decisions made (L<n>)` when taken (routine turns with no decision do not log filler).
 
 Level resolution reads portable project policy from `.trellis.json`, then the active immutable release and declared presets, then the session override; it clamps to the lowest preset `autonomy_ceiling`. Full matrix, guardrails, precedence, and decision-log format: `core-rules/autonomy.md`.
 
@@ -122,7 +119,7 @@ When a project is explicitly attached, release-owned slash commands are manifest
 
 ## Feature primers
 
-Where an attached project renders `<project-root>/.claude/primers/INDEX.md`, primers are live and the `inject-primer-index` hook injects INDEX at session start. **When the task names a feature, directory, or subsystem listed in INDEX, read that primer before exploring code**. On any drift flag other than FRESH or WARM, say so before relying on it and offer `/primer-refresh`. Authoring, staleness, storage, commands: `core-rules/primers.md`.
+Where an attached project carries `<project-root>/.claude/primers/INDEX.md`, primers are live and read on demand (no longer injected at session start). **When the task names a feature, directory, or subsystem, check `INDEX.md` and read any matching primer before exploring code**. On any drift flag other than FRESH or WARM (from `/primer-check`), say so before relying on it and offer `/primer-refresh`. Authoring, staleness, storage, commands: `core-rules/primers.md`.
 
 <!-- END PRIMER SECTION -->
 

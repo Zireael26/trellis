@@ -56,7 +56,6 @@ function fixture(t, { lib = true, primitive = true } = {}) {
     writeFileSync(resolve(installed, 'protocol.json'), JSON.stringify({ raw, exit }));
   };
   const hook = (name, body) => writeFileSync(resolve(runtime, 'core-rules/codex/hooks', name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  hook('inject-primer-index.sh', 'exit 0');
   const event = (native_event, extra = {}) => ({
     schema_version: 1, harness: 'pi', cwd, session_id: 'scratch', phase: 'lifecycle', native_event, ...extra,
   });
@@ -107,12 +106,12 @@ function compact(f) {
   return observed.decision.context;
 }
 
-test('compact never launches the startup-only primer no-op', t => {
+test('compact never launches the startup-only session-context hook', t => {
   const f = fixture(t);
   f.protocol(JSON.stringify({ status: 'no_records', documents: [], foreign_records: 0 }));
-  f.hook('inject-primer-index.sh', 'echo unexpected-primer-child >&2; exit 99');
+  f.hook('session-context.sh', 'echo unexpected-startup-child >&2; exit 99');
   const context = compact(f);
-  assert.doesNotMatch(context, /unexpected-primer-child/);
+  assert.doesNotMatch(context, /unexpected-startup-child/);
 });
 
 test('a current capture reports only bounded counts on native compaction, with the actual cwd', t => {

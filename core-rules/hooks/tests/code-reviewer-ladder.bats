@@ -451,3 +451,108 @@ EOF
   [[ "$output" == *"roles.json" ]] || { echo "$output"; false; }
   [[ "$output" != *"99"* ]] || { echo "$output"; false; }
 }
+
+# =========================================================================
+# Rung-2b routing (core-rules/hooks.md § Reviewer ladder): Haiku xhigh for a
+# payload of at most 5 file sections and 400 changed lines, Opus medium above
+# either ceiling. Each file's first changed row is a removed "-- note" line,
+# which renders as "--- note": counting it as a header, or the real ---/+++
+# headers as changes, moves the 400-line boundary and fails these cases.
+# =========================================================================
+make_sized_diff() {
+  local f i
+  for f in $(seq 1 "$1"); do
+    printf 'diff --git a/f%s.sql b/f%s.sql\n--- a/f%s.sql\n+++ b/f%s.sql\n@@ -1 +1,%s @@\n--- note\n' \
+      "$f" "$f" "$f" "$f" "$(($2 - 1))"
+    for i in $(seq 2 "$2"); do printf '+row %s\n' "$i"; done
+  done
+}
+
+route_of() {
+  bash -c 'source "$1"; printf "%s" "$2" | review_route' _ "$LIB" "$(make_sized_diff "$1" "$2")"
+}
+
+@test "route: diff at both Haiku ceilings (5 files, 400 lines) routes to Haiku xhigh" {
+  [ "$(route_of 5 80)" = "haiku xhigh" ]
+  [ "$(route_of 3 2)" = "haiku xhigh" ]
+}
+
+@test "route: one line or one file over the ceiling routes to Opus medium" {
+  [ "$(route_of 1 401)" = "opus medium" ]
+  [ "$(route_of 6 1)" = "opus medium" ]
+}
+
+@test "route: REVIEW_HAIKU_MAX_* override the ceilings; invalid values keep the defaults" {
+  [ "$(REVIEW_HAIKU_MAX_FILES=2 route_of 3 1)" = "opus medium" ]
+  [ "$(REVIEW_HAIKU_MAX_LINES=1000 route_of 1 401)" = "haiku xhigh" ]
+  [ "$(REVIEW_HAIKU_MAX_FILES=x REVIEW_HAIKU_MAX_LINES=-1 route_of 5 80)" = "haiku xhigh" ]
+}
+
+@test "route: rung 2b passes the routed model, effort and budget to claude" {
+  local dir="$BATS_TEST_TMPDIR/routestub" args
+  mkdir -p "$dir"
+  cat > "$dir/claude" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s ' "$@" > "$CLAUDE_ARGS"
+printf '%s\n' '{"findings":[]}'
+EOF
+  chmod +x "$dir/claude"
+  export CLAUDE_ARGS="$BATS_TEST_TMPDIR/claude.args"
+  PATH="$dir:$PATH" run_reviewer "$(make_envelope "$(make_sized_diff 3 10)")"
+  [ "$status" -eq 0 ] && [ "$output" = '{"status":"completed","findings":[]}' ]
+  args="$(cat "$CLAUDE_ARGS")"
+  [[ "$args" == *"--model haiku --effort xhigh "* ]] || { echo "$args"; false; }
+  [[ "$args" == *"--max-budget-usd 0.50 "* ]] || { echo "$args"; false; }
+  PATH="$dir:$PATH" run_reviewer "$(make_envelope "$(make_sized_diff 2 250)")"
+  args="$(cat "$CLAUDE_ARGS")"
+  [[ "$args" == *"--model opus --effort medium "* ]] || { echo "$args"; false; }
+  [[ "$args" == *"--max-budget-usd 1.00 "* ]] || { echo "$args"; false; }
+}
+
+# Fix round 1 (Neon review). A raw diff with a non-UTF-8 byte must not abort
+# BSD awk under a UTF-8 locale (which handed claude an empty --model/--effort);
+# a non-empty payload with no diff sections (a jq-less JSON envelope) must not
+# route to Haiku; and any failed route must fail safe to Opus medium.
+@test "route: a non-UTF-8 diff byte under a UTF-8 locale still reaches claude with a routed model" {
+  local dir="$BATS_TEST_TMPDIR/latin1stub" args
+  mkdir -p "$dir"
+  cat > "$dir/claude" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s ' "$@" > "$CLAUDE_ARGS"
+printf '%s\n' '{"findings":[]}'
+EOF
+  chmod +x "$dir/claude"
+  export CLAUDE_ARGS="$BATS_TEST_TMPDIR/claude.args"
+  LC_ALL=en_US.UTF-8 PATH="$dir:$PATH" run_reviewer "$(printf 'diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -0,0 +1 @@\n+x = "caf\351"\n')"
+  [ "$status" -eq 0 ] || { echo "status=$status stderr=$stderr"; false; }
+  [[ "$stderr" != *towc* ]] || { echo "$stderr"; false; }
+  args="$(cat "$CLAUDE_ARGS")"
+  [[ "$args" == *"--model haiku --effort xhigh "* ]] || { echo "$args"; false; }
+}
+
+@test "route: a non-empty payload with no diff sections fails safe to Opus medium" {
+  local envelope
+  envelope="$(make_envelope "$(make_sized_diff 10 50)")"
+  [ "$(bash -c 'source "$1"; printf "%s" "$2" | review_route' _ "$LIB" "$envelope")" = "opus medium" ]
+  [ "$(bash -c 'source "$1"; printf "not a diff\n" | review_route' _ "$LIB")" = "opus medium" ]
+}
+
+@test "route: a failed review_route falls back to Opus medium with the \$1.00 cap" {
+  local dir="$BATS_TEST_TMPDIR/failroute" args
+  mkdir -p "$dir"
+  cat > "$dir/claude" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s ' "$@" > "$CLAUDE_ARGS"
+printf '%s\n' '{"findings":[]}'
+EOF
+  chmod +x "$dir/claude"
+  export CLAUDE_ARGS="$BATS_TEST_TMPDIR/claude.args"
+  run env PATH="$dir:$PATH" bash -c 'source "$1"; review_route() { cat >/dev/null; return 2; }; llm_review "$2"' _ "$LIB" "$(make_envelope "$(make_sized_diff 1 2)")"
+  [ "$status" -eq 0 ] || { echo "status=$status output=$output"; false; }
+  args="$(cat "$CLAUDE_ARGS")"
+  [[ "$args" == *"--model opus --effort medium "* ]] || { echo "$args"; false; }
+  [[ "$args" == *"--max-budget-usd 1.00 "* ]] || { echo "$args"; false; }
+}

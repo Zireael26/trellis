@@ -26,6 +26,16 @@ done < "$MSG_FILE"
 
 [ -n "$HEADER" ] || exit 0
 
+# The root rule "no Co-authored-by: Claude or
+# Generated with Claude Code footers" as a check. Comment lines and anything
+# under a scissors line are not part of the message. Both footers must open
+# their line (after any bullet or emoji), so prose that names them passes.
+if awk '/^# -+ >8 -+$/{exit} /^[[:space:]]*#/{next} {print}' "$MSG_FILE" \
+  | grep -qiE '^[[:space:]]*co-authored-by:.*(claude|noreply@anthropic\.com)|^[[:space:]]*([^[:alnum:][:space:]]+[[:space:]]*)*generated with \[?claude code'; then
+  echo "[commit-msg] AI attribution footer found (Co-authored-by: Claude or Generated with Claude Code); Trellis commits carry none." >&2
+  exit 1
+fi
+
 # Git-shaped subjects are exempt only with corresponding repository evidence.
 # This is kept in sync with the standalone githooks and husky templates.
 git_operation_marker() (

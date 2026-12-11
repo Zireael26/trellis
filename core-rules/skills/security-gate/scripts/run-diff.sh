@@ -979,6 +979,7 @@ done < "$CHANGED_LIST"
 # keeps the single-invocation verdict rules. The wall time is the largest file,
 # not the sum (attachment.sh alone is ~7 s).
 SC_PID=""
+GL_PID=""
 SC_PARALLEL=4
 if [ "$SHELLCHECK_ENABLED" = true ] && [ "${#SHELL_SCOPE_FILES[@]}" -gt 0 ] && [ -n "$SHELLCHECK_BIN" ]; then
   (
@@ -999,7 +1000,27 @@ if [ "$SHELLCHECK_ENABLED" = true ] && [ "${#SHELL_SCOPE_FILES[@]}" -gt 0 ] && [
     wait
   ) &
   SC_PID=$!
-  trap '[ -z "$SC_PID" ] || kill "$SC_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+fi
+# Gitleaks writes only to $WORK/gitleaks.raw.json and reads the immutable base
+# config + git dir, so overlap it with semgrep whenever SAST files will run.
+if [ "${#SCOPE_FILES[@]}" -gt 0 ] && [ -n "$SEMGREP_BIN" ] && [ -n "$GITLEAKS_BIN" ]; then
+  (
+    "$GITLEAKS_BIN" detect \
+      --source "$GL_SOURCE" \
+      --config "$GL_CONFIG_FILE" \
+      --gitleaks-ignore-path "$GL_IGNORE_DIR" \
+      --log-opts="$RANGE" \
+      --report-format json \
+      --report-path "$WORK/gitleaks.raw.json" \
+      --redact \
+      --no-banner \
+      >/dev/null 2>&1
+    printf '%s\n' "$?" >"$WORK/gitleaks.rc"
+  ) &
+  GL_PID=$!
+fi
+if [ -n "$SC_PID" ] || [ -n "$GL_PID" ]; then
+  trap '[ -z "$SC_PID" ] || kill "$SC_PID" 2>/dev/null; [ -z "$GL_PID" ] || kill "$GL_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 fi
 
 RAN=0; RC=not-run; PARSED=0; SCANNED=0; REASON=""
@@ -1292,17 +1313,24 @@ if [ -n "$GITLEAKS_BIN" ]; then
   RAN=1
   RAW="$WORK/gitleaks.raw.json"
   # Config, ignore set and source are the base-tree ones prepared above.
-  "$GITLEAKS_BIN" detect \
-    --source "$GL_SOURCE" \
-    --config "$GL_CONFIG_FILE" \
-    --gitleaks-ignore-path "$GL_IGNORE_DIR" \
-    --log-opts="$RANGE" \
-    --report-format json \
-    --report-path "$RAW" \
-    --redact \
-    --no-banner \
-    >/dev/null 2>&1
-  RC=$?
+  if [ -n "$GL_PID" ]; then
+    wait "$GL_PID"
+    GL_PID=""
+    RC=2
+    [ ! -f "$WORK/gitleaks.rc" ] || IFS= read -r RC < "$WORK/gitleaks.rc" || RC=2
+  else
+    "$GITLEAKS_BIN" detect \
+      --source "$GL_SOURCE" \
+      --config "$GL_CONFIG_FILE" \
+      --gitleaks-ignore-path "$GL_IGNORE_DIR" \
+      --log-opts="$RANGE" \
+      --report-format json \
+      --report-path "$RAW" \
+      --redact \
+      --no-banner \
+      >/dev/null 2>&1
+    RC=$?
+  fi
   # Gitleaks uses 1 for leaks found (lib/gitleaks.sh), not a scanner failure.
   case "$RC" in 0|1) ;; *) REASON="scanner exit $RC" ;; esac
   SG_PARSE_DONE="$WORK/gitleaks.done" "$PYTHON3_BIN" -I - "$RAW" >"$GITLEAKS_OUT" 2>/dev/null <<'PY'

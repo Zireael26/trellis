@@ -17,7 +17,7 @@
 #     (--foreman: {"workflowsEnabled": true, "toolDescriptionMode": "compact"};
 #     other launchers write none, so for them it must be absent);
 #   - .pi/.gitignore (read by git, never by pi);
-#   - pi output: .pi/generated-images/** (pi-antigravity, never loaded) and
+#   - pi output: .pi/generated-images/** (legacy image output, never loaded) and
 #     .pi/subagent-schedules/** (pi-subagents reads only the file named for the
 #     session being resumed, and a launcher starts a fresh session; accepted as
 #     output by the B0-6 ruling);

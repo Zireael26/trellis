@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
+# Stop starts no container: the tools this hook runs see an unreachable
+# endpoint and no context, as stop-verify's checks do.
+export DOCKER_HOST=unix:///nonexistent/docker.sock
+unset DOCKER_CONTEXT CONTAINER_HOST
 # ui-verify.sh — Codex Stop. Screenshot verification on UI-touching turns.
 # Source: Trellis / core-rules / codex hooks.
 #

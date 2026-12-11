@@ -12,7 +12,7 @@ This guide has two reading modes:
 - **Skim:** the checklist below shows the complete order and the expected checkpoint.
 - **Execute:** run every numbered **Command** and **Verify** block in order in the same Bash shell. Stop on the first non-zero exit. Within a step, do not substitute versions, paths, or settings — those are pinned for a reason the reasoning section gives. Providers and models are the one thing you *are* expected to swap; see the next section. Blocks marked **UNVERIFIED** are operator actions and are the only exceptions.
 
-The operator input is seven credential actions: paste two OpenCode Go keys and one OpenRouter key into hidden terminal prompts, then complete the ChatGPT Codex, xAI, `antigravity` (Google), and GitHub Copilot OAuth browser flows. The executing agent must hand those actions to the operator and must never ask the operator to paste a secret into chat.
+The operator input is six credential actions: paste two OpenCode Go keys and one OpenRouter key into hidden terminal prompts, then complete the ChatGPT Codex, xAI, and GitHub Copilot OAuth browser flows. The executing agent must hand those actions to the operator and must never ask the operator to paste a secret into chat.
 
 ## What this repository does and does not ship
 
@@ -24,7 +24,7 @@ The boundary is a **subset**, not the whole pi tree. The public publisher withho
 | `core-rules/pi/extensions/trellis-web-search.ts` | the always-loaded web-search extension step 2 installs |
 | `core-rules/pi/extensions/trellis-bash-guard.ts` | the bash timeout and output-cap guard step 2 installs |
 | `core-rules/pi/hooks/dispatch.sh` | the hook dispatcher |
-| `core-rules/pi/statusline/omp-statusline/` | the `omp-statusline` footer fork source (the upstream `pi-statusline` footer plus OMP-parity segments); install with `npm install --omit=dev --legacy-peer-deps` inside the copied directory |
+| `core-rules/pi/statusline/omp-statusline/` | the `omp-statusline` footer fork source (the upstream `pi-statusline` footer plus OMP-parity segments). Install with `npm ci --omit=dev --legacy-peer-deps` inside the copied directory. |
 | `core-rules/pi/tests/` | the boundary and transport tests |
 | `core-rules/inheritance-manifest.json` | the manifest the attach planner reads, projected so it declares no withheld source |
 
@@ -58,18 +58,18 @@ bash scripts/lib/surface-plan.sh --payload "$PWD/core-rules" --harness pi
 | Step | Action | Passing checkpoint |
 |---:|---|---|
 | 0 | Enter the Trellis checkout | Darwin host and git checkout found |
-| 1 | Install pi 1.5.2 | `pi --version` prints `1.5.2` or later |
-| 2 | Install active add-ons and `settings.json` | three npm packages at checked versions, local `trellis-web-search.ts` and `trellis-bash-guard.ts`, `omp-statusline` fork, exact `settings.json` with the built-in MCP off |
+| 1 | Select Node.js 26.14.0 LTS and install pi 1.5.2 | `node --version` prints `v26.14.0` and `pi --version` prints `1.5.2` or later |
+| 2 | Install active add-ons and `settings.json` | two npm packages at checked versions, local `trellis-web-search.ts` and `trellis-bash-guard.ts`, `omp-statusline` fork, exact `settings.json` with the built-in MCP off |
 | 3 | Put API keys in macOS Keychain | all three Keychain lookups succeed without printing a key |
 | 4 | Configure command-backed API-key auth | mode `0600`; API-provider commands match |
-| 5 | Perform subscription OAuth logins | Codex, xAI, `antigravity`, and GitHub Copilot credentials are ready |
+| 5 | Perform subscription OAuth logins | Codex, xAI, and GitHub Copilot credentials are ready |
 | 6 | Write `subagents.json` | exact five settings print, workflows off by default and on per project |
 | 7 | Write `pi-statusline.json` | exact 19-segment OMP-parity ordered list prints |
 | 8 | Configure account 2 and durable pi temp root | account-2 env loads; `os.tmpdir()` resolves under `~/projects/worktrees/_pi` |
 | 9 | Author and materialize your agent roster | every agent you wrote resolves from `.pi/agents/`; boundaries pass |
 | 10 | Launch agents as hc sub-agents | one `hc run --bg`, briefed at launch; no pane placement |
 | 11 | Understand remote compaction | six reason codes understood; not installed by step 2 |
-| 12 | Fire pi and enumerate active tools | the 9-name tool list prints, including `trellis_web_search` |
+| 12 | Fire pi and enumerate active tools | the eight-name tool list prints, including `trellis_web_search` |
 
 Computer use has no row: pi carries no computer-use tools in this setup.
 
@@ -97,6 +97,12 @@ This guide is macOS-only by construction: step 3 stores keys in the macOS Keycha
 
 ## 1. Install pi 1.5.2
 
+Use Node.js 26.14.0 LTS for the Pi setup and keep it active through step 2. The
+statusline fork requires Node.js 26.14.0 or a later Node.js 26 release. If you
+use `nvm`, load it in this shell and run `nvm install 26.14.0` if the version is
+missing, then run `nvm use 26.14.0`. With another version manager, select
+Node.js 26.14.0 in the same shell.
+
 **The supported floor is pi 1.5.2; any later version is supported.** The install pins 1.5.2 exactly, the version the reference setup runs, so a fresh install is reproducible: do not use `latest` or omit `@1.5.2`. A machine that already runs a later pi keeps it; the Verify below accepts it, and step 12 is the check to re-run after any pi upgrade. `trellis doctor` warns when pi is below 1.5.2, or missing while a registered checkout selects the pi harness.
 
 The setup relies on pi 1.5.2 and `@tintinweb/pi-subagents@0.26.0`. Pi 1.x ships a built-in MCP client, which step 2's `settings.json` switches off with `"extensions": ["-builtin:mcp"]`. And with `pi-subagents` 0.26.0, a project `<cwd>/.pi/subagents.json` merges over the global one, which is how step 6 keeps workflows off everywhere except a foreman's worktree. The pi launch forms Herdr uses (fullscreen TUI; one-shot reviewers as interactive `--no-tools` sessions briefed at launch) are unchanged on 1.5.2.
@@ -110,17 +116,18 @@ npm install --global @earendil-works/pi-coding-agent@1.5.2
 **Verify**
 
 ```bash
+node --version
 pi --version </dev/null | awk -F. '
   /^[0-9]+\.[0-9]+\.[0-9]+$/ && ($1 > 1 || ($1 == 1 && ($2 > 5 || ($2 == 5 && $3 >= 2)))) { print "pi=" $0 " floor=1.5.2"; ok = 1 }
   END { if (!ok) { print "pi is below the 1.5.2 floor, or its version is unreadable" > "/dev/stderr"; exit 1 } }'
 npm list --global --depth=0 @earendil-works/pi-coding-agent
 ```
 
-Expected: `pi=1.5.2 floor=1.5.2` (or a later version), `@earendil-works/pi-coding-agent@1.5.2` (or the same later version), and exit 0.
+Expected: `v26.14.0`, `pi=1.5.2 floor=1.5.2` (or a later Pi version), `@earendil-works/pi-coding-agent@1.5.2` (or the same later Pi version), and exit 0.
 
 ## 2. Install the active add-ons
 
-There are **three npm packages and three local extensions**: `@tintinweb/pi-subagents`, `@narumitw/pi-codex-compact`, `pi-antigravity`; and the local files `trellis-web-search.ts` (the `trellis_web_search` tool), `trellis-bash-guard.ts` (a timeout and output cap for bash calls), and the `omp-statusline` fork. The step also writes the whole `settings.json`. This is the trimmed package set the reference setup runs: no MCP adapter, no computer-use server and no session-messaging package, so pi runs no MCP server, and `settings.json` switches pi 1.x's built-in MCP client off. `pi install` performs initial npm package registration. The final `npm ci --legacy-peer-deps` replays the generated lockfile and verifies its integrity without trying to lock pi's globally supplied peer packages. After this first installation, **every reinstall is `npm ci --legacy-peer-deps` in `~/.pi/agent/npm`; never run `npm install` there.**
+There are **two npm packages and three local extensions**: `@tintinweb/pi-subagents`, `@narumitw/pi-codex-compact`, and the local files `trellis-web-search.ts` (the `trellis_web_search` tool), `trellis-bash-guard.ts` (a timeout and output cap for bash calls), and the `omp-statusline` fork. The step also writes the whole `settings.json`. This is the trimmed package set the reference setup runs: no MCP adapter, no computer-use server and no session-messaging package, so pi runs no MCP server, and `settings.json` switches pi 1.x's built-in MCP client off. `pi install` performs initial npm package registration. The final `npm ci --legacy-peer-deps` replays the generated lockfile and verifies its integrity without trying to lock pi's globally supplied peer packages. After this first installation, **every reinstall is `npm ci --legacy-peer-deps` in `~/.pi/agent/npm`; never run `npm install` there.**
 
 `trellis-remote-compact` is a separate customization; it is not in the active package set and no implementation ships here. Step 11 records the contract it must satisfy.
 
@@ -135,7 +142,6 @@ Register the npm add-ons.
 ```bash
 pi install npm:@tintinweb/pi-subagents@0.26.0
 pi install npm:@narumitw/pi-codex-compact@0.54.0
-pi install npm:pi-antigravity@0.9.0
 ```
 
 Write the whole `settings.json`, in the reference setup's key order, after the `pi install` calls above (each of them rewrites it). `lastChangelogVersion` is pi-managed; writing the installed version only skips the first-run changelog. `"extensions": ["-builtin:mcp"]` disables pi's built-in MCP client, so pi's own MCP layer loads no server and adds no MCP or codemode tool. The model ids and thinking levels are the reference roster — swap them for yours.
@@ -151,8 +157,7 @@ cat > "$HOME/.pi/agent/settings.json" <<'JSON'
   "defaultModel": "gpt-6.2-sol",
   "packages": [
     "npm:@tintinweb/pi-subagents",
-    "npm:@narumitw/pi-codex-compact@0.54.0",
-    "npm:pi-antigravity@0.9.0"
+    "npm:@narumitw/pi-codex-compact@0.54.0"
   ],
   "showHardwareCursor": false,
   "outputPad": 1,
@@ -171,9 +176,7 @@ cat > "$HOME/.pi/agent/settings.json" <<'JSON'
     "openai-codex/gpt-6.2-sol": "high",
     "openai-codex/gpt-6.2-astra": "high",
     "openai-codex/gpt-5.3-codex-spark": "xhigh",
-    "openrouter/minimax/minimax-m3:free": "high",
-    "antigravity/gemini-4-carbon": "medium",
-    "antigravity/gemini-3.8-flash": "high"
+    "openrouter/minimax/minimax-m3:free": "high"
   },
   "tuiMode": "fullscreen",
   "extensions": ["-builtin:mcp"]
@@ -190,7 +193,7 @@ Replay the npm lockfile to verify exact package installation.
 )
 ```
 
-Install web search. The extension registers `trellis_web_search`. It asks Google Search grounding with the `antigravity` credential, which it gets from pi's model registry at call time (step 5), and has no fallback provider. It allows 20 calls per pi process by default.
+Install web search. The extension registers `trellis_web_search`. It uses Codex hosted web search with the ChatGPT Codex login from step 5. It allows 20 calls per pi process by default.
 
 <!-- pi-guide:file ~/.pi/agent/extensions/trellis-web-search.ts -->
 ```bash
@@ -208,7 +211,8 @@ install -m 0644 "$TRELLIS_REPO_ROOT/core-rules/pi/extensions/trellis-bash-guard.
   "$HOME/.pi/agent/extensions/trellis-bash-guard.ts"
 ```
 
-Copy the `omp-statusline` fork's published source, then install its one runtime dependency.
+Copy the `omp-statusline` fork's published source, then install its runtime
+dependency with the Node.js 26.14.0 LTS runtime selected in step 1.
 
 <!-- pi-guide:file ~/.pi/agent/extensions/omp-statusline/ -->
 ```bash
@@ -220,7 +224,7 @@ cp -R "$TRELLIS_REPO_ROOT/core-rules/pi/statusline/omp-statusline" "$HOME/.pi/ag
 ```bash
 (
   cd "$HOME/.pi/agent/extensions/omp-statusline"
-  npm install --omit=dev --legacy-peer-deps
+  npm ci --omit=dev --legacy-peer-deps
 )
 ```
 
@@ -235,14 +239,12 @@ const configured = JSON.parse(fs.readFileSync(path.join(root, "..", "settings.js
 const expectedSources = [
   "npm:@tintinweb/pi-subagents",
   "npm:@narumitw/pi-codex-compact@0.54.0",
-  "npm:pi-antigravity@0.9.0",
 ];
 if (JSON.stringify(configured) !== JSON.stringify(expectedSources)) throw new Error("settings packages differ");
 console.log(`settings-packages=${configured.length}`);
 const expected = new Map([
   ["@tintinweb/pi-subagents", "0.26.0"],
   ["@narumitw/pi-codex-compact", "0.54.0"],
-  ["pi-antigravity", "0.9.0"],
 ]);
 for (const [name, want] of expected) {
   const file = path.join(root, "node_modules", ...name.split("/"), "package.json");
@@ -278,9 +280,9 @@ PY
 pi list
 ```
 
-Expected: `settings-packages=3`, three exact npm `name@version` lines, `local:trellis-web-search.ts=ready`, `local:trellis-bash-guard.ts=ready`, `local:omp-statusline=0.50.0-omp.1`, `settings.json keys=17 thinking_levels=7`, and the three npm packages under `User packages`. Local `.ts` files are auto-discovered and therefore do not appear in `pi list`; the forked statusline directory is auto-discovered via its `package.json` `pi.extensions` entry.
+Expected: `settings-packages=2`, two exact npm `name@version` lines, `local:trellis-web-search.ts=ready`, `local:trellis-bash-guard.ts=ready`, `local:omp-statusline=0.50.0-omp.1`, `settings.json keys=17 thinking_levels=5`, and the two npm packages under `User packages`. Local `.ts` files are auto-discovered and therefore do not appear in `pi list`; the forked statusline directory is auto-discovered via its `package.json` `pi.extensions` entry.
 
-`trellis-web-search.ts` is not the opt-in grounding adapter under `core-rules/pi/web-search/` ([Web search in Pi](docs/pi-web-search.md)); both register the tool name `trellis_web_search`. This one is always loaded and asks pi's model registry for the `antigravity` credential at call time, so it works after step 5. It allows 20 calls per pi process by default (`TRELLIS_WEB_SEARCH_MAX_CALLS`, 1-100), one at a time, each under a 90 s deadline. Load the opt-in adapter with `-e` only in a profile that does not carry this file.
+Pi auto-discovers this extension. It allows 20 calls per process by default (`TRELLIS_WEB_SEARCH_MAX_CALLS`, 1–100), one at a time, each under a 90 s deadline. See [Web search in Pi](docs/pi-web-search.md) for the search and error contract.
 
 ## 3. Put API keys in macOS Keychain
 
@@ -405,15 +407,14 @@ PY
 
 Expected: `auth.json mode=0600 api_providers=opencode,opencode-go,opencode-go-2,openrouter`.
 
-## 5. Perform the four OAuth logins by hand
+## 5. Perform the three OAuth logins by hand
 
 This is the second operator handoff. Pi's OAuth flows open a browser and require the account owner. The executing agent starts pi, then the operator performs exactly these inputs:
 
 1. Type `/login` and select **ChatGPT Codex**; complete the browser flow.
 2. Type `/login xai`, select **Use a subscription**, and complete the browser flow.
-3. Type `/login antigravity` and complete Google sign-in.
-4. Type `/login github-copilot` and complete the GitHub sign-in.
-5. Type `/exit` and press Return.
+3. Type `/login github-copilot` and complete the GitHub sign-in.
+4. Type `/exit` and press Return.
 
 Pi stores OAuth access/refresh state in `auth.json`; the `!security` value form applies to API-key `key` fields, not OAuth credential objects. Keep `auth.json` at `0600` and never print its OAuth objects.
 
@@ -436,14 +437,13 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 data = json.loads((Path.home() / ".pi" / "agent" / "auth.json").read_text())
-for provider in ("antigravity", "github-copilot"):
-    assert data.get(provider, {}).get("type") == "oauth", provider
-    print(f"{provider} oauth=ready")
+provider = "github-copilot"
+assert data.get(provider, {}).get("type") == "oauth", provider
+print(f"{provider} oauth=ready")
 PY
-zsh -lc 'pi --offline --no-session --list-models antigravity' | awk '$1 == "antigravity" { found=1 } END { if (!found) exit 1; print "provider:antigravity=ready" }'
 ```
 
-Expected: ready markers for Codex, xAI, the `antigravity` and `github-copilot` OAuth objects, and the `antigravity` provider catalogue. `pi auth check` only knows built-in providers, so the `antigravity` check uses its OAuth object plus runtime model registration.
+Expected: ready markers for Codex, xAI, and GitHub Copilot.
 
 ## 6. Write `subagents.json`
 
@@ -756,7 +756,7 @@ The load-bearing property is that **every** failure mode is a named, logged degr
 
 ## 12. Fire pi and verify the tool surface registers
 
-This probe loads the real pi profile and all installed extensions. It exits from `session_start` before a model request, so tool enumeration is runtime registration evidence rather than model prose or source inspection. The base seven tools are the four default coding tools plus the three subagent tools left when workflows are off; web search (`trellis_web_search`, `web_search`) and image generation (`generate_image`) are expected here because step 2 installs the web-search extension and `pi-antigravity`. Run the probe from a directory without a `.pi/subagents.json`, so step 6's global defaults decide.
+This probe loads the real pi profile and all installed extensions. It exits from `session_start` before a model request, so tool enumeration is runtime registration evidence rather than model prose or source inspection. The base seven tools are the four default coding tools plus the three subagent tools left when workflows are off. The eighth tool, `trellis_web_search`, comes from the extension installed in step 2. Run the probe from a directory without a `.pi/subagents.json`, so step 6's global defaults decide.
 
 **Command**
 
@@ -780,7 +780,7 @@ TS
 ```bash
 actual="$(env -u PI_CODING_AGENT_DIR TMPDIR="$HOME/projects/worktrees/_pi" \
   pi --offline --no-session -e "$PROBE_PATH" -p "unused")"
-expected='TRELLIS_TOOLS=Agent,bash,edit,generate_image,get_subagent_result,read,steer_subagent,trellis_web_search,write'
+expected='TRELLIS_TOOLS=Agent,bash,edit,get_subagent_result,read,steer_subagent,trellis_web_search,write'
 printf '%s\n' "$actual"
 test "$actual" = "$expected"
 python3 - "$PROBE_PATH" <<'PY'
@@ -793,14 +793,12 @@ PY
 Expected: exactly this one line and exit 0:
 
 ```text
-TRELLIS_TOOLS=Agent,bash,edit,generate_image,get_subagent_result,read,steer_subagent,trellis_web_search,write
+TRELLIS_TOOLS=Agent,bash,edit,get_subagent_result,read,steer_subagent,trellis_web_search,write
 ```
 
-The four default coding tools are `read`, `bash`, `edit`, `write`; `@tintinweb/pi-subagents` adds `Agent`, `get_subagent_result`, and `steer_subagent`, plus `SubagentWorkflow` only where `workflowsEnabled` is true. The statusline, the bash guard and the local account-2 provider intentionally add no tools. `trellis-web-search.ts` adds `trellis_web_search`; `pi-antigravity` adds `generate_image`. A live 0.87.1 session of the reference setup registered these names on 2026-09-27, together with `SubagentWorkflow` (then on globally) and the computer-use and session-messaging tools this guide no longer installs; this 9-name list has not been re-measured as a whole. On 2026-10-08 a pi 1.1.0 session showed `SubagentWorkflow` absent with a project `workflowsEnabled: false` and present with `true`.
+The four default coding tools are `read`, `bash`, `edit`, `write`; `@tintinweb/pi-subagents` adds `Agent`, `get_subagent_result`, and `steer_subagent`, plus `SubagentWorkflow` only where `workflowsEnabled` is true. The statusline, the bash guard and the local account-2 provider intentionally add no tools. `trellis-web-search.ts` adds `trellis_web_search`. On 2026-10-08 a pi 1.1.0 session showed `SubagentWorkflow` absent with a project `workflowsEnabled: false` and present with `true`.
 
-Do not start pi with `-e core-rules/pi/web-search/index.ts` while `~/.pi/agent/extensions/trellis-web-search.ts` is installed. Both register `trellis_web_search`. The installed extension registers nothing when `TRELLIS_WEB_SEARCH_CONFIG` is set to a non-blank value, which the adapter requires, but a profile that carries both leaves the owner of the tool to one environment variable. The opt-in adapter ([Web search in Pi](docs/pi-web-search.md)) belongs in a profile without this file.
-
-**Know what web search sends and returns.** `trellis-web-search.ts` sends the model-written query with your `antigravity` credential to one Google endpoint, `daily-cloudcode-pa.googleapis.com`, and has no fallback provider. A failed call reaches the model as a fixed status and reason text, never the provider's error body. The answer and its source links are third-party content, framed as untrusted: verify the sources before acting on them.
+`trellis_web_search` sends the model-written query to `chatgpt.com/backend-api/codex/responses` using Pi's ChatGPT Codex OAuth session. On failure the tool returns a fixed reason. Verify the source links before acting on the answer.
 
 ## Trellis skills and commands in this management checkout
 
@@ -937,19 +935,21 @@ Expected on the measured host: `cpus=14 workflowConcurrency=12`. Step 6 separate
 
 **What breaks without it:** `npm install` may float the caret-ranged declarations to newer extension versions; plain npm 12 `npm ci` instead fails by trying to add the globally supplied pi peers to the local lock. Either path prevents a reproducible reinstall.
 
-**Demonstration:** step 2 fires the measured `npm ci --legacy-peer-deps`, which installs from the lockfile and verifies tarball integrity, then reads all three npm versions back from `node_modules`.
+**Demonstration:** step 2 fires the measured `npm ci --legacy-peer-deps`, which installs from the lockfile and verifies tarball integrity, then reads both npm versions back from `node_modules`.
 
 ### The active add-ons
 
-**Customization:** install `@tintinweb/pi-subagents@0.26.0`, `@narumitw/pi-codex-compact@0.54.0`, `pi-antigravity@0.9.0`, local `trellis-web-search.ts`, local `trellis-bash-guard.ts`, and the `omp-statusline@0.50.0-omp.1` fork from `core-rules/pi/statusline/omp-statusline/`.
+**Customization:** install `@tintinweb/pi-subagents@0.26.0`, `@narumitw/pi-codex-compact@0.54.0`, local `trellis-web-search.ts`, local `trellis-bash-guard.ts`, and the `omp-statusline@0.50.0-omp.1` fork from `core-rules/pi/statusline/omp-statusline/`.
 
-**What breaks without it:** omitting subagents removes three active tools and makes the roster undispatchable; omitting the forked statusline removes the provider/model/tool/context/usage footer (upstream alone renders the old 11-segment footer, which is why a mirror checkout shows a different status line); omitting `pi-codex-compact` removes Codex compaction support; omitting `pi-antigravity` makes an `antigravity/`-routed read-only agent unavailable; omitting `trellis-web-search.ts` removes `trellis_web_search`.
+**What breaks without it:** omitting subagents removes three active tools and makes the roster undispatchable; omitting the forked statusline removes the provider/model/tool/context/usage footer (upstream alone renders the old 11-segment footer, which is why a mirror checkout shows a different status line); omitting `pi-codex-compact` removes Codex compaction support; omitting `trellis-web-search.ts` removes `trellis_web_search`.
 
-**Demonstration:** step 2 checks all three npm versions, the web-search and bash-guard bytes and the fork version; step 5 checks the `antigravity` catalogue; step 12 proves the tool-producing registrations remain active.
+**Demonstration:** step 2 checks both npm versions, the web-search and bash-guard bytes and the fork version; step 5 checks the Codex OAuth login; step 12 proves the tool-producing registrations remain active.
 
 ### The forked statusline renders the 19-segment footer
 
-**Customization:** copy `core-rules/pi/statusline/omp-statusline/` to `~/.pi/agent/extensions/omp-statusline/`, run `npm install --omit=dev --legacy-peer-deps` there, and write the 19-segment `pi-statusline.json` from step 7 (`separator: dot`, OMP `nerd`-preset order with `line_break`).
+**Customization**
+
+Copy `core-rules/pi/statusline/omp-statusline/` to `~/.pi/agent/extensions/omp-statusline/`, run `npm ci --omit=dev --legacy-peer-deps` there, and write the 19-segment `pi-statusline.json` from step 7 (`separator: dot`, OMP `nerd`-preset order with `line_break`).
 
 **What breaks without it:** upstream alone renders 11 segments (`provider,model,thinking,cwd,branch,tools,context,tokens,cache,cost,time`); the operator footer renders 19 (`token_in,token_out,cache_read,cache_write,token_rate,cost,context,context_total,time_spent,time,line_break,hostname,model,thinking,cwd,branch,session,subagents,tools`). A friend following the old step 7 sees a different footer with no usage row.
 

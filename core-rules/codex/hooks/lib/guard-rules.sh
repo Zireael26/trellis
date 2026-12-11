@@ -409,7 +409,7 @@ _gr_destructive() {
 _gr_destructive_rules() {
   _gr_lines_of "$2"
   # rm-outside-cwd
-  if _gr_m $'rm[ \t\n\v\f\r]+([^;&|<>]*[ \t\n\v\f\r])?[\'"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\v\f\r]*|(\\./)*\\.\\.(/[^ \t\n\v\f\r]*)?)([ \t\n\v\f\r]|$)' $'rm[ \t\n\v\f\r]+([^;&|<>]*[ \t\n\v\f\r])?[\'"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\v\f\r]*|(\\./)*\\.\\.(/[^ \t\n\v\f\r]*)?)([ \t\n\v\f\r]|(\n|$))'; then
+  if _gr_m $'(^|[^A-Za-z0-9_])rm[ \t\n\v\f\r]+([^;&|<>]*[ \t\n\v\f\r])?[\'"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\v\f\r]*|(\\./)*\\.\\.(/[^ \t\n\v\f\r]*)?)([ \t\n\v\f\r]|$)' $'((^|\n)|[^A-Za-z0-9_])rm[ \t\n\v\f\r]+([^;&|<>]*[ \t\n\v\f\r])?[\'"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\v\f\r]*|(\\./)*\\.\\.(/[^ \t\n\v\f\r]*)?)([ \t\n\v\f\r]|(\n|$))'; then
     GR_DENY_ID=rm-outside-cwd
     GR_DENY_REASON=$'Blocked destructive rm targeting absolute path, ~, $HOME, or .. — run manually if intentional.'
     GR_DENY_JSON=$'"Blocked destructive rm targeting absolute path, ~, $HOME, or .. — run manually if intentional."'

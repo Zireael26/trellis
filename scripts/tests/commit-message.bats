@@ -127,3 +127,34 @@ check_autosquash() {
   printf 'Merge invented subject\n' > "$MESSAGE"
   check_all 1
 }
+
+@test "AI attribution footers are rejected, other trailers pass" {
+  printf 'fix: tidy parser\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' > "$MESSAGE"
+  check_all 1
+  printf 'fix: tidy parser\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n' > "$MESSAGE"
+  check_all 1
+  printf 'fix: tidy parser\n\nCo-authored-by: Alice <alice@example.invalid>\n' > "$MESSAGE"
+  check_all 0
+  printf 'fix: tidy parser\n# Co-authored-by: Claude <noreply@anthropic.com>\n# ------------------------ >8 ------------------------\n+Generated with Claude Code\n' > "$MESSAGE"
+  check_all 0
+}
+
+@test "AI attribution footers are matched only where they open a line" {
+  local footer
+  for footer in 'Generated with Claude Code' '  Generated with [Claude Code](https://claude.com/claude-code)' \
+    '- 🤖 Generated with [Claude Code]' '* Generated with Claude Code' '> 🤖 generated with claude code'; do
+    printf 'fix: tidy parser\n\n%s\n' "$footer" > "$MESSAGE"
+    check_all 1
+    LC_ALL=C check_all 1
+  done
+  # Prose that names the rule, in the subject or the body, is not a footer.
+  printf 'feat(commit-msg): reject Generated with Claude Code footers\n' > "$MESSAGE"
+  check_all 0
+  # The body of 23f6bb64b, which the unanchored pattern rejected.
+  printf 'feat(commit-msg): reject AI attribution footers\n\nMechanizes the core-rules root rule against Co-authored-by: Claude and Generated with Claude Code footers in all three commit-msg variants.\n' > "$MESSAGE"
+  check_all 0
+  LC_ALL=C check_all 0
+  # A wrapped line that opens with the footer text reads as the footer.
+  printf 'docs: note\n\nThe rule bans the\nGenerated with Claude Code footer.\n' > "$MESSAGE"
+  check_all 1
+}

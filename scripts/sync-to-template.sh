@@ -600,8 +600,8 @@ core_rules_no_sync=(
   'skills/herdr-foreman'
   # Both name this operator's LIVE provider routes. `pi/agents` pins models per
   # agent (including `opencode-go-2`, a second private account),
-  # and `usage-federation/lane-catalog.json` enumerates `google-antigravity`,
-  # `nous-portal` and `xai-oauth`. Neither carries a secret; both carry the
+  # and `usage-federation/lane-catalog.json` enumerates `nous-portal`
+  # and `xai-oauth`. Neither carries a secret; both carry the
   # roster, which is what this list is for.
   #
   # The withheld unit is the roster directory, not the whole pi subtree: the
@@ -621,7 +621,7 @@ payload_no_publish=(
   'docs/adr/2026-08-07-fleet-hosting-substrate-policy.md'
   # Withheld for the same reason as core-rules/pi and core-rules/usage-federation:
   # it names this operator's live provider routes. quota/ carries one module per
-  # provider -- antigravity, xai, opencode, openrouter -- so the package structure
+  # provider -- xai, opencode, openrouter -- so the package structure
   # IS the roster. `scripts/` is allowlisted wholesale for its policy value, which
   # is exactly what this list exists to carve into.
   'scripts/lib/usage_federation'
@@ -630,9 +630,8 @@ payload_no_publish=(
   'scripts/tests/test_usage_store_open.py'
   'scripts/tests/test_receipt_diagnostics.py'
   # Spec 056 lifted the hold on the pi web-search extension itself in 1.3.12,
-  # after the spec 053 C7 cross-family re-review. Its tests stay withheld: they
-  # spell the provider in capitals outside the lint's one-file allowance and
-  # carry synthetic /Users/ sentinels, both of which the mirror lint rejects.
+  # after the spec 053 C7 cross-family re-review. Its tests stay withheld
+  # because they carry synthetic /Users/ sentinels that mirror lint rejects.
   'core-rules/pi/extensions/tests'
   # The guide-parity script publishes with the guide, which names it. Its bats
   # suite stays withheld: its synthetic /Users/ paths fail the mirror lint.

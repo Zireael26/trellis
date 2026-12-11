@@ -53,6 +53,11 @@ def visible(value):
 # A render the shell must begin (exit status of a `renders` run).
 BEGIN = 77
 
+# SURFACE_PLAN_STATE_EXCLUDES (surface-plan.sh): a partial detach keeps the ones
+# the original managed block carried.
+STATE_EXCLUDES = ("/.claude/.fail-counter", "/.claude/.reread-state/", "/.claude/session-autonomy",
+                  "/.claude/session-surgical", "/.pi/.reread-state/", "/context-log.md.tmp.*")
+
 
 class Refused(Stop):
     def __init__(self, action, code, path, status=3):
@@ -1093,7 +1098,7 @@ class DetachCommit(object):
         phase = external["phase"]
         action = external.get("exclude_action") or "none"
         if action == "transfer":
-            status = self.leaf("attach_detach_transfer_exclude", compact(external))
+            status = self.leaf("attach_detach_transfer_exclude", compact(external), home)
             if status:
                 raise Stop(status)
         if phase < 2:
@@ -1311,9 +1316,10 @@ def exclude_rewrite_data_valid(journal):
         next_after = dec(next_ex["after_base64"], next_ex["after_sha256"])
         if orig_ex["before_exists"] is False and orig_before != b"":
             return False
+        orig_lines = orig_block.decode("utf-8").split("\n")
         entries = sorted(set(["/.trellis/runtime"] + [
             "/" + a["path"] for a in next_owner["artifacts"] if a["kind"] != "parent"
-        ]))
+        ] + [e for e in STATE_EXCLUDES if e in orig_lines]))
         expected_block = (begin + b"\n"
                           + b"".join(e.encode("utf-8") + b"\n" for e in entries)
                           + end + b"\n")

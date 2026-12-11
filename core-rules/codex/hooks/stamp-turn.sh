@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
+export DOCKER_HOST=unix:///nonexistent/docker.sock
+unset DOCKER_CONTEXT CONTAINER_HOST
 # stamp-turn.sh — Codex Stop hook, single purpose. Phase 5b (E2 re-read-before-
 # edit guard, Codex mirror of the Claude Phase 5a hook).
 #

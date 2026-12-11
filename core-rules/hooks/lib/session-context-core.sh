@@ -119,7 +119,15 @@ try:
             if age > 90*60: stale = True
     except Exception:
         pass
-    avail = [k for k,v in lanes.items() if isinstance(v, dict) and isinstance(v.get("remaining"), (int,float)) and v["remaining"] >= 0.5]
+    # Hide the retired Pi lane even when the poll predates this release.
+    retired_lane = "antigravity"
+    avail = [
+        key for key, value in lanes.items()
+        if key.casefold().partition("@")[0] not in {retired_lane, f"google-{retired_lane}"}
+        and isinstance(value, dict)
+        and isinstance(value.get("remaining"), (int, float))
+        and value["remaining"] >= 0.5
+    ]
     avail.sort()
     names = ", ".join(avail) if avail else "none"
     flag = " stale" if stale else ""
@@ -208,8 +216,11 @@ _se_wt_canonical_dir() {
 _se_wt_real_parent() {
   local path="$1" parent
   _se_wt_safe_abs "$path" || return 1
-  parent="$(dirname "$path")" || return 1
-  _se_wt_canonical_dir "$parent"
+  # Stripping the last component is dirname without the subshell for a path with
+  # no trailing slash ("/x" maps to "/", as dirname does). Owner paths cannot
+  # hold "//"; any other doubled slash leaves a non-canonical parent, which fails.
+  parent="${path%/*}"
+  _se_wt_canonical_dir "${parent:-/}"
 }
 
 _se_wt_private_dir() {
@@ -310,9 +321,33 @@ _se_wt_render_context_valid() {
   [ "$launcher_shell" = "$(_se_wt_posix_shell_quote "$launcher")" ] || return 1
 }
 
+# The admitted harness set is owned by trellis.registry.schema.json#/$defs/harness,
+# the file scripts/lib/local-registry.sh asks too. A restated union drifts: 1.6.0
+# made antigravity and opencode first-class while this check still admitted only
+# claude|codex|pi, so every opted-in worktree warned. Only the executing payload
+# supplies the schema; a mapped copy without one uses local-registry's fallback.
+_se_wt_harness_union() {
+  local scripts="$1" schema="$1/trellis.registry.schema.json"
+  # -e follows links, so a dangling link would read as absent and fall back.
+  if [ -n "$scripts" ] && [ -L "$schema" ]; then
+    return 1
+  fi
+  if [ -z "$scripts" ] || [ ! -e "$schema" ]; then
+    printf '%s\n' '["antigravity","claude","codex","opencode","pi"]'
+    return 0
+  fi
+  [ -f "$schema" ] && [ ! -L "$schema" ] || return 1
+  jq -ec '
+    .["$defs"].harness.enum
+    | if type == "array" and length > 0
+        and all(.[]; type == "string" and test("^[a-z][a-z0-9-]{0,31}$"))
+      then . else error("invalid registry harness union") end
+  ' "$schema" 2>/dev/null
+}
+
 _se_wt_registry_valid() {
-  local registry="$1"
-  jq -e '
+  local registry="$1" harnesses="$2"
+  jq -e --argjson harnesses "$harnesses" '
     def safe_text:
       type == "string" and all(explode[]; . != 0 and . != 9 and . != 10 and . != 13);
     def safe_path:
@@ -342,7 +377,7 @@ _se_wt_registry_valid() {
       and (.root | safe_path) and (.git_common_dir | safe_path)
       and ((has("release") | not) or (.release | version))
       and (.harnesses | type == "array"
-           and all(.[]; . == "claude" or . == "codex" or . == "pi")
+           and all(.[]; type == "string" and (. as $harness | $harnesses | any(.[]; . == $harness)))
            and ((unique | length) == length))
       and (.worktrees | type == "object"
            and all(keys[]; sha256)
@@ -402,9 +437,9 @@ _se_wt_registry_valid() {
 }
 
 _se_wt_owner_valid() {
-  local owner="$1"
+  local owner="$1" harnesses="$2"
   _se_wt_regular_mode "$owner" 600 || return 1
-  jq -e '
+  jq -e --argjson harness_union "$harnesses" '
     def exact($allowed): ((keys_unsorted - $allowed) | length) == 0;
     def controls: test("[[:cntrl:]]");
     def abs: type == "string" and startswith("/") and . != "/" and (endswith("/") | not)
@@ -437,9 +472,13 @@ _se_wt_owner_valid() {
       and (.user_home | abs) and (.trellis_home | abs) and (.launcher | abs)
       and (.user_home_shell | shell_quote) and (.trellis_home_shell | shell_quote) and (.launcher_shell | shell_quote);
     def contextual_render:
-      .path == ".claude/settings.local.json" or .path == ".codex/hooks.json";
+      .path == ".claude/settings.local.json" or .path == ".codex/hooks.json" or .path == ".agents/hooks.json";
     def contextual_renders:
       has("renders") and (.renders | type == "array" and any(.[]; contextual_render));
+    def harnesses:
+      type == "array" and length > 0
+      and all(.[]; type == "string" and (. as $harness | $harness_union | any(.[]; . == $harness)))
+      and (unique | length) == length;
     def exclude:
       type == "object" and exact(["after_base64","after_exists","after_sha256","before_base64","before_exists","before_sha256","git_common_dir","managed_block_base64","managed_block_sha256","managed_by_attachment","path"])
       and (.path | abs) and (.git_common_dir | abs) and (.path == (.git_common_dir + "/info/exclude"))
@@ -470,9 +509,10 @@ _se_wt_owner_valid() {
       elif .kind == "directory" or .kind == "parent" then exact(["kind","path"])
       else false end;
     type == "object"
-      and exact(["$schema","artifacts","attachment_id","checkout_id","exclude","exclude_block_hash","fleet","git_hooks","pre_existing","project_id","project_root","release","render_context","renders","schema_version","status","surface","toolchain_path","worktree_id","worktree_root"])
+      and exact(["$schema","artifacts","attachment_id","checkout_id","exclude","exclude_block_hash","fleet","git_hooks","harnesses","pre_existing","project_id","project_root","release","render_context","renders","schema_version","status","surface","toolchain_path","worktree_id","worktree_root"])
       and (if has("$schema") then (."$schema" | type == "string" and length > 0) else true end)
-      and .schema_version == 1 and .status == "committed"
+      and ((.schema_version == 1 and (has("harnesses") | not)) or (.schema_version == 2 and has("harnesses") and (.harnesses | harnesses)))
+      and .status == "committed"
       and (if has("surface") then .surface == "project" else true end)
       and (.fleet | type == "string" and test("^[a-z0-9][a-z0-9._-]{0,63}$"))
       and (.project_id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))
@@ -491,25 +531,32 @@ _se_wt_owner_valid() {
   ' "$owner" >/dev/null 2>&1
 }
 
+# Fields arrive pre-extracted: a 1.6.0 owner carries 200+ artifacts, and one jq
+# per field per artifact cost seconds of SessionStart. A symlink is only
+# collected here; _se_wt_verify_owner_artifacts proves its target, so this is
+# not a complete check on its own.
 _se_wt_verify_artifact() {
-  local root="$1" artifact="$2" path kind destination expected actual target mode first
-  path="$(printf '%s\n' "$artifact" | jq -r '.path')" || return 1
-  kind="$(printf '%s\n' "$artifact" | jq -r '.kind')" || return 1
+  local root="$1" kind="$2" path="$3" expected="$4" mode="$5" target="$6" destination actual first
   _se_wt_safe_rel "$path" || return 1
   destination="$root/$path"
-  _se_wt_real_parent "$destination" || return 1
+  # Siblings share a parent; the caller's _se_wt_parent_ok remembers the last
+  # one proven canonical so each directory costs its subshells once.
+  if [ "${destination%/*}" != "${_se_wt_parent_ok:-}" ]; then
+    _se_wt_real_parent "$destination" || return 1
+    _se_wt_parent_ok="${destination%/*}"
+  fi
   case "$kind" in
     file)
       [ -f "$destination" ] && [ ! -L "$destination" ] || return 1
-      expected="$(printf '%s\n' "$artifact" | jq -r '.sha256')" || return 1
       actual="$(_se_wt_hash_file "$destination")" || return 1
       [ "$actual" = "$expected" ] || return 1
-      mode="$(printf '%s\n' "$artifact" | jq -r '.mode')" || return 1
       [ "$(_se_wt_mode "$destination")" = "${mode#0}" ]
       ;;
     symlink)
-      target="$(printf '%s\n' "$artifact" | jq -r '.target')" || return 1
-      _se_wt_readlink_exact "$destination" "$target"
+      # Targets are compared in one readlink after the loop.
+      [ -L "$destination" ] || return 1
+      _se_wt_links+=("$destination")
+      _se_wt_link_targets+="$target"$'\n'
       ;;
     directory)
       [ -d "$destination" ] && [ ! -L "$destination" ] || return 1
@@ -523,33 +570,58 @@ _se_wt_verify_artifact() {
   esac
 }
 
+# One line per field: _se_wt_owner_valid already refused control characters in
+# path and target, and sha256 and mode are pattern-checked, so no field spans lines.
+# Symlink targets are read by one readlink over every link (a 1.6.0 owner holds
+# 200+), compared as a whole: each link prints at least one line and each
+# expected target is exactly one. macOS readlink adds no newline to a target that
+# already ends in one, so one stat over the links also proves each byte length.
 _se_wt_verify_owner_artifacts() {
-  local owner="$1" root="$2" artifact
-  while IFS= read -r artifact; do
-    _se_wt_verify_artifact "$root" "$artifact" || return 1
-  done < <(jq -c '.artifacts[]' "$owner")
+  local owner="$1" root="$2" kind path expected mode target fields actual _se_wt_parent_ok=""
+  local marker=__TRELLIS_READLINK_END__ _se_wt_link_targets=""
+  local -a _se_wt_links=()
+  fields="$(jq -r '.artifacts[] | .kind, .path, (.sha256 | tostring), (.mode | tostring), (.target | tostring)' "$owner")" || return 1
+  while IFS= read -r kind && IFS= read -r path && IFS= read -r expected &&
+    IFS= read -r mode && IFS= read -r target; do
+    _se_wt_verify_artifact "$root" "$kind" "$path" "$expected" "$mode" "$target" || return 1
+  done <<< "$fields"
+  [ "${#_se_wt_links[@]}" -gt 0 ] || return 0
+  actual=$({ readlink "${_se_wt_links[@]}" || exit 1; printf '%s' "$marker"; }) || return 1
+  [ "${actual%"$marker"}" = "$_se_wt_link_targets" ] || return 1
+  expected="$(jq -r '.artifacts[] | select(.kind == "symlink") | .target | utf8bytelength' "$owner")" || return 1
+  if actual="$(stat -f '%z' "${_se_wt_links[@]}" 2>/dev/null)"; then
+    :
+  elif actual="$(stat -c '%s' "${_se_wt_links[@]}" 2>/dev/null)"; then
+    :
+  else
+    return 1
+  fi
+  [ "$actual" = "$expected" ]
 }
 
+# Same line-per-field extraction: path is control-free, and the hash, mode, and
+# base64 fields are pattern-checked by _se_wt_owner_valid. The owned-file match
+# for each render is computed in the same jq pass.
 _se_wt_verify_owner_renders() {
-  local owner="$1" root="$2" render path destination expected encoded actual mode decoded
-  while IFS= read -r render; do
-    path="$(printf '%s\n' "$render" | jq -r '.path')" || return 1
+  local owner="$1" root="$2" path destination expected encoded actual mode decoded owned fields
+  fields="$(jq -r '. as $owner | .renders[]? | . as $render
+    | .path, .after_sha256, .after_mode, .after_base64,
+      any($owner.artifacts[]; .kind == "file" and .path == $render.path
+        and .sha256 == $render.after_sha256 and .mode == $render.after_mode)' "$owner")" || return 1
+  [ -n "$fields" ] || return 0
+  while IFS= read -r path && IFS= read -r expected && IFS= read -r mode &&
+    IFS= read -r encoded && IFS= read -r owned; do
     _se_wt_safe_rel "$path" || return 1
     destination="$root/$path"
     _se_wt_real_parent "$destination" || return 1
     [ -f "$destination" ] && [ ! -L "$destination" ] || return 1
-    expected="$(printf '%s\n' "$render" | jq -r '.after_sha256')" || return 1
     actual="$(_se_wt_hash_file "$destination")" || return 1
     [ "$actual" = "$expected" ] || return 1
-    mode="$(printf '%s\n' "$render" | jq -r '.after_mode')" || return 1
     [ "$(_se_wt_mode "$destination")" = "${mode#0}" ] || return 1
-    encoded="$(printf '%s\n' "$render" | jq -r '.after_base64')" || return 1
     decoded="$(_se_wt_base64_hash "$encoded")" || return 1
     [ "$decoded" = "$expected" ] || return 1
-    jq -e --arg path "$path" --arg hash "$expected" --arg mode "$mode" '
-      any(.artifacts[]; .kind == "file" and .path == $path and .sha256 == $hash and .mode == $mode)
-    ' "$owner" >/dev/null 2>&1 || return 1
-  done < <(jq -c '.renders[]?' "$owner")
+    [ "$owned" = true ] || return 1
+  done <<< "$fields"
 }
 
 # Release integrity for the attached release (spec 072 U4): the release
@@ -577,7 +649,7 @@ _se_wt_release_confirm() (
 
 _se_wt_diagnose() (
   local active_root git_dir common home registry checkout worktree registration
-  local fleet project_id release attachment owner payload
+  local fleet project_id release attachment owner payload harnesses
   type -P git >/dev/null 2>&1 || { printf '%s\n' 'session-context: git not found; degrading to no-op' >&3; exit 0; }
   active_root="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null)" || exit 0
   active_root="$(CDPATH='' cd "$active_root" && pwd -P)" || exit 0
@@ -602,7 +674,8 @@ _se_wt_diagnose() (
   registry="$home/registry.json"
   [ -e "$registry" ] || [ -L "$registry" ] || exit 0
   _se_wt_regular_mode "$registry" 600 || { printf 'WARN\n'; exit 0; }
-  _se_wt_registry_valid "$registry" || { printf 'WARN\n'; exit 0; }
+  harnesses="$(_se_wt_harness_union "$1")" || { printf 'WARN\n'; exit 0; }
+  _se_wt_registry_valid "$registry" "$harnesses" || { printf 'WARN\n'; exit 0; }
   checkout="$(_se_wt_hash_text "$common")" || { printf 'WARN\n'; exit 0; }
   worktree="$(_se_wt_hash_text "$active_root")" || { printf 'WARN\n'; exit 0; }
   registration="$(jq -c --arg checkout "$checkout" --arg worktree "$worktree" '
@@ -638,7 +711,7 @@ _se_wt_diagnose() (
   _se_wt_private_dir "$home/state" && _se_wt_private_dir "$home/state/attachments" &&
     _se_wt_private_dir "$home/state/attachments/$checkout" || { printf 'WARN\n'; exit 0; }
   owner="$home/state/attachments/$checkout/$worktree.json"
-  _se_wt_owner_valid "$owner" || { printf 'WARN\n'; exit 0; }
+  _se_wt_owner_valid "$owner" "$harnesses" || { printf 'WARN\n'; exit 0; }
   jq -e --arg fleet "$fleet" --arg project_id "$project_id" --arg checkout "$checkout" \
     --arg worktree "$worktree" --arg attachment "$attachment" --arg root "$active_root" \
     --arg release "$release" '
@@ -670,12 +743,45 @@ _se_wt_diagnose() (
 #                         <task-lib> <receipt-lib> <hookspath-lib>
 # Requires the adapter's deps.sh, autonomy.sh, and jq. Writes raw context;
 # a subshell scopes the cwd and read-only Git environment to this assembly.
+# --- Roster digest (owner direction 2026-12-07) ---
+# A compact, generated digest of the current routing roster so every session sees
+# the release's roster instead of a copy pasted into project memory. The body is
+# rendered from herdr-foreman/roles.json by scripts/roster-digest.py; the release
+# version is read at runtime from the executing payload (or the pi bundle). It is
+# printed after the capped context, outside the 2000-byte cap, under its own
+# 700-byte budget (owner ruling 2026-12-07), so it never shrinks the log window.
+_se_release_version() {
+  local scripts_lib="$1" file version
+  if [ -n "$scripts_lib" ]; then
+    file="${scripts_lib%/scripts/lib}/core-rules/VERSION"
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+      version="$(head -c 64 "$file" 2>/dev/null | head -n 1)"
+      if printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+        printf '%s\n' "$version"
+        return 0
+      fi
+    fi
+  fi
+  printf 'unknown\n'
+}
+
+# BEGIN GENERATED roster digest (scripts/roster-digest.py --write; do not edit)
+_se_roster_digest() {
+  printf -- '--- Roster (Trellis %s, roster 2026-12-07) ---\n' "$1"
+  cat <<'ROSTER'
+Claude: orchestration opus high; judgement fanout opus medium; mechanical haiku xhigh (<=100K ctx), max if quality dips; latency sonnet high.
+Caps: fable/opus never above high; never sonnet xhigh/sonnet max for cost.
+Source: core-rules/references/model-routing.md + roles.json; point to them, never copy this roster into project memory or CLAUDE.md/AGENTS.md.
+Scratch: scratchpad or ~/scratch/<project>/<YYYYMMDD>-<topic>/, never a new ~/ dir.
+ROSTER
+}
+# END GENERATED roster digest
 trellis_session_context() (
   local PROJECT_DIR="$1" scripts_lib="$2" task_lib="$3" receipt_lib="$4" hookspath_lib="$5"
   local REPO_ROOT CTX CTX_TAIL AUTONOMY_CTX TASK_CTX BRANCH DIRTY COMMITS
   local LOG_CONTENT DIGEST_CONTENT RECENT UNRESOLVED _se_worktree_warn _se_wt_msg
   local _se_hookspath_line _se_attach_status_line FULL_CTX FULL_CTX_BYTES
-  local TRIM_MARKER RESERVED_CTX RESERVED_BYTES MARKER_BYTES NONCRITICAL_BUDGET NONCRITICAL_CTX
+  local TRIM_MARKER RESERVED_CTX RESERVED_BYTES MARKER_BYTES NONCRITICAL_BUDGET NONCRITICAL_CTX ROSTER_CTX
   export GIT_OPTIONAL_LOCKS=0
   unset CDPATH
 
@@ -771,6 +877,10 @@ $(_se_task_context_block "$PROJECT_DIR" "$task_lib")
 
 "
 
+  ROSTER_CTX="$(_se_roster_digest "$(_se_release_version "$scripts_lib")")
+
+"
+
   CTX_TAIL=""
 
   # --- Recent decisions (L4/L5 only) ---
@@ -845,7 +955,8 @@ ${CTX}"
   # and the task advisory is the only task evidence in this envelope, so both are
   # RESERVED: the surrounding context is trimmed around them, never the other way
   # round, and the cut lands on a UTF-8 character boundary. Normal output retains
-  # the established section order.
+  # the established section order. The roster digest is not part of the cap; it
+  # follows the capped context (see _se_roster_digest).
   FULL_CTX_BYTES=$(printf '%s' "$FULL_CTX" | /usr/bin/env LC_ALL=C wc -c | tr -d '[:space:]')
   if [ "$FULL_CTX_BYTES" -gt 2000 ]; then
     TRIM_MARKER="
@@ -864,5 +975,5 @@ ${CTX}"
     CTX="$FULL_CTX"
   fi
 
-  printf '%s' "$CTX"
+  printf '%s' "${CTX}${ROSTER_CTX}"
 )

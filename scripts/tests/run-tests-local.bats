@@ -139,6 +139,11 @@ fi
 if [ -n "$ordinal" ]; then
   printf '%s\t%s\t%s\t%s\n' "$ordinal" "$stage" "$shard" "$row_exit" >> "$TRELLIS_TEST_TSV"
 fi
+if [ "$FAKE_MODE" = load-guard ]; then
+  printf 'start %s %s\n' "$shard" "$(python3 -c 'import time; print(time.time())')" >> "$FAKE_SANDBOX/load-guard-events"
+  sleep 0.4
+  printf 'end %s %s\n' "$shard" "$(python3 -c 'import time; print(time.time())')" >> "$FAKE_SANDBOX/load-guard-events"
+fi
 case "$FAKE_MODE" in
   pass|fail|exec-fail)
     printf 'fake-shard-%s\n' "$shard"
@@ -1279,6 +1284,31 @@ PY
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [ ! -s "$PG_TESTS_RECEIPT_FILE" ]
   [ "$(wc -l < "$FAKE_INVOCATIONS" | tr -d ' ')" -eq 8 ]
+}
+
+@test "load guard caps concurrent shard starts under a fake high 1-minute load" {
+  # Inversion: starting every shard at once (no cap) overlaps all 8 shards;
+  # a cap that can reach zero never finishes. Fake load 39 under guard 40
+  # admits one shard at a time.
+  printf '39.0 39.0 39.0\n' > "$SANDBOX/loadavg"
+  export FAKE_MODE=load-guard TRELLIS_LOAD_GUARD=40 TRELLIS_LOAD_GUARD_TEST_LOADAVG="$SANDBOX/loadavg"
+  run python3 "$WRAPPER"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(wc -l < "$FAKE_INVOCATIONS" | tr -d ' ')" -eq 8 ] || { cat "$SANDBOX/load-guard-events"; false; }
+  python3 - "$SANDBOX/load-guard-events" <<'PY'
+import sys
+from pathlib import Path
+events = []
+for line in Path(sys.argv[1]).read_text().splitlines():
+    kind, _shard, at = line.split()
+    events.append((float(at), 1 if kind == "start" else -1))
+assert len(events) == 16, events
+running = peak = 0
+for _at, delta in sorted(events, key=lambda e: (e[0], -e[1])):
+    running += delta
+    peak = max(peak, running)
+assert peak == 1, f"peak concurrent shards={peak}"
+PY
 }
 
 @test "shard CPU derivation override validation and historical record paths" {

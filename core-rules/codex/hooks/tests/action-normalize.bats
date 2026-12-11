@@ -148,8 +148,9 @@ teardown() {
   [ "$transported" = $'update\tdir\\name.py\t' ]
 }
 
-@test "unknown post status still lints every declared existing mutation target" {
+@test "unknown post status still formats every declared existing mutation target when opted in" {
   local fake_bin command envelope
+  printf '{"schema_version":1,"project_id":"norm-fx","post_edit":{"format_on_save":true}}\n' > "$PROJECT_DIR/.trellis.json"
   fake_bin="$PROJECT_DIR/fake-bin"
   mkdir -p "$fake_bin"
   cat > "$fake_bin/ruff" <<'SH'
@@ -233,7 +234,7 @@ SH
     grep -qE '^\. "\$__ta_lib"($|[[:space:]]+\|\|)' "$hook" || { echo "$hook"; return 1; }
     n=$((n + 1))
   done
-  [ "$n" -ge 5 ]
+  [ "$n" -ge 4 ]
 }
 
 # The single-jq normalizer must print what the shell-and-jq normalizer printed.

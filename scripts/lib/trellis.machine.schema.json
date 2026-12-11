@@ -28,6 +28,34 @@
       "enum": [1, 2],
       "default": 1
     },
+    "process_gate_max_hold_seconds": {
+      "description": "Spec 054 Amendment A3. Once the sole process-gate holder has held the gate this long, a gate from a different repository may take the vacant gate position (the overflow while the primary holds, the primary while the overflow holds) whatever the load (memory, swap use and disk floors still apply). Needs process_gate_slots 2. TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS overrides it; absent means 1800. An invalid value (or an invalid or empty variable) refuses the overflow (reason=config) and leaves the primary gate usable.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9999999,
+      "default": 1800
+    },
+    "process_gate_overflow_load_per_cpu": {
+      "description": "Spec 054 Amendment A3. Before the hold cap, the overflow slot is refused while the 1-minute load exceeds this many times the effective CPU count. TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU overrides it; absent means 6 (at most three decimals). An invalid value (or an invalid or empty variable) refuses the overflow (reason=config) and leaves the primary gate usable.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 9999.999,
+      "default": 6
+    },
+    "process_gate_overflow_disk_floor_gib": {
+      "description": "Minimum free disk space in GiB required on checked volumes before admitting the process-gate overflow slot; effective floor is max(process_gate_overflow_disk_floor_gib, process_gate_overflow_disk_floor_pct% of volume). TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB overrides it; absent means 20 (at most three decimals). An invalid value (or an invalid or empty variable) refuses the overflow (reason=config) and leaves the primary gate and ordinary slots usable.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 9999.999,
+      "default": 20
+    },
+    "process_gate_overflow_disk_floor_pct": {
+      "description": "Minimum free disk space as a percentage of volume size required on checked volumes before admitting the process-gate overflow slot; effective floor is max(process_gate_overflow_disk_floor_gib, process_gate_overflow_disk_floor_pct% of volume). TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT overrides it; absent means 5 (0 disables the percentage clause; at most three decimals, strictly below 100). An invalid value (or an invalid or empty variable) refuses the overflow (reason=config) and leaves the primary gate and ordinary slots usable.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 99.999,
+      "default": 5
+    },
     "projects": {
       "description": "Per-project host settings, keyed by the physical path of the project's main checkout (spec 072). Only the Stop hook reads and types it, so a bad value disables only that setting. Honoured only while this file is owned by the current user with mode 0600 or stricter, in a directory with no group or other write bit.",
       "type": "object",

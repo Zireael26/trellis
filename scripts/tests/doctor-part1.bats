@@ -87,9 +87,9 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical carries the dod-receipt grammar anchor (Tier-0
-  # hc_receipt_grammar_present greps for the literal `dod-receipt`).
-  printf '# Parent engineering rules\n\n<!-- dod-receipt cmd= exit=0 diff= -->\n' \
+  # A healthy canonical documents the hook-recorded receipt (Tier-0
+  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
+  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -1054,16 +1054,14 @@ PY
 # never flip the exit; DL-P8a-01..05). Static: never invoke the subject.
 # ===========================================================================
 
-@test "P8a hc_reviewer_resolvable: review hook wired + reviewer lib MISSING => WARN, exit 0" {
+@test "P8a hc_reviewer_resolvable: deployed hook surface + reviewer lib MISSING => WARN, exit 0" {
   build_canonical_tree
+  mkdir -p "$CANON/core-rules/hooks/lib"
+  : > "$CANON/core-rules/hooks/lib/code-reviewer.sh"
   git_init_canonical_main
   build_healthy_project
   write_config
-  # Wire the review hook and core but leave the reviewer ladder absent.
   mkdir -p "$PROJECTS/healthy/.claude/hooks/lib"
-  printf '#!/usr/bin/env bash\n: review\n' \
-    > "$PROJECTS/healthy/.claude/hooks/code-review-subagent.sh"
-  : > "$PROJECTS/healthy/.claude/hooks/lib/code-review-subagent-core.sh"
 
   run_doctor
   [ "$status" -eq 0 ]
@@ -1071,24 +1069,22 @@ PY
   [[ "$output" == *"⚠ reviewer-resolvable:"*".claude/hooks/lib/code-reviewer.sh MISSING"* ]] || false
 }
 
-@test "P8a hc_reviewer_resolvable and Codex drift warn about missing review cores" {
+@test "P8a hc_reviewer_resolvable and Codex drift warn about missing reviewer lib" {
   build_canonical_tree
   mkdir -p "$CANON/core-rules/hooks/lib"
-  : > "$CANON/core-rules/hooks/lib/code-review-subagent-core.sh"
+  : > "$CANON/core-rules/hooks/lib/code-reviewer.sh"
   git_init_canonical_main
   build_healthy_project
   write_config '"claude","codex"'
   local dir
   for dir in .claude/hooks .codex/hooks; do
     mkdir -p "$PROJECTS/healthy/$dir/lib"
-    : > "$PROJECTS/healthy/$dir/code-review-subagent.sh"
-    : > "$PROJECTS/healthy/$dir/lib/code-reviewer.sh"
   done
 
   run_doctor
   [ "$status" -eq 0 ]
-  [[ "$output" == *"⚠ reviewer-resolvable:"*".claude/hooks/lib/code-review-subagent-core.sh MISSING; .codex/hooks/lib/code-review-subagent-core.sh MISSING"* ]] || false
-  [[ "$output" == *"⚠ codex-hooks: drift vs canonical —missing: lib/code-review-subagent-core.sh"* ]] || false
+  [[ "$output" == *"⚠ reviewer-resolvable:"*".claude/hooks/lib/code-reviewer.sh MISSING; .codex/hooks/lib/code-reviewer.sh MISSING"* ]] || false
+  [[ "$output" == *"⚠ codex-hooks: drift vs canonical —missing: lib/code-reviewer.sh"* ]] || false
 }
 
 @test "legacy Codex hook drift follows the canonical manifest's shared shell links" {
@@ -1116,33 +1112,34 @@ PY
   [[ "$output" == *"✓ codex-hooks: in sync with canonical"* ]] || false
 }
 
-@test "P8a hc_reviewer_resolvable: no review hook => OK (no manufactured noise)" {
+@test "P8a hc_reviewer_resolvable: no hook surface deployed => OK (no manufactured noise)" {
   build_canonical_tree
+  mkdir -p "$CANON/core-rules/hooks/lib"
+  : > "$CANON/core-rules/hooks/lib/code-reviewer.sh"
   git_init_canonical_main
   build_healthy_project
   write_config
-  # build_healthy_project wires no review hook at all.
   run_doctor
   [ "$status" -eq 0 ]
-  [[ "$output" == *"✓ reviewer-resolvable: no review hook wired"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✓ reviewer-resolvable: no hook surface deployed"* ]] || { echo "$output"; false; }
 }
 
-@test "P8a hc_reviewer_resolvable: both review hooks have their sibling libraries => OK" {
+@test "P8a hc_reviewer_resolvable: both deployed hook surfaces have code-reviewer.sh => OK" {
   build_canonical_tree
+  mkdir -p "$CANON/core-rules/hooks/lib"
+  : > "$CANON/core-rules/hooks/lib/code-reviewer.sh"
   git_init_canonical_main
   build_healthy_project
   write_config '"claude","codex"'
   local dir
   for dir in .claude/hooks .codex/hooks; do
     mkdir -p "$PROJECTS/healthy/$dir/lib"
-    : > "$PROJECTS/healthy/$dir/code-review-subagent.sh"
     : > "$PROJECTS/healthy/$dir/lib/code-reviewer.sh"
-    : > "$PROJECTS/healthy/$dir/lib/code-review-subagent-core.sh"
   done
 
   run_doctor
   [ "$status" -eq 0 ]
-  [[ "$output" == *"✓ reviewer-resolvable: wired review hooks have their core and reviewer libs"* ]] || false
+  [[ "$output" == *"✓ reviewer-resolvable: deployed hook surfaces have code-reviewer.sh"* ]] || false
 }
 
 @test "P8a hc_ui_screenshot_path: tracked UI files + no screenshot tool => WARN, exit 0" {
@@ -1296,14 +1293,15 @@ PY
     && [[ "$output" == *"no pre-push hook"* ]]
 }
 
-@test "P8a hc_receipt_grammar_present (Tier-0): canonical CLAUDE.md MISSING dod-receipt => WARN, exit 0" {
+@test "P8a hc_receipt_grammar_present (Tier-0): canonical CLAUDE.md MISSING last-verified.json => WARN, exit 0" {
   build_canonical_tree
   git_init_canonical_main
   build_healthy_project
   write_config
-  # Strip the dod-receipt grammar from the canonical rules, then re-commit so
+  # Strip the receipt contract from the canonical rules (a retired dod-receipt
+  # marker no longer counts), then re-commit so
   # the canonical tree stays clean (else the Tier-0 dirty check would fire too).
-  printf '# Parent engineering rules\n' > "$CANON/core-rules/CLAUDE.md"
+  printf '# Parent engineering rules\n\n<!-- dod-receipt cmd= exit=0 diff= -->\n' > "$CANON/core-rules/CLAUDE.md"
   ( cd "$CANON" && git add -A && git commit -q -m "strip receipt grammar" )
 
   run_doctor
@@ -1312,18 +1310,18 @@ PY
   [[ "$output" != *"✗ inheritance is broken"* ]] || { echo "$output"; false; }
   [ "$status" -eq 0 ] \
     && [[ "$output" == *"⚠ receipt-grammar-present:"* ]] \
-    && [[ "$output" == *"dod-receipt grammar MISSING"* ]]
+    && [[ "$output" == *"hook-recorded receipt (last-verified.json) MISSING"* ]]
 }
 
-@test "P8a hc_receipt_grammar_present (Tier-0): canonical CLAUDE.md with dod-receipt => OK" {
+@test "P8a hc_receipt_grammar_present (Tier-0): canonical CLAUDE.md with last-verified.json => OK" {
   build_canonical_tree
   git_init_canonical_main
   build_healthy_project
   write_config
-  # build_canonical_tree now lays down the dod-receipt anchor.
+  # build_canonical_tree lays down the last-verified.json contract.
   run_doctor
   [ "$status" -eq 0 ]
-  [[ "$output" == *"✓ receipt-grammar-present: dod-receipt grammar present"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✓ receipt-grammar-present: hook-recorded receipt (last-verified.json) documented"* ]] || { echo "$output"; false; }
 }
 
 @test "adopt-008 hc_claudemd_budget (Tier-0): canonical CLAUDE.md under line budget => OK" {
@@ -1345,11 +1343,11 @@ PY
   build_healthy_project
   write_config
   # Grow the canonical rules past the 200-line attention budget while KEEPING the
-  # dod-receipt anchor (so receipt-grammar stays OK and this WARN is isolated),
+  # receipt contract (so receipt-grammar stays OK and this WARN is isolated),
   # then re-commit so the canonical tree stays clean (else the Tier-0 dirty check
   # would also fire and mask the result).
   {
-    printf '# Parent engineering rules\n\n<!-- dod-receipt cmd= exit=0 diff= -->\n'
+    printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n'
     i=1
     while [ "$i" -le 250 ]; do
       printf -- '- rule line %s\n' "$i"

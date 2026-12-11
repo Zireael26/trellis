@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Trellis weekly token-versus-output report LaunchAgent template.
+
+  The report reads local transcripts and git history and calls no model, so it
+  runs from launchd rather than as an agent turn. Copy `scripts/token-report.py`
+  from the verified active release payload into
+  `$TRELLIS_HOME/state/token-report/token-report.py` (chmod 700, refreshed on
+  release upgrade so `trellis gc --apply` never invalidates the LaunchAgent),
+  list the repositories whose commits count, one absolute path per line, in
+  `$TRELLIS_HOME/state/token-report/repos.txt`, then render and install this
+  template:
+
+    __TRELLIS_HOME__     private Trellis home (default: $HOME/.trellis)
+    __USER_HOME__        the account whose transcripts are read
+    __PYTHON3__          an absolute python3 (launchd has no shell PATH)
+
+  Render, then `plutil -lint` the result and bootstrap it into the user's
+  `gui/<uid>` domain. It runs Mondays at 09:30 local time and not at load. The
+  report covers the seven days before the run and writes only
+  $TRELLIS_HOME/reports/token-report/<ISO-week>.md and .json, replaced
+  atomically.
+
+  Loop ceilings (core-rules/loop-safety.md): max_iterations 1 (one pass per
+  run), no_progress_iterations null (a one-shot run has no second iteration to
+  compare), budget_ceiling_usd 0 (no model call).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.trellis.token-report</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON3__</string>
+    <string>-I</string>
+    <string>__TRELLIS_HOME__/state/token-report/token-report.py</string>
+    <string>--home</string>
+    <string>__USER_HOME__</string>
+    <string>--trellis-home</string>
+    <string>__TRELLIS_HOME__</string>
+    <string>--repos-file</string>
+    <string>__TRELLIS_HOME__/state/token-report/repos.txt</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>__TRELLIS_HOME__</string>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>1</integer>
+    <key>Hour</key>
+    <integer>9</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__TRELLIS_HOME__/state/token-report.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__TRELLIS_HOME__/state/token-report.log</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

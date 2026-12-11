@@ -21,7 +21,7 @@ setup() {
 [ "${1:-}" = "--version" ] && { echo "1.157.0"; exit 0; }
 [ -z "${SEMGREP_ARGS_FILE:-}" ] || printf '%s\n' "$@" > "$SEMGREP_ARGS_FILE"
 case " ${STUB_FAIL:-} " in *" semgrep "*) exit 42 ;; esac
-[ -n "${SEMGREP_STDOUT:-}" ] && { printf '%s\n' "$SEMGREP_STDOUT"; exit 0; }
+[ -n "${SEMGREP_STDOUT:-}" ] && { printf '%s\n' "$SEMGREP_STDOUT"; exit "${SEMGREP_EXIT:-0}"; }
 echo '{"results":[]}'
 SH
   cat > "$BIN/osv-scanner" <<'SH'
@@ -132,6 +132,34 @@ PY
   printf 'SECURITY_GATE_AUDIT_DIR=/absolute-audits\n' > "$cfg"
   run env PATH="$BIN:$PATH" bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm
   [ "$status" -eq 1 ] && [[ "$output" == *"SECURITY_GATE_AUDIT_DIR"* ]] || { echo "rc=$status; $output"; false; }
+}
+
+@test "baseline writes to the explicitly selected external directory and leaves the checkout untouched" {
+  local out report="${BASELINE##*/}"
+  out="$(cd -P "$TEST_ROOT" && pwd)/private output/row"
+  run env PATH="$BIN:$PATH" SECURITY_GATE_AUDIT_DIR=project-reports STUB_FAIL=semgrep \
+    bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm --output-dir="$out"
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"wrote: $out/$report"* ]] || { echo "$output"; false; }
+  [ -f "$out/$report" ]
+  grep -Fq 'Verdict: **incomplete**' "$out/${report%.json}.md"
+  [ ! -e "$PROJECT/audits" ]
+  [ ! -e "$PROJECT/project-reports" ]
+}
+
+@test "baseline refuses external output paths inside the checkout before creating them" {
+  ln -s "$PROJECT" "$TEST_ROOT/project-alias"
+  local out
+  for out in "$PROJECT/new/report" "$TEST_ROOT/project-alias/new/report"; do
+    run env PATH="$BIN:$PATH" bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm --output-dir="$out"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"--output-dir"*"outside the project"* ]] || { echo "$output"; false; }
+    [ ! -e "$PROJECT/new" ]
+    [ ! -e "$PROJECT/audits" ]
+  done
+  run env PATH="$BIN:$PATH" bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm --output-dir=relative
+  [ "$status" -eq 64 ] || { echo "$output"; false; }
+  [[ "$output" == *"--output-dir"*"absolute"* ]] || { echo "$output"; false; }
 }
 
 @test "baseline refuses parent segments in the audit directory without outside writes" {
@@ -347,15 +375,95 @@ PY
   run env PATH="$BIN:$PATH" SEMGREP_STDOUT='{"results":[{"check_id":"js.eval","path":"app.ts","start":{"line":3},"extra":{"severity":"ERROR","message":"eval"}}],"errors":[{"type":"Timeout","level":"warn","message":"rule timed out","path":"app.ts"}],"paths":{"scanned":["app.ts"]}}' \
     bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm
   [ "$status" -eq 2 ] || { echo "$output"; false; }
-  [[ "$output" == *"semgrep did not complete: partial scan: JSON errors non-empty (Timeout)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *'semgrep did not complete: partial scan: JSON errors non-empty (Timeout); Timeout at "app.ts"'* ]] || { echo "$output"; false; }
 
   run engines "$BASELINE"
   [ "$output" = $'gitleaks=ok:0\nosv-scanner=ok:0\nsemgrep=failed:2\ncomplete=false' ] || { echo "$output"; false; }
   run findings "$BASELINE"
   [ "$output" = "semgrep/js.eval@app.ts" ] || { echo "$output"; false; }
-  grep -Fq -- '- semgrep: **failed** (exit 2): partial scan: JSON errors non-empty (Timeout)' "$NARRATIVE"
+  grep -Fq -- '- semgrep: **failed** (exit 2): ` partial scan: JSON errors non-empty (Timeout); Timeout at "app.ts" `' "$NARRATIVE"
   grep -Fq 'Verdict: **incomplete**' "$NARRATIVE"
   if grep -Fq 'Verdict: **clean' "$NARRATIVE"; then false; fi
+}
+
+@test "baseline records every Semgrep error path, including spans, when the scanner exits nonzero" {
+  local long_path="src/$(printf '%190s' '' | tr ' ' a).ts"
+  run env PATH="$BIN:$PATH" SEMGREP_EXIT=42 \
+    SEMGREP_STDOUT="{\"results\":[],\"errors\":[{\"type\":[\"PartialParsing\",[{\"path\":\"$PROJECT/$long_path\"},{\"path\":\"src/layout file.ts\"}]],\"message\":\"diagnostic-body-must-not-be-printed\"},{\"type\":\"Syntax error\"},{\"type\":\"Timeout\",\"path\":\"packages/core.ts\"}]}" \
+    bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'scanner exit 42'*'PartialParsing at "src/layout file.ts"'*'Syntax error (path unavailable)'*'Timeout at "packages/core.ts"'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'diagnostic-body-must-not-be-printed'* ]] || { echo "$output"; false; }
+  grep -Fq -- "PartialParsing at \"$long_path\"" "$NARRATIVE"
+  grep -Fq -- 'Timeout at "packages/core.ts"' "$NARRATIVE"
+  run python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["engines"]["semgrep"]["detail"])' "$BASELINE"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"$long_path"*'Timeout at "packages/core.ts"'* ]] || { echo "$output"; false; }
+}
+
+@test "baseline waives PartialParsing on scanned minified bundles but stays incomplete for owner review" {
+  # The bundle names come from the scanned repository, so a waived partial
+  # parse keeps its findings and notice and leaves the baseline incomplete.
+  run env PATH="$BIN:$PATH" \
+    SEMGREP_STDOUT='{"results":[{"check_id":"fixture-rule","path":"vendor/lib.min.js","extra":{"severity":"ERROR","message":"fixture finding"}}],"paths":{"scanned":["vendor/lib.min.js","pkg/dist/chunk.js"]},"errors":[{"type":["PartialParsing",[{"path":"./vendor/lib.min.js"}]]},{"type":"PartialParsing","path":"pkg/dist/chunk.js"}]}' \
+    bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'PartialParsing skipped (minified/generated bundle): 2 target(s)'*'"pkg/dist/chunk.js"'*'"vendor/lib.min.js"'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'baseline incomplete: semgrep partial parse waived (owner review required)'* ]] || { echo "$output"; false; }
+  grep -Fq -- 'PartialParsing skipped (minified/generated bundle): 2 target(s)' "$NARRATIVE"
+  grep -Fq -- 'Verdict: **incomplete** — semgrep (partial parse waived) did not complete' "$NARRATIVE"
+  run engines "$BASELINE"
+  [[ "$output" == *'semgrep=ok:0'*'complete=false' ]] || { echo "$output"; false; }
+  run findings "$BASELINE"
+  [ "$output" = 'semgrep/fixture-rule@vendor/lib.min.js' ] || { echo "$output"; false; }
+  run python3 -I "$SCRIPT_ROOT/scripts/lib/baseline_state.py" "$BASELINE" "$(basename "$BASELINE")"
+  [ "$status" -eq 0 ]
+  [[ "$output" == $'incomplete: semgrep partial parse waived\t'* ]] || { echo "$output"; false; }
+
+  # The validator reads the notice itself: flipping `complete` does not help.
+  python3 - "$BASELINE" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc["complete"] = True
+json.dump(doc, open(sys.argv[1], "w"))
+PY
+  run python3 -I "$SCRIPT_ROOT/scripts/lib/baseline_state.py" "$BASELINE" "$(basename "$BASELINE")"
+  [ "$status" -eq 0 ]
+  [[ "$output" == $'incomplete: semgrep partial parse waived\t❌ incomplete (semgrep partial parse waived)'* ]] || { echo "$output"; false; }
+
+  # A complete row has no notice key at all: an empty or null notice still
+  # blocks, while the same baseline without the key is complete.
+  local notice
+  for notice in '""' 'null' '[]' 'absent'; do
+    python3 - "$BASELINE" "$notice" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+semgrep = doc["engines"]["semgrep"]
+semgrep.pop("notice", None)
+if sys.argv[2] != "absent":
+    semgrep["notice"] = json.loads(sys.argv[2])
+json.dump(doc, open(sys.argv[1], "w"))
+PY
+    run python3 -I "$SCRIPT_ROOT/scripts/lib/baseline_state.py" "$BASELINE" "$(basename "$BASELINE")"
+    [ "$status" -eq 0 ]
+    if [ "$notice" = absent ]; then
+      [[ "$output" == $'complete\tcomplete — '* ]] || { echo "notice=$notice: $output"; false; }
+    else
+      [[ "$output" == $'incomplete: semgrep partial parse waived\t'* ]] || { echo "notice=$notice: $output"; false; }
+    fi
+  done
+}
+
+@test "baseline leaves unscanned bundles, mixed spans and non-parser bundle errors incomplete" {
+  run env PATH="$BIN:$PATH" \
+    SEMGREP_STDOUT='{"results":[],"paths":{"scanned":["vendor/lib.min.js","src/app.ts","dist/tool.py"]},"errors":[{"type":"PartialParsing","path":"other.min.js"},{"type":["PartialParsing",[{"path":"vendor/lib.min.js"},{"path":"src/app.ts"}]],"path":"vendor/lib.min.js"},{"type":"PartialParsing","path":"dist/tool.py"},{"type":"Timeout","path":"vendor/lib.min.js"},{"type":"Syntax error","path":"vendor/lib.min.js"}]}' \
+    bash "$SCRIPT_ROOT/scripts/run-baseline.sh" "$PROJECT" --no-llm
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" != *'PartialParsing skipped (minified/generated bundle)'* ]] || { echo "$output"; false; }
+  local diagnostic
+  for diagnostic in 'PartialParsing at "other.min.js"' 'PartialParsing at "src/app.ts"' 'PartialParsing at "dist/tool.py"' 'Syntax error at "vendor/lib.min.js"' 'Timeout at "vendor/lib.min.js"'; do
+    grep -Fq -- "$diagnostic" "$NARRATIVE" || { echo "$output"; false; }
+  done
 }
 
 @test "a semgrep partial parse of a non-shell file at exit 0 makes the baseline incomplete" {

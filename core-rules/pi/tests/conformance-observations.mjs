@@ -77,11 +77,10 @@ try {
       break;
     }
     case 'pi.post-advisory': {
-      // Spec 074 T31: Pi read results are native content-block arrays, which
-      // the legacy truncation checker ignores, so a read result gets no post
-      // fork and no content patch, even with a hook that would advise. The
-      // native blocks, binary included, reach the model untouched.
-      hook('truncation-check.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"context sentinel"},"reason":"reason sentinel"}'\nprintf '%s\\n' 'stderr sentinel' >&2`);
+      // Spec 074 T31: Pi read results are native content-block arrays, so a
+      // read result gets no post fork and no content patch, even with a hook
+      // that would advise. Native blocks, binary included, stay untouched.
+      hook('track-read.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"context sentinel"},"reason":"reason sentinel"}'\nprintf '%s\\n' 'stderr sentinel' >&2`);
       const original = [{ type: 'text', text: 'original result' }, { type: 'image', data: 'AA==', mimeType: 'image/png' }];
       observations.original = structuredClone(original);
       observations.response = (await fire('tool_result', { toolCallId: 'read', toolName: 'read', input: { path: 'file' }, content: original, details: { retained: true }, isError: true })) ?? null;

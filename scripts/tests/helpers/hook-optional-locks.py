@@ -88,16 +88,12 @@ else:
     target.mkdir(parents=True)
     # Other lifecycle members are controlled no-ops; UI uses the real wrapper,
     # real dependencies and real decision core through the actual dispatcher.
-    for name in ('spec-gate', 'decision-receipt', 'primer-capture-nudge', 'stamp-turn'):
+    for name in ('spec-gate', 'stamp-turn'):
         path = target / (name + '.sh')
         path.write_text('#!/bin/bash\nexit 0\n')
         path.chmod(0o755)
     hook_name = 'session-context.sh' if status_only else 'ui-verify.sh'
     shutil.copy2(source / 'core-rules/codex/hooks' / hook_name, target / hook_name)
-    if status_only:
-        primer = target / 'inject-primer-index.sh'
-        primer.write_text('#!/bin/bash\nexit 0\n')
-        primer.chmod(0o755)
     shutil.copytree(source / 'core-rules/codex/hooks/lib', target / 'lib')
     core = 'session-context-core.sh' if status_only else 'ui-verify-core.sh'
     shutil.copy2(source / 'core-rules/hooks/lib' / core, target / 'lib' / core)

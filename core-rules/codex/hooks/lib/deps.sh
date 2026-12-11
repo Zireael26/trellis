@@ -367,6 +367,7 @@ _se_turn_consume() { _se_load_heavy || exit 70; _se_turn_consume "$@"; }
 _se_turn_observe_unarmed() { _se_load_heavy || exit 70; _se_turn_observe_unarmed "$@"; }
 _se_turn_discard_reentrant() { _se_load_heavy || exit 70; _se_turn_discard_reentrant "$@"; }
 _se_turn_range_files() { _se_load_heavy || exit 70; _se_turn_range_files "$@"; }
+_se_nul_lines() { _se_load_heavy || exit 70; _se_nul_lines "$@"; }
 _se_stat_lines() { _se_load_heavy || exit 70; _se_stat_lines "$@"; }
 _se_find_eslint_config() { _se_load_heavy || exit 70; _se_find_eslint_config "$@"; }
 _se_node_bin() { _se_load_heavy || exit 70; _se_node_bin "$@"; }
@@ -380,15 +381,14 @@ _se_kill_wait() { _se_load_heavy || exit 70; _se_kill_wait "$@"; }
 _se_stop_fast_config() { _se_load_heavy || exit 70; _se_stop_fast_config "$@"; }
 _se_ignored_digest() { _se_load_heavy || exit 70; _se_ignored_digest "$@"; }
 _se_tool_closure() { _se_load_heavy || exit 70; _se_tool_closure "$@"; }
-_se_pkg_digest() { _se_load_heavy || exit 70; _se_pkg_digest "$@"; }
-_se_pm_progs() { _se_load_heavy || exit 70; _se_pm_progs "$@"; }
-_se_pm_config() { _se_load_heavy || exit 70; _se_pm_config "$@"; }
 _se_env_moves_code() { _se_load_heavy || exit 70; _se_env_moves_code "$@"; }
 _se_prepare_toolchain_shims() { _se_load_heavy || exit 70; _se_prepare_toolchain_shims "$@"; }
 _se_find_js_linter() { _se_load_heavy || exit 70; _se_find_js_linter "$@"; }
 _se_last_verified_file() { _se_load_heavy || exit 70; _se_last_verified_file "$@"; }
 _se_last_verified_match() { _se_load_heavy || exit 70; _se_last_verified_match "$@"; }
 _se_last_verified_write() { _se_load_heavy || exit 70; _se_last_verified_write "$@"; }
+_se_last_verified_put() { _se_load_heavy || exit 70; _se_last_verified_put "$@"; }
+_se_last_verified_write_deferred() { _se_load_heavy || exit 70; _se_last_verified_write_deferred "$@"; }
 
 _se_review_merge_base() {
   local root="${1:-$PWD}" deps_dir candidate resolver="" sha=""

@@ -1137,6 +1137,11 @@ hc_portable_native_surfaces() {
         printf 'unrelated\n' > "$retry_dir/lane-availability.json.next"
         mv -f "$retry_dir/lane-availability.json.next" "$retry_dir/lane-availability.json"
       fi ;;
+    registry-once)
+      if [ ! -e "$T12_RETRY_MARKER" ]; then
+        : > "$T12_RETRY_MARKER"
+        chmod 644 "$1/registry.json" && chmod 600 "$1/registry.json" || return 1
+      fi ;;
     continuous)
       printf 'unrelated\n' > "$1/state/lane-availability.json.next"
       mv -f "$1/state/lane-availability.json.next" "$1/state/lane-availability.json" ;;
@@ -1220,9 +1225,35 @@ SH
     [ "$(grep -c '^attempt$' "$T12_RETRY_LOG")" -eq 3 ] || { echo "status=$status output=$output attempts=$(wc -l < "$T12_RETRY_LOG") audits=$audits"; false; }
 }
 
+# A concurrent registry writer (another task attaching) is transient: the whole
+# diagnostic reruns from fresh reads, and only the clean attempt is published.
+@test "T12 a one-off registry write retries the whole diagnostic once" {
+  t12_parent_retry_fixture
+  rm -f "${T12_RETRY_MARKER:?}"; : > "$T12_RETRY_LOG"
+  export T12_RETRY_MODE=registry-once
+  run logged_show_config "$project"
+  audits="$(grep -cE 'release_verify.py .*/releases/0.0.0 [01]$' "$SANDBOX/show-python.log" || :)"
+  [ "$status" -eq "$RETRY_BASELINE_STATUS" ] && [ "$output" = "$RETRY_BASELINE_OUTPUT" ] &&
+    [ "$(grep -c '^attempt$' "$T12_RETRY_LOG")" -eq 2 ] && [ "$audits" -eq 2 ] || {
+      echo "status=$status output=$output attempts=$(wc -l < "$T12_RETRY_LOG") audits=$audits"; false;
+    }
+}
+
+@test "T12 a registry that keeps changing refuses after three attempts" {
+  t12_parent_retry_fixture
+  for mode in registry mixed; do
+    : > "$T12_RETRY_LOG"; export T12_RETRY_MODE="$mode"
+    run logged_show_config "$project"
+    audits="$(grep -cE 'release_verify.py .*/releases/0.0.0 [01]$' "$SANDBOX/show-python.log" || :)"
+    [ "$status" -eq 4 ] && [[ "$output" == *'registry changed during diagnostic'* ]] &&
+      [[ "$output" != *'valid strict local attachment'* ]] && [ "$audits" -eq 3 ] &&
+      [ "$(grep -c '^attempt$' "$T12_RETRY_LOG")" -eq 3 ] || { echo "$mode status=$status output=$output attempts=$(wc -l < "$T12_RETRY_LOG") audits=$audits"; false; }
+  done
+}
+
 @test "T12 changes to read files refuse immediately even with parent drift" {
   t12_parent_retry_fixture
-  for mode in registry owner config mixed release-mixed; do
+  for mode in owner config release-mixed; do
     : > "$T12_RETRY_LOG"; export T12_RETRY_MODE="$mode"
     run logged_show_config "$project"
     audits="$(grep -cE 'release_verify.py .*/releases/0.0.0 [01]$' "$SANDBOX/show-python.log" || :)"

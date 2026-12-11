@@ -66,7 +66,8 @@ class ReceiptProvenanceTests(unittest.TestCase):
         return self.script(name, body)
 
     def runner_fixture(self, mode="pass"):
-        files = ["scripts/run-tests.sh", "scripts/lib/receipt_provenance.py",
+        files = ["scripts/run-tests.sh", "scripts/check-prose-line-citations.sh",
+                 "scripts/lib/receipt_provenance.py",
                  "scripts/lib/gate_receipts.py", "scripts/lib/gate_verdict.py",
                  "scripts/lib/test-suites.sh", "scripts/lib/bats-jobs.sh",
                  "scripts/lib/trellis-python.sh",

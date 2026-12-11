@@ -442,9 +442,60 @@ _attachment_visible() {
 # or `undetermined <why>`. Attach and doctor share it, so they never disagree.
 # Git keeps a worktree listed until it is pruned, so a listed root is live even
 # while its directory is absent (an unmounted volume, a locked worktree);
-# `prunable` does not change that. No list, no verdict: undetermined.
+# `prunable` does not change that. Also compare with Unicode canonical caseless
+# matching (NFD + casefold + NFD via trusted isolated Python 3) so case-variant
+# (ASCII or non-ASCII, e.g. Öl/öl) and NFC/NFD-variant (e.g. café) listings on
+# case-/normalization-insensitive volumes (APFS, HFS+) fail closed as `live`
+# instead of `missing`. No list or no verified comparison: undetermined.
+
+# Returns 0 on match, 1 on verified non-match, 2 if no trusted Python 3
+# produced a verified verdict (caller fails closed as `undetermined`).
+_attachment_orphan_unicode_match() {
+  local root=$1 python_helper="" verdict
+  shift
+  [ "$#" -gt 0 ] || return 1
+  if [ "${TRELLIS_LIBS_PRELOADED:-}" = 1 ]; then
+    [ -z "${TRELLIS_VERIFIED_PAYLOAD:-}" ] || python_helper="$TRELLIS_VERIFIED_PAYLOAD/scripts/lib/trellis-python.sh"
+  else
+    [ -z "${_ATTACHMENT_DIR:-}" ] || python_helper="$_ATTACHMENT_DIR/trellis-python.sh"
+  fi
+  # Start a clean shell before sourcing the resolver: imported BASH_FUNC_*
+  # functions can otherwise override even builtin, command or unset, and
+  # caller PATH shims or inherited TRELLIS_PYTHON must never decide absence.
+  verdict=$(printf '%s\0' "$root" "$@" | /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc -c '
+    helper=$1
+    [ -n "$helper" ] && [ -f "$helper" ] && [ ! -L "$helper" ] || exit 40
+    . "$helper" </dev/null >/dev/null 2>&1 && declare -F trellis_python_trusted >/dev/null || exit 40
+    trellis_python_trusted </dev/null >/dev/null 2>&1 || exit 41
+    [ -n "${TRELLIS_PYTHON:-}" ] || exit 41
+    exec "$TRELLIS_PYTHON" -I -c '\''
+import sys, unicodedata
+
+def fold(raw):
+    text = raw.decode("utf-8", "surrogateescape")
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+parts = sys.stdin.buffer.read().split(b"\0")
+if len(parts) < 3 or parts[-1] != b"":
+    sys.exit(2)
+target = fold(parts[0])
+for entry in parts[1:-1]:
+    if fold(entry) == target:
+        sys.stdout.write("match\n")
+        sys.exit(0)
+sys.stdout.write("nomatch\n")
+'\''
+  ' _ "$python_helper" 2>/dev/null) || return 2
+  case "$verdict" in
+    match) return 0 ;;
+    nomatch) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
 attachment_owner_orphan_reason() {
-  local owner=$1 root common listed entry
+  local owner=$1 root common listed entry rc=0
+  local -a entries=()
   root=$(jq -r '.worktree_root | strings' "$owner" 2>/dev/null) || root=
   common=$(jq -r '.exclude.git_common_dir | strings' "$owner" 2>/dev/null) || common=
   if [ -z "$root" ] || [ -z "$common" ]; then
@@ -462,11 +513,25 @@ attachment_owner_orphan_reason() {
   root=$(_attachment_orphan_canonical "$root")
   while IFS= read -r entry; do
     case "$entry" in 'worktree '*) ;; *) continue ;; esac
-    if [ "$(_attachment_orphan_canonical "${entry#worktree }")" = "$root" ]; then
+    entry=$(_attachment_orphan_canonical "${entry#worktree }")
+    if [ "$entry" = "$root" ]; then
       printf 'live\n'
       return 0
     fi
+    entries+=("$entry")
   done <<< "$listed"
+  if [ "${#entries[@]}" -gt 0 ]; then
+    if _attachment_orphan_unicode_match "$root" "${entries[@]}"; then
+      printf 'live\n'
+      return 0
+    else
+      rc=$?
+      if [ "$rc" -ne 1 ]; then
+        printf 'undetermined unicode path comparison unavailable\n'
+        return 0
+      fi
+    fi
+  fi
   if [ -e "$root" ] || [ -L "$root" ]; then
     printf 'not-a-worktree\n'
   else
@@ -926,7 +991,11 @@ try:
             os.close(f)
     try:
         raw=read('manifest.json')
-        assert hashlib.sha256(raw).hexdigest()=='4714e988215571784c6eaacffbff30259e17065dc0aade6c14a785c21122e99e', 'legacy provider manifest digest mismatch'
+        pinned={
+            '4714e988215571784c6eaacffbff30259e17065dc0aade6c14a785c21122e99e', # 1.5.x-1.6.1
+            '4cf13b459cbb9f3a49773fe2323799695d25c4135f842b6ccd508027c2ee8c2f', # 1.6.2 N-REG
+        }
+        assert hashlib.sha256(raw).hexdigest() in pinned, 'legacy provider manifest digest mismatch'
         manifest=json.loads(raw)
         expected=set(manifest['files'])|{'manifest.json'}
         assert set(os.listdir(fd))==expected, 'missing/unlisted legacy provider file'
@@ -1074,8 +1143,91 @@ try:
                 require(type(hook) is dict and set(hook) == {'type', 'command', 'timeout'} and hook.get('type') == 'command' and hook.get('command') == agy_events[event] and type(hook.get('timeout')) is int and hook['timeout'] >= 30, 'invalid native AGY registration placeholder')
                 sentinel.append((event, hook))
     else:
+        def common_repo_root(start):
+            cur = Path(start)
+            while True:
+                marker = cur / '.git'
+                try:
+                    st = os.lstat(marker)
+                except OSError:
+                    parent = cur.parent
+                    if parent == cur:
+                        return Path(start)
+                    cur = parent
+                    continue
+                if marker.is_dir():
+                    try:
+                        return marker.resolve(strict=True).parent
+                    except OSError:
+                        return Path(start)
+                if stat.S_ISREG(st.st_mode):
+                    try:
+                        first = marker.read_text(encoding='utf-8').splitlines()[0]
+                    except (OSError, UnicodeDecodeError, IndexError):
+                        return Path(start)
+                    if not first.startswith('gitdir: '):
+                        return Path(start)
+                    gitdir = (cur / first[8:]).resolve(strict=False)
+                    cfile = gitdir / 'commondir'
+                    try:
+                        cst = os.lstat(cfile)
+                    except OSError:
+                        common = gitdir
+                    else:
+                        if not stat.S_ISREG(cst.st_mode):
+                            return Path(start)
+                        try:
+                            common = gitdir / cfile.read_text(encoding='utf-8').rstrip('\r\n')
+                        except (OSError, UnicodeDecodeError):
+                            return Path(start)
+                    try:
+                        return common.resolve(strict=True).parent
+                    except OSError:
+                        return Path(start)
+                return Path(start)
+        def format_opted_in(project_root):
+            if not project_root or not Path(project_root).is_dir():
+                return False
+            proj = Path(project_root)
+            repo = common_repo_root(proj)
+            seen = set()
+            for name in ('.trellis.json', '.trellis.config.json', 'trellis.config.json'):
+                for base_dir in (proj, repo):
+                    cand = base_dir / name
+                    if cand in seen:
+                        continue
+                    seen.add(cand)
+                    try:
+                        st = os.lstat(cand)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    try:
+                        cfg = json.loads(cand.read_text(encoding='utf-8'))
+                    except (OSError, UnicodeDecodeError, ValueError):
+                        return False
+                    if type(cfg) is not dict:
+                        return False
+                    if 'post_edit' not in cfg:
+                        continue
+                    pe = cfg['post_edit']
+                    return type(pe) is dict and pe.get('format_on_save') is True
+            return False
         hooks = doc.get('hooks', {}); require(type(hooks) is dict, 'invalid hook events')
         harness = 'codex' if template.endswith('/codex-hooks.local.json') else 'claude'
+        if template == 'core-rules/templates/claude-settings.local.json' and type(hooks.get('PostToolUse')) is list and not format_opted_in(root):
+            hooks['PostToolUse'] = [
+                b for b in hooks['PostToolUse']
+                if not (
+                    type(b) is dict and type(b.get('hooks')) is list and len(b['hooks']) > 0
+                    and all(
+                        type(h) is dict and h.get('async') is True
+                        and any(type(a) is str and a.endswith('/post-edit-verify.sh') for a in (h.get('args') or ()))
+                        for h in b['hooks']
+                    )
+                )
+            ]
         events = {'PreToolUse','PostToolUse','UserPromptSubmit','UserPromptExpansion','SessionStart','Stop','PreCompact','WorktreeCreate','WorktreeRemove'}
         for event, blocks in hooks.items():
             require(event in events and type(blocks) is list, 'invalid rendered hook event')
@@ -1109,6 +1261,17 @@ try:
                         for marker, value in replacements.items():
                             command = command.replace(marker, q(value))
                         hook['command'] = command
+                    elif type(args) is list and direct != 'true' and harness == 'claude' and command == '/usr/bin/env':
+                        brace_var = chr(36) + '{CLAUDE_PROJECT_DIR}'
+                        plain_var = chr(36) + 'CLAUDE_PROJECT_DIR'
+                        rendered_cmd = ' '.join(
+                            (a.split('=', 1)[0] + '="' + a.split('=', 1)[1].replace(brace_var, plain_var) + '"')
+                            if '=' in a and not a.startswith('/')
+                            else ('"' + a.replace(brace_var, plain_var) + '"')
+                            for a in args
+                        )
+                        del hook['args']
+                        hook['command'] = rendered_cmd
     if sentinel:
         require(root and Path(root).is_dir() and str(Path(root).resolve()) == root, 'native registration needs a concrete canonical project root')
         base = Path(source).parents[1] / 'native'
@@ -3052,12 +3215,14 @@ trellis_verify_release_tree() (
 # attach-postjob.sh, which sources health-checks.sh, disk-janitor-agents.sh and
 # release-stamp.sh (which runs release_stamp.py), so those are listed too, as is
 # owner_verify.py, which attachment_verify_owners_batch runs. A
-# listed file the release lacks refuses. release_verify.py, which that full
-# verify runs when the release has one, is checked whenever it is present; a
-# release from before it has only the shell pass in release-store.sh. The rest
-# of the payload stays covered by that reconcile verify, by pre-push (its carriers keep
-# trellis_verify_release) and by doctor. A release stamp left by a full verify
-# and unchanged since covers every listed file, so it skips the content check
+# listed file the release lacks refuses. release_verify.py,
+# registry_identity_batch.py, and check-project-agents-md.sh postdate some
+# supported releases and are checked whenever present; older releases keep the
+# fallback paths (shell verify, scalar registry, or an hc_project_rules row that
+# reports OK without measuring). The rest of the payload stays covered by that
+# reconcile verify, by pre-push (its carriers keep trellis_verify_release) and by
+# doctor. A release stamp left by a full verify and unchanged since covers every
+# listed file, so it skips the content check
 # below; the no-link and ACL checks still run. A second argument "stamped"
 # refuses instead of falling back to the content check, for a caller that needs
 # the whole release proved unchanged.
@@ -3111,6 +3276,11 @@ trellis_verify_release_executed() {
   # When present, its executable bytes need the same snapshot proof.
   if [ -e "$payload/scripts/lib/registry_identity_batch.py" ] || [ -L "$payload/scripts/lib/registry_identity_batch.py" ]; then
     paths+=(scripts/lib/registry_identity_batch.py)
+  fi
+  # Older releases have no project-rules checker (hc_project_rules guards it
+  # with [ -f ]); when present, verify its executable bytes too.
+  if [ -e "$payload/scripts/check-project-agents-md.sh" ] || [ -L "$payload/scripts/check-project-agents-md.sh" ]; then
+    paths+=(scripts/check-project-agents-md.sh)
   fi
   for path in "${paths[@]}"; do
     [ -f "$payload/$path" ] && [ ! -L "$payload/$path" ] || return 1
@@ -5664,9 +5834,88 @@ _attachment_verify_owner_artifacts() {
   done < <(printf '%s\n' "$record" | jq -c '(.renders // [])[]')
 }
 
+_attachment_sha256_valid() {
+  local value=${1-}
+  [ "$#" -eq 1 ] && [ "${#value}" -eq 64 ] || return 1
+  case "$value" in
+    ''|*[!0123456789abcdef]*) return 1 ;;
+  esac
+  return 0
+}
+
+_attachment_missing_root_ancestor_canonical() {
+  local root=$1 parent
+  _attachment_valid_absolute "$root" || return 1
+  case "$root" in *$'\n'*) return 1 ;; esac
+  [ ! -e "$root" ] && [ ! -L "$root" ] || return 1
+  parent=$(dirname "$root")
+  while [ "$parent" != / ] && [ ! -e "$parent" ] && [ ! -L "$parent" ]; do
+    parent=$(dirname "$parent")
+  done
+  _attachment_canonical_dir "$parent"
+}
+
+# Proves an owner record file is canonically located, schema-valid, and
+# self-consistent for a vanished worktree root (including a matching .exclude
+# binding) so detach (owner-root-missing) and doctor (retire hint) never mask
+# tampered, corrupt, mislocated, or non-retirable records as cleanly retirable
+# orphans.
+_attachment_owner_missing_root_consistent() {
+  local owner=$1 home=${2:-} record root worktree_id checkout_id common actual
+  _attachment_canonical_file "$owner" || return 1
+  _attachment_owner_json_valid "$owner" || return 1
+  record=$(jq -c . "$owner") || return 1
+  printf '%s\n' "$record" | jq -e '.project_root == .worktree_root' >/dev/null || return 1
+  root=$(printf '%s\n' "$record" | jq -r '.worktree_root') || return 1
+  worktree_id=$(printf '%s\n' "$record" | jq -r '.worktree_id') || return 1
+  checkout_id=$(printf '%s\n' "$record" | jq -r '.checkout_id') || return 1
+  _attachment_sha256_valid "$worktree_id" || return 1
+  _attachment_sha256_valid "$checkout_id" || return 1
+  if [ -n "$home" ]; then
+    [ "$owner" = "$(_attachment_ownership_path "$home" "$checkout_id" "$worktree_id")" ] || return 1
+  else
+    case "$owner" in
+      */state/attachments/"$checkout_id"/"$worktree_id".json) ;;
+      *) return 1 ;;
+    esac
+  fi
+  _attachment_missing_root_ancestor_canonical "$root" || return 1
+  actual=$(_attachment_hash_text "$root") || return 1
+  [ "$actual" = "$worktree_id" ] || return 1
+  common=$(printf '%s\n' "$record" | jq -r 'if has("exclude") then .exclude.git_common_dir else "" end') || return 1
+  [ -n "$common" ] || return 1
+  actual=$(_attachment_hash_text "$common") || return 1
+  [ "$actual" = "$checkout_id" ] || return 1
+  if [ -e "$common" ] || [ -L "$common" ]; then
+    _attachment_canonical_dir "$common" || return 1
+  else
+    _attachment_missing_root_ancestor_canonical "$common" || return 1
+  fi
+  return 0
+}
+
 _attachment_verify_detach_owner_artifacts() {
-  local owner=$1 record
-  record=$(jq -c . "$owner") && _attachment_validate_roots "$record" && _attachment_validate_ids "$record" || {
+  local owner=$1 home=${2:-} record root worktree_id
+  record=$(jq -c . "$owner") || {
+    _attachment_refuse "${ATTACHMENT_ACTION:-}" owner-record-invalid "$owner"
+    return 3
+  }
+  # A worktree removed while attached is not a corrupt record, but only emit
+  # owner-root-missing after proving the record itself is canonically located,
+  # schema-valid, and self-consistent for that vanished root; otherwise fall
+  # through to owner-record-invalid so real corruption is never masked.
+  root=$(printf '%s\n' "$record" | jq -r '.worktree_root | strings') || root=
+  if [ -n "$root" ] && [ ! -e "$root" ] && [ ! -L "$root" ]; then
+    if _attachment_owner_missing_root_consistent "$owner" "$home"; then
+      worktree_id=$(printf '%s\n' "$record" | jq -r '.worktree_id')
+      _attachment_refuse "${ATTACHMENT_ACTION:-}" owner-root-missing \
+        "$owner; its worktree root $root no longer exists; run trellis doctor, then trellis recover --discard-orphan-owner $worktree_id <surviving checkout path>"
+      return 3
+    fi
+    _attachment_refuse "${ATTACHMENT_ACTION:-}" owner-record-invalid "$owner"
+    return 3
+  fi
+  _attachment_validate_roots "$record" && _attachment_validate_ids "$record" || {
     _attachment_refuse "${ATTACHMENT_ACTION:-}" owner-record-invalid "$owner"
     return 3
   }
@@ -7226,7 +7475,7 @@ _attachment_verify_detach_impl() {
     _attachment_refuse "${ATTACHMENT_ACTION:-}" owner-path-mislocated "$owner"
     return 2
   }
-  _attachment_verify_detach_owner_artifacts "$owner"
+  _attachment_verify_detach_owner_artifacts "$owner" "$home"
 }
 
 _attachment_detach_owner_data_valid() {
@@ -7544,9 +7793,13 @@ try:
     next_after = dec(next_ex["after_base64"], next_ex["after_sha256"])
     if orig_ex["before_exists"] is False and orig_before != b"":
         raise SystemExit(2)
+    # SURFACE_PLAN_STATE_EXCLUDES (surface-plan.sh), kept as the original block has them.
+    state_excludes = ("/.claude/.fail-counter", "/.claude/.reread-state/", "/.claude/session-autonomy",
+                      "/.claude/session-surgical", "/.pi/.reread-state/", "/context-log.md.tmp.*")
+    orig_lines = orig_block.decode("utf-8").split("\n")
     entries = sorted(set(["/.trellis/runtime"] + [
         "/" + a["path"] for a in next_owner["artifacts"] if a["kind"] != "parent"
-    ]))
+    ] + [e for e in state_excludes if e in orig_lines]))
     expected_block = (begin + b"\n"
                       + b"".join(e.encode("utf-8") + b"\n" for e in entries)
                       + end + b"\n")
@@ -8021,7 +8274,7 @@ _attachment_detach_prepare_impl() {
     _attachment_refuse "${ATTACHMENT_ACTION:-}" owner-record-invalid "$owner"
     return "$status"
   }
-  _attachment_verify_detach_owner_artifacts "$owner" || return 3
+  _attachment_verify_detach_owner_artifacts "$owner" "$home" || return 3
   original=$(jq -cS . "$owner") || return 2
   checkout=$(printf '%s\n' "$original" | jq -r '.checkout_id') || return 2
   worktree=$(printf '%s\n' "$original" | jq -r '.worktree_id') || return 2

@@ -73,26 +73,23 @@ deploy_hooks() {
   printf '%s' "$deploy"
 }
 
-# An argv-form check: ruff.toml + a fake `ruff` binary → `lint.ruff`.
+# Oxlint exercises the active argv-form planner without a package manager.
 seed_argv_check() {
-  make_fake_tool ruff
-  printf '' > "$PROJECT_DIR/ruff.toml"
-  echo x > "$PROJECT_DIR/scratch.txt"
+  make_fake_tool oxlint
+  printf '{}\n' > "$PROJECT_DIR/.oxlintrc.json"
+  change_tree 1
 }
 
-# A legacy-shell-form check: package.json test script + a fake `npm` →
-# TEST_CMD="npm run test", run through the existing `eval`.
+# Ruff on a changed Python file exercises the active legacy-shell planner.
 seed_shell_check() {
-  make_fake_tool npm
-  cat > "$PROJECT_DIR/package.json" <<'EOF'
-{"name":"fixture","scripts":{"test":"exit 0"}}
-EOF
-  echo x > "$PROJECT_DIR/scratch.txt"
+  make_fake_tool ruff
+  : > "$PROJECT_DIR/ruff.toml"
+  printf 'value = 1\n' > "$PROJECT_DIR/scratch.py"
 }
 
 # Stop reuses a pass on an unchanged tree (spec 072 U8), which records no
 # execution. Tests about repeated executions change the tree before each call.
-change_tree() { echo "$1" > "$PROJECT_DIR/scratch.txt"; }
+change_tree() { printf 'const value = %s;\n' "$1" > "$PROJECT_DIR/scratch.js"; }
 
 run_stop() {
   local hook="$1"; shift
@@ -157,9 +154,10 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   local r; r="$(one_receipt)"
   [ "$(jq -r '.schema_version' "$r")" = "1" ]
   [ "$(jq -r '.executed' "$r")" = "true" ]
-  [ "$(jq -r '.check_id' "$r")" = "lint.ruff" ]
+  [ "$(jq -r '.check_id' "$r")" = "lint.oxlint" ]
   [ "$(jq -r '.command.form' "$r")" = "argv" ]
-  [ "$(jq -r '.command.argv | join(" ")' "$r")" = "ruff check ." ]
+  jq -e '.command.argv == ["oxlint", ".", "--quiet"]' "$r" >/dev/null
+  grep -Fxq -- '. --quiet' "$FAKE_STATE/calls"
   [ "$(jq -r '.command.shell' "$r")" = "null" ]
   [ "$(jq -r '.exit_status' "$r")" = "0" ]
   [ "$(jq -r '.harness' "$r")" = "claude" ]
@@ -184,7 +182,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
   [ "$(printf '%s' "$output" | jq -r '.decision')" = "block" ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): boom" ]
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): boom" ]
 
   local r; r="$(one_receipt)"
   [ "$(jq -r '.exit_status' "$r")" = "3" ]
@@ -224,14 +222,14 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
   local reason; reason="$(printf '%s' "$output" | jq -r '.reason')"
-  printf '%s\n' "$reason" | grep -qx 'lint (ruff): L1'
+  printf '%s\n' "$reason" | grep -qx 'lint (oxlint): L1'
   printf '%s\n' "$reason" | grep -qx 'L30'
   ! printf '%s\n' "$reason" | grep -qx 'L31'
 }
 
 # --- producer: legacy shell form --------------------------------------------
 
-@test "legacy shell form is recorded as legacy-shell, not reinterpreted as argv" {
+@test "legacy shell form is recorded with the changed Python target" {
   local hooks; hooks="$(deploy_hooks claude)"
   seed_shell_check
   fake_exit 0
@@ -240,44 +238,44 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 0 ]
   [ "$(call_count)" -eq 1 ]
-  grep -qx 'run test' "$FAKE_STATE/calls"
+  grep -Fxq -- 'check -- ./scratch.py' "$FAKE_STATE/calls"
 
   local r; r="$(one_receipt)"
-  [ "$(jq -r '.check_id' "$r")" = "test" ]
+  [ "$(jq -r '.check_id' "$r")" = "lint.ruff" ]
   [ "$(jq -r '.command.form' "$r")" = "legacy-shell" ]
-  [ "$(jq -r '.command.shell' "$r")" = "npm run test" ]
+  [ "$(jq -r '.command.shell' "$r")" = "ruff check -- ./scratch.py" ]
   [ "$(jq -r '.command.argv' "$r")" = "null" ]
 }
 
-@test "R2 H1: Codex JS test execution keeps the stable test receipt id" {
+@test "Codex records the same shell lint check and receipt id" {
   local hooks; hooks="$(deploy_hooks codex)"
   seed_shell_check
   fake_exit 0
   fake_out ""
+
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 0 ]
   [ "$(call_count)" -eq 1 ]
   local r; r="$(one_receipt)"
-  [ "$(jq -r '.check_id' "$r")" = "test" ]
+  [ "$(jq -r '.check_id' "$r")" = "lint.ruff" ]
   [ "$(jq -r '.harness' "$r")" = "codex" ]
   [ "$(jq -r '.command.form' "$r")" = "legacy-shell" ]
 }
 
-@test "test slicing is unchanged: last 30 lines of real output" {
+@test "a failing shell check blocks and records its real exit status" {
   local hooks; hooks="$(deploy_hooks claude)"
   seed_shell_check
-  fake_exit 1
-  local body="" i
-  for i in $(seq 1 40); do body="${body}L${i}
-"; done
-  printf '%s' "$body" > "$FAKE_STATE/out"
+  fake_exit 4
+  fake_out "bad Python"
 
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
-  local reason; reason="$(printf '%s' "$output" | jq -r '.reason')"
-  printf '%s\n' "$reason" | grep -qx 'test (npm run test): L11'
-  printf '%s\n' "$reason" | grep -qx 'L40'
-  ! printf '%s\n' "$reason" | grep -qx 'L10'
+  [ "$(printf '%s' "$output" | jq -r '.decision')" = "block" ]
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): bad Python" ]
+
+  local r; r="$(one_receipt)"
+  [ "$(jq -r '.exit_status' "$r")" = "4" ]
+  [ "$(jq -r '.output.text' "$r")" = "bad Python" ]
 }
 
 # --- producer: the Codex Stop adapter ---------------------------------------
@@ -294,7 +292,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
 
   local r; r="$(one_receipt)"
   [ "$(jq -r '.harness' "$r")" = "codex" ]
-  [ "$(jq -r '.check_id' "$r")" = "lint.ruff" ]
+  [ "$(jq -r '.check_id' "$r")" = "lint.oxlint" ]
 }
 
 @test "TRELLIS_HARNESS=pi stamps the Pi harness through the shared Codex adapter" {
@@ -329,7 +327,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_session "$hooks/session-context.sh" TRELLIS_ROOT="${payload%/core-rules}"
   [ "$status" -eq 0 ]
   printf '%s\n' "$CONTEXT" | grep -q 'historical execution; current applicability unknown; reusable:no'
-  printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff: exit 0 (codex, HEAD '
+  printf '%s\n' "$CONTEXT" | grep -q '^- lint.oxlint: exit 0 (codex, HEAD '
 }
 
 # --- readers ----------------------------------------------------------------
@@ -348,12 +346,12 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_session "$claude/session-context.sh"
   [ "$status" -eq 0 ]
   printf '%s\n' "$CONTEXT" | grep -q 'historical execution; current applicability unknown; reusable:no'
-  printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff: exit 0 (claude, HEAD '
+  printf '%s\n' "$CONTEXT" | grep -q '^- lint.oxlint: exit 0 (claude, HEAD '
 
   run_session "$codex/session-context.sh"
   [ "$status" -eq 0 ]
   printf '%s\n' "$CONTEXT" | grep -q 'historical execution; current applicability unknown; reusable:no'
-  printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff: exit 0 (claude, HEAD '
+  printf '%s\n' "$CONTEXT" | grep -q '^- lint.oxlint: exit 0 (claude, HEAD '
 }
 
 @test "readers present at most three summaries" {
@@ -367,7 +365,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   [ "$(receipt_count)" -eq 5 ]
 
   run_session "$hooks/session-context.sh"
-  [ "$(printf '%s\n' "$CONTEXT" | grep -c '^- lint.ruff: exit 0')" -eq 3 ]
+  [ "$(printf '%s\n' "$CONTEXT" | grep -c '^- lint.oxlint: exit 0')" -eq 3 ]
 }
 
 @test "readers never replay raw output or a thinking sentinel into context" {
@@ -407,7 +405,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   jq '.output.text = "tampered output"' "$r" > "$r.tmp" && mv "$r.tmp" "$r"
 
   run_session "$hooks/session-context.sh"
-  ! printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff:'
+  ! printf '%s\n' "$CONTEXT" | grep -q '^- lint.oxlint:'
   printf '%s\n' "$CONTEXT" | grep -q 'Verification receipts: unavailable'
 }
 
@@ -424,7 +422,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   jq 'del(.output.text)' "$r" > "$r.tmp" && mv "$r.tmp" "$r"
 
   run_session "$hooks/session-context.sh"
-  ! printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff:'
+  ! printf '%s\n' "$CONTEXT" | grep -q '^- lint.oxlint:'
   printf '%s\n' "$CONTEXT" | grep -q 'Verification receipts: unavailable'
 }
 
@@ -448,7 +446,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   PROJECT_DIR="$other" run_session "$hooks/session-context.sh"
   local ctx
   ctx="$(printf '%s' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty')"
-  ! printf '%s\n' "$ctx" | grep -q '^- lint.ruff:'
+  ! printf '%s\n' "$ctx" | grep -q '^- lint.oxlint:'
   printf '%s\n' "$ctx" | grep -q 'Verification receipts: unavailable'
 }
 
@@ -473,7 +471,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
 
   # Still valid evidence for the reader — the omission is stated, not implied.
   run_session "$hooks/session-context.sh"
-  printf '%s\n' "$CONTEXT" | grep -q '^- lint.ruff: exit 0'
+  printf '%s\n' "$CONTEXT" | grep -q '^- lint.oxlint: exit 0'
 }
 
 # --- unsafe / unavailable state ---------------------------------------------
@@ -532,7 +530,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   # The check ran, and its failure still blocks with the unchanged reason.
   [ "$(call_count)" -eq 1 ]
   [ "$status" -eq 2 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): still failing" ]
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): still failing" ]
   # The recording failure is stated on its own channel, not folded into the
   # block reason and not hidden in output the caller discards.
   printf '%s\n' "$stderr" | grep -q 'durable evidence unavailable'
@@ -549,7 +547,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
   [ "$(call_count)" -eq 1 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): real failure" ]
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): real failure" ]
   printf '%s\n' "$stderr" | grep -q 'missing sibling lib'
   [ "$(receipt_count)" -eq 0 ]
 
@@ -567,7 +565,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 0 ]
   [ "$(call_count)" -eq 1 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): real failure" ]
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): real failure" ]
   printf '%s\n' "$stderr" | grep -q 'missing sibling lib'
 
   run_session "$hooks/session-context.sh"
@@ -594,7 +592,7 @@ mutation_fixture() {
   for hooks in "$CLAUDE_HOOKS" "$CODEX_HOOKS"; do
     run_session "$hooks/session-context.sh"
     [ "$status" -eq 0 ] || return 1
-    [[ "$CONTEXT" == *'- lint.ruff: exit 0'* ]] || return 1
+    [[ "$CONTEXT" == *'- lint.oxlint: exit 0'* ]] || return 1
   done
 }
 
@@ -616,7 +614,7 @@ reject_both() {
   for mutation in \
     'del(.command)' 'del(.cwd)' 'del(.started_at)' 'del(.finished_at)' \
     '.roots.git_common_dir = "/wrong"' '.roots.extra = true' \
-    '.check_id = "lint.ruff\nINJECTED"' '.check_id = ("x" * 65)' \
+    '.check_id = "lint.oxlint\nINJECTED"' '.check_id = ("x" * 65)' \
     '.head = "abc\nINJECTED"' '.head = "ABCDEF"' \
     '.cwd = (.cwd + "/../escape")' '.cwd = (.cwd + "//nested")' \
     '.cwd = (.cwd + "-sibling")' '.cwd = "relative"' \
@@ -703,7 +701,7 @@ reject_both() {
   for hooks in "$CLAUDE_HOOKS" "$CODEX_HOOKS"; do
     run_session "$hooks/session-context.sh"
     [ "$status" -eq 0 ]
-    pointers="$(printf '%s\n' "$CONTEXT" | grep '^- lint.ruff:' | sed 's/.*receipt //; s/)$//')"
+    pointers="$(printf '%s\n' "$CONTEXT" | grep '^- lint.oxlint:' | sed 's/.*receipt //; s/)$//')"
     [ "$(printf '%s\n' "$pointers" | sort -u | wc -l | tr -d ' ')" -eq 2 ]
     while IFS= read -r file; do
       printf '%s\n' "$pointers" | grep -Fx "$(basename "$file" .json)"

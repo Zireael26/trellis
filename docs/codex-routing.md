@@ -64,7 +64,7 @@ never disables generic Codex CLI harness support.
 
 Quality is not laundered by executor routing: every successful unit flows back
 into the orchestrator's review gate, and the bright-line guardrails
-(destructive-op, external-message, secrets, DoD receipts) fire on direct Codex
+(destructive-op, external-message, secrets, `stop-verify` and the push gate) fire on direct Codex
 CLI and plugin companion commands alike.
 
 ## 4.5 Direct execution only

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
+export DOCKER_HOST=unix:///nonexistent/docker.sock
+unset DOCKER_CONTEXT CONTAINER_HOST
 # stamp-turn.sh — Claude Stop hook, single purpose.
 # Source: Trellis / core-rules / hooks. Phase 5a (E2 re-read-before-edit guard).
 #

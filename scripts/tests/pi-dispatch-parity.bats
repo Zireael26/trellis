@@ -14,7 +14,7 @@ lifecycle_fixture() {
   hooks="$project/.trellis/runtime/core-rules/codex/hooks"
   mkdir -p "$hooks" "$TEST_ROOT/event"
   chmod 700 "$TEST_ROOT/event"
-  for name in session-context inject-primer-index spec-gate decision-receipt primer-capture-nudge ui-verify stamp-turn; do
+  for name in session-context spec-gate ui-verify stamp-turn; do
     printf '#!/bin/bash\nprintf "%%s\\n" "${0##*/}" >> "$CODEX_PROJECT_DIR/order"\ncat > "$CODEX_PROJECT_DIR/${0##*/}.input"\nprintf "%%s\\n" "$TRELLIS_HARNESS|$TRELLIS_ROOT" > "$CODEX_PROJECT_DIR/${0##*/}.env"\n' > "$hooks/$name.sh"
     chmod +x "$hooks/$name.sh"
   done
@@ -46,10 +46,10 @@ run_lifecycle() {
     run_lifecycle
     [ "$status" -eq 0 ]
     if [ "$native" = session_start ]; then
-      expected=$'session-context.sh\ninject-primer-index.sh'
+      expected=$'session-context.sh'
       source_value=resume
     else
-      expected=$'spec-gate.sh\ndecision-receipt.sh\nprimer-capture-nudge.sh\nui-verify.sh'
+      expected=$'spec-gate.sh\nui-verify.sh'
       source_value=agent_settled
     fi
     [ "$(<"$project/order")" = "$expected" ]
@@ -69,17 +69,16 @@ run_lifecycle() {
 @test "lifecycle hook failures retain warnings reasons streams and later hooks" {
   lifecycle_fixture
   printf '%s\n' 'printf '\''%s'\'' '\''{"decision":"block","reason":"stop reason","hookSpecificOutput":{"additionalContext":"first"}}'\''' 'printf stop-diagnostic >&2' 'exit 2' >> "$hooks/spec-gate.sh"
-  printf '%s\n' 'printf "\\357\\273\\277"' 'printf '\''%s'\'' '\''{"hookSpecificOutput":{"additionalContext":"second"}} {"reason":"later reason"}'\''' >> "$hooks/decision-receipt.sh"
-  printf '%s\n' 'printf broken >&2' 'exit 7' >> "$hooks/ui-verify.sh"
+  printf '%s\n' 'printf "\\357\\273\\277"' 'printf '\''%s'\'' '\''{"hookSpecificOutput":{"additionalContext":"second"}}'\''' 'printf broken >&2' 'exit 7' >> "$hooks/ui-verify.sh"
   lifecycle_event agent_settled
   run_lifecycle
   [ "$status" -eq 0 ]
   result="$output"
   run jq -e '.decision == "warn" and .capability_status == "unknown" and .context == "first\n\nsecond"
     and (.reason | contains("spec-gate.sh: stop reason") and contains("spec-gate.sh stderr: stop-diagnostic")
-         and contains("decision-receipt.sh: later reason") and contains("ui-verify.sh: unknown — exited 7"))' <<< "$result"
+         and contains("ui-verify.sh: unknown — exited 7"))' <<< "$result"
   [ "$status" -eq 0 ]
-  [ "$(<"$project/order")" = $'spec-gate.sh\ndecision-receipt.sh\nprimer-capture-nudge.sh\nui-verify.sh' ]
+  [ "$(<"$project/order")" = $'spec-gate.sh\nui-verify.sh' ]
   [ ! -e "$project/stamp-turn.sh.input" ]  # T64a: settling never stamps
 }
 
@@ -93,7 +92,7 @@ run_lifecycle() {
   run jq -e '.decision == "warn" and .capability_status == "advisory" and (has("context") | not)
     and (.reason | contains("session-context.sh stdout:"))' <<< "$result"
   [ "$status" -eq 0 ]
-  [ -f "$project/inject-primer-index.sh.input" ]
+  [ -f "$project/session-context.sh.input" ]
 }
 
 @test "lifecycle batch does not wait for a descendant holding only stderr" {
@@ -133,7 +132,6 @@ run_lifecycle() {
   project="$BATS_TEST_TMPDIR/project"
   hooks="$project/.trellis/runtime/core-rules/codex/hooks"
   mkdir -p "$hooks"
-  printf '#!/bin/bash\nexit 0\n' > "$hooks/truncation-check.sh"
   printf '#!/bin/bash\nprintf track-sentinel >&2\n' > "$hooks/track-read.sh"
   chmod +x "$hooks/"*.sh
   for recorded in false true; do
@@ -154,7 +152,7 @@ post_fixture() {
   chmod 700 "$TEST_ROOT/event"
   cp "$SOURCE/core-rules/codex/hooks/lib/deps.sh" "$hooks/lib/deps.sh"
   cp "$SOURCE/core-rules/codex/hooks/lib/deps-heavy.sh" "$hooks/lib/deps-heavy.sh"
-  for name in post-edit-verify slop-tripwire track-read wiki-skill-suggest; do
+  for name in post-edit-verify slop-tripwire track-read; do
     printf '#!/bin/bash\nprintf "%%s\\n" "${0##*/}" >> "%s/order"\n' "$log" > "$hooks/$name.sh"
     chmod +x "$hooks/$name.sh"
   done
@@ -179,10 +177,10 @@ post_fixture() {
 
 # response <decision> <post-edit-verify row> <slop row> [member names]
 response() {
-  jq -nc --arg d "$1" --argjson pev "$2" --argjson slop "$3" --argjson names "${4:-[\"post-edit-verify\",\"slop-tripwire\",\"track-read\",\"wiki-skill-suggest\"]}" '
+  jq -nc --arg d "$1" --argjson pev "$2" --argjson slop "$3" --argjson names "${4:-[\"post-edit-verify\",\"slop-tripwire\",\"track-read\"]}" '
     def noop: {status:"no_op",exit_code:0,context:"",reason:"",error_class:null};
     {schema_version:1,harness:"pi",phase:"post_action",boundary:null,
-     batch:{decision:$d,members:[$pev,$slop,noop,noop] | to_entries | map({member:$names[.key],result:.value})}}' > "$log/response"
+     batch:{decision:$d,members:[$pev,$slop,noop] | to_entries | map({member:$names[.key],result:.value})}}' > "$log/response"
 }
 
 post_event() {  # <status> [extra jq object merged into the event]
@@ -241,13 +239,13 @@ run_post() {
     run_post
     [ "$status" -eq 0 ] || { echo "$output $stderr"; false; }
     [[ "$stderr" == *"post_action sequential fallback ($1"* ]] || { echo "$stderr"; false; }
-    [ "$(<"$log/order")" = "$(printf '%s\n' post-edit-verify.sh slop-tripwire.sh track-read.sh wiki-skill-suggest.sh)" ]
+    [ "$(<"$log/order")" = "$(printf '%s\n' post-edit-verify.sh slop-tripwire.sh track-read.sh)" ]
     [ "$(wc -l < "$log/argv" | tr -d ' ')" = "$2" ]
   }
   response allow "$ok" "$ok"
   printf 2 > "$log/rc"; check_fallback 'native batch refused (exit 2' 1
   printf 0 > "$log/rc"
-  response allow "$ok" "$ok" '["slop-tripwire","post-edit-verify","track-read","wiki-skill-suggest"]'
+  response allow "$ok" "$ok" '["slop-tripwire","post-edit-verify","track-read"]'
   check_fallback 'native batch response is not the closed post_action shape' 1
   response allow "$ok" "$ok"
   chmod 700 "$companion"; check_fallback 'companion verification failed' 0
@@ -282,8 +280,8 @@ completion_response() {  # <decision> <stop-verify row> [boundary]
   jq -nc --arg d "$1" --argjson verify "$2" --argjson boundary "$boundary" '
     def noop: {status:"no_op",exit_code:0,context:"",reason:"",error_class:null};
     {schema_version:1,harness:"pi",phase:"agent_before_settle",boundary:$boundary,
-     batch:{decision:$d,members:[noop,noop,$verify,noop,noop,noop,noop] | to_entries
-       | map({member:(["spec-gate","decision-receipt","stop-verify","code-review-subagent","ui-verify","required-post-action","stamp-turn"][.key]),result:.value})}}' > "$log/response"
+     batch:{decision:$d,members:[noop,$verify,noop,noop] | to_entries
+       | map({member:(["spec-gate","stop-verify","ui-verify","stamp-turn"][.key]),result:.value})}}' > "$log/response"
 }
 
 completion_event() {
@@ -295,7 +293,7 @@ completion_event() {
 
 @test "T64a: completion is one native call with the closed request and returns its verdict" {
   post_fixture
-  for name in spec-gate decision-receipt stop-verify ui-verify stamp-turn; do
+  for name in spec-gate stop-verify ui-verify stamp-turn; do
     printf '#!/bin/bash\nprintf "%%s\\n" "${0##*/}" >> "%s/order"\n' "$log" > "$hooks/$name.sh"; chmod +x "$hooks/$name.sh"
   done
   completion_response allow '{"status":"no_op","exit_code":0,"context":"","reason":"","error_class":null}'
@@ -341,8 +339,7 @@ completion_event() {
   post_fixture
   jq -nc '{schema_version:1,harness:"pi",phase:"session_start",boundary:null,
     batch:{decision:"warn",members:[
-      {member:"session-context",result:{status:"advice",exit_code:0,context:"native session context",reason:"",error_class:null}},
-      {member:"inject-primer-index",result:{status:"no_op",exit_code:0,context:"",reason:"",error_class:null}}]}}' > "$log/response"
+      {member:"session-context",result:{status:"advice",exit_code:0,context:"native session context",reason:"",error_class:null}}]}}' > "$log/response"
   lifecycle_event session_start resume
   run --separate-stderr bash -c 'cd "$1" && exec bash "$2" --event-file "$3"' fixture "$project" "$SOURCE/core-rules/pi/hooks/dispatch.sh" "$TEST_ROOT/event/event.json"
   [ "$status" -eq 0 ] || { echo "$output $stderr"; false; }

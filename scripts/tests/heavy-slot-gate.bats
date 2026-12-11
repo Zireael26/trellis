@@ -27,6 +27,10 @@ setup() {
   unset TRELLIS_HEAVY_LIGHT_WARN TRELLIS_HEAVY_KILL_AFTER TRELLIS_HEAVY_TEST_PAUSE TRELLIS_HEAVY_TEST_TRACE
   unset TRELLIS_HEAVY_TEST_HEARTBEAT TRELLIS_HEAVY_TEST_FAIL TRELLIS_VERIFIED_PAYLOAD
   unset TRELLIS_HEAVY_TEST_PRESSURE TRELLIS_HEAVY_TEST_STAGGER TRELLIS_HEAVY_GATE_SCRATCH_DIRS DOCKER_HOST
+  unset TRELLIS_HEAVY_OWNER_PID
+  unset TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU TRELLIS_HEAVY_TEST_HOLD_SKEW
+  unset TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT
+  unset TRELLIS_HEAVY_TEST_GIT
   mkdir -p "$HOME" "$TRELLIS_HOME" "$TMPDIR" "$SANDBOX/bin"
   chmod 700 "$TRELLIS_HOME"
   # `trellis` on the workload's PATH, for nested calls.
@@ -408,6 +412,229 @@ gate_bg() {
   [ -e "$SANDBOX/second-ran" ]
   kill -TERM "$primary"
   wait "$primary" || [ "$?" -eq 143 ]
+}
+
+# ---------------------------------------------------------------- A3
+# Amendment A3: a hold cap on the sole gate holder, and a configurable
+# overflow load threshold. The pressure fixture's "healthy SWAP load L cpus C"
+# form feeds a fake load, and TRELLIS_HEAVY_TEST_HOLD_SKEW fakes the clock by
+# adding seconds to the holder's hold.
+
+# config_set KEY JSON — set one machine config member.
+config_set() {
+  jq --arg k "$1" --argjson v "$2" '.[$k] = $v' "$TRELLIS_HOME/config.json" > "$TRELLIS_HOME/config.tmp"
+  chmod 600 "$TRELLIS_HOME/config.tmp"
+  mv "$TRELLIS_HOME/config.tmp" "$TRELLIS_HOME/config.json"
+}
+
+# expect_overflow NAME REPO EXPECT [VAR=VALUE...] — one gate from REPO while
+# the primary is held, with extra caller variables. EXPECT is "admitted" (it
+# must run, on the overflow) or a denial reason (it must report that reason
+# without running; it is then cancelled).
+expect_overflow() {
+  local name="$1" repo="$2" expect="$3" here="$PWD" pid
+  shift 3
+  # Callers reuse NAME; a previous call's files must not answer for this one.
+  rm -f "$SANDBOX/$name.out" "$SANDBOX/$name.ran"
+  cd "$SANDBOX/$repo"
+  env "$@" "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate -- touch "$SANDBOX/$name.ran" \
+    > "$SANDBOX/$name.out" 2>&1 3>&- &
+  pid=$!
+  PIDS+=("$pid")
+  cd "$here"
+  if [ "$expect" = admitted ]; then
+    wait_for_file "$SANDBOX/$name.ran" 200 || return 1
+    wait "$pid" || { cat "$SANDBOX/$name.out"; return 1; }
+    grep -q 'admitted process-gate overflow' "$SANDBOX/$name.out" || { cat "$SANDBOX/$name.out"; return 1; }
+  else
+    wait_for_grep "reason=$expect" "$SANDBOX/$name.out" 200 || return 1
+    [ ! -e "$SANDBOX/$name.ran" ] || { echo "$name ran despite reason=$expect"; return 1; }
+    kill -TERM "$pid"
+    wait "$pid" || true
+  fi
+}
+
+@test "A3: past the hold cap a different repo gets the overflow while load is high" {
+  gate_fixture
+  git -C "$SANDBOX/first" worktree add -q -b sibling "$SANDBOX/linked"
+  printf 'healthy 0 load 140.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+  # Default cap 1800 s: a 1700 s hold still refuses load 10 x CPUs.
+  expect_overflow early second load TRELLIS_HEAVY_TEST_HOLD_SKEW=1700
+  # Past the cap, the memory floor still refuses...
+  printf 'memory\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow floor second memory TRELLIS_HEAVY_TEST_HOLD_SKEW=1800
+  # ...the same repository still waits for its own gate...
+  printf 'healthy 0 load 140.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow same linked same-repo TRELLIS_HEAVY_TEST_HOLD_SKEW=1800
+  # ...but a different repository no longer waits behind the load, nor behind
+  # swap activity (the swap counter changes on every read) or the stagger.
+  (
+    i=0
+    while :; do
+      printf 'healthy %d load 140.00 cpus 14\n' "$i" > "$TRELLIS_HEAVY_TEST_PRESSURE.tmp"
+      mv "$TRELLIS_HEAVY_TEST_PRESSURE.tmp" "$TRELLIS_HEAVY_TEST_PRESSURE"
+      i=$((i + 1))
+      sleep 0.02
+    done
+  ) 3>&- &
+  PIDS+=("$!")
+  local churn="$!"
+  expect_overflow capped second admitted TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 TRELLIS_HEAVY_TEST_STAGGER=3600
+  kill "$churn"
+  grep -q 'admitted process-gate overflow on slot-1 .*held past the hold cap' "$SANDBOX/capped.out" || { cat "$SANDBOX/capped.out"; false; }
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+}
+
+@test "A3: the hold cap comes from config, the caller variable overrides it, and a bad value refuses the overflow" {
+  gate_fixture
+  printf 'healthy 0 load 140.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+  config_set process_gate_max_hold_seconds 600
+  expect_overflow config second admitted TRELLIS_HEAVY_TEST_HOLD_SKEW=600
+  expect_overflow env second load TRELLIS_HEAVY_TEST_HOLD_SKEW=600 TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS=900
+  # Bad values fail closed: neither the cap nor a healthy sample admits.
+  local bad
+  for bad in '"600"' 0 1800.0 1.8e3 null; do
+    config_set process_gate_max_hold_seconds "$bad"
+    expect_overflow bad second config TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 || { echo "config value $bad"; false; }
+    grep -q 'process_gate_max_hold_seconds must be an integer number of seconds >= 1; refusing the overflow' "$SANDBOX/bad.out" || { cat "$SANDBOX/bad.out"; false; }
+  done
+  # A bad or empty variable cannot loosen a stricter valid config: 7200 is not
+  # replaced by the 1800 default.
+  config_set process_gate_max_hold_seconds 7200
+  expect_overflow strict second load TRELLIS_HEAVY_TEST_HOLD_SKEW=1800
+  for bad in 0 '' 1800.0; do
+    expect_overflow badenv second config TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS="$bad" || { echo "variable value '$bad'"; false; }
+    grep -q 'TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS must be an integer number of seconds >= 1; refusing the overflow' "$SANDBOX/badenv.out" || { cat "$SANDBOX/badenv.out"; false; }
+  done
+  # The primary itself stays usable: a different repo takes it once it is free.
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+  config_set process_gate_max_hold_seconds 0
+  cd "$SANDBOX/second"
+  run "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate -- true
+  cd - >/dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'admitted process-gate primary on slot-0'* ]] || { echo "$output"; false; }
+}
+
+@test "A3: the default load threshold admits a baseline above the CPU count and still refuses extreme load" {
+  gate_fixture
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+  # The 2026-12-07 Mac: baseline load 70 on 14 CPUs; 0.65 x 14 = 9.1 never admitted it.
+  printf 'healthy 0 load 70.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow baseline second admitted
+  printf 'healthy 0 load 84.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow edge second admitted
+  printf 'healthy 0 load 84.01 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow over second load
+  printf 'healthy 0 load 200.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow extreme second load
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+}
+
+@test "A3: the load threshold comes from config, the caller variable overrides it, and a bad value refuses the overflow" {
+  gate_fixture
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+  printf 'healthy 0 load 70.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  config_set process_gate_overflow_load_per_cpu 4.5
+  expect_overflow config second load
+  expect_overflow env second admitted TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU=5
+  config_set process_gate_overflow_load_per_cpu 10
+  expect_overflow envlow second load TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU=4.999
+  # JSON numbers are judged by their canonical value: 6.5000 is 6.5.
+  config_set process_gate_overflow_load_per_cpu 5.0000
+  expect_overflow canonical second admitted
+  # Bad values fail closed, even where the default 6 would admit load 70.
+  local bad
+  for bad in 0 -1 '"6"' 0.0005 10000 null; do
+    config_set process_gate_overflow_load_per_cpu "$bad"
+    expect_overflow bad second config || { echo "config value $bad"; false; }
+    grep -q 'process_gate_overflow_load_per_cpu must be a number > 0; refusing the overflow' "$SANDBOX/bad.out" || { cat "$SANDBOX/bad.out"; false; }
+  done
+  # A bad or empty variable cannot loosen a stricter valid config (0.65 x 14 =
+  # 9.1 refuses load 70; the default 6 would admit it).
+  config_set process_gate_overflow_load_per_cpu 0.65
+  expect_overflow strict second load
+  for bad in lots '' 0 6.0000; do
+    expect_overflow badenv second config TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU="$bad" || { echo "variable value '$bad'"; false; }
+    grep -q 'TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU must be a number > 0; refusing the overflow' "$SANDBOX/badenv.out" || { cat "$SANDBOX/badenv.out"; false; }
+  done
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+}
+
+@test "A3: bad tuning reports reason=config even when a repository identity is unknown" {
+  gate_fixture
+  mkdir "$SANDBOX/plain" "$SANDBOX/plain-holder"
+  printf 'healthy 0\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+  # Leftovers from an earlier call with the same name never stand in for this one.
+  printf 'reason=config\n' > "$SANDBOX/plain.out"
+  : > "$SANDBOX/plain.ran"
+  # The caller is outside any repository: valid tuning still cannot vouch for it...
+  expect_overflow plain plain probe-unknown
+  # ...and bad tuning refuses with config, as a bad process_gate_slots would.
+  expect_overflow plain plain config TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS=0
+  grep -q 'TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS must be an integer number of seconds >= 1; refusing the overflow' "$SANDBOX/plain.out" || { cat "$SANDBOX/plain.out"; false; }
+  expect_overflow plainload plain config TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU=''
+  config_set process_gate_max_hold_seconds 1800.0
+  expect_overflow plaincfg plain config
+  config_set process_gate_max_hold_seconds 1800
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+  # The holder is outside any repository; a caller with a known repository and
+  # bad tuning is refused with config too.
+  gate_bg plain-holder holder -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/h"
+  local holder="$BG_PID"
+  wait_for_file "$SANDBOX/h"
+  expect_overflow known second probe-unknown
+  expect_overflow knownbad second config TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU=0
+  kill -TERM "$holder"
+  wait "$holder" || [ "$?" -eq 143 ]
+}
+
+@test "A3: the hold cap also applies when the overflow is the sole holder" {
+  gate_fixture
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+  gate_bg second overflow -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/b"
+  local overflow="$BG_PID"
+  wait_for_file "$SANDBOX/b"
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+  # The overflow now holds alone; the vacant primary still needs a sample.
+  printf 'healthy 0 load 140.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  local here="$PWD" pid
+  cd "$SANDBOX/third"
+  env TRELLIS_HEAVY_TEST_HOLD_SKEW=1700 "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate -- touch "$SANDBOX/early.ran" \
+    > "$SANDBOX/early.out" 2>&1 3>&- &
+  pid=$!
+  PIDS+=("$pid")
+  wait_for_grep 'reason=load' "$SANDBOX/early.out"
+  [ ! -e "$SANDBOX/early.ran" ]
+  kill -TERM "$pid"
+  wait "$pid" || true
+  run env TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate -- true
+  cd "$here"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'admitted process-gate primary on slot-0 '*'(overflow held past the hold cap)'* ]] || { echo "$output"; false; }
+  kill -TERM "$overflow"
+  wait "$overflow" || [ "$?" -eq 143 ]
 }
 
 @test "overflow permit and repo ownership survive a killed supervisor" {
@@ -923,6 +1150,24 @@ EOF
     run bash -c 'for l in semver trellis-home local-registry attachment health-checks; do . "$1/scripts/lib/$l.sh"; done
       hc_portable_machine_config "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME"
     [ "$status" -eq 0 ] || { echo "health-checks $value: $output"; false; }
+  done
+  # So do the process-gate overflow tuning keys, whose typing is the supervisor's.
+  write_config 2
+  for value in 1800 0 '"x"' '{}'; do
+    config_set process_gate_max_hold_seconds "$value"
+    config_set process_gate_overflow_load_per_cpu "$value"
+    config_set process_gate_overflow_disk_floor_gib "$value"
+    config_set process_gate_overflow_disk_floor_pct "$value"
+    run bash -c '. "$1/scripts/lib/trellis-home.sh"; trellis_home_validate_config "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/config.json"
+    [ "$status" -eq 0 ] || { echo "trellis-home tuning $value: $output"; false; }
+    run bash -c 'f=$(sed -n "/^launcher_validate_machine_config() {\$/,/^}\$/p" "$1/scripts/trellis-launcher.sh"); eval "$f"
+      launcher_validate_machine_config "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/config.json"
+    [ "$status" -eq 0 ] || { echo "launcher tuning $value: $output"; false; }
+    run bash -c 'for l in semver trellis-home local-registry attachment health-checks; do . "$1/scripts/lib/$l.sh"; done
+      hc_portable_machine_config "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME"
+    [ "$status" -eq 0 ] || { echo "health-checks tuning $value: $output"; false; }
+    run "${HEAVY[@]}" --check
+    [ "$status" -eq 0 ] || { echo "metadata tuning $value: $output"; false; }
   done
   # The key set is still closed.
   jq '. + {not_a_key: 1}' "$TRELLIS_HOME/config.json" > "$SANDBOX/c" && cat "$SANDBOX/c" > "$TRELLIS_HOME/config.json"
@@ -1794,6 +2039,108 @@ report_marker() {
   [ "$status" -eq 2 ] || { echo "$output"; false; }
 }
 
+# ------------------------------------------------- audit 2026-12-02 T4
+# Killing a publish script left its pre-push gate running. The orphaned gate
+# later took the only process-gate slot and ran the full suite for a commit
+# that was never pushed. The pre-push carrier names the push as the run's
+# owner (TRELLIS_HEAVY_OWNER_PID); once that process is gone the run is
+# cancelled like a hangup, waiting or running.
+
+owner_bg() {
+  sleep 60 3>&- &
+  OWNER_PID=$!
+  PIDS+=("$OWNER_PID")
+}
+
+@test "audit-1202: a waiting gate whose owner exits gives up and never takes the slot" {
+  hold_slot 0 60
+  local holder=$HOLD_PID
+  owner_bg
+  TRELLIS_HEAVY_OWNER_PID=$OWNER_PID TRELLIS_HEAVY_TEST_HEARTBEAT=0.1 \
+    heavy_bg orphan --lane process-gate -- touch "$SANDBOX/orphan-ran"
+  local gate=$BG_PID
+  wait_for_grep 'waiting.*process-gate slot' "$SANDBOX/orphan.out"
+  kill -KILL "$OWNER_PID"
+  wait "$OWNER_PID" 2>/dev/null || true
+  pid_gone "$gate" 100 || { echo "gate still waiting after its owner exited"; cat "$SANDBOX/orphan.out"; false; }
+  local rc=0
+  wait "$gate" || rc=$?
+  [ "$rc" -eq 129 ] || { echo "rc=$rc"; cat "$SANDBOX/orphan.out"; false; }
+  grep -q "owner pid $OWNER_PID exited" "$SANDBOX/orphan.out" || { cat "$SANDBOX/orphan.out"; false; }
+  kill -KILL "$holder"
+  wait "$holder" 2>/dev/null || true
+  sleep 0.3
+  [ ! -e "$SANDBOX/orphan-ran" ]
+}
+
+@test "audit-1202: a running gate whose owner exits tears its group down and frees the slot" {
+  owner_bg
+  TRELLIS_HEAVY_OWNER_PID=$OWNER_PID heavy_bg orphan --lane process-gate -- \
+    sh -c "echo \$\$ > '$SANDBOX/gate-child'; exec sleep 60"
+  local gate=$BG_PID
+  wait_for_file "$SANDBOX/gate-child"
+  local child
+  child="$(<"$SANDBOX/gate-child")"
+  PIDS+=("$child")
+  kill -KILL "$OWNER_PID"
+  wait "$OWNER_PID" 2>/dev/null || true
+  pid_gone "$gate" 100 || { echo "gate kept the slot after its owner exited"; false; }
+  local rc=0
+  wait "$gate" || rc=$?
+  [ "$rc" -eq 129 ] || { echo "rc=$rc"; cat "$SANDBOX/orphan.out"; false; }
+  pid_gone "$child"
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ] && [[ "$output" == *"slot 0: free"* ]] || { echo "$output"; false; }
+  assert_no_holder_files owner-gone
+}
+
+@test "audit-1202: a live owner keeps the gate running and the owner is not passed to the workload" {
+  owner_bg
+  run env TRELLIS_HEAVY_OWNER_PID="$OWNER_PID" "${HEAVY[@]}" --lane process-gate -- \
+    sh -c 'printf "owner=%s\n" "${TRELLIS_HEAVY_OWNER_PID-unset}"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"owner=unset"* ]] || { echo "$output"; false; }
+  run env TRELLIS_HEAVY_OWNER_PID=0x12 "${HEAVY[@]}" --lane process-gate -- touch "$SANDBOX/bad-owner-ran"
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ ! -e "$SANDBOX/bad-owner-ran" ]
+}
+
+@test "audit-1202: a live owner keeps the gate through several supervise cycles until the workload ends" {
+  owner_bg
+  # The supervise loop polls about every 0.5 s, so a 2.5 s workload spans
+  # several owner checks; none may cancel it while the owner lives.
+  run env TRELLIS_HEAVY_OWNER_PID="$OWNER_PID" "${HEAVY[@]}" --lane process-gate -- \
+    sh -c "sleep 2.5; touch '$SANDBOX/finished'"
+  [ "$status" -eq 0 ] || { echo "status=$status $output"; false; }
+  [ -e "$SANDBOX/finished" ]
+  [[ "$output" != *"owner pid"* ]] || { echo "$output"; false; }
+  kill -0 "$OWNER_PID"
+}
+
+@test "audit-1202: an owner the caller may not signal (EPERM) counts as alive" {
+  # PID 1 belongs to root, so kill(0, 1) fails with EPERM for an ordinary user.
+  # As root the signal succeeds and EPERM cannot be produced without a second
+  # unprivileged account, so the case is skipped there.
+  [ "$(id -u)" -ne 0 ] || skip "running as root: kill(0, 1) cannot fail with EPERM"
+  perl -e 'exit(!(!kill(0, 1) && $!{EPERM}))' || skip "kill(0, 1) did not report EPERM here"
+  run env TRELLIS_HEAVY_OWNER_PID=1 "${HEAVY[@]}" --lane process-gate -- \
+    sh -c "sleep 1.2; touch '$SANDBOX/finished'"
+  [ "$status" -eq 0 ] || { echo "status=$status $output"; false; }
+  [ -e "$SANDBOX/finished" ]
+  [[ "$output" != *"owner pid"* ]] || { echo "$output"; false; }
+}
+
+@test "audit-1202: --status shows the commit a process-gate holder is testing" {
+  local head=0123456789abcdef0123456789abcdef01234567
+  heavy_bg gate --lane process-gate -- env PG_TESTS_HEAD=$head \
+    sh -c "touch '$SANDBOX/gate-ready'; exec sleep 60"
+  wait_for_file "$SANDBOX/gate-ready"
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"process-gate primary: held pid=$BG_PID"*"commit=$head"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"slot 0: held lane=process-gate pid=$BG_PID"*"commit=$head"* ]] || { echo "$output"; false; }
+}
+
 # ---------------------------------------------------------------- A2
 
 # No token, token temp file or info file may remain in the slot directory.
@@ -1927,4 +2274,441 @@ assert_no_holder_files() {
   [ -e "$SANDBOX/b2" ]
   kill -TERM "$primary"
   wait "$primary" || [ "$?" -eq 143 ]
+}
+
+@test "headroom denial lines print measured values and thresholds in status and heartbeat" {
+  gate_fixture
+  export TRELLIS_HEAVY_TEST_STAGGER=0
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+
+  # Load denial: measured 1m load and configured limit (load_per_cpu x cpus).
+  printf 'healthy 0 load 140.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow loadwait second load
+  grep -qF 'reason=load (1m load 140.00 > max 84.00, 6x14 CPUs)' "$SANDBOX/loadwait.out" || { cat "$SANDBOX/loadwait.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'last-denial=load (1m load 140.00 > max 84.00, 6x14 CPUs)'* ]] || { echo "$output"; false; }
+
+  # Disk denial with measured free space and governing floor.
+  printf 'disk free 31.5 GiB < floor 46.0 GiB, 10%% of 460.4 GiB\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow diskwait second disk
+  grep -qF 'reason=disk (free 31.5 GiB < floor 46.0 GiB, 10% of 460.4 GiB)' "$SANDBOX/diskwait.out" || { cat "$SANDBOX/diskwait.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'last-denial=disk (free 31.5 GiB < floor 46.0 GiB, 10% of 460.4 GiB)'* ]] || { echo "$output"; false; }
+
+  # Stagger denial: elapsed hold time and stagger threshold.
+  printf 'healthy 0 load 1.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow stagwait second stagger TRELLIS_HEAVY_TEST_STAGGER=600
+  grep -qE 'reason=stagger \(held [0-9]+s < stagger 600s\)' "$SANDBOX/stagwait.out" || { cat "$SANDBOX/stagwait.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ last-denial=stagger\ \(held\ [0-9]+s\ \<\ stagger\ 600s\) ]] || { echo "$output"; false; }
+
+  # Swap activity between polls: counter change and max 0 threshold.
+  (
+    i=10
+    while :; do
+      printf 'healthy %d load 1.00 cpus 14\n' "$i" > "$TRELLIS_HEAVY_TEST_PRESSURE.tmp"
+      mv "$TRELLIS_HEAVY_TEST_PRESSURE.tmp" "$TRELLIS_HEAVY_TEST_PRESSURE"
+      i=$((i + 1))
+      sleep 0.02
+    done
+  ) 3>&- &
+  PIDS+=("$!")
+  local churn="$!"
+  expect_overflow swapwait second swap
+  kill "$churn"
+  grep -qE 'reason=swap \(swap counter changed [0-9]+ -> [0-9]+, max 0\)' "$SANDBOX/swapwait.out" || { cat "$SANDBOX/swapwait.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ last-denial=swap\ \(swap\ counter\ changed\ [0-9]+\ -\>\ [0-9]+,\ max\ 0\) ]] || { echo "$output"; false; }
+
+  # Ordinary pool full: 0/1 ordinary slots free.
+  printf 'healthy 0 load 1.00 cpus 14\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  heavy_bg ordinary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/ord"
+  local ordinary="$BG_PID"
+  wait_for_file "$SANDBOX/ord"
+  expect_overflow fullwait second ordinary-full
+  grep -qF 'reason=ordinary-full (0/1 ordinary slots free)' "$SANDBOX/fullwait.out" || { cat "$SANDBOX/fullwait.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'last-denial=ordinary-full (0/1 ordinary slots free)'* ]] || { echo "$output"; false; }
+  kill -TERM "$ordinary"
+  wait "$ordinary" || [ "$?" -eq 143 ]
+
+  # Config denial: process_gate_slots=1.
+  write_config 1 '' 1
+  expect_overflow cfgwait second config
+  grep -qF 'reason=config (process_gate_slots=1)' "$SANDBOX/cfgwait.out" || { cat "$SANDBOX/cfgwait.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'last-denial=config (process_gate_slots=1)'* ]] || { echo "$output"; false; }
+
+  # Unsafe control chars in gate-last.json detail are ignored on --status.
+  printf '{"reason":"disk","detail":"bad\\nline","at":1}\n' > "$TRELLIS_HEAVY_DIR/gate-last.json"
+  chmod 600 "$TRELLIS_HEAVY_DIR/gate-last.json"
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'last-denial=disk\n'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'bad'* ]] || { echo "$output"; false; }
+
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+}
+
+@test "headroom probe verdicts format measured values and floors for disk, memory, and swap" {
+  run perl -e '
+    my $src = do { local $/; open my $fh, "<", $ARGV[0] or die $!; <$fh> };
+    my @want = qw(_pp_gib _pp_kib_gib _pp_mem_verdict _pp_swap_verdict _pp_disk_verdict);
+    for my $fn (@want) {
+      $src =~ /(^sub \Q$fn\E\s*\{.*?^\})/ms or die "missing sub $fn\n";
+      eval $1;
+      die "eval $fn: $@" if $@;
+    }
+    my @cases = (
+      ["disk-5pct-ok",    _pp_disk_verdict(25 * 1024**2, 482766932, 20, 5),     undef],
+      ["disk-5pct-deny",  _pp_disk_verdict(22 * 1024**2, 482766932, 20, 5),     "disk\tfree 22.0 GiB < floor 23.0 GiB, 5% of 460.4 GiB"],
+      ["disk-20gib",      _pp_disk_verdict(19 * 1024**2, 200 * 1024**2, 20, 5), "disk\tfree 19.0 GiB < floor 20.0 GiB"],
+      ["disk-10pct-ovr",  _pp_disk_verdict(33023356, 482766932, 30, 10),        "disk\tfree 31.5 GiB < floor 46.0 GiB, 10% of 460.4 GiB"],
+      ["disk-0pct-ok",    _pp_disk_verdict(21 * 1024**2, 482766932, 20, 0),     undef],
+      ["disk-0pct-deny",  _pp_disk_verdict(14 * 1024**2, 482766932, 15, 0),     "disk\tfree 14.0 GiB < floor 15.0 GiB"],
+      ["mem-25pct",   _pp_mem_verdict(int(7.2 * 1024**3), 36 * 1024**3), "memory\tavail 7.2 GiB < floor 9.0 GiB, 25% of 36.0 GiB"],
+      ["mem-8gib",    _pp_mem_verdict(int(6.5 * 1024**3), 16 * 1024**3), "memory\tavail 6.5 GiB < floor 8.0 GiB"],
+      ["mem-cgroup",  _pp_mem_verdict(int(6.5 * 1024**3), 16 * 1024**3, "cgroup "), "memory\tcgroup avail 6.5 GiB < floor 8.0 GiB"],
+      ["mem-ok",      _pp_mem_verdict(23 * 1024**3, 36 * 1024**3),     undef],
+      ["swap-80pct",  _pp_swap_verdict(int(3.4 * 1024**3), 4 * 1024**3), "swap\tused 85.0%, 3.4 GiB / 4.0 GiB >= max 80%"],
+      ["swap-zero",   _pp_swap_verdict(16 * 1024**2, 0),               "swap\tused 16.0 MiB > max 0 MiB"],
+      ["swap-ok",     _pp_swap_verdict(int(2.9 * 1024**3), 4 * 1024**3), undef],
+    );
+    for my $c (@cases) {
+      my ($name, $got, $exp) = @$c;
+      my $ok = (!defined $got && !defined $exp) || (defined $got && defined $exp && $got eq $exp);
+      die sprintf("%s: got=%s exp=%s\n", $name, $got // "<undef>", $exp // "<undef>") unless $ok;
+    }
+    print "ok\n";
+  ' "$REPO_ROOT/scripts/lib/heavy-supervisor.pl"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ok" ]
+}
+
+@test "headroom real probe receives the configured overflow disk floor" {
+  run perl -e '
+    use strict;
+    use warnings;
+    use POSIX ();
+    use Time::HiRes ();
+    our $pressure_reap_pid;
+    my $src = do { local $/; open my $fh, "<", $ARGV[0] or die $!; <$fh> };
+    my @want = qw(monotime _pp_bounded _pp_kib_gib _pp_disk_verdict _pp_abspath _pp_uint _pp_disk pressure_probe observe_pressure);
+    for my $fn (@want) {
+      $src =~ /(^sub \Q$fn\E\s*\{(?:[^\n]*\}\n|.*?^\}))/ms or die "missing sub $fn\n";
+      eval $1;
+      die "eval $fn: $@" if $@;
+    }
+
+    # No pressure fixture: exercise observe_pressure -> pressure_probe ->
+    # _pp_disk. Stub only the host sample and the absolute /bin/df exec.
+    sub test_knob { return undef; }
+    sub _pp_linux { return "1.00/14 linux:off:0:0"; }
+    sub _pp_darwin { return "1.00/14 darwin:off:0:0"; }
+    sub _pp_exec {
+      my ($cap, $exe, @args) = @_;
+      my $expected = $^O eq "linux" ? "-k --output=size,avail -- /fixture" : "-Pk /fixture";
+      die "unexpected exec: $exe @args\n" unless $exe eq "/bin/df" && join(" ", @args) eq $expected;
+      return $^O eq "linux"
+        ? "1K-blocks Avail\n482766932 26214400\n"
+        : "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/fixture 482766932 456552532 26214400 95% /fixture\n";
+    }
+
+    # 25 GiB free clears the 20 GiB / 5% defaults but not this configured
+    # 30 GiB / 10% floor. Dropping or replacing the tuning on the real probe
+    # route therefore turns this expected disk denial into a healthy sample.
+    my $tuning = {max_hold => 1800, load_per_cpu => 6, disk_floor_gib => 30, disk_floor_pct => 10};
+    my $holder = {repo => "first", paths => ["/fixture", "/fixture", "/fixture"], token => "holder", since => 0};
+    my @got = observe_pressure($holder, "second", ["/fixture"], undef, 0.1, $tuning);
+    my $got = join("|", map { $_ // "<undef>" } @got);
+    my $expected = "<undef>|disk|free 25.0 GiB < floor 46.0 GiB, 10% of 460.4 GiB";
+    die "real probe: got=$got expected=$expected\n" unless $got eq $expected;
+
+    # Tuning without the floor keys must refuse, never skip the disk check.
+    my @bare = pressure_probe({max_hold => 1800, load_per_cpu => 6}, "/fixture");
+    my $bare = join("|", map { $_ // "<undef>" } @bare);
+    die "missing floor: got=$bare\n" unless $bare eq "<undef>|probe-unknown|<undef>|<undef>|disk floor not configured";
+    print "ok\n";
+  ' "$REPO_ROOT/scripts/lib/heavy-supervisor.pl"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ok" ]
+}
+
+@test "headroom overflow disk floor default, config/env overrides, invalid rejection, and ordinary slot isolation" {
+  gate_fixture
+  gate_bg first primary -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a"
+  local primary="$BG_PID"
+  wait_for_file "$SANDBOX/a"
+
+  # Default max(20 GiB, 5% of volume) on a 460.4 GiB (482766932 KiB) volume:
+  # 5% is 23.0 GiB, so 25 GiB free admits and 22 GiB free denies (even past hold cap).
+  printf 'healthy 0 disk 26214400/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow d25 second admitted
+  printf 'healthy 0 disk 23068672/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow d22 second disk
+  grep -qF 'reason=disk (free 22.0 GiB < floor 23.0 GiB, 5% of 460.4 GiB)' "$SANDBOX/d22.out" || { cat "$SANDBOX/d22.out"; false; }
+  run "${HEAVY[@]}" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'last-denial=disk (free 22.0 GiB < floor 23.0 GiB, 5% of 460.4 GiB)'* ]] || { echo "$output"; false; }
+  expect_overflow d22cap second disk TRELLIS_HEAVY_TEST_HOLD_SKEW=1800
+
+  # Machine-local config and caller env overrides work in both directions and print the effective floor.
+  config_set process_gate_overflow_disk_floor_gib 30
+  config_set process_gate_overflow_disk_floor_pct 10
+  printf 'healthy 0 disk 26214400/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow cfgstrict second disk
+  grep -qF 'reason=disk (free 25.0 GiB < floor 46.0 GiB, 10% of 460.4 GiB)' "$SANDBOX/cfgstrict.out" || { cat "$SANDBOX/cfgstrict.out"; false; }
+  printf 'healthy 0 disk 23068672/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow envloose second admitted TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB=15 TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT=0
+  config_set process_gate_overflow_disk_floor_gib 15
+  config_set process_gate_overflow_disk_floor_pct 0
+  expect_overflow cfgloose second admitted
+  printf 'healthy 0 disk 14680064/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow cfggib second disk
+  grep -qF 'reason=disk (free 14.0 GiB < floor 15.0 GiB)' "$SANDBOX/cfggib.out" || { cat "$SANDBOX/cfggib.out"; false; }
+  printf 'healthy 0 disk 26214400/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  expect_overflow envstrict second disk TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT=6
+  grep -qF 'reason=disk (free 25.0 GiB < floor 27.6 GiB, 6% of 460.4 GiB)' "$SANDBOX/envstrict.out" || { cat "$SANDBOX/envstrict.out"; false; }
+
+  # Invalid config or env values fail closed (reason=config) and cannot loosen a stricter config.
+  local bad
+  for bad in 0 -1 '"20"' 0.0005 10000 null; do
+    config_set process_gate_overflow_disk_floor_gib "$bad"
+    expect_overflow badgib second config || { echo "gib config value $bad"; false; }
+    grep -q 'process_gate_overflow_disk_floor_gib must be a number > 0 and <= 9999.999; refusing the overflow' "$SANDBOX/badgib.out" || { cat "$SANDBOX/badgib.out"; false; }
+  done
+  config_set process_gate_overflow_disk_floor_gib 40
+  expect_overflow strictgib second disk
+  for bad in lots '' 0 20.0000; do
+    expect_overflow badgibenv second config TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB="$bad" || { echo "gib env value '$bad'"; false; }
+    grep -q 'TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB must be a number > 0 and <= 9999.999; refusing the overflow' "$SANDBOX/badgibenv.out" || { cat "$SANDBOX/badgibenv.out"; false; }
+  done
+  config_set process_gate_overflow_disk_floor_gib 20
+  for bad in -1 100 '"5"' 0.0005 null; do
+    config_set process_gate_overflow_disk_floor_pct "$bad"
+    expect_overflow badpct second config || { echo "pct config value $bad"; false; }
+    grep -q 'process_gate_overflow_disk_floor_pct must be a number >= 0 and < 100; refusing the overflow' "$SANDBOX/badpct.out" || { cat "$SANDBOX/badpct.out"; false; }
+  done
+  config_set process_gate_overflow_disk_floor_pct 10
+  expect_overflow strictpct second disk
+  for bad in lots '' 100 5.0000; do
+    expect_overflow badpctenv second config TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT="$bad" || { echo "pct env value '$bad'"; false; }
+    grep -q 'TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT must be a number >= 0 and < 100; refusing the overflow' "$SANDBOX/badpctenv.out" || { cat "$SANDBOX/badpctenv.out"; false; }
+  done
+
+  # Ordinary heavy and light slots are completely unaffected by low disk or bad overflow disk config.
+  config_set process_gate_overflow_disk_floor_gib 0
+  printf 'healthy 0 disk 1048576/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  run env TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB=bad TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT=200 \
+    "${HEAVY[@]}" --lane ordinary-check -- true
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run env TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB=bad TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT=200 \
+    "${HEAVY[@]}" --light --lane light-check -- true
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # Primary gate also stays usable once free even when overflow disk config is invalid.
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
+  cd "$SANDBOX/second"
+  run "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate -- true
+  cd - >/dev/null
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'admitted process-gate primary on slot-0'* ]] || { echo "$output"; false; }
+}
+
+@test "in-process physical git identity resolves checkouts and linked worktrees without spawning git" {
+  git init -q "$SANDBOX/main"
+  git -C "$SANDBOX/main" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit -qm initial --allow-empty
+  mkdir -p "$SANDBOX/main/sub/deep" "$SANDBOX/plain"
+  git -C "$SANDBOX/main" config extensions.worktreeConfig true
+  git -C "$SANDBOX/main" worktree add -q -b linked "$SANDBOX/linked"
+  ln -s "$SANDBOX/linked" "$SANDBOX/alias"
+  git init -q --bare "$SANDBOX/main/nested-bare.git"
+  git init -q "$SANDBOX/custom"
+  mkdir -p "$SANDBOX/custom-tree"
+  git -C "$SANDBOX/custom" config core.worktree "$SANDBOX/custom-tree"
+  git init -q "$SANDBOX/barecfg"
+  git -C "$SANDBOX/barecfg" config core.bare true
+  git init -q "$SANDBOX/badext"
+  git -C "$SANDBOX/badext" config core.repositoryformatversion 1
+  git -C "$SANDBOX/badext" config extensions.unknownext true
+  git init -q "$SANDBOX/badver"
+  git -C "$SANDBOX/badver" config core.repositoryformatversion 2
+  printf '[core]\n\tfilemode = true\n' > "$SANDBOX/inc-noop.cfg"
+  git init -q "$SANDBOX/inccfg"
+  git -C "$SANDBOX/inccfg" config include.path "$SANDBOX/inc-noop.cfg"
+  git -C "$SANDBOX/main" worktree add -q -b linked-inc "$SANDBOX/linked-inc"
+  local inc_gd
+  inc_gd="$(git -C "$SANDBOX/linked-inc" rev-parse --git-dir)"
+  printf '[includeIf "gitdir:**"]\n\tpath = %s\n' "$SANDBOX/inc-noop.cfg" >> "$inc_gd/config.worktree"
+  git init -q "$SANDBOX/contcfg"
+  printf '[core]\n\tfilemode = \\\n\t\ttrue\n' >> "$SANDBOX/contcfg/.git/config"
+  mkdir -p "$SANDBOX/main/invalid-head/.git/objects" "$SANDBOX/main/invalid-head/.git/refs"
+  printf 'not-a-valid-head\n' > "$SANDBOX/main/invalid-head/.git/HEAD"
+  cp "$SANDBOX/main/.git/config" "$SANDBOX/main/invalid-head/.git/config"
+  mkdir -p "$SANDBOX/main/invalid-gitfile"
+  printf 'not-a-gitfile\n' > "$SANDBOX/main/invalid-gitfile/.git"
+  mkdir -p "$SANDBOX/sym-dotgit"
+  ln -s "$SANDBOX/main/.git" "$SANDBOX/sym-dotgit/.git"
+  git -C "$SANDBOX/main" worktree add -q -b inwt "$SANDBOX/inwt"
+  local inwt_gd
+  inwt_gd="$(git -C "$SANDBOX/inwt" rev-parse --git-dir)"
+  mkdir -p "$SANDBOX/inwt/wt-gitdir"
+  mv "$inwt_gd"/* "$SANDBOX/inwt/wt-gitdir/"
+  printf '%s\n' "$SANDBOX/main/.git" > "$SANDBOX/inwt/wt-gitdir/commondir"
+  printf 'gitdir: %s\n' "$SANDBOX/inwt/wt-gitdir" > "$SANDBOX/inwt/.git"
+
+  run perl -e '
+    use strict;
+    use warnings;
+    use Cwd ();
+    use Fcntl ();
+    use POSIX ();
+    use Time::HiRes ();
+    our $pressure_reap_pid;
+    our (%fake_dev, %fake_uid);
+    BEGIN {
+      *CORE::GLOBAL::stat = sub {
+        my ($arg) = @_;
+        my @st = CORE::stat($arg);
+        return @st unless @st;
+        $st[0] = $fake_dev{$arg} if defined $arg && exists $fake_dev{$arg};
+        $st[4] = $fake_uid{$arg} if defined $arg && exists $fake_uid{$arg};
+        return @st;
+      };
+      *CORE::GLOBAL::lstat = sub {
+        my ($arg) = @_;
+        my @st = CORE::lstat($arg);
+        return @st unless @st;
+        $st[0] = $fake_dev{$arg} if defined $arg && exists $fake_dev{$arg};
+        $st[4] = $fake_uid{$arg} if defined $arg && exists $fake_uid{$arg};
+        return @st;
+      };
+    }
+    my $src = do { local $/; open my $fh, "<", $ARGV[0] or die $!; <$fh> };
+    for my $fn (qw(monotime _pp_bounded _pp_slurp _pp_exec _pp_file _git_config_standard _git_identity_fast gate_identity)) {
+      $src =~ /(^sub \Q$fn\E\s*\{(?:[^\n]*\}\n|.*?^\}))/ms or die "missing sub $fn\n";
+      eval $1;
+      die "eval $fn: $@" if $@;
+    }
+    my $override;
+    sub test_knob { return $_[0] eq "TRELLIS_HEAVY_TEST_GIT" ? $override : undef; }
+
+    sub git_rev_parse_pair {
+      my ($dir) = @_;
+      chdir($dir) or die "$dir: $!";
+      my $out = _pp_bounded(8192, sub {
+        $ENV{GIT_CONFIG_NOSYSTEM} = 1;
+        $ENV{GIT_CONFIG_GLOBAL} = "/dev/null";
+        my $git = -x "/usr/bin/git" ? "/usr/bin/git" : "/bin/git";
+        return _pp_exec(16384, $git, "rev-parse", "--path-format=absolute",
+          "--is-inside-work-tree", "--show-toplevel", "--git-common-dir");
+      });
+      return "<undef>|<undef>" unless defined $out && $out =~ m{\Atrue\n(/[\x20-\x7e]+)\n(/[\x20-\x7e]+)\n\z};
+      my ($wt, $cm) = (Cwd::abs_path($1), Cwd::abs_path($2));
+      return "<undef>|<undef>" unless defined $wt && defined $cm && -d $wt && -d $cm;
+      my @st = stat($cm) or return "<undef>|<undef>";
+      return "$st[0]:$st[1]|$wt";
+    }
+
+    my $sb = $ARGV[1];
+    my @main_st = stat("$sb/main/.git") or die $!;
+    my $want_id = "$main_st[0]:$main_st[1]";
+
+    # Fast-path layouts must never invoke _pp_bounded / git rev-parse, and must equal git rev-parse.
+    for my $case (
+      ["$sb/main", "$sb/main"],
+      ["$sb/main/sub/deep", "$sb/main"],
+      ["$sb/linked", "$sb/linked"],
+      ["$sb/alias", "$sb/linked"],
+      ["$sb/inwt", "$sb/inwt"],
+    ) {
+      my $git_pair = git_rev_parse_pair($case->[0]);
+      die "$case->[0]: git mismatch $git_pair\n" unless $git_pair eq "$want_id|$case->[1]";
+      no warnings "redefine";
+      local *_pp_bounded = sub { die "unexpected _pp_bounded fallback in " . Cwd::getcwd() . "\n" };
+      chdir($case->[0]) or die $!;
+      my ($repo, $wt) = gate_identity();
+      die "$case->[0]: got=" . ($repo // "<undef>") . "," . ($wt // "<undef>") . "\n"
+        unless defined $repo && $repo eq $want_id && defined $wt && $wt eq $case->[1];
+    }
+
+    # Parity table for fail-closed fast-path guards: _git_identity_fast() must return
+    # undef and gate_identity() must equal git rev-parse across every non-standard layout.
+    # Cross-device filesystem boundaries ($cur_st[0] != $dev) and foreign-UID ownership
+    # ($st[4] == $>) require elevated mount/chown privileges and cannot be built in unprivileged Bats;
+    # their guards are exercises of stat-field equality in _git_identity_fast().
+    for my $case (
+      ["$sb/plain", 0],
+      ["$sb/main/.git", 0],
+      ["$sb/main/.git/refs", 0],
+      ["$sb/main/nested-bare.git", 0],
+      ["$sb/custom", 0],
+      ["$sb/custom-tree", 0],
+      ["$sb/barecfg", 0],
+      ["$sb/badext", 0],
+      ["$sb/badver", 0],
+      ["$sb/inccfg", 1],
+      ["$sb/linked-inc", 1],
+      ["$sb/contcfg", 1],
+      ["$sb/main/invalid-head", 1],
+      ["$sb/main/invalid-gitfile", 0],
+      ["$sb/sym-dotgit", 1],
+      ["$sb/inwt/wt-gitdir", 0],
+      ["$sb/inwt/wt-gitdir/logs", 0],
+    ) {
+      my ($dir, $expect_repo) = @$case;
+      my $want_pair = git_rev_parse_pair($dir);
+      if ($expect_repo) {
+        die "expected git repo in $dir, got $want_pair\n" if $want_pair eq "<undef>|<undef>";
+      } else {
+        die "expected git non-repo in $dir, got $want_pair\n" unless $want_pair eq "<undef>|<undef>";
+      }
+      chdir($dir) or die $!;
+      my $fast = _git_identity_fast();
+      die "fast path claimed $dir ($fast)\n" if defined $fast;
+      my ($repo, $wt) = gate_identity();
+      my $got_pair = (defined $repo ? $repo : "<undef>") . "|" . (defined $wt ? $wt : "<undef>");
+      die "parity mismatch in $dir: got=$got_pair want=$want_pair\n" unless $got_pair eq $want_pair;
+    }
+
+    # Cross-device filesystem boundaries ($cur_st[0] != $dev) and foreign-UID ownership
+    # ($cur_st[4]/$dot_st[4]/$gd_st[4]/$cm_st[4] == $>) cannot be constructed on disk
+    # without mount/chown privileges; verify each stat guard directly via synthetic stat fields.
+    my ($real_main, $real_linked) = (Cwd::abs_path("$sb/main"), Cwd::abs_path("$sb/linked"));
+    my $real_linked_gd = Cwd::abs_path("$sb/main/.git/worktrees/linked");
+    {
+      chdir("$real_main/sub/deep") or die $!;
+      local %fake_dev = ($real_main => ((CORE::stat($real_main))[0] ^ 1));
+      die "fast path crossed device boundary\n" if defined _git_identity_fast();
+    }
+    for my $foreign (
+      [$real_linked, $real_linked],
+      [$real_linked, "$real_linked/.git"],
+      [$real_linked, $real_linked_gd],
+      [$real_linked, "$real_main/.git"],
+    ) {
+      chdir($foreign->[0]) or die $!;
+      local %fake_uid = ($foreign->[1] => ($> + 1));
+      die "fast path accepted foreign owner on $foreign->[1]\n" if defined _git_identity_fast();
+    }
+
+    # TRELLIS_HEAVY_TEST_GIT bypasses the fast path so git fault-injection hooks stay authoritative.
+    chdir("$sb/linked") or die $!;
+    $override = "/nonexistent-git-override";
+    my @over = gate_identity();
+    die "expected override failure, got=@over\n" if @over;
+    print "ok\n";
+  ' "$REPO_ROOT/scripts/lib/heavy-supervisor.pl" "$SANDBOX"
+  [ "$status" -eq 0 ] && [ "$output" = "ok" ] || { echo "status=$status $output"; false; }
 }

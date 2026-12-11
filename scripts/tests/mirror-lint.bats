@@ -243,7 +243,7 @@ PY
     > "$MIRROR/core-rules/pi/extensions/trellis.ts"
   printf '#!/usr/bin/env bash\nset -euo pipefail\nexec "$HOME/.pi/hooks/$1"\n' \
     > "$MIRROR/core-rules/pi/hooks/dispatch.sh"
-  printf 'pi install npm:pi-antigravity@0.5.2\n/login antigravity\n' \
+  printf '# Pi compaction support\nLoad the local compaction extension.\n' \
     > "$MIRROR/core-rules/pi/patches/COMPACTION.md"
   printf -- '--- a/dist/index.js\n+++ b/dist/index.js\n' \
     > "$MIRROR/core-rules/pi/patches/pi-coding-agent-0.85.0-compaction-integrity.patch"
@@ -295,40 +295,25 @@ JSON
   [ -z "$output" ]
 }
 
-@test "canonical google-antigravity provider id remains publishable" {
-  printf 'flash: google-antigravity/gemini-3.8-flash:high\n' > "$MIRROR/omp-config.yml"
+@test "standalone harness id remains publishable while the old Pi package and provider are rejected" {
+  mkdir -p "$MIRROR/core-rules/pi/web-search"
+  printf 'trellis attach --harness antigravity /tmp/repo\n' > "$MIRROR/attach.md"
 
   run lint_mirror "$MIRROR"
 
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
 
-@test "live pi provider tokens are publishable" {
-  # The pi provider extension package and the bare lowercase pi provider id
-  # name live, current things — the retired harness was always prose-cased.
   printf 'pi install npm:pi-antigravity@0.5.2\n' > "$MIRROR/install.md"
-  printf 'Type `/login antigravity` and complete sign-in.\n' > "$MIRROR/login.md"
-  printf 'pi --offline --list-models antigravity\n' > "$MIRROR/probe.sh"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "prose-cased Antigravity is still rejected beside live pi tokens" {
-  # Case is the discriminator: allowing the lowercase id must not let the
-  # retired harness back in through the same file.
-  printf 'npm:pi-antigravity@0.5.2 is live; Google Antigravity is not\n' > "$MIRROR/mixed.md"
+  printf 'flash: google-antigravity/gemini-3.8-flash:high\n' > "$MIRROR/core-rules/pi/web-search/config.yml"
 
   run lint_mirror "$MIRROR"
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"mixed.md: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"install.md: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"core-rules/pi/web-search/config.yml: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
 }
 
-@test "bare pi provider id must not be embedded in a longer identifier" {
+@test "standalone harness id must not be embedded in a longer identifier" {
   printf 'antigravity-harness is retired\n' > "$MIRROR/suffixed.md"
   printf 'myantigravity shim\n' > "$MIRROR/prefixed.md"
 
@@ -339,8 +324,8 @@ JSON
   [[ "$output" == *"prefixed.md: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
 }
 
-@test "bare retired AntiGravity token is rejected beside the provider id" {
-  printf 'google-antigravity is current; the AntiGravity harness is retired\n' > "$MIRROR/README.md"
+@test "prose-cased retired AntiGravity is rejected beside the standalone harness id" {
+  printf 'Use --harness antigravity; AntiGravity was the old spelling\n' > "$MIRROR/README.md"
 
   run lint_mirror "$MIRROR"
 
@@ -944,193 +929,38 @@ JSON
   grep -qF 'README.md: local fleet project identifier must not publish' <<<"$output"
 }
 
-# --- Spec 047 adapter: path-scoped public-contract allowance ---------------
-# The adapter's own public contract is unavoidably capitalised. The allowance
-# is scoped to its paths and enumerates exact tokens, so these tests exist in
-# pairs: what the allowance must let through, and what it must still catch.
-# A widened allowance passes the positives and fails the negatives — which is
-# the only way this pair is worth having.
-
-@test "047 adapter public contract publishes inside its own paths" {
-  mkdir -p "$MIRROR/core-rules/pi/web-search/tests" "$MIRROR/scripts"
-  printf 'import { createAntigravityTransport } from "./antigravity.ts";\n' \
-    > "$MIRROR/core-rules/pi/web-search/index.ts"
-  printf 'export const ANTIGRAVITY_API = "antigravity-api";\n' \
-    >> "$MIRROR/core-rules/pi/web-search/index.ts"
-  printf 'const o = deps.env("ANTIGRAVITY_BASE_URL");\n' \
-    >> "$MIRROR/core-rules/pi/web-search/index.ts"
-  printf '// Antigravity-backed Google Search grounding.\n' \
-    >> "$MIRROR/core-rules/pi/web-search/index.ts"
-  printf '{"ideType":"ANTIGRAVITY"}\n' \
-    > "$MIRROR/core-rules/pi/web-search/tests/transport.test.ts"
-  printf 'env -u ANTIGRAVITY_HUB_VERSION -u ANTIGRAVITY_HUB_CL -u ANTIGRAVITY_HUB_OS\n' \
-    > "$MIRROR/scripts/pi-web-search-tests.sh"
+@test "the tracked Pi search extension and guide publish cleanly" {
+  local extension=core-rules/pi/extensions/trellis-web-search.ts
+  local guide=docs/pi-web-search.md
+  mkdir -p "$MIRROR/core-rules/pi/extensions" "$MIRROR/docs"
+  cp "$REPO_ROOT/$extension" "$MIRROR/$extension"
+  cp "$REPO_ROOT/$guide" "$MIRROR/$guide"
 
   run lint_mirror "$MIRROR"
 
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # GUARD ONLY: the guide stays in the sync allowlist. Source text, not the
+  # projection; the release rehearsal's staged output is the behavioural proof.
+  grep -qxF "  '$guide'" "$BATS_TEST_DIRNAME/../sync-to-template.sh"
 }
 
-@test "the retired harness spelling still fails INSIDE the allowed adapter paths" {
-  # The widest point of the allowance is where a stale reference would hide.
-  mkdir -p "$MIRROR/core-rules/pi/web-search"
-  printf 'The AntiGravity harness was retired.\n' \
-    > "$MIRROR/core-rules/pi/web-search/notes.ts"
+@test "old search transport settings are refused even on the formerly exempt paths" {
+  mkdir -p "$MIRROR/core-rules/pi/web-search" "$MIRROR/core-rules/pi/extensions" \
+    "$MIRROR/docs" "$MIRROR/scripts"
+  for path in core-rules/pi/web-search/index.ts \
+    core-rules/pi/extensions/trellis-web-search.ts docs/pi-web-search.md \
+    scripts/pi-web-search-tests.sh; do
+    printf '# Read ANTIGRAVITY_BASE_URL before issuing the request.\n' > "$MIRROR/$path"
+  done
 
   run lint_mirror "$MIRROR"
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"core-rules/pi/web-search/notes.ts: stale 'antigravity'"* ]] || false
-}
-
-@test "an unenumerated capitalised form fails inside the allowed adapter paths" {
-  mkdir -p "$MIRROR/core-rules/pi/web-search"
-  printf 'const s = "AntigravityFoo";\n' > "$MIRROR/core-rules/pi/web-search/x.ts"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"core-rules/pi/web-search/x.ts: stale 'antigravity'"* ]] || false
-}
-
-@test "an adapter contract token fails OUTSIDE the allowed adapter paths" {
-  # This is what a global token allowance would have broken.
-  printf 'const x = "ANTIGRAVITY_BASE_URL";\n' > "$MIRROR/README.md"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"README.md: stale 'antigravity'"* ]] || false
-}
-
-@test "an unenumerated ANTIGRAVITY_ env name fails inside the allowed adapter paths" {
-  # The adjacency rule must keep ANTIGRAVITY_ from acting as a prefix class:
-  # enumerating the names the adapter reads must not silently cover every
-  # future ANTIGRAVITY_* name, including one carrying a secret.
-  mkdir -p "$MIRROR/core-rules/pi/web-search"
-  printf 'const k = deps.env("ANTIGRAVITY_SECRET_KEY");\n' \
-    > "$MIRROR/core-rules/pi/web-search/leak.ts"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"core-rules/pi/web-search/leak.ts: stale 'antigravity'"* ]] || false
-}
-
-@test "the public web-search guide publishes with its env contract" {
-  # The guide carries the same ANTIGRAVITY_ env names as the adapter, so it is
-  # in the same path scope. Prose uses the lowercase provider id.
-  mkdir -p "$MIRROR/docs"
-  printf '# Web search in Pi (opt-in, backed by antigravity)\n' \
-    > "$MIRROR/docs/pi-web-search.md"
-  printf 'Set `ANTIGRAVITY_BASE_URL` only to a matching origin.\n' \
-    >> "$MIRROR/docs/pi-web-search.md"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "another docs page still fails on the same env name" {
-  # The guide's scope must not become a docs-wide allowance.
-  mkdir -p "$MIRROR/docs"
-  printf 'Set `ANTIGRAVITY_BASE_URL` here too.\n' > "$MIRROR/docs/other-guide.md"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/other-guide.md: stale 'antigravity'"* ]] || false
-}
-
-@test "the public web-search guide is in the sync allowlist (GUARD ONLY)" {
-  # SUPPLEMENTARY GUARD, NOT THE PROOF. This asserts on source text, so it
-  # cannot fail in the way a projection failure would: it still passes if a
-  # later exclusion, a payload_no_publish entry or a prune rule removes the
-  # file from the staged mirror. The behavioural proof that the guide reaches
-  # the mirror is the complete official projection, which lists
-  # docs/pi-web-search.md in the staged output by name; see the release
-  # rehearsal receipt. This test exists only so the allowlist entry cannot be
-  # dropped silently.
-  run grep -qxF "  'docs/pi-web-search.md'" \
-    "$BATS_TEST_DIRNAME/../sync-to-template.sh"
-
-  [ "$status" -eq 0 ]
-}
-
-# --- Spec 053 C6: the always-loaded pi web-search extension -----------------
-# One file, four exact whole tokens. Same pairing discipline as the 047 block:
-# the positives prove the allowance exists, the negatives prove it is neither
-# path-wide nor a prefix class.
-
-SEARCH_EXT=core-rules/pi/extensions/trellis-web-search.ts
-
-# The extension publishes from 1.3.12 (spec 056 hold lifted), so the two cases
-# that lint the real file run in the public mirror too.
-
-@test "053: the tracked web-search extension publishes at its own path" {
-  mkdir -p "$MIRROR/core-rules/pi/extensions"
-  cp "$REPO_ROOT/$SEARCH_EXT" "$MIRROR/$SEARCH_EXT"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "053: every allowed token passes inside the extension path" {
-  mkdir -p "$MIRROR/core-rules/pi/extensions"
-  printf 'async function searchAntigravity() {}\nlet antigravityError = null;\n' \
-    > "$MIRROR/$SEARCH_EXT"
-  printf 'const p = "Google Antigravity";\nconst t = "ANTIGRAVITY";\n' \
-    >> "$MIRROR/$SEARCH_EXT"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "053: the same extension fails at any other path" {
-  mkdir -p "$MIRROR/core-rules/pi/extensions"
-  cp "$REPO_ROOT/$SEARCH_EXT" "$MIRROR/core-rules/pi/extensions/other-search.ts"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"core-rules/pi/extensions/other-search.ts: stale 'antigravity'"* ]] || false
-}
-
-@test "053: an ANTIGRAVITY_ env name fails inside the extension path" {
-  # No prefix class: the 047 adapter's env names are not allowed here.
-  mkdir -p "$MIRROR/core-rules/pi/extensions"
-  printf 'const u = process.env.ANTIGRAVITY_BASE_URL;\n' > "$MIRROR/$SEARCH_EXT"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"$SEARCH_EXT: stale 'antigravity'"* ]] || false
-}
-
-@test "053: an unenumerated compound fails inside the extension path" {
-  mkdir -p "$MIRROR/core-rules/pi/extensions"
-  printf 'function fetchAntigravity() {}\n' > "$MIRROR/$SEARCH_EXT"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"$SEARCH_EXT: stale 'antigravity'"* ]] || false
-}
-
-@test "053: the retired harness spelling still fails inside the extension path" {
-  mkdir -p "$MIRROR/core-rules/pi/extensions"
-  printf '// The AntiGravity harness was retired.\n' > "$MIRROR/$SEARCH_EXT"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"$SEARCH_EXT: stale 'antigravity'"* ]] || false
+  for path in core-rules/pi/web-search/index.ts \
+    core-rules/pi/extensions/trellis-web-search.ts docs/pi-web-search.md \
+    scripts/pi-web-search-tests.sh; do
+    [[ "$output" == *"$path: stale 'antigravity'"* ]] || { echo "$output"; false; }
+  done
 }
 
 # --- Spec 072 T32: the generated release-metadata audit ---------------------

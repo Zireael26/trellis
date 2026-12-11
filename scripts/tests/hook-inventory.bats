@@ -6,7 +6,7 @@ ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 # exact local-template registration assertion below.
 is_local_template_only_hook() {
   case "$1" in
-    wiki-skill-suggest.sh|hookspath-guard.sh) return 0 ;;
+    hookspath-guard.sh) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -15,16 +15,7 @@ is_local_template_only_hook() {
 # registered SessionStart command; no manifest wires them directly.
 is_session_start_dispatched_hook() {
   case "$1" in
-    session-context.sh|post-compact-context.sh|inject-primer-index.sh) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# Retired from every manifest by 1.3.12 (E-15). The scripts stay as shims; the
-# registration test below asserts they are absent.
-is_retired_registration_hook() {
-  case "$1" in
-    skill-size-preflight.sh|truncation-check.sh|propose-rules.sh|primer-capture-nudge.sh) return 0 ;;
+    session-context.sh|post-compact-context.sh) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -43,22 +34,8 @@ is_retired_registration_hook() {
 # T34: the production templates register the native entry; the legacy hook
 # wiring checked in this file is the pinned legacy surface the native-miss
 # fallback renders (core-rules/legacy-hooks).
-
-# spec 1.3.12 (E-15): these hooks keep their scripts but are no longer
-# registered in any manifest. Adding one back needs this list edited.
-@test "retired hook registrations are absent and the kept guards and tripwire remain" {
+@test "kept guards and tripwire remain registered once per manifest" {
   local manifest name
-  for manifest in core-rules/legacy-hooks/claude-settings.local.json core-rules/templates/claude-settings.json \
-    core-rules/legacy-hooks/codex-hooks.local.json core-rules/codex/hooks.json; do
-    for name in skill-size-preflight truncation-check propose-rules primer-capture-nudge; do
-      jq -e --arg name "$name" '
-        [.hooks[][]?.hooks[]? | [.command] + (.args // []) | join(" ") | select(contains($name))] | length == 0
-      ' "$ROOT/$manifest" >/dev/null || {
-        echo "retired hook still registered in $manifest: $name"
-        return 1
-      }
-    done
-  done
   while IFS='|' read -r manifest name; do
     jq -e --arg name "/$name.sh" '
       [.hooks[][]?.hooks[]? | [.command] + (.args // []) | join(" ") | select(contains($name))] | length == 1
@@ -96,7 +73,6 @@ EOF
       herdr-foreman-session.sh|trellis-worktree-create.sh|trellis-worktree-remove.sh) continue ;;
     esac
     is_local_template_only_hook "$base" && continue
-    is_retired_registration_hook "$base" && continue
     is_session_start_dispatched_hook "$base" && continue
     jq -e --arg base "$base" \
       '[.hooks[][]?.hooks[]? | [.command] + (.args // []) | join(" ") | select(endswith("/" + $base) or endswith("/" + $base + "\""))] | length == 1' \
@@ -119,7 +95,7 @@ EOF
     done
   done
   for dispatcher in core-rules/hooks/session-start.sh core-rules/codex/hooks/session-start.sh; do
-    grep -qxF '  startup|resume) __ss_hooks="session-context.sh inject-primer-index.sh" ;;' "$ROOT/$dispatcher"
+    grep -qxF '  startup|resume) __ss_hooks="session-context.sh" ;;' "$ROOT/$dispatcher"
     grep -qxF '  compact) __ss_hooks="post-compact-context.sh" ;;' "$ROOT/$dispatcher"
   done
 }
@@ -147,39 +123,16 @@ _claude_template_hooks() {
 
 @test "the attach-rendered and legacy Claude templates register the same hooks but for the hook root" {
   local local_hooks legacy_hooks
-  local_hooks="$(_claude_template_hooks "$ROOT/core-rules/legacy-hooks/claude-settings.local.json" "wiki-skill-suggest hookspath-guard")"
+  local_hooks="$(_claude_template_hooks "$ROOT/core-rules/legacy-hooks/claude-settings.local.json" "hookspath-guard")"
   legacy_hooks="$(_claude_template_hooks "$ROOT/core-rules/templates/claude-settings.json" "env-echo")"
   legacy_hooks="$(jq -cn --argjson l "$local_hooks" --argjson g "$legacy_hooks" \
     '[range(0; $g | length) as $i | $g[$i]
       | if $l[$i].timeout == "if-filtered" then .timeout = "if-filtered" else . end]')"
-  [ "$(printf '%s' "$local_hooks" | jq 'length')" -ge 17 ]
+  [ "$(printf '%s' "$local_hooks" | jq 'length')" -ge 15 ]
   [ "$local_hooks" = "$legacy_hooks" ] || {
     diff <(printf '%s' "$local_hooks" | jq .) <(printf '%s' "$legacy_hooks" | jq .)
     false
   }
-}
-
-@test "explicit local-template-only hooks are wired once locally and absent from legacy manifests" {
-  local template legacy hook_path base
-  while IFS='|' read -r template legacy hook_path; do
-    base="${hook_path##*/}"
-    jq -e --arg suffix "/$hook_path\"" '
-      [.hooks[][]?.hooks[]? | [.command] + (.args // []) | join(" ")
-       | select(endswith($suffix) or endswith($suffix | rtrimstr("\""))) ] | length == 1
-    ' "$ROOT/$template" >/dev/null || {
-      echo "missing or duplicate local-template hook wiring: $template -> $hook_path"
-      return 1
-    }
-    jq -e --arg base "$base" '
-      [.hooks[][]?.hooks[]? | [.command] + (.args // []) | join(" ") | select(contains("/" + $base))] | length == 0
-    ' "$ROOT/$legacy" >/dev/null || {
-      echo "local-template-only hook leaked into legacy manifest: $legacy -> $base"
-      return 1
-    }
-  done <<'EOF'
-core-rules/legacy-hooks/claude-settings.local.json|core-rules/templates/claude-settings.json|core-rules/hooks/wiki-skill-suggest.sh
-core-rules/legacy-hooks/codex-hooks.local.json|core-rules/codex/hooks.json|core-rules/codex/hooks/wiki-skill-suggest.sh
-EOF
 }
 
 # spec 055 R4.4: the advisory PostToolUse(Bash) hookspath-guard is wired once per
@@ -363,17 +316,17 @@ _guarded_fallbacks() {
   done
 }
 
-@test "receipt and baseline leaves keep their paths and share canonical manifest libraries" {
+@test "baseline leaves keep their paths and share canonical manifest libraries" {
   run /bin/bash "$ROOT/scripts/lib/surface-plan.sh" --payload "$ROOT" --harness claude --harness codex
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   jq -e '
     .artifacts as $artifacts |
     all(["claude", "codex"][]; . as $h |
       (if $h == "claude" then "core-rules/hooks/" else "core-rules/codex/hooks/" end) as $leaf |
-      all(["decision-receipt.sh", "turn-baseline.sh"][]; . as $file |
+      all(["turn-baseline.sh"][]; . as $file |
         [$artifacts[] | select(.destination == ("." + $h + "/hooks/" + $file))]
         | length == 1 and .[0].source == ($leaf + $file)) and
-      all(["decision-receipt-core.sh", "decision-receipt-envelope.sh", "turn-baseline-core.sh"][]; . as $file |
+      all(["turn-baseline-core.sh"][]; . as $file |
         [$artifacts[] | select(.destination == ("." + $h + "/hooks/lib/" + $file))]
         | length == 1 and .[0].source == ("core-rules/hooks/lib/" + $file) and .[0].executable)
     )' <<<"$output" >/dev/null
@@ -467,7 +420,7 @@ _render_template() {
   ln -s "$tmp/payload-a" "$project/.trellis/runtime"
   ln -s "$tmp/payload-b" "$other/.trellis/runtime"
 
-  for entry in claude-settings.local.json:18 codex-hooks.local.json:16; do
+  for entry in claude-settings.local.json:15 codex-hooks.local.json:13; do
     name="${entry%%:*}" out="$tmp/rendered-$name"
     _render_template "$ROOT/core-rules/legacy-hooks/$name" "core-rules/templates/$name" > "$out"
     count="$(_check_rendered_roots "$out" "$project")" || { echo "$name: $count"; false; }
@@ -520,12 +473,34 @@ _render_template() {
     _render_template "$ROOT/core-rules/legacy-hooks/$name" "core-rules/templates/$name" > "$tmp/ok-$name"
     jq -e '[.. | strings | select(contains("__TRELLIS_"))] | length == 0' "$tmp/ok-$name" >/dev/null
 
-    # A pre-1.3.12 template still carries skill-size-preflight; this release's
-    # renderer must refuse it rather than render a route its dispatcher drops.
+    # The renderer must refuse any unknown SessionStart route rather than
+    # render a route its dispatcher drops.
     jq '.hooks.SessionStart[0].hooks += [.hooks.SessionStart[0].hooks[0]
-        | .command |= sub(" hook session-start "; " hook skill-size-preflight ")]' \
+        | .command |= sub(" hook session-start "; " hook retired-session-route ")]' \
       "$ROOT/core-rules/legacy-hooks/$name" > "$tmp/retired-$name"
     run _render_template "$tmp/retired-$name" "core-rules/templates/$name"
     [ "$status" -ne 0 ] || { echo "$name: retired fourth route rendered"; false; }
   done
+}
+
+@test "sealed native include graph excludes unregistered hook libraries kept on disk" {
+  python3 -I - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+source = (root / 'scripts/build-native-hooks.sh').read_text(encoding='utf-8').split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+ns = {}
+saved = sys.argv
+sys.argv = ['build-native-hooks', str(root)]
+try:
+    exec(compile(source.split('\ntry:\n', 1)[0], 'build-native-hooks.sh', 'exec'), ns)
+finally:
+    sys.argv = saved
+includes = ns['include_inputs'](root)
+manifest = json.loads((root / 'core-rules/inheritance-manifest.json').read_text(encoding='utf-8'))
+codex_sources = {l.get('source') for l in manifest['harnesses']['codex']['links']}
+for rel in ('core-rules/hooks/lib/code-reviewer.sh', 'core-rules/hooks/lib/inject-primer-index-core.sh'):
+    assert (root / rel).is_file(), f'expected kept library on disk: {rel}'
+    assert rel in codex_sources, f'expected kept library in inheritance-manifest.json: {rel}'
+    assert rel not in includes, f'unused library remained a sealed native include input: {rel}'
+PY
 }

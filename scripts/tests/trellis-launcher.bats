@@ -117,15 +117,15 @@ IFS= read -r line
 printf '%s\n' "$line"
 exit 3
 EOF
-      cp "$PAYLOAD/scripts/doctor.sh" "$PAYLOAD/core-rules/hooks/inject-primer-index.sh"
-      chmod 755 "$PAYLOAD/scripts/doctor.sh" "$PAYLOAD/core-rules/hooks/inject-primer-index.sh"
+      cp "$PAYLOAD/scripts/doctor.sh" "$PAYLOAD/core-rules/hooks/post-compact-context.sh"
+      chmod 755 "$PAYLOAD/scripts/doctor.sh" "$PAYLOAD/core-rules/hooks/post-compact-context.sh"
       ;;
     session-context)
       mkdir -p \
         "$PAYLOAD/core-rules/hooks/lib" \
         "$PAYLOAD/core-rules/codex/hooks/lib"
       cp "$DISPATCHER_TEMPLATE" "$PAYLOAD/scripts/trellis"
-      for hook in session-start session-context inject-primer-index; do
+      for hook in session-start session-context; do
         cp "$REPO_ROOT/core-rules/hooks/$hook.sh" "$PAYLOAD/core-rules/hooks/$hook.sh"
         cp "$REPO_ROOT/core-rules/codex/hooks/$hook.sh" "$PAYLOAD/core-rules/codex/hooks/$hook.sh"
         chmod 755 "$PAYLOAD/core-rules/hooks/$hook.sh" "$PAYLOAD/core-rules/codex/hooks/$hook.sh"
@@ -147,7 +147,7 @@ EOF
       cp "$DISPATCHER_TEMPLATE" "$PAYLOAD/scripts/trellis"
       for dir in core-rules/hooks core-rules/codex/hooks; do
         cp -R "$REPO_ROOT/$dir/lib" "$PAYLOAD/$dir/lib"
-        for hook in session-start session-context inject-primer-index post-compact-context; do
+        for hook in session-start session-context post-compact-context; do
           cp "$REPO_ROOT/$dir/$hook.sh" "$PAYLOAD/$dir/$hook.sh"
           chmod 755 "$PAYLOAD/$dir/$hook.sh"
         done
@@ -162,7 +162,7 @@ EOF
         [ "$fixture" != native-session ] || continue
         # Members that expose how the dispatcher judged them. Behaviour is read
         # at run time from $SANDBOX/member-mode so one sealed release serves all.
-        for hook in session-context inject-primer-index post-compact-context; do
+        for hook in session-context post-compact-context; do
           cat > "$PAYLOAD/$dir/$hook.sh" <<EOF
 #!/usr/bin/env bash
 input="\$(cat)"
@@ -170,7 +170,7 @@ input="\$(cat)"
 /usr/bin/env | /usr/bin/grep -Ev '^(_|SHLVL|PWD|OLDPWD)=' | LC_ALL=C /usr/bin/sort > '$SANDBOX/member-env-$hook'
 printf '%s' "\$input" > '$SANDBOX/member-stdin-$hook'
 case "\$(cat '$SANDBOX/member-mode' 2>/dev/null)/$hook" in
-  fail/inject-primer-index) exit 3 ;;
+  fail/session-context) exit 3 ;;
   junk/session-context) printf 'not json\n'; exit 0 ;;
   two/session-context) printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"one"}} null {"hookSpecificOutput":{"additionalContext":"two"}}' ;;
   controls/*) printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"tab\\t del\\u007f \\u0001 \\"q\\" \\u00e9 \\ud83d\\ude00"}}' ;;
@@ -317,17 +317,24 @@ EOF
       printf '%s\n' "$version" > "$PAYLOAD/core-rules/VERSION"
       ;;
     session-primer)
-      mkdir -p "$PAYLOAD/core-rules/hooks"
+      mkdir -p "$PAYLOAD/core-rules/hooks" "$PAYLOAD/core-rules/codex/hooks"
       cp "$DISPATCHER_TEMPLATE" "$PAYLOAD/scripts/trellis"
-      cat > "$PAYLOAD/core-rules/hooks/inject-primer-index.sh" <<'EOF'
+      cat > "$PAYLOAD/core-rules/hooks/post-compact-context.sh" <<'EOF'
 #!/bin/bash
-printf 'trusted-primer:%s:%s git-dir=%s git-work-tree=%s fsmonitor=%s hooks=%s no-system=%s global=%s\n' \
+printf 'trusted-compact:%s:%s git-dir=%s git-work-tree=%s fsmonitor=%s hooks=%s no-system=%s global=%s\n' \
   "$CLAUDE_PROJECT_DIR" "$TRELLIS_ROOT" "${GIT_DIR-unset}" "${GIT_WORK_TREE-unset}" \
   "${GIT_CONFIG_VALUE_0-unset}" "${GIT_CONFIG_VALUE_1-unset}" \
   "${GIT_CONFIG_NOSYSTEM-unset}" "${GIT_CONFIG_GLOBAL-unset}"
 EOF
-      chmod 755 "$PAYLOAD/core-rules/hooks/inject-primer-index.sh"
-      # Still on disk for project-local opt-in; the retired route must not run it.
+      chmod 755 "$PAYLOAD/core-rules/hooks/post-compact-context.sh"
+      # Retired routes must answer with a silent no-op even if scripts exist.
+      cat > "$PAYLOAD/core-rules/hooks/inject-primer-index.sh" <<'EOF'
+#!/bin/bash
+: > "${CLAUDE_PROJECT_DIR:-$CODEX_PROJECT_DIR}/primer-ran"
+printf 'injected primer index\n'
+EOF
+      cp "$PAYLOAD/core-rules/hooks/inject-primer-index.sh" "$PAYLOAD/core-rules/codex/hooks/inject-primer-index.sh"
+      chmod 755 "$PAYLOAD/core-rules/hooks/inject-primer-index.sh" "$PAYLOAD/core-rules/codex/hooks/inject-primer-index.sh"
       cat > "$PAYLOAD/core-rules/hooks/skill-size-preflight.sh" <<'EOF'
 #!/bin/bash
 : > "$CLAUDE_PROJECT_DIR/preflight-ran"
@@ -509,7 +516,7 @@ PY
 
 @test "T59 reviewer corpus covers every verdict class on all four metadata routes" {
   run python3 -I "$REPO_ROOT/scripts/tests/helpers/metadata-parity-corpus.py" "$SANDBOX/reviewer-corpus"
-  [ "$status" -eq 0 ] && [ "$output" = 490 ] || { echo "$status: $output"; false; }
+  [ "$status" -eq 0 ] && [ "$output" = 509 ] || { echo "$status: $output"; false; }
   python3 -I - "$LAUNCHER_TEMPLATE" "$SANDBOX/reviewer-jq-validator" <<'PY'
 import pathlib,sys
 s=pathlib.Path(sys.argv[1]).read_text();start=s.index('launcher_validate_machine_config() {');end=s.index('\n}',start)+2
@@ -1310,7 +1317,7 @@ PY
     run /bin/bash -c '
       printf "%s\n" "caller stdin: spaces and backslash \\" |
         "$1" "$2" "${@:3}"
-    ' _ "$LAUNCHER" "$route" inject-primer-index claude "$SANDBOX/projects"
+    ' _ "$LAUNCHER" "$route" post-compact-context claude "$SANDBOX/projects"
     [ "$status" -eq 3 ] || { echo "$output"; false; }
     [ "$output" = 'caller stdin: spaces and backslash \' ]
     assert_no_execution_snapshot
@@ -1466,9 +1473,8 @@ EOF
 }
 
 # `$PWD` is where the session started, which for a Codex session is routinely a
-# subdirectory rather than the project root — and `context-log.md` and
-# `.claude/primers/INDEX.md` both live at the root, so the hooks would find
-# nothing and inject nothing without ever saying so.
+# subdirectory rather than the project root — and `context-log.md` lives at the
+# root, so the hooks would find nothing and inject nothing without ever saying so.
 @test "a SessionStart project dir inside a project resolves to the attachment root" {
   make_release 1.2.3 session-context
   make_poisoned_project_runtime
@@ -1515,24 +1521,24 @@ EOF
   make_release 1.2.3 session-primer
   mkdir -p "$SANDBOX/projects/valid"
 
-  run_launcher hook inject-primer-index claude "$SANDBOX/projects/valid"
+  run_launcher hook post-compact-context claude "$SANDBOX/projects/valid"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   # The executed payload is a sealed execution snapshot of the configured
   # release, never the installed release directory itself. This fixture does
   # not declare the exec-snapshot capability, so like a release before 1.4.0
   # it runs from a per-run snapshot, removed again on the way out.
-  [[ "$output" == *"trusted-primer:$SANDBOX/projects/valid:$TRELLIS_HOME/releases/.tmp.1.2.3.exec."*"/payload "* ]] ||
+  [[ "$output" == *"trusted-compact:$SANDBOX/projects/valid:$TRELLIS_HOME/releases/.tmp.1.2.3.exec."*"/payload "* ]] ||
     { echo "$output"; false; }
-  [[ "$output" != *"trusted-primer:$SANDBOX/projects/valid:$PAYLOAD "* ]] ||
+  [[ "$output" != *"trusted-compact:$SANDBOX/projects/valid:$PAYLOAD "* ]] ||
     { echo "$output"; false; }
   assert_no_execution_snapshot
   [ ! -e "$TRELLIS_HOME/releases/.exec" ]
 }
 
-# Projects rendered by 1.3.11 and earlier still register skill-size-preflight.
-# The active dispatcher answers that retired route with a silent no-op so a
-# project left on an older release does not fail every session.
-@test "SessionStart answers the retired skill-size-preflight route with a silent no-op" {
+# Older rendered settings still register skill-size-preflight (≤ 1.3.11) or
+# inject-primer-index (≤ 1.3.21). The active dispatcher answers those retired
+# routes with a silent no-op so projects left on older renders start cleanly.
+@test "SessionStart answers retired skill-size-preflight and inject-primer-index routes with a silent no-op" {
   make_release 1.2.3 session-primer
   mkdir -p "$SANDBOX/projects/valid"
 
@@ -1542,14 +1548,23 @@ EOF
   [ ! -e "$SANDBOX/projects/valid/preflight-ran" ]
   assert_no_execution_snapshot
 
+  for harness in claude codex; do
+    run_launcher hook inject-primer-index "$harness" "$SANDBOX/projects/valid"
+    [ "$status" -eq 0 ] || { echo "$harness: $output"; false; }
+    [ -z "$output" ] || { echo "$harness: $output"; false; }
+    [ ! -e "$SANDBOX/projects/valid/primer-ran" ]
+    assert_no_execution_snapshot
+  done
+
   run_launcher hook skill-size-preflight codex "$SANDBOX/projects/valid"
   [ "$status" -eq 2 ]
   [[ "$output" == *'unsupported SessionStart hook route: codex/skill-size-preflight'* ]] || { echo "$output"; false; }
 
-  run_launcher hook truncation-check claude "$SANDBOX/projects/valid"
+  run_launcher hook reread-guard claude "$SANDBOX/projects/valid"
   [ "$status" -eq 2 ]
-  [[ "$output" == *'unsupported SessionStart hook route: claude/truncation-check'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'unsupported SessionStart hook route: claude/reread-guard'* ]] || { echo "$output"; false; }
   [ ! -e "$SANDBOX/projects/valid/preflight-ran" ]
+  [ ! -e "$SANDBOX/projects/valid/primer-ran" ]
 }
 
 @test "SessionStart drops inherited Git execution controls before the verified hook" {
@@ -1559,7 +1574,7 @@ EOF
   run env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
     GIT_DIR="$SANDBOX/poisoned-git" GIT_WORK_TREE="$SANDBOX/poisoned-worktree" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=true \
-    "$LAUNCHER" hook inject-primer-index claude "$SANDBOX/projects/valid"
+    "$LAUNCHER" hook post-compact-context claude "$SANDBOX/projects/valid"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *'git-dir=unset git-work-tree=unset fsmonitor=false hooks=/dev/null no-system=1 global=/dev/null'* ]] || { echo "$output"; false; }
 }
@@ -2425,9 +2440,10 @@ warm_native_session() {
   pin_native_launcher
   session_shell_reference
   PROJECT="$SANDBOX/projects/session project"
-  mkdir -p "$PROJECT/.trellis/runtime" "$PROJECT/sub dir"
+  mkdir -p "$PROJECT/.trellis/runtime" "$PROJECT/sub dir" "$PROJECT/.claude/primers"
   git init -q "$PROJECT"
   printf '# Context log\nbranch: main, last step é\n' > "$PROJECT/context-log.md"
+  printf '%s\n' '- [alpha](./alpha.md) — alpha primer' > "$PROJECT/.claude/primers/INDEX.md"
   # The first call is a cold stamp miss on the complete canonical route.
   printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
     "$LAUNCHER" hook session-start claude "$PROJECT" > /dev/null 2>&1 || true
@@ -2447,6 +2463,9 @@ warm_native_session() {
   done
   session_pair claude "$PROJECT" '{"source":"startup"}'
   grep -q 'branch: main, last step é' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
+  if grep -q 'alpha\|## Primers' "$SANDBOX/native-out"; then
+    cat "$SANDBOX/native-out"; false
+  fi
 }
 
 @test "T24 native session-start runs members in process and judges them like the shell dispatcher" {

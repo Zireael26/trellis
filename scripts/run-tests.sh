@@ -784,10 +784,8 @@ shellcheck_tree() {
 }
 
 # Ruff is pinned on the command line (spec 058): `--isolated` ignores every
-# config file and `--select` fixes the rule set, because the default set differs
-# between binaries — 0.16.7 finds 35 errors here that 0.15.5 (CI's pin) does
-# not. The `ruff:` line records which binary the receipt used; it never fails
-# the stage, and a missing ruff still fails the next command.
+# config file and `--select` fixes the rule set across Ruff releases. The
+# `ruff:` line records the binary path and version used by the stage.
 aeo_static_and_python() {
   local _ruff_bin _ruff_ver
   if _ruff_bin="$(command -v ruff)" && _ruff_ver="$(ruff --version 2>/dev/null)"; then
@@ -819,6 +817,7 @@ else
   stage "POSIX bootstrap prologues" bats scripts/tests/posix-bootstrap-prologue.bats
   stage "AEO contract, static, and entrypoint" aeo_static_and_python
   stage "conformance-check" bash scripts/conformance-check.sh
+  stage "prose line citations" bash scripts/check-prose-line-citations.sh
 fi
 
 if [ "$QUICK" -eq 0 ] && [ "$NATIVE_CARGO_ONLY" -eq 0 ]; then

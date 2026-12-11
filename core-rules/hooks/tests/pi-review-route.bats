@@ -14,7 +14,6 @@ assert_valid_findings() {
 }
 
 LIB="$HOOKS_DIR/lib/code-reviewer.sh"
-HOOK="$HOOKS_DIR/code-review-subagent.sh"
 SESSION_HOOK="$HOOKS_DIR/herdr-foreman-session.sh"
 
 REVIEW_INPUT='diff --git a/fixture.txt b/fixture.txt
@@ -96,7 +95,6 @@ print(json.dumps({
         {"provider": "opencode-go", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "nous-portal", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "meta", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
-        {"provider": "antigravity", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "opencode", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "opencode-go-2", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
     ],
@@ -121,9 +119,7 @@ make_deciding_reviewer_state() {
   local workspace="${3:-fixture-scope}"
   local pane="${4:-fixture-terminal}"
   local state="$home/.trellis/state/roles-resolved.json"
-  local default_impl="neon-medium"
-  [ "$(date +%Y-%m-%d)" \> "2026-12-05" ] || default_impl="sol-xhigh"
-  local implementer="${5:-$default_impl}"  # the default roster's active implementer head
+  local implementer="${5:-}"
   local resolver
   resolver="$(make_active_release_resolver "$home")"
 
@@ -132,6 +128,7 @@ make_deciding_reviewer_state() {
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import sys
 
@@ -150,7 +147,6 @@ usage = {
         {"provider": "opencode-go", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "nous-portal", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "meta", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
-        {"provider": "antigravity", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "opencode", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "opencode-go-2", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
     ],
@@ -163,6 +159,10 @@ spec.loader.exec_module(rr)
 rr.load_usage = lambda ttl, fresh, usage_source="openusage": (usage, "fixture")
 rr.auth_probe_passes = lambda candidate, cache: True
 rr.live_probe_passes = lambda candidate, cache: True
+if not implementer:
+    with open(rr.ROLES, encoding="utf-8") as policy:
+        roles, _ = rr.resolve(json.load(policy), usage)
+    implementer = roles["implementer"]["chosen"]["agent"]
 sys.argv = [resolver_path, "--implementer", implementer]
 with contextlib.redirect_stdout(io.StringIO()):
     rr.main()
@@ -175,6 +175,7 @@ assert_pi_reviewer_fail_closed() {
   local fake_home="$1"
   local workspace="${2:-fixture-scope}"
   local pane="${3:-fixture-terminal}"
+  local expected_diagnostic="${4:-}"
   local marker stub_dir path_backup claude_dir
   marker="$(mktemp "$BATS_TMPDIR/failclosed.XXXXXX")"
   stub_dir="$(make_pi_stub "$marker")"
@@ -188,6 +189,7 @@ assert_pi_reviewer_fail_closed() {
   export PATH="$path_backup"
   [ "$status" -eq 0 ]
   [[ "${lines[${#lines[@]}-1]}" == '{"status":"degraded","findings":[]}' ]] || { echo "GOT:[$output]"; false; }
+  [[ -z "$expected_diagnostic" || "$output" == *"$expected_diagnostic"* ]] || { echo "$output"; return 1; }
   grep -q RAN_PI "$marker" && { echo "pi should not have run"; false; }
   [ ! -s "$TOMBSTONE" ] || { cat "$TOMBSTONE"; false; }
   rm -rf "$stub_dir" "$claude_dir"
@@ -325,33 +327,39 @@ assert_review_stays_outside_hc() {
   assert_review_stays_outside_hc HERDR_WORKSPACE_ID=fixture-scope HERDR_PANE_ID=fixture-terminal HERDR_ENV=1
 }
 
-@test "pi-review: refuses a policy-consistent resolved Anthropic model" {
+assert_policy_consistent_model_refused() {
+  local rejected="$1" diagnostic="$2"
   setup_tombstone
   FAKE_HOME="$(mktemp -d "$BATS_TMPDIR/fakehome.XXXXXX")"
   STATE="$(make_deciding_reviewer_state "$FAKE_HOME")"
   POLICY="$FAKE_HOME/.trellis/releases/1.2.3/payload/core-rules/skills/herdr-foreman/roles.json"
-  python3 - "$STATE" "$POLICY" <<'PY'
+  python3 - "$STATE" "$POLICY" "$rejected" <<'PY'
 import hashlib, json, sys
-state_path, policy_path = sys.argv[1:]
+state_path, policy_path, rejected = sys.argv[1:]
 with open(policy_path, encoding="utf-8") as source:
     policy = json.load(source)
 with open(state_path, encoding="utf-8") as source:
     artifact = json.load(source)
 reviewer_agent = artifact["roles"]["reviewer"]["chosen"]["agent"]
 policy["agents"][reviewer_agent].update({
-    "model": "google-antigravity/claude-opus-9:xhigh",
+    "model": rejected,
     "effort": "xhigh",
 })
 with open(policy_path, "w", encoding="utf-8") as destination:
     json.dump(policy, destination)
 with open(policy_path, "rb") as source:
     policy_bytes = source.read()
-for candidate in (
-    artifact["roles"]["reviewer"]["chosen"],
-    *artifact["roles"]["reviewer"]["trail"],
-):
-    if candidate.get("agent") == reviewer_agent:
-        candidate["model"] = "google-antigravity/claude-opus-9:xhigh"
+def rewrite_candidates(value):
+    if isinstance(value, dict):
+        if value.get("agent") == reviewer_agent and "model" in value:
+            value["model"] = rejected
+        for child in value.values():
+            rewrite_candidates(child)
+    elif isinstance(value, list):
+        for child in value:
+            rewrite_candidates(child)
+
+rewrite_candidates(artifact["roles"])
 artifact["roles_policy"] = {
     "roles_sha256": hashlib.sha256(policy_bytes).hexdigest(),
     "cache_ttl_seconds": policy["cache_ttl_seconds"],
@@ -360,9 +368,18 @@ with open(state_path, "w", encoding="utf-8") as destination:
     json.dump(artifact, destination)
 PY
   chmod 600 "$STATE"
-  assert_pi_reviewer_fail_closed "$FAKE_HOME"
+  assert_pi_reviewer_fail_closed "$FAKE_HOME" fixture-scope fixture-terminal "$diagnostic"
   rm -rf "$FAKE_HOME"
   teardown_tombstone
+}
+
+@test "pi-review: refuses a policy-consistent resolved Anthropic model" {
+  assert_policy_consistent_model_refused "opencode-go/claude-opus-9:xhigh" "looks Anthropic"
+}
+
+@test "pi-review: refuses a policy-consistent retired model before invoking pi" {
+  assert_policy_consistent_model_refused "opencode-go/gemini-retired:xhigh" "uses a retired pi route"
+  assert_policy_consistent_model_refused "agy/stale-alias:xhigh" "uses a retired pi route"
 }
 
 @test "pi-review: rejects a stale deciding artifact" {
@@ -537,49 +554,6 @@ PY
   rm -f "$RESOLVER_MARKER"
 }
 
-@test "code-review-subagent inside hc routes to pi, never claude" {
-  setup_project_dir
-  setup_tombstone
-  (
-    cd "$PROJECT_DIR" || exit 1
-    printf 'def a():\n    return 1\n' >a.py
-    printf 'def b():\n    return 2\n' >b.py
-    printf 'def c():\n    return 3\n' >c.py
-    git add -A
-  )
-
-  FAKE_HOME="$(mktemp -d "$BATS_TMPDIR/fakehome.XXXXXX")"
-  STATE="$(make_deciding_reviewer_state "$FAKE_HOME")"
-  HOME_BACKUP="${HOME:-}"
-  TRELLIS_HOME_BACKUP="${TRELLIS_HOME:-}"
-  export HOME="$FAKE_HOME"
-  export TRELLIS_HOME="$FAKE_HOME/.trellis"
-  unset CODE_REVIEWER_CMD
-  export HC_SCOPE=fixture-scope HC_TERMINAL_ID=fixture-terminal
-  MARKER="$(mktemp "$BATS_TMPDIR/hookran.XXXXXX")"
-  STUB_DIR="$(make_pi_stub "$MARKER")"
-  PATH_BACKUP="$PATH"
-  CLAUDE_DIR="$(make_tombstone_claude)"
-  export PATH="$STUB_DIR:$CLAUDE_DIR:$PATH"
-  run_with_stderr "$HOOK" '{"stop_hook_active":false}'
-  unset HC_SCOPE HC_TERMINAL_ID
-  export PATH="$PATH_BACKUP"
-  export HOME="$HOME_BACKUP"
-  if [ -n "$TRELLIS_HOME_BACKUP" ]; then
-    export TRELLIS_HOME="$TRELLIS_HOME_BACKUP"
-  else
-    unset TRELLIS_HOME
-  fi
-  RAN="$(cat "$MARKER" 2>/dev/null || true)"
-  rm -rf "$FAKE_HOME" "$STUB_DIR" "$CLAUDE_DIR"
-  rm -f "$MARKER"
-
-  [ "$status" -eq 0 ]
-  [[ "$RAN" == *RAN_PI* ]] || { echo "expected the pi route to run; stderr: $stderr"; false; }
-  [ ! -s "$TOMBSTONE" ] || { echo "CLAUDE REACHED:"; cat "$TOMBSTONE"; false; }
-  teardown_tombstone
-}
-
 @test "code-reviewer validator enforces the SC7 independence fixture set" {
   FAKE_HOME="$(mktemp -d "$BATS_TMPDIR/fakehome.XXXXXX")"
   POLICY="$(make_active_release_policy "$FAKE_HOME")"
@@ -622,129 +596,4 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"code-reviewer enforces SC7"* ]] || false
   rm -rf "$FAKE_HOME"
-}
-
-# --- Spec 073: the hc scope matrix through BOTH deployed review hooks --------
-# A valid hc-scoped decision routes to pi and completes the review; a decision
-# from another hc terminal (reused terminal id, or the same scope under another
-# id) or in the old herdr workspace/pane format runs neither pi nor Claude and
-# mints no completed-review marker. The old HERDR_* variables change nothing.
-
-deploy_codex_review_hook() {
-  local hookdir
-  hookdir="$(mktemp -d "$BATS_TMPDIR/codexdeploy.XXXXXX")/.codex/hooks"
-  mkdir -p "$hookdir/lib"
-  cp "$CODEX_HOOKS_DIR/code-review-subagent.sh" "$hookdir/code-review-subagent.sh"
-  cp "$HOOKS_DIR/lib/code-review-subagent-core.sh" "$HOOKS_DIR/lib/code-reviewer.sh" "$hookdir/lib/"
-  # Standalone copies must carry the trusted resolver introduced by T29 M4.
-  # Registered hooks instead resolve it from the immutable payload tree.
-  cp "$HOOKS_DIR/../../scripts/lib/trellis-python.sh" "$hookdir/lib/trellis-python.sh"
-  cp "$CODEX_HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps-heavy.sh" "$CODEX_HOOKS_DIR/lib/pm.sh" "$CODEX_HOOKS_DIR/lib/autonomy.sh" "$hookdir/lib/"
-  chmod +x "$hookdir/code-review-subagent.sh" "$hookdir/lib/code-reviewer.sh"
-  printf '%s' "$hookdir/code-review-subagent.sh"
-}
-
-# hook_case HARNESS SCOPE TERMINAL ARTIFACT_SCOPE ARTIFACT_TERMINAL [old-format] [legacy-env]
-# Sets RAN, CLAUDE_RAN and MARKERS for the caller.
-hook_case() {
-  local harness="$1" scope="$2" terminal="$3" a_scope="$4" a_terminal="$5" old="${6:-}" legacy="${7:-}"
-  local hook fake_home marker stub_dir claude_dir path_backup
-  setup_project_dir
-  (
-    cd "$PROJECT_DIR" || exit 1
-    printf 'def a():\n    return 1\n' >a.py
-    printf 'def b():\n    return 2\n' >b.py
-    printf 'def c():\n    return 3\n' >c.py
-    git add -A
-  )
-  fake_home="$(mktemp -d "$BATS_TMPDIR/fakehome.XXXXXX")"
-  STATE="$(make_deciding_reviewer_state "$fake_home" "$a_scope:fixture-pass" "$a_scope" "$a_terminal")"
-  if [ "$old" = old-format ]; then
-    python3 - "$STATE" <<'PY'
-import json, os, sys
-path = sys.argv[1]
-artifact = json.load(open(path))
-scope = artifact["resolution_scope"]
-scope["herdr_workspace_id"] = scope.pop("hc_scope")
-scope["herdr_pane_id"] = scope.pop("hc_terminal_id")
-with open(path, "w") as sink:
-    json.dump(artifact, sink)
-os.chmod(path, 0o600)
-PY
-  fi
-  marker="$(mktemp "$BATS_TMPDIR/hookran.XXXXXX")"
-  stub_dir="$(make_pi_stub "$marker")"
-  claude_dir="$(make_tombstone_claude)"
-  path_backup="$PATH"
-  if [ "$harness" = codex-registered ]; then
-    # Use the shipped registration command, not a hand-written approximation:
-    # since T34 the shell form is the pinned legacy surface (the native Stop
-    # route runs the review member in the companion, covered by events.rs).
-    # The real-attach proof additionally checks this layout in a sealed release.
-    mkdir -p "$PROJECT_DIR/.trellis"
-    # Actual attach excludes its managed runtime anchor from the agent diff.
-    printf '/.trellis/\n' >> "$PROJECT_DIR/.git/info/exclude"
-    ln -s "$(cd "$HOOKS_DIR/../.." && pwd -P)" "$PROJECT_DIR/.trellis/runtime"
-    hook="$(jq -r '.hooks.Stop[].hooks[] | select(.command | contains("/code-review-subagent.sh")) | .command' \
-      "$HOOKS_DIR/../legacy-hooks/codex-hooks.local.json")"
-    [ -r "$PROJECT_DIR/.trellis/runtime/scripts/lib/trellis-python.sh" ] || return 1
-    run env -u CODE_REVIEWER_CMD -u CLAUDE_PROJECT_DIR -u TRELLIS_ROOT CODEX_PROJECT_DIR="$PROJECT_DIR" \
-      HOME="$fake_home" TRELLIS_HOME="$fake_home/.trellis" \
-      HC_SCOPE="$scope" HC_TERMINAL_ID="$terminal" ${legacy:+HERDR_ENV=1 HERDR_WORKSPACE_ID=w HERDR_PANE_ID=p} \
-      PATH="$stub_dir:$claude_dir:$path_backup" bash -c "$hook" <<<'{}'
-    MARKERS="$(find "$PROJECT_DIR" -maxdepth 2 -type f -name '.review-done-*' | wc -l | tr -d ' ')"
-  elif [ "$harness" = codex ]; then
-    hook="$(deploy_codex_review_hook)"
-    run env -u CODE_REVIEWER_CMD -u CLAUDE_PROJECT_DIR CODEX_PROJECT_DIR="$PROJECT_DIR" \
-      HOME="$fake_home" TRELLIS_HOME="$fake_home/.trellis" \
-      HC_SCOPE="$scope" HC_TERMINAL_ID="$terminal" ${legacy:+HERDR_ENV=1 HERDR_WORKSPACE_ID=w HERDR_PANE_ID=p} \
-      PATH="$stub_dir:$claude_dir:$path_backup" bash "$hook" <<<'{}'
-    MARKERS="$(find "$PROJECT_DIR" -maxdepth 2 -type f -name '.review-done-*' | wc -l | tr -d ' ')"
-  else
-    run env -u CODE_REVIEWER_CMD CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
-      HOME="$fake_home" TRELLIS_HOME="$fake_home/.trellis" \
-      HC_SCOPE="$scope" HC_TERMINAL_ID="$terminal" ${legacy:+HERDR_ENV=1 HERDR_WORKSPACE_ID=w HERDR_PANE_ID=p} \
-      PATH="$stub_dir:$claude_dir:$path_backup" bash "$HOOK" <<<'{"stop_hook_active":false}'
-    MARKERS="$(find "$PROJECT_DIR/.claude" -maxdepth 1 -type f -name '.review-done-*' 2>/dev/null | wc -l | tr -d ' ')"
-  fi
-  RAN="$(cat "$marker" 2>/dev/null || true)"
-  CLAUDE_RAN="$(cat "$TOMBSTONE" 2>/dev/null || true)"
-  rm -rf "$fake_home" "$stub_dir" "$claude_dir" "$PROJECT_DIR"
-  rm -f "$marker"
-}
-
-@test "deployed hooks: a valid hc decision routes to pi and completes the review" {
-  local harness legacy
-  for harness in claude codex codex-registered; do
-    for legacy in "" legacy; do
-      setup_tombstone
-      hook_case "$harness" fixture-scope t3 fixture-scope t3 "" "$legacy"
-      [ "$status" -eq 0 ] || { echo "$harness/$legacy: $output"; false; }
-      [[ "$RAN" == *RAN_PI* ]] || { echo "$harness/$legacy: pi did not run; hook output: $output"; false; }
-      [ -z "$CLAUDE_RAN" ] || { echo "$harness/$legacy: claude ran"; false; }
-      [ "$MARKERS" -eq 1 ] || { echo "$harness/$legacy: markers=$MARKERS"; false; }
-      teardown_tombstone
-    done
-  done
-}
-
-@test "deployed hooks: foreign or old-format hc decisions run no model and mint no marker" {
-  local harness legacy case
-  for harness in claude codex; do
-    for legacy in "" legacy; do
-      for case in reused-id other-id old-format; do
-        setup_tombstone
-        case "$case" in
-          reused-id) hook_case "$harness" new-scope t3 old-scope t3 "" "$legacy" ;;
-          other-id) hook_case "$harness" fixture-scope t4 fixture-scope t3 "" "$legacy" ;;
-          old-format) hook_case "$harness" fixture-scope t3 fixture-scope t3 old-format "$legacy" ;;
-        esac
-        [ "$status" -eq 0 ] || { echo "$harness/$legacy/$case: $output"; false; }
-        [[ "$RAN" != *RAN_PI* ]] || { echo "$harness/$legacy/$case: pi ran"; false; }
-        [ -z "$CLAUDE_RAN" ] || { echo "$harness/$legacy/$case: claude ran"; false; }
-        [ "$MARKERS" -eq 0 ] || { echo "$harness/$legacy/$case: markers=$MARKERS"; false; }
-        teardown_tombstone
-      done
-    done
-  done
 }

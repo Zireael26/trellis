@@ -88,9 +88,9 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical carries the dod-receipt grammar anchor (Tier-0
-  # hc_receipt_grammar_present greps for the literal `dod-receipt`).
-  printf '# Parent engineering rules\n\n<!-- dod-receipt cmd= exit=0 diff= -->\n' \
+  # A healthy canonical documents the hook-recorded receipt (Tier-0
+  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
+  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -799,7 +799,7 @@ attach_and_doctor_with_claude() {
   [ "$(portable_file_sha256 "$PORTABLE_PROJECT/.git/config")" = "$before" ]
 }
 
-@test "portable doctor keeps single-value managed and drift core.hooksPath diagnostics unchanged" {
+@test "portable doctor distinguishes a Husky reset from other single-value hooksPath drift" {
   local expected expected_display root_display current current_display before diagnostic
   build_portable_doctor_home
   prepare_portable_attachment
@@ -825,6 +825,11 @@ attach_and_doctor_with_claude() {
 
     [ "$status" -eq 3 ] || { echo "$output"; false; }
     [[ "$output" == *"git hook authority: $diagnostic"* ]] || { echo "$output"; false; }
+    if [ "$current" = .husky/_ ]; then
+      [[ "$output" == *"likely cause: Husky prepare after a package install"* ]] || { echo "$output"; false; }
+    else
+      [[ "$output" != *"likely cause:"* ]] || { echo "$output"; false; }
+    fi
     [[ "$output" != *"multiple local core.hooksPath values"* ]] || { echo "$output"; false; }
     [[ "$output" != *"git config --replace-all core.hooksPath"* ]] || { echo "$output"; false; }
     [ "$(portable_file_sha256 "$PORTABLE_PROJECT/.git/config")" = "$before" ]

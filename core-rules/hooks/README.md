@@ -20,17 +20,12 @@ surfaces.
 | `reread-guard.sh` | PreToolUse (Edit/Write/MultiEdit) | new |
 | `post-edit-verify.sh` | PostToolUse (Edit/Write/MultiEdit) | upstream, extended |
 | `slop-tripwire.sh` | PostToolUse (Edit/Write/MultiEdit) | new |
-| `truncation-check.sh` | unregistered (was PostToolUse Grep/Bash/Read) | upstream |
 | `track-read.sh` | PostToolUse (Read/Write/Edit/MultiEdit) | new |
-| `session-start.sh` | SessionStart (the one registered command; dispatches the three below by source) | new |
+| `session-start.sh` | SessionStart (the one registered command; dispatches `session-context.sh` and `post-compact-context.sh` by source) | new |
 | `session-context.sh` | SessionStart (startup/resume, via `session-start.sh`) | new |
 | `save-context-log.sh` | PreCompact | new |
 | `post-compact-context.sh` | SessionStart (compact, via `session-start.sh`) | new |
-| `inject-primer-index.sh` | SessionStart (startup/resume, via `session-start.sh`) | new |
-| `skill-size-preflight.sh` | unregistered (was SessionStart advisory) | new |
 | `env-echo.sh` | SessionStart (environment probe) | new |
-| `core-rules/hooks/wiki-skill-suggest.sh` | PostToolUse (Write/Edit/MultiEdit) | new |
-| `core-rules/codex/hooks/wiki-skill-suggest.sh` | PostToolUse (Write/Edit/MultiEdit) | new |
 | `core-rules/hooks/hookspath-guard.sh` | PostToolUse (Bash, advisory: core.hooksPath drift) | new |
 | `core-rules/codex/hooks/hookspath-guard.sh` | PostToolUse (Bash, advisory: core.hooksPath drift) | new |
 
@@ -42,20 +37,15 @@ surfaces.
 | `trellis-worktree-create.sh` | WorktreeCreate (central-root `cc-<name>` worktree, detached attach) | new |
 | `trellis-worktree-remove.sh` | WorktreeRemove (refuses unsaved work; detach, `git worktree remove`, merged-branch delete) | new |
 
-The local-template-only twins' inventory basenames are
-`wiki-skill-suggest.sh` and `hookspath-guard.sh`; their exact Claude and Codex
-paths are listed above.
+The local-template-only twin's inventory basename is `hookspath-guard.sh`; its
+exact Claude and Codex paths are listed above.
 
 **Tier 2 — heavy-gated (wrap-up)**
 
 | Script | Event | Origin |
 |---|---|---|
 | `spec-gate.sh` | Stop | new |
-| `decision-receipt.sh` | Stop (L4/L5 substantive turns) | new |
 | `stop-verify.sh` | Stop | upstream, extended |
-| `code-review-subagent.sh` | Stop (edit-heavy) | new |
-| `propose-rules.sh` | unregistered (was Stop, default-on) | new |
-| `primer-capture-nudge.sh` | unregistered (was Stop, edit-heavy) | new |
 | `ui-verify.sh` | Stop (UI diff) | new |
 | `stamp-turn.sh` | Stop | new |
 
@@ -63,7 +53,7 @@ Tier 3 (husky) lives outside this directory.
 
 ## Attribution
 
-The four scripts marked "upstream" or "upstream, extended" are derived from
+The three scripts marked "upstream, extended" are derived from
 [iamfakeguru/claude-md](https://github.com/iamfakeguru/claude-md) (MIT).
 Extensions vs upstream are documented in each script's header.
 
@@ -73,16 +63,13 @@ Extensions vs upstream are documented in each script's header.
 renders `core-rules/templates/{claude-settings.local,codex-hooks.local}.json`
 into each attached project. The direct-copy surfaces use
 `core-rules/templates/claude-settings.json` and `core-rules/codex/hooks.json`.
-The `wiki-skill-suggest.sh` and `hookspath-guard.sh` twins are intentionally
+The `hookspath-guard.sh` twins are intentionally
 registered only by those attach-rendered local templates, not by either legacy
 direct-copy manifest. `hookspath-guard.sh` is rendered behind
 `[ -f "$h" ] || exit 0`, so a rollback to a payload without it leaves Bash
 working; it is the only hook with that guard, because it is advisory.
-`skill-size-preflight.sh`, `truncation-check.sh`, `propose-rules.sh` and
-`primer-capture-nudge.sh` have no registration in any manifest since 1.3.12
-(E-15); their scripts remain on disk.
 Override project-local tooling through the harness hook `config.sh` files (for
-example `TODOS_FILE`, `UI_PORT`, or `REVIEW_MIN_FILES`; see script headers).
+example `TODOS_FILE` or `UI_PORT`; see script headers).
 
 ## Dependencies
 

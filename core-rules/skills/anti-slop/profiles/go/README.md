@@ -25,8 +25,8 @@ dormant-template rot is accepted, fixtures are its only guard).
 2. The fragment is golangci-lint **v2** schema. On v1, move the settings to top-level
    `linters-settings` and rename forbidigo's `pattern:` to `p:`.
 3. Set `gate_profiles.anti_slop.posture` in the project's `.trellis.json` (`"advisory"` first).
-4. `post-edit-verify` and `stop-verify` already dispatch `golangci-lint` per touched file and
-   repo-wide (plan §1 D1) — no new hook wiring, the config is what those hooks discover.
+4. `stop-verify` already dispatches `golangci-lint` repo-wide (plan §1 D1) — no new hook
+   wiring, the config is what that hook discovers.
 
 ## Activation checklist — do these before trusting the fragment
 

@@ -306,6 +306,7 @@ class Corpus:
                     assert normalized['result']['status'] == 'succeeded', 'explicit patch success missing'
                 else:
                     assert normalized['result']['status'] == 'unknown', 'absent response must remain unknown'
+                    (root / '.trellis.json').write_text('{"schema_version":1,"project_id":"conformance-fx","post_edit":{"format_on_save":true}}\n')
                     for name in ['new.py', 'existing.py', 'moved.py']:
                         (root / name).write_text('x = 1\n')
                     fake_bin = root / 'fixture-bin'

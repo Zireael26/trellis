@@ -9,8 +9,20 @@ setup() {
   export HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis" TMPDIR="$BATS_TEST_TMPDIR/tmp"
   export TRACE="$BATS_TEST_TMPDIR/checks" TRELLIS_HARNESS=pi CODEX_PROJECT_DIR="$PROJECT" CLAUDE_PROJECT_DIR="$PROJECT"
   mkdir -p "$HOME" "$TRELLIS_HOME" "$TMPDIR" "$PROJECT/node_modules/.bin" "$PROJECT/.codex" "$BATS_TEST_TMPDIR/bin"
-  printf '#!/bin/bash\nprintf "typecheck\\n" >> "$TRACE"\n' > "$PROJECT/node_modules/.bin/tsc"
-  printf '#!/bin/bash\nprintf "test\\n" >> "$TRACE"\n' > "$BATS_TEST_TMPDIR/bin/npm"
+  cat > "$PROJECT/node_modules/.bin/tsc" <<'SH'
+#!/bin/bash
+case "$*" in
+  '--noEmit --listFilesOnly --pretty false')
+    printf 'inventory\n' >> "$TRACE"
+    printf '%s/app.ts\n' "$(pwd -P)"
+    ;;
+  --noEmit)
+    printf 'typecheck\n' >> "$TRACE"
+    ;;
+  *) exit 2 ;;
+esac
+SH
+  printf '#!/bin/bash\nprintf "npm\\n" >> "$TRACE"\n' > "$BATS_TEST_TMPDIR/bin/npm"
   printf '#!/bin/bash\nexit 0\n' > "$BATS_TEST_TMPDIR/bin/npx"
   chmod +x "$PROJECT/node_modules/.bin/tsc" "$BATS_TEST_TMPDIR/bin/"*
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
@@ -41,6 +53,27 @@ settle() {
   payload "$1" | bash "$STOP"
 }
 
+assert_stop_checks() {
+  local expected_runs="${1:-1}"
+  [ -f "$TRACE" ]
+  [ "$(grep -cx inventory "$TRACE")" -eq "$expected_runs" ] || {
+    printf 'Expected %s TypeScript inventory probes\n' "$expected_runs"
+    return 1
+  }
+  [ "$(grep -cx typecheck "$TRACE")" -eq "$expected_runs" ] || {
+    printf 'Expected %s actual TypeScript checks\n' "$expected_runs"
+    return 1
+  }
+  if grep -qx npm "$TRACE"; then
+    printf 'Stop unexpectedly invoked npm\n'
+    return 1
+  fi
+  [[ "$output" == *'tests deferred to the push gate, not run at Stop: package test script.'* ]] || {
+    printf 'Stop omitted the package test deferral\n'
+    return 1
+  }
+}
+
 @test "Pi publishes session-bound prompt baselines and fails closed on uncertainty" {
   local root
   root="$ROOT"
@@ -69,14 +102,13 @@ settle() {
   ! grep -q '"decision":"block"' "$BATS_TEST_TMPDIR/b.out" || false
 }
 
-@test "a real Pi edit runs both typecheck and test" {
+@test "a real Pi edit runs typecheck and defers tests to the push gate" {
   publish editing-session
   printf '// changed in this turn\n' >> "$PROJECT/app.ts"
   run settle editing-session
   [ "$status" -eq 0 ]
   [[ "$output" != *'"decision":"block"'* ]] || false
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "another session's concurrent edit is conservatively checked" {
@@ -85,10 +117,10 @@ settle() {
   printf '// external concurrent edit\n' >> "$PROJECT/app.ts"
   run settle session-a
   [ "$status" -eq 0 ]
+  assert_stop_checks
   run settle session-b
   [ "$status" -eq 0 ]
-  [ "$(grep -c '^typecheck$' "$TRACE")" -eq 2 ]
-  [ "$(grep -c '^test$' "$TRACE")" -eq 2 ]
+  assert_stop_checks 2
 }
 
 @test "a change between initial fingerprint and status runs the checks" {
@@ -102,8 +134,7 @@ settle() {
   run settle session-a
   [ "$status" -eq 0 ]
   [ -f "$RACE_MARK" ]
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "a change immediately after the receipt gate runs checks" {
@@ -128,8 +159,7 @@ PY
   run bash -c 'cd "$1" && bash "$2" < "$3"' _ "$PROJECT" "$hook/stop-verify.sh" "$BATS_TEST_TMPDIR/stop.json"
   [ "$status" -eq 0 ]
   grep -q '^// post-receipt edit$' "$PROJECT/app.ts"
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "an unavailable post-receipt fingerprint runs checks" {
@@ -151,8 +181,7 @@ PY
   payload session-a > "$BATS_TEST_TMPDIR/stop.json"
   run bash -c 'cd "$1" && bash "$2" < "$3"' _ "$PROJECT" "$hook/stop-verify.sh" "$BATS_TEST_TMPDIR/stop.json"
   [ "$status" -eq 0 ]
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "a no-op carry never certifies a later tree, staged or direct" {
@@ -184,8 +213,7 @@ PY
   export TRELLIS_PI_BASELINE_UNTRUSTED=1
   run settle session-a
   [ "$status" -eq 0 ]
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "invalid Pi session identities cannot consume another session baseline" {
@@ -195,26 +223,31 @@ PY
   [ -n "$baseline" ]
   before="$BATS_TEST_TMPDIR/baseline-before"
   cp "$baseline" "$before"
-  for kind in newline cr nul empty null number missing stream; do
-    if [ "$kind" = stream ]; then
-      { payload session-a; payload ''; } > "$BATS_TEST_TMPDIR/invalid-stop.json"
-    else
-      payload session-a | jq --arg kind "$kind" '
-        if $kind == "newline" then .session_id = "session-a\n"
-        elif $kind == "cr" then .session_id = "session-a\r"
-        elif $kind == "nul" then .session_id = "session-a\u0000"
-        elif $kind == "empty" then .session_id = ""
-        elif $kind == "null" then .session_id = null
-        elif $kind == "number" then .session_id = 7
-        else del(.session_id) end' > "$BATS_TEST_TMPDIR/invalid-stop.json"
-    fi
+  for kind in newline cr nul empty null number missing; do
+    payload session-a | jq --arg kind "$kind" '
+      if $kind == "newline" then .session_id = "session-a\n"
+      elif $kind == "cr" then .session_id = "session-a\r"
+      elif $kind == "nul" then .session_id = "session-a\u0000"
+      elif $kind == "empty" then .session_id = ""
+      elif $kind == "null" then .session_id = null
+      elif $kind == "number" then .session_id = 7
+      else del(.session_id) end' > "$BATS_TEST_TMPDIR/invalid-stop.json"
     : > "$TRACE"
     run bash -c 'cd "$1" && bash "$2" < "$3"' _ "$PROJECT" "$STOP" "$BATS_TEST_TMPDIR/invalid-stop.json"
     [ "$status" -eq 0 ] || { echo "$kind: $output"; return 1; }
-    grep -qx typecheck "$TRACE" || { echo "$kind skipped typecheck"; return 1; }
-    grep -qx test "$TRACE" || { echo "$kind skipped tests"; return 1; }
+    assert_stop_checks
     cmp -s "$baseline" "$before" || { echo "$kind consumed another session baseline"; return 1; }
   done
+
+  # A stream of envelopes cannot identify one verification root.
+  { payload session-a; payload ''; } > "$BATS_TEST_TMPDIR/invalid-stop.json"
+  : > "$TRACE"
+  run bash -c 'cd "$1" && bash "$2" < "$3"' _ "$PROJECT" "$STOP" "$BATS_TEST_TMPDIR/invalid-stop.json"
+  [ "$status" -eq 0 ]
+  jq -e '.decision == "block"' <<< "$output" >/dev/null
+  [ ! -s "$TRACE" ]
+  cmp -s "$baseline" "$before"
+
   : > "$TRACE"
   run settle session-a
   [ "$status" -eq 0 ]
@@ -228,8 +261,7 @@ PY
   payload session-a | jq '.session_id = ""' > "$BATS_TEST_TMPDIR/invalid-stop.json"
   run bash -c 'cd "$1" && bash "$2" < "$3"' _ "$PROJECT" "$STOP" "$BATS_TEST_TMPDIR/invalid-stop.json"
   [ "$status" -eq 0 ]
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "the legacy-compatible untrusted turn marker cannot reuse a carry" {
@@ -240,8 +272,7 @@ PY
   payload session-a | jq '.turn_id = "trellis-baseline-untrusted:turn-1"' > "$BATS_TEST_TMPDIR/legacy-stop.json"
   run bash -c 'cd "$1" && bash "$2" < "$3"' _ "$PROJECT" "$STOP" "$BATS_TEST_TMPDIR/legacy-stop.json"
   [ "$status" -eq 0 ]
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "an untrusted Pi-only turn that committed still runs checks" {
@@ -255,8 +286,7 @@ PY
   export TRELLIS_PI_BASELINE_UNTRUSTED=1
   run settle session-a
   [ "$status" -eq 0 ]
-  grep -qx typecheck "$TRACE"
-  grep -qx test "$TRACE"
+  assert_stop_checks
 }
 
 @test "Pi dispatcher accepts only a proven successful native prompt result" {
@@ -306,7 +336,7 @@ PY
   # A verified old companion accepts only the original completion envelope.
   # The extension-only false flag becomes a restrictive turn-id prefix.
   jq -nc '{schema_version:1,harness:"pi",phase:"agent_before_settle",boundary:{},batch:{decision:"allow",members:
-    (["spec-gate","decision-receipt","stop-verify","code-review-subagent","ui-verify","required-post-action","stamp-turn"]
+    (["spec-gate","stop-verify","ui-verify","stamp-turn"]
       | map({member:.,result:{status:"no_op",exit_code:0,context:"",reason:"",error_class:null}}))}}' > "$HOME/native-response"
   jq -nc --arg cwd "$PROJECT" '{schema_version:1,harness:"pi",phase:"agent_before_settle",cwd:$cwd,session_id:"s",turn_id:"turn-1",generation:1,can_continue:false,last_assistant_message:"done",stop_hook_active:false,allow_turn_baseline:false}' > "$event"
   run bash -c 'cd "$1" && bash "$2" --event-file "$3"' _ "$PROJECT" "$ROOT/core-rules/pi/hooks/dispatch.sh" "$event"

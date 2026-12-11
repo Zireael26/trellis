@@ -75,6 +75,34 @@ that configuration from its current observations; an explicit eligible operator
 selection takes precedence. This reference states selection doctrine, not roster or
 resolver mechanics.
 
+## Claude-family routing rule
+
+This is the routing rule for Claude-family dispatches the apex makes itself: an
+Agent tool call's `model` and `effort`, a Workflow `agent()`'s `model` and
+`effort` options, and Claude panes. Its data is
+`roles.json` → `claude_roles.routing` (as of 2026-12-07, Artificial Analysis
+Intelligence Index v5.0.2 cost per task); this table renders it and a test keeps
+the two identical.
+
+| Work | Model | Effort | Escalate to | Context cap |
+|---|---|---|---|---|
+| Orchestration, implementation, final and consequential review | opus | high | — | — |
+| Review, sweep and refuter fan-out needing judgement | opus | medium | — | — |
+| Mechanical units with a deterministic check (search, extraction, classification, log triage, per-file edits verified by tests) | haiku | xhigh | max | 100000 |
+| Latency-bound interactive helpers, for speed only | sonnet | high | — | — |
+
+- **Effort cap.** Opus and Fable never run above `high`, in any row and in any
+  dispatch. The resolver's `EFFORT_CAPS` enforces this for catalog routes; it is
+  not relaxed for hard design or security work.
+- **Sonnet is not a cost lever.** Sonnet `xhigh` and `max` cost about what Opus
+  costs at a lower score, so never pick them to save money. Sonnet `high` is for
+  time-to-first-token and throughput a human is waiting on.
+- **Haiku bounds.** A Haiku unit needs a deterministic check (a test, a schema, a
+  diff) and a context at or under 100K tokens. When its output quality dips, step
+  it to `max` once; past that, move the unit to Opus medium.
+- **Precedence.** An explicit operator selection wins. The pi role chains above
+  (`roles`) stay the route for non-Anthropic quota and cross-family review.
+
 **Standing temporary override through `2026-12-05` (owner directive 2026-11-27):**
 Two GPT rate-limit resets are held ahead of the `2026-12-05` plan downgrade.
 Until `2026-12-05`, `roles.json` routes implementation, scouting, redundant

@@ -134,9 +134,10 @@ SCAN_RC=0
 # this wrapper ignored errors[], the rc-0 discard recorded in decisions-log.md
 # on 2026-10-10.
 PARSE_RC=0
-SG_SHELL_SCOPE="$SHELL_SCOPE_FILE" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" >"$OUT" <<'PY' || PARSE_RC=$?
+SG_SHELL_SCOPE="$SHELL_SCOPE_FILE" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$SCAN_RC" >"$OUT" <<'PY' || PARSE_RC=$?
 import json, sys, os
 raw, root = sys.argv[1], os.path.abspath(sys.argv[2])
+scan_rc = int(sys.argv[3])
 sev_map = {"ERROR": "high", "WARNING": "medium", "INFO": "low"}
 try:
     with open(raw) as fh: data = json.load(fh)
@@ -173,51 +174,86 @@ if scope_path:
 
 parse_types = {"Syntax error", "PartialParsing", "Lexical error"}
 
-def error_in_shell_scope(err_path, raw_kind):
-    if not shell_scope:
-        return False
+def absolute_path(path):
+    if isinstance(path, str) and path and "\0" not in path:
+        return os.path.abspath(os.path.join(root, path))
+    return None
+
+def diagnostic_paths(path, raw_kind):
+    candidates = [] if path in (None, "") else [path]
+    valid = True
     if isinstance(raw_kind, list):
         if (len(raw_kind) != 2 or raw_kind[0] != "PartialParsing"
                 or not isinstance(raw_kind[1], list)):
-            return False
-        spans = raw_kind[1]
-        if spans:
-            if isinstance(err_path, str) and err_path:
-                if os.path.abspath(os.path.join(root, err_path)) not in shell_scope:
-                    return False
-            elif err_path is not None and err_path != "":
-                return False
-            return all(
-                isinstance(span, dict) and isinstance(span.get("path"), str) and span["path"]
-                and os.path.abspath(os.path.join(root, span["path"])) in shell_scope
-                for span in spans
-            )
-        return (isinstance(err_path, str) and bool(err_path)
-                and os.path.abspath(os.path.join(root, err_path)) in shell_scope)
-    return (isinstance(err_path, str) and bool(err_path)
-            and os.path.abspath(os.path.join(root, err_path)) in shell_scope)
+            valid = False
+        else:
+            candidates.extend(span.get("path") if isinstance(span, dict) else None for span in raw_kind[1])
+    paths = {absolute_path(candidate) for candidate in candidates}
+    return paths - {None}, valid and None not in paths
 
-# Only waive shell parse errors when the caller ran ShellCheck to completion
-# and passed its covered shell scope. Every other Semgrep error fails closed.
+def is_bundle(path):
+    # Match diff mode's generated asset patterns, keeping `dist` and `build`
+    # directory components distinct from similarly named source directories.
+    rel = os.path.relpath(path, root)
+    return (rel.endswith((".min.js", ".min.mjs", ".min.cjs", ".umd.js", ".bundle.js", ".min.css"))
+            or (rel.endswith((".js", ".mjs", ".cjs", ".css"))
+                and {"dist", "build"}.intersection(rel.split(os.sep)[:-1])))
+
+def display_path(path):
+    # JSON escaping keeps control characters in a filename off the terminal.
+    return json.dumps(os.path.relpath(path, root))
+
+paths = data.get("paths", {})
+scanned = paths.get("scanned") if isinstance(paths, dict) else None
+scanned_paths = {absolute_path(path) for path in scanned} if isinstance(scanned, list) else set()
+if None in scanned_paths:
+    scanned_paths.clear()
+physical_root = os.path.realpath(root)
+
+# Waive only verified parser diagnostics. The scanner still runs on the
+# affected targets and its findings were emitted above.
 shell_parse_errors = 0
+bundle_parse_paths = set()
 types = set()
+diagnostics = set()
 for error in data.get("errors", []):
     raw_kind = error.get("type") if isinstance(error, dict) else None
     path = error.get("path") if isinstance(error, dict) else None
+    error_paths, scoped = diagnostic_paths(path, raw_kind)
     kind = raw_kind[0] if isinstance(raw_kind, list) and raw_kind else raw_kind
     kind = " ".join(kind.split()) if isinstance(kind, str) else "unknown"
-    if kind in parse_types and error_in_shell_scope(path, raw_kind):
+    if scoped and error_paths and kind in parse_types and error_paths <= shell_scope:
         shell_parse_errors += 1
+        continue
+    if scoped and len(error_paths) == 1 and error_paths <= scanned_paths and (
+        raw_kind == "PartialParsing" or (isinstance(raw_kind, list) and kind == "PartialParsing")
+    ):
+        bundle = next(iter(error_paths))
+        if (os.path.commonpath((root, bundle)) == root
+                and os.path.commonpath((physical_root, os.path.realpath(bundle))) == physical_root
+                and is_bundle(bundle)):
+            bundle_parse_paths.add(bundle)
+            continue
+    kind = kind[:64] if kind and kind.isprintable() else "unknown"
+    types.add(kind)
+    if error_paths:
+        diagnostics.update(f"{kind} at {display_path(path)}" for path in error_paths)
     else:
-        types.add(kind[:64] or "unknown")
+        diagnostics.add(f"{kind} (path unavailable)")
 if shell_parse_errors:
     print(f"semgrep: {shell_parse_errors} shell parse errors not counted (shellcheck is the shell SAST)", file=sys.stderr)
+if bundle_parse_paths:
+    bundles = ", ".join(display_path(path) for path in sorted(bundle_parse_paths))
+    print(f"semgrep: PartialParsing skipped (minified/generated bundle): {len(bundle_parse_paths)} target(s): {bundles}", file=sys.stderr)
 if types:
-    print("semgrep did not complete: partial scan: JSON errors non-empty (" + ", ".join(sorted(types)) + ")", file=sys.stderr)
+    summary = "partial scan: JSON errors non-empty (" + ", ".join(sorted(types)) + ")"
+    if scan_rc:
+        summary = f"scanner exit {scan_rc}; {summary}"
+    print("semgrep did not complete: " + "; ".join([summary, *sorted(diagnostics)]), file=sys.stderr)
     sys.exit(4)
 PY
 
-if [ "$SCAN_RC" -ne 0 ]; then
+if [ "$SCAN_RC" -ne 0 ] && [ "$PARSE_RC" -ne 4 ]; then
   echo "semgrep did not complete: scanner exit $SCAN_RC" >&2
   exit 2
 fi

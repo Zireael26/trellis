@@ -215,6 +215,28 @@ Run recovery only after `doctor` identifies an interrupted transaction for this 
 "$TRELLIS" detach --home "$TRELLIS_HOME" --all-worktrees "$PROJECT_ROOT"
 ```
 
+### Retire the record of a removed worktree
+
+Detach a worktree before removing it. A worktree removed with `git worktree remove` while still attached leaves its owner record behind, and `detach --all-worktrees` then refuses that record (`owner-record-invalid` or `owner-root-missing`), because it has no root to verify. `doctor` reports it as an `orphan-owner-record ... missing` warning and prints the retire command:
+
+```bash
+: "${WORKTREE_ID:?Set the worktree ID from the doctor line}"
+"$TRELLIS" recover --home "$TRELLIS_HOME" --discard-orphan-owner "$WORKTREE_ID" "$PROJECT_ROOT"
+```
+
+`PROJECT_ROOT` is any surviving checkout of the same repository. The command refuses when the recorded root still exists or Git still lists it, when the record is malformed or does not bind to that checkout, when a journal or progress log for its attachment is in flight, when a worktree attachment lock is held, and when the record manages the shared exclude block or hooks dispatcher and no other committed owner verifies them. On success it clears only that attachment ID from the registry row, keeping the row, and moves the record with its bytes and mode to `$TRELLIS_HOME/backups/stale-owner-records-<YYYYMMDD>/`, never overwriting an archive. Project files are not touched.
+
+### Deregister confirmed dead registry rows
+
+To remove confirmed dead worktree rows from `$TRELLIS_HOME/registry.json`, preview the exact rows first with `--dry-run`, then run without `--dry-run`:
+
+```bash
+"$TRELLIS" registry deregister --home "$TRELLIS_HOME" --fleet "$FLEET" --worktree-root "$DEAD_WORKTREE_ROOT" --dry-run
+"$TRELLIS" registry deregister --home "$TRELLIS_HOME" --fleet "$FLEET" --worktree-root "$DEAD_WORKTREE_ROOT"
+```
+
+`registry deregister` accepts one selector (`--project ID`, `--root PATH`, or `--worktree-root PATH`). `--dry-run` writes nothing and prints each matched row as `would deregister: <project_id> <worktree_root>`, matching the rows a real run removes (`deregistered: <project_id> <worktree_root>`). A clean dry-run means the change passes the same registry validation; a real run can still fail on home-directory checks, lock wait (30 s), or an unwritable registry directory, or if the registry changes in between. Still-existing paths are refused unless `--force` is passed (for both `--dry-run` and real runs).
+
 ## 9. Adopt or roll back a release explicitly
 
 Never edit a project runtime anchor by hand. Managed adoption first verifies the target immutable release, then changes only strict local-registry rows whose attachment ownership matches. Unavailable rows remain explicit and no path is inferred.

@@ -126,6 +126,7 @@ class PushTestMapTests(unittest.TestCase):
             "ruff-rule-pin": "only aeo-gate subtree; those paths force full tests",
             "managed-dispatcher-env": "find reads a fixture scratch directory",
             "recover-orphan-journal": "find reads a fixture backup directory",
+            "recover-orphan-owner": "git worktree list | grep checks a fixture worktree under ROOT ($BATS_TEST_TMPDIR/fixture)",
             "run-tests-local": "suite glob is in a generated fixture runner",
             "pi-guide-parity": "recursive greps cover docs, core-rules/pi and foreman; those paths force full tests",
             "attachment": "grep -R reads ROOT, a per-test mktemp scratch directory",

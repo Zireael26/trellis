@@ -53,6 +53,8 @@ Anything missing goes in a `STALE:` callout you'll show the user before editing.
 
 Update only the sections that drifted. Preserve the rest verbatim — including hand-written notes and gotchas the user added (those are high signal and you did not write them).
 
+Keep the `purpose:` value (the text after `purpose: `) under 200 characters; aim for ≤180. Check it: `awk '/^purpose:/ {sub(/^purpose:[[:space:]]*/, ""); print length; exit}' <primer>`, and shorten it if it is 200 or more.
+
 Update the `pinned_to` SHA to `git rev-parse HEAD` after edits. Bump `last_refreshed` to today's date.
 
 If you added new gotchas based on what you observed in the diff (e.g., "the auth check was moved out of the handler into middleware"), append them — don't overwrite existing ones.

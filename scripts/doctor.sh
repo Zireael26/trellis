@@ -519,8 +519,8 @@ run_tier0 hc_canonical_clean "$CANON"
 run_tier0 hc_canonical_sync "$CANON"
 run_tier0 hc_conformance_passes "$CANON"
 run_tier0 hc_version_changelog_coherent "$CANON"
-# Canonical-side, single-arg, WARN-class (report-only): the dod-receipt grammar
-# anchor must live in core-rules/CLAUDE.md so execute receipts have a contract.
+# Canonical-side, single-arg, WARN-class (report-only): the root rules must name
+# last-verified.json, the receipt stop-verify records, so agents have a contract.
 run_tier0 hc_receipt_grammar_present "$CANON"
 # Canonical-side line-budget guardrail (adopt-loop, spec 008 — digest 2026-07-07
 # hygiene): WARN when core-rules/CLAUDE.md crosses the ~200-line attention cliff
@@ -875,10 +875,10 @@ EOF
   # touch NO PLAN_* accumulator — they stay out of the --fix machinery and never
   # flip the overall exit (WARN tallies into N_WARN, not N_ERROR).
 
-  # reviewer resolvable: WARN only when a review hook is wired but its core or
-  # ladder is missing (silent fail-open). No review hook means no warning.
+  # reviewer resolvable: WARN only when a deployed hook surface lacks
+  # code-reviewer.sh while the runtime ships it.
   if emit "  " hc_reviewer_resolvable "$proj" "$CANON"; then :; else
-    add_hint "$name: code-review hook has missing libraries — migrate then attach to restore the hook libraries: trellis migrate --prepare \"$proj\""
+    add_hint "$name: reviewer library missing — migrate then attach to restore code-reviewer.sh: trellis migrate --prepare \"$proj\""
   fi
 
   # ui screenshot path: WARN when a UI project has no resolvable screenshot tool.
@@ -1122,7 +1122,7 @@ fi
 . "$SCRIPT_DIR/lib/dep-sharing.sh"
 . "$SCRIPT_DIR/lib/pi-output-guard.sh"
 
-ONLY_PROJECT=""; ONLY_FLEET=""; DO_FIX=0; DO_DRY_RUN=0; DO_ADOPT_HUSKY=0
+ONLY_PROJECT=""; ONLY_FLEET=""; DO_FIX=0; DO_DRY_RUN=0; DO_ADOPT_HUSKY=0; HOME_OPT_GIVEN=0
 usage() {
   cat <<'EOF'
 Usage: trellis doctor [--home PATH] [--fleet NAME] [--project ID]
@@ -1147,7 +1147,7 @@ EOF
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --home) [ "$#" -ge 2 ] || { echo 'doctor: --home requires PATH' >&2; exit 2; }; TRELLIS_HOME="$2"; export TRELLIS_HOME; shift 2 ;;
+    --home) [ "$#" -ge 2 ] || { echo 'doctor: --home requires PATH' >&2; exit 2; }; TRELLIS_HOME="$2"; export TRELLIS_HOME; HOME_OPT_GIVEN=1; shift 2 ;;
     --fleet) [ "$#" -ge 2 ] || { echo 'doctor: --fleet requires NAME' >&2; exit 2; }; ONLY_FLEET="$2"; shift 2 ;;
     --project) [ "$#" -ge 2 ] || { echo 'doctor: --project requires ID' >&2; exit 2; }; ONLY_PROJECT="$2"; shift 2 ;;
     --fix) DO_FIX=1; shift ;;
@@ -2108,6 +2108,10 @@ fi
 if launcher_row="$(hc_launcher_currency "${HOME:-}" "$HOME_PATH")"; then :; else
   report '  ' "$?" "$launcher_row"
 fi
+# Scratch reap list (owner rule 2026-12-07): dry run only, WARN or nothing.
+if scratch_row="$(hc_scratch_reap "${HOME:-}")"; then :; else
+  report '  ' "$?" "$scratch_row"
+fi
 # Claude Code version floor for hook fail-open fixes: WARN/INFO, silent when healthy.
 if claude_row="$(hc_claude_code_version)"; then :; else
   report '  ' "$?" "$claude_row"
@@ -2128,6 +2132,10 @@ fi
 # Host-only Stop setting (spec 072): INFO when set, WARN when ignored.
 if fast_row="$(hc_stop_checks_fast "$HOME_PATH")"; then :; else
   report '  ' "$?" "$fast_row"
+fi
+# Machine roster ($TRELLIS_HOME/roster.json): read-only diagnosis, silent when absent or valid.
+if machine_roster_row="$(hc_machine_roster "$HOME_PATH")"; then :; else
+  report '  ' "$?" "$machine_roster_row"
 fi
 if run_check '  ' hc_portable_user_surface "$HOME_PATH"; then
   :
@@ -2536,6 +2544,15 @@ while IFS= read -r row; do
   test_runner_status=0
   test_runner_message="$(hc_test_runner_exposure "$root")" || test_runner_status=$?
   [ "$test_runner_status" -eq 0 ] || report '  ' "$test_runner_status" "$test_runner_message"
+  # Stale roster copies (owner direction 2026-12-07): read-only, WARN or nothing.
+  roster_status=0
+  roster_message="$(hc_roster_copies "$root" "$HOME")" || roster_status=$?
+  [ "$roster_status" -eq 0 ] || report '  ' "$roster_status" "$roster_message"
+  # Project rules size and parent copies (root rule, Stage A ruling 2): WARN or
+  # nothing, like the row above.
+  project_rules_status=0
+  project_rules_message="$(hc_project_rules "$root")" || project_rules_status=$?
+  [ "$project_rules_status" -eq 0 ] || report '  ' "$project_rules_status" "$project_rules_message"
   # Rendered bright-line guard registrations: WARN or nothing (re-render only).
   # Native arming is inspected through the runtime anchor, so without one the
   # row cannot be judged; the ownership and layout rows already report the
@@ -2608,6 +2625,55 @@ for orphan_owner in "$HOME_PATH"/state/attachments/*/*.json; do
   case "$orphan_verdict" in
     missing|not-a-worktree)
       report '  ' "$HC_WARN" "orphan-owner-record $orphan_owner (worktree_root $(local_registry_safe_display "$(jq -r '.worktree_root' "$orphan_owner")") $orphan_verdict)"
+      # A removed worktree's record has a supported retire path, but only when
+      # the file itself is valid, canonically located, and self-consistent for
+      # its vanished root. Otherwise withhold the hint so corrupt/tampered
+      # records are never masked as cleanly retirable orphans.
+      if [ "$orphan_verdict" = missing ] &&
+         _attachment_owner_missing_root_consistent "$orphan_owner" "$HOME_PATH"; then
+        orphan_checkout_id="$(jq -r '.checkout_id' "$orphan_owner" 2>/dev/null)" || orphan_checkout_id=
+        orphan_worktree_id="$(jq -r '.worktree_id' "$orphan_owner" 2>/dev/null)" || orphan_worktree_id=
+        if _attachment_sha256_valid "$orphan_checkout_id" &&
+           _attachment_sha256_valid "$orphan_worktree_id" &&
+           [ "$orphan_owner" = "$(_attachment_ownership_path "$HOME_PATH" "$orphan_checkout_id" "$orphan_worktree_id")" ]; then
+          orphan_checkout=''
+          orphan_common="$(jq -r '.exclude.git_common_dir // empty' "$orphan_owner" 2>/dev/null)" || orphan_common=
+          if [ -n "$orphan_common" ] &&
+             orphan_porcelain="$(git --git-dir="$orphan_common" -c safe.directory='*' worktree list --porcelain 2>/dev/null)"; then
+            orphan_entry=''
+            orphan_entry_bare=0
+            while IFS= read -r orphan_line; do
+              if [ -z "$orphan_line" ]; then
+                if [ -n "$orphan_entry" ] && [ "$orphan_entry_bare" -eq 0 ] && [ -d "$orphan_entry" ] && [ ! -L "$orphan_entry" ]; then
+                  orphan_checkout="$orphan_entry"
+                  break
+                fi
+                orphan_entry=''
+                orphan_entry_bare=0
+                continue
+              fi
+              case "$orphan_line" in
+                'worktree '*) orphan_entry="${orphan_line#worktree }" ;;
+                bare) orphan_entry_bare=1 ;;
+              esac
+            done <<< "$orphan_porcelain"
+            if [ -z "$orphan_checkout" ] && [ -n "$orphan_entry" ] && [ "$orphan_entry_bare" -eq 0 ] && [ -d "$orphan_entry" ] && [ ! -L "$orphan_entry" ]; then
+              orphan_checkout="$orphan_entry"
+            fi
+          fi
+          if [ -n "$orphan_checkout" ] && [ -d "$orphan_checkout" ] && ! trellis_home_has_unsafe_chars "$orphan_checkout"; then
+            orphan_checkout="$( ( export LC_ALL=C && printf '%q' "$orphan_checkout" ) )"
+          else
+            orphan_checkout='<surviving checkout path>'
+          fi
+          if [ "$HOME_OPT_GIVEN" -eq 1 ]; then
+            orphan_home_flag="--home $( ( export LC_ALL=C && printf '%q' "$HOME_PATH" ) ) "
+          else
+            orphan_home_flag=''
+          fi
+          report '  ' "$HC_INFO" "retire it with: trellis recover ${orphan_home_flag}--discard-orphan-owner $orphan_worktree_id $orphan_checkout"
+        fi
+      fi
       ;;
     undetermined*)
       report '  ' "$HC_INFO" "orphan-check-undetermined $orphan_owner ($(local_registry_safe_display "${orphan_verdict#undetermined }"))"

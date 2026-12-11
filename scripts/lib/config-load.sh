@@ -217,6 +217,11 @@ _pgcfg_validate_policy_fallback() {
           end
         )
       else false end;
+    def valid_post_edit:
+      if type == "object" then
+        ((keys_unsorted - ["format_on_save"]) | length == 0)
+        and optional_boolean("format_on_save")
+      else false end;
     . as $policy
     | $schema[0] as $definition
     | type == "object"
@@ -282,6 +287,7 @@ _pgcfg_validate_policy_fallback() {
     and (if has("loop_safety") then (.loop_safety | valid_loop_safety) else true end)
     and (if has("mandatory_pipeline") then (.mandatory_pipeline | valid_mandatory_pipeline) else true end)
     and (if has("aeo_gate") then (.aeo_gate | valid_aeo_gate) else true end)
+    and (if has("post_edit") then (.post_edit | valid_post_edit) else true end)
   ' "$cfg" >/dev/null 2>&1
 }
 

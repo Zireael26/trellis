@@ -12,6 +12,50 @@
         "hooks",
         "UserPromptExpansion"
       ]
+    },
+    {
+      "after_sha256": "a2c8777d533f5db17e510d10c12f1e29ca14165e08e5b691b400d86db06965e9",
+      "before_sha256": "f9dc6aa7fd125e9f78b754199f801bde9da173f28ca6289753d66c9d09fcfa2a",
+      "description": "1.6.2 N-REG: unregister retired PostToolUse advisory.",
+      "file": "claude-settings.local.json",
+      "id": "162-claude-post",
+      "json_path": [
+        "hooks",
+        "PostToolUse"
+      ]
+    },
+    {
+      "after_sha256": "09fc6d1f7d39d6aa6b66a1cfd40f4939d679cc30977f001be5a1756b6ab7ae86",
+      "before_sha256": "a53ad0eaa2d76465a1023b159d7e86b0e6a5827fff79e7ba709421cc4d7d1568",
+      "description": "1.6.2 N-REG: unregister retired Stop members.",
+      "file": "claude-settings.local.json",
+      "id": "162-claude-stop",
+      "json_path": [
+        "hooks",
+        "Stop"
+      ]
+    },
+    {
+      "after_sha256": "10a3daaaa59a62e3e06d76152eab5fe8b6588e4ba615d1b6cb3c50608642c737",
+      "before_sha256": "4b360b3ab13b6cdcb939050eefeeca820ddbf1632ff77340af3b920be5376d39",
+      "description": "1.6.2 N-REG: unregister retired PostToolUse advisory.",
+      "file": "codex-hooks.local.json",
+      "id": "162-codex-post",
+      "json_path": [
+        "hooks",
+        "PostToolUse"
+      ]
+    },
+    {
+      "after_sha256": "44ab26ca98d82337e3c2d59c32193ab1fa303c2566fe61baf8dc05635bf7e38b",
+      "before_sha256": "b803fee0ebb288ef0e3b1376b3c1041b6f53ae9bea3785e3647fc59c10e54495",
+      "description": "1.6.2 N-REG: unregister retired Stop members.",
+      "file": "codex-hooks.local.json",
+      "id": "162-codex-stop",
+      "json_path": [
+        "hooks",
+        "Stop"
+      ]
     }
   ],
   "schema_version": 1

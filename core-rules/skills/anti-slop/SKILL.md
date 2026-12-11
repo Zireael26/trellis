@@ -27,8 +27,8 @@ disagree, the lib wins.
 ## When NOT to use
 
 - **Turn-time enforcement.** Hooks own that lane: `slop-tripwire` adds one advisory
-  context line per hit on an edited file, and `post-edit-verify` / `stop-verify` run the
-  native linters once a profile config is installed. Do not re-audit per turn.
+  context line per hit on an edited file, and `stop-verify` runs the native linters once
+  a profile config is installed. Do not re-audit per turn.
 - **Pre-PR gating.** That is process-gate row 9
   ([`check-slop.sh`](../process-gate/scripts/check-slop.sh)) — diff-scoped and driven by
   `gate_profiles.anti_slop.posture`. The audit is repo-scoped and never gates.
@@ -82,6 +82,6 @@ Every install follows the same shape:
 3. **Self-test against the merged config**, not the fragment.
 4. **Then audit** and hand the list to the cleanup session.
 
-No hook wiring: `post-edit-verify` and `stop-verify` discover the config. Findings in
+No hook wiring: `stop-verify` discovers the config. Findings in
 owned source are cleanup input — weakening a severity, adding an unexplained suppression,
 or laundering a type to clear one defeats the profile.

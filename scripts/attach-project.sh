@@ -61,6 +61,7 @@ Usage:
   attach-project.sh recover [--home PATH] PATH
   attach-project.sh recover [--home PATH] --discard-orphan-journal UUID SURVIVING_CHECKOUT_PATH
   attach-project.sh recover [--home PATH] --discard-superseded-journal UUID PATH
+  attach-project.sh recover [--home PATH] --discard-orphan-owner WORKTREE_ID SURVIVING_CHECKOUT_PATH
 Attach resolves an immutable installed release, creates only local native harness
 leaves, and owns one exact block in the Git common directory's info/exclude.
 Detach removes only exact owned leaves and restores common local state after
@@ -732,6 +733,7 @@ attach_exclude_block() {
   printf '%s\n' "$surfaces" | jq -r '
     ["/.trellis/runtime"]
     + [.artifacts[].destination | "/" + .]
+    + .state_excludes
     | unique
     | sort
     | .[]
@@ -1074,6 +1076,7 @@ attach_shared_exclude_state() {
         return "$TRELLIS_EX_CONFLICT"
       }
       _attachment_verify_managed_hooks "$home" "$owner" || {
+        attach_hooks_diagnose_verify_failure "$home" "$owner" || true
         attach_err "shared exclude managed hooks verification failed for owner $(attach_diagnostic_escape "$owner")"
         return "$TRELLIS_EX_CONFLICT"
       }
@@ -1183,10 +1186,13 @@ attach_exclude_reuse_compatible() (
   local expected_block="$1" existing_block="$2" worktree_root="$3"
   [ "$#" -eq 3 ] || return "$TRELLIS_EX_STATE"
   [ -d "$worktree_root" ] && [ ! -L "$worktree_root" ] || return "$TRELLIS_EX_CONFLICT"
-  python3 -I - "$expected_block" "$existing_block" "$worktree_root" <<'PY'
+  python3 -I - "$expected_block" "$existing_block" "$worktree_root" "${SURFACE_PLAN_STATE_EXCLUDES[@]}" <<'PY'
 import pathlib, subprocess, sys
 
 expected_path, existing_path, worktree_root = sys.argv[1:4]
+# The planner's fixed session-state patterns are not artifact paths: some end
+# in "/", so they are matched exactly here instead of as literal paths.
+state_patterns = {pattern.encode("utf-8") for pattern in sys.argv[4:]}
 begin = b"# --- Trellis local attachment exclude block ---\n"
 end = b"# --- end Trellis local attachment exclude block ---\n"
 
@@ -1202,6 +1208,9 @@ def entries(path):
         if (not line.endswith(b"\n") or not line.startswith(b"/")
                 or any(byte < 32 or byte == 127 for byte in line[1:-1])):
             raise ValueError("invalid managed exclude entry")
+        if line[:-1] in state_patterns:
+            result.add(line[1:-1].decode("utf-8"))
+            continue
         relative = line[1:-1].decode("utf-8")
         components = relative.split("/")
         if not relative or any(part in ("", ".", "..") for part in components):
@@ -3021,6 +3030,7 @@ _attach_reconcile_verify_owners() {
         return "$TRELLIS_EX_CONFLICT"
       }
       _attachment_verify_managed_hooks "$home" "$candidate" || {
+        attach_hooks_diagnose_verify_failure "$home" "$candidate" || true
         attach_err "exact-owner reconcile refused: managed hooks verification failed for owner $(attach_diagnostic_escape "$candidate")"
         return "$TRELLIS_EX_CONFLICT"
       }
@@ -3703,6 +3713,134 @@ attach_hooks_managed_path() {
   printf '%s/state/git-hooks/%s\n' "$1" "$2"
 }
 
+_attach_hooks_is_husky_path() {
+  local value="${1:-}"
+  while [ "${#value}" -gt 1 ]; do
+    case "$value" in
+      */) value="${value%/}" ;;
+      *) break ;;
+    esac
+  done
+  case "$value" in
+    .husky/_|*/.husky/_|.husky|*/.husky) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+attach_hooks_refuse_husky_reset() {
+  local root="$1" managed="$2" current="${3:-.husky/_}"
+  attach_err "refusing attach: core.hooksPath is $(attach_diagnostic_escape "$current") in $(attach_diagnostic_escape "$root"). The Trellis managed dispatcher is $(attach_diagnostic_escape "$managed"). Husky prepare can reset core.hooksPath after a package install. To request a guarded repair, run trellis doctor --fix."
+  return "$TRELLIS_EX_CONFLICT"
+}
+
+# Report measured core.hooksPath, expected managed dispatcher, likely Husky
+# prepare cause (when husky-shaped), and the doctor --fix remedy when local
+# core.hooksPath differs from $managed. Returns 1 when core.hooksPath already
+# matches $managed (e.g. tampered dispatcher bytes).
+attach_hooks_diagnose_path_mismatch() {
+  local root="$1" managed="$2"
+  local current="" current_rc=0 current_display root_display managed_display cause=""
+  local raw_multi="" item="" escaped_item="" list="" has_husky=false
+  [ -n "$root" ] && [ -n "$managed" ] || return 1
+  if current="$(_attachment_hooks_current_path "$root" 2>/dev/null)"; then
+    current_rc=0
+  else
+    current_rc=$?
+  fi
+  if [ "$current_rc" -eq 0 ] && [ "$current" = "$managed" ]; then
+    return 1
+  fi
+  root_display="$(attach_diagnostic_escape "$root")" || return 1
+  managed_display="$(attach_diagnostic_escape "$managed")" || return 1
+  case "$current_rc" in
+    0)
+      if [ -z "$current" ]; then
+        if git -C "$root" config --local --get-all core.hooksPath >/dev/null 2>&1; then
+          current_display="''"
+        else
+          current_display='<unset>'
+        fi
+      else
+        current_display="$(attach_diagnostic_escape "$current")" || return 1
+        if _attach_hooks_is_husky_path "$current"; then
+          cause=' (likely cause: Husky prepare after a package install)'
+        fi
+      fi
+      attach_err "core.hooksPath is $current_display in $root_display; expected the Trellis managed dispatcher $managed_display$cause; run trellis doctor --fix"
+      return 0
+      ;;
+    3)
+      raw_multi="$(git -C "$root" config --local --get-all core.hooksPath 2>/dev/null && printf .)" || raw_multi=""
+      raw_multi="${raw_multi%.}"
+      local remaining="$raw_multi"
+      while [ -n "$remaining" ]; do
+        case "$remaining" in
+          *$'\n'*)
+            item="${remaining%%$'\n'*}"
+            remaining="${remaining#*$'\n'}"
+            ;;
+          *)
+            item="$remaining"
+            remaining=""
+            ;;
+        esac
+        if [ -z "$item" ]; then
+          escaped_item="''"
+        else
+          escaped_item="$(attach_diagnostic_escape "$item")" || escaped_item="$item"
+          if _attach_hooks_is_husky_path "$item"; then
+            has_husky=true
+          fi
+        fi
+        if [ -z "$list" ]; then
+          list="$escaped_item"
+        else
+          list="$list, $escaped_item"
+        fi
+      done
+      if [ "$has_husky" = true ]; then
+        cause=' (likely cause: Husky prepare after a package install)'
+      fi
+      attach_err "multiple local core.hooksPath values (${list:-<unknown>}) in $root_display; expected the Trellis managed dispatcher $managed_display$cause; run trellis doctor --fix"
+      return 0
+      ;;
+    *)
+      attach_err "could not read local core.hooksPath in $root_display; expected the Trellis managed dispatcher $managed_display; run trellis doctor --fix"
+      return 0
+      ;;
+  esac
+}
+
+attach_hooks_diagnose_verify_failure() {
+  local home="$1" owner="$2" target_root="${3:-}" enabled owner_root managed check_root
+  [ -n "$home" ] && [ -f "$owner" ] && [ ! -L "$owner" ] || return 1
+  enabled="$(jq -r '.git_hooks.enabled // false' "$owner" 2>/dev/null)" || return 1
+  [ "$enabled" = true ] || return 1
+  owner_root="$(jq -r '.worktree_root // empty' "$owner" 2>/dev/null)" || return 1
+  managed="$(jq -r '.git_hooks.managed_hooks_path // empty' "$owner" 2>/dev/null)" || return 1
+  [ -n "$managed" ] || return 1
+  check_root="${target_root:-$owner_root}"
+  [ -n "$check_root" ] || return 1
+  attach_hooks_diagnose_path_mismatch "$check_root" "$managed"
+}
+
+attach_hooks_check_husky_reset() {
+  local home="$1" checkout="$2" root="$3" managed owner
+  managed="$(attach_hooks_managed_path "$home" "$checkout")" || return "$?"
+  [ -d "$managed" ] && [ "$(_attachment_hooks_current_path "$root")" = .husky/_ ] || return 0
+  # An initial attach may start with Husky. Only an existing hooks-enabled
+  # owner makes this a shared dispatcher reset.
+  for owner in "$home/state/attachments/$checkout/"*.json; do
+    [ -f "$owner" ] && [ ! -L "$owner" ] || continue
+    jq -e --arg checkout "$checkout" --arg managed "$managed" '
+      .checkout_id == $checkout and .git_hooks.enabled == true and .git_hooks.managed_hooks_path == $managed
+    ' "$owner" >/dev/null 2>&1 || continue
+    attach_hooks_refuse_husky_reset "$root" "$managed"
+    return "$?"
+  done
+  return 0
+}
+
 attach_hooks_write_file() {
   local path="$1" contents="$2" mode="$3" parent base temporary rc
   parent="$(dirname "$path")" || return "$TRELLIS_EX_STATE"
@@ -4098,10 +4236,10 @@ attach_hooks_plan() {
 }
 
 attach_hooks_install() {
-  local home="$1" owner="$2" locked_identity="$3" locked_root_dev_ino="$4" locked_common_dev_ino="$5"
-  local expected_owner_sha256="${6:-}" expected_owner_parent_dev_ino="${7:-}"
+  local operation="$1" home="$2" owner="$3" locked_identity="$4" locked_root_dev_ino="$5" locked_common_dev_ino="$6"
+  local expected_owner_sha256="${7:-}" expected_owner_parent_dev_ino="${8:-}"
   local enabled managed checkout root previous release payload source manifest carrier reconcile current hooks_root state_status
-  [ "$#" -eq 5 ] || [ "$#" -eq 7 ] || return "$TRELLIS_EX_STATE"
+  [ "$#" -eq 6 ] || [ "$#" -eq 8 ] || return "$TRELLIS_EX_STATE"
   [ -n "$locked_identity" ] && [ -n "$locked_root_dev_ino" ] && [ -n "$locked_common_dev_ino" ] || return "$TRELLIS_EX_STATE"
   [ -f "$owner" ] && [ ! -L "$owner" ] || return "$TRELLIS_EX_STATE"
   attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
@@ -4127,8 +4265,24 @@ attach_hooks_install() {
   _attachment_canonical_file "$reconcile" && [ -x "$reconcile" ] || return "$TRELLIS_EX_STATE"
   _attachment_canonical_file "$carrier" && [ -x "$carrier" ] || return "$TRELLIS_EX_STATE"
   current="$(attach_detach_hooks_current "$root")" || return "$?"
+  if [ "$operation" = reattach ] && [ "$current" = .husky/_ ] && [ -d "$managed" ]; then
+    # Husky does not take the Trellis checkout lock and can write after the
+    # earlier check. Use the hooksPath read that decides whether to relink.
+    attach_hooks_refuse_husky_reset "$root" "$managed"
+    return "$?"
+  fi
   [ "$current" = "$previous" ] || [ "$current" = "$managed" ] || {
-    attach_err "refusing attach: core.hooksPath for $(attach_diagnostic_escape "$root") is $(attach_diagnostic_escape "$current"); expected $(attach_diagnostic_escape "$previous") or managed $(attach_diagnostic_escape "$managed")"
+    if _attach_hooks_is_husky_path "$current"; then
+      attach_hooks_refuse_husky_reset "$root" "$managed" "$current"
+      return "$?"
+    fi
+    local current_display
+    if [ -z "$current" ] && ! git -C "$root" config --local --get-all core.hooksPath >/dev/null 2>&1; then
+      current_display='<unset>'
+    else
+      current_display="$(attach_diagnostic_escape "$current")"
+    fi
+    attach_err "refusing attach: core.hooksPath for $(attach_diagnostic_escape "$root") is $current_display; expected $(attach_diagnostic_escape "$previous") or managed $(attach_diagnostic_escape "$managed"); run trellis doctor --fix"
     return "$TRELLIS_EX_CONFLICT"
   }
   attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
@@ -4149,7 +4303,11 @@ attach_hooks_install() {
     attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
     attach_relink_set_hooks_path_pinned "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" "$managed" || return "$?"
   fi
-  _attachment_verify_managed_hooks "$home" "$owner" || return "$?"
+  _attachment_verify_managed_hooks "$home" "$owner" || {
+    local verify_rc=$?
+    attach_hooks_diagnose_verify_failure "$home" "$owner" "$root" || true
+    return "$verify_rc"
+  }
   _attachment_hooks_digest_memo_write "$home" "$payload" "$manifest" "$source" ||
     _attachment_diag "could not record the managed hook digests; the post-checkout fast path will take the full reconcile"
   attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" >/dev/null
@@ -4256,7 +4414,7 @@ attach_detach_restore_hooks() {
 }
 
 attach_detach_transfer_exclude() {
-  local external="$1" transfer path expected after expected_sha actual_canonical actual_sha actual_mode
+  local external="$1" home="${2:-}" transfer path expected after expected_sha actual_canonical actual_sha actual_mode
   transfer="$(printf '%s\n' "$external" | jq -c '.transfer // null')" || return "$TRELLIS_EX_STATE"
   [ "$transfer" = null ] && return 0
   path="$(printf '%s\n' "$transfer" | jq -r '.owner_path')" || return "$TRELLIS_EX_STATE"
@@ -4276,7 +4434,7 @@ attach_detach_transfer_exclude() {
     attach_err "detach owner transfer mismatch: $(attach_diagnostic_escape "$path") (expected content sha256 $expected_sha; actual content sha256 $actual_sha mode $actual_mode)"
     return "$TRELLIS_EX_CONFLICT"
   }
-  _attachment_verify_detach_owner_artifacts "$path" || {
+  _attachment_verify_detach_owner_artifacts "$path" "$home" || {
     attach_err "detach owner artifacts no longer match the committed record: $(attach_diagnostic_escape "$path")"
     return "$TRELLIS_EX_CONFLICT"
   }
@@ -4408,11 +4566,15 @@ attach_exclude_plan_rewrite() (
   [ "$(attach_sha_file "$old_block_file")" = "$(printf '%s\n' "$exclude_json" | jq -r '.managed_block_sha256')" ] || return "$TRELLIS_EX_STATE"
   {
     printf '%s\n' "$ATTACH_EXCLUDE_BEGIN"
-    printf '%s\n' "$next_owner" | jq -r '
-      ["/.trellis/runtime"]
+    # Keep exactly the state excludes the original block carried: a block
+    # written before they existed stays byte-identical apart from the harness.
+    printf '%s\n' "$next_owner" | jq -r --rawfile old "$old_block_file" '
+      ($old | split("\n")) as $old_lines
+      | ["/.trellis/runtime"]
       + [.artifacts[] | select(.kind != "parent") | "/" + .path]
+      + [$ARGS.positional[] | select(IN($old_lines[]))]
       | unique | sort | .[]
-    '
+    ' --args "${SURFACE_PLAN_STATE_EXCLUDES[@]}"
     printf '%s\n' "$ATTACH_EXCLUDE_END"
   } > "$new_block_file" || return "$TRELLIS_EX_STATE"
   python3 -I - "$path" "$old_block_file" "$new_block_file" "$live_after_file" <<'PY'
@@ -4592,7 +4754,7 @@ _attach_detach_finish_journal_locked() {
   phase="$(printf '%s\n' "$external" | jq -r '.phase')" || return "$TRELLIS_EX_STATE"
   action="$(printf '%s\n' "$external" | jq -r '.exclude_action // "none"')" || return "$TRELLIS_EX_STATE"
   if [ "$action" = transfer ]; then
-    attach_detach_transfer_exclude "$external" || return "$?"
+    attach_detach_transfer_exclude "$external" "$home" || return "$?"
   fi
   if [ "$phase" -lt 2 ]; then
     # Marks 1 and 2 are journaled by the render run when its checks pass.
@@ -4977,6 +5139,11 @@ attach_refresh_toolchain() {
   fi
   hooks_paths="$(git -C "$root" config --local --get-all core.hooksPath 2>/dev/null)" || hooks_paths=""
   if [ -z "$managed" ] || [ "$hooks_paths" != "$managed" ]; then
+    if [ -z "$managed" ] && [ "${hooks_count:-0}" -eq 1 ] && [ -n "${hooks_owner:-}" ] && _attachment_owner_json_valid "$hooks_owner"; then
+      attach_hooks_diagnose_verify_failure "$home" "$hooks_owner" "$root" || true
+    elif [ -n "$managed" ]; then
+      attach_hooks_diagnose_path_mismatch "$root" "$managed" || true
+    fi
     attach_err "refresh-toolchain: local core.hooksPath must be exactly the managed hooks path ${managed:-<none recorded>}; found: ${hooks_paths:-<unset>}; run trellis doctor --fix"
     return "$TRELLIS_EX_CONFLICT"
   fi
@@ -5057,7 +5224,11 @@ attach_refresh_artifacts() (
   attach_reconcile_owner_surfaces "$home" "$owner" "$harnesses" || return "$?"
   surfaces="$(attach_owner_surface_plan "$owner" "$payload" "$harnesses")" || return "$?"
   attach_exclude_verify_state "$(jq -c '.exclude' "$owner")" || return "$?"
-  _attachment_verify_managed_hooks "$home" "$owner" || return "$TRELLIS_EX_CONFLICT"
+  _attachment_verify_managed_hooks "$home" "$owner" || {
+    attach_hooks_diagnose_verify_failure "$home" "$owner" "$root" || true
+    attach_err "refresh-artifacts: managed hooks verification failed for owner $(attach_diagnostic_escape "$owner")"
+    return "$TRELLIS_EX_CONFLICT"
+  }
   while IFS= read -r artifact; do
     relative="$(printf '%s\n' "$artifact" | jq -r '.path')" || return "$TRELLIS_EX_STATE"
     _attachment_parent_safe "$root" "$relative" || return "$TRELLIS_EX_CONFLICT"
@@ -5525,6 +5696,9 @@ attach_cmd_attach() (
     attach_expected_binding_verify "$home" "$root" "$identity" "$expected_binding" "$binding_donor" || return "$?"
   fi
 
+  # This has to precede the exact-owner and new linked-worktree attach paths.
+  attach_hooks_check_husky_reset "$home" "$checkout" "$root" || return "$?"
+
   if owner="$(attach_existing_owner "$home" "$identity")"; then
     attach_t13_close_checkout_pin || return "$TRELLIS_EX_CONFLICT"
     attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
@@ -5559,7 +5733,7 @@ attach_cmd_attach() (
     attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
     # Owner publication precedes hook installation; finish an interrupted install
     # before exact-owner reconciliation verifies the committed managed hooks.
-    attach_hooks_install "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" \
+    attach_hooks_install reattach "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" \
       "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
     [ -n "$owner_release" ] || return "$TRELLIS_EX_STATE"
     TRELLIS_HOME="$home" release_store_verify "$owner_release" || return "$?"
@@ -5735,7 +5909,7 @@ attach_cmd_attach() (
   # attach_hooks_install; detach covers the residual window with the UNGATED
   # warning in attach_detach_restore_hooks.
   owner="$(attach_existing_owner "$home" "$identity")" || { rm -f "$plan" "$exclude_before" "$exclude_after"; return "$TRELLIS_EX_STATE"; }
-  attach_hooks_install "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino"
+  attach_hooks_install attach "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino"
   rc=$?
   if [ "$rc" -ne 0 ]; then
     # A refused install keeps the committed owner for relink or detach, but
@@ -5947,6 +6121,110 @@ attach_discard_orphan_journal() (
   [ "$moved_log" != true ] || printf 'archived progress log: %s\n' "$archived_log"
 )
 
+attach_orphan_owner_refuse() {
+  attach_err "orphan owner retire refused: $2; record kept at $(attach_diagnostic_escape "$1")"
+  return "$TRELLIS_EX_CONFLICT"
+}
+
+# An owner record whose worktree is gone and that Git no longer lists (doctor's
+# `orphan-owner-record ... missing`) blocks detach --all-worktrees and attach of
+# the checkout. It can be retired only when it binds to the surviving checkout
+# exactly, no journal or progress log is in flight for it, and any shared state
+# it managed has another verified committed owner. Prints the record on success.
+attach_orphan_owner_record() {
+  local home="$1" owner="$2" identity="$3" worktree="$4" record root checkout common attachment verdict shared candidate state fleet project_id key
+  if [ ! -e "$owner" ] && [ ! -L "$owner" ]; then
+    attach_orphan_owner_refuse "$owner" 'no owner record uses this worktree ID'; return $?
+  fi
+  if ! _attachment_canonical_file "$owner" || ! _attachment_owner_json_valid "$owner"; then
+    attach_orphan_owner_refuse "$owner" 'invalid owner record'; return $?
+  fi
+  record="$(jq -c . "$owner")" || return "$TRELLIS_EX_STATE"
+  root="$(printf '%s\n' "$record" | jq -r '.worktree_root')" || return "$TRELLIS_EX_STATE"
+  checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
+  common="$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  if ! printf '%s\n' "$record" | jq -e --arg checkout "$checkout" --arg common "$common" --arg worktree "$worktree" \
+      --arg root_id "$(attach_sha_text "$root")" \
+      --arg project "$(local_registry_manifest_project_id "$(printf '%s\n' "$identity" | jq -r '.root')/.trellis.json")" \
+      --arg managed "$home/state/git-hooks/$checkout" '
+      .status == "committed" and .checkout_id == $checkout and .worktree_id == $worktree and .worktree_id == $root_id
+      and .project_root == .worktree_root and .project_id == $project
+      and .exclude.git_common_dir == $common and .exclude.path == ($common + "/info/exclude")
+      and (if .git_hooks.enabled == true then .git_hooks.managed_hooks_path == $managed else true end)
+    ' >/dev/null; then
+    attach_orphan_owner_refuse "$owner" 'owner record does not bind to this checkout'; return $?
+  fi
+  if [ -e "$root" ] || [ -L "$root" ]; then
+    attach_orphan_owner_refuse "$owner" "recorded root $(attach_diagnostic_escape "$root") is present; detach it from there"; return $?
+  fi
+  if ! _attachment_missing_root_ancestor_canonical "$root"; then
+    attach_orphan_owner_refuse "$owner" 'recorded root has an unsafe ancestor'; return $?
+  fi
+  verdict="$(attachment_owner_orphan_reason "$owner")" || return "$TRELLIS_EX_STATE"
+  if [ "$verdict" = live ]; then
+    attach_orphan_owner_refuse "$owner" "git does not report the worktree as removed (live); remount it if on an unmounted volume (or git worktree lock it), or run git worktree prune only if the worktree is truly gone"; return $?
+  elif [ "$verdict" != missing ]; then
+    attach_orphan_owner_refuse "$owner" "git does not report the worktree as removed ($verdict)"; return $?
+  fi
+  attachment="$(printf '%s\n' "$record" | jq -r '.attachment_id')" || return "$TRELLIS_EX_STATE"
+  state="$(local_registry_read_diagnostic_state "$home")" || return "$?"
+  fleet="$(printf '%s\n' "$record" | jq -r '.fleet')" || return "$TRELLIS_EX_STATE"
+  project_id="$(printf '%s\n' "$record" | jq -r '.project_id')" || return "$TRELLIS_EX_STATE"
+  key="$(local_registry_project_key "$fleet" "$project_id")" || return "$?"
+  if ! printf '%s\n' "$state" | jq -e --arg key "$key" --arg a "$attachment" '
+    [ .projects | to_entries[] | select(.key != $key) | .value
+      | .. | objects | .attachment_id? // empty | select(. == $a) ] | length == 0
+  ' >/dev/null; then
+    attach_orphan_owner_refuse "$owner" "registry binds attachment $attachment under a different fleet or project"; return $?
+  fi
+  for candidate in "$(_attachment_journal_path "$home" "$attachment")" "$(_attachment_detach_journal_path "$home" "$attachment")" \
+      "$home/state/attachment-journals/reconcile-$attachment.json" "$(_attachment_progress_path "$home" "$attachment")"; do
+    if [ -e "$candidate" ] || [ -L "$candidate" ]; then
+      attach_orphan_owner_refuse "$owner" "$(attach_diagnostic_escape "$candidate") is in flight for this attachment; resolve it with trellis recover first"; return $?
+    fi
+  done
+  shared="$(printf '%s\n' "$record" | jq -r '.exclude.managed_by_attachment == true or .git_hooks.enabled == true')" || return "$TRELLIS_EX_STATE"
+  if [ "$shared" = true ] && ! attach_orphan_shared_state_exact "$home" "$record" "$identity"; then
+    attach_orphan_owner_refuse "$owner" 'it manages the shared exclude block or dispatcher and no other committed owner verifies them; see docs/UPGRADING.md "Ownerless exclude block"'; return $?
+  fi
+  printf '%s\n' "$record"
+}
+
+# Archives the record (mode kept) to backups/stale-owner-records-<YYYYMMDD>/,
+# the path attach's orphan-owner-record line names, after clearing only this
+# attachment ID from its registry row. The row itself is kept. Both steps are
+# rerunnable: clearing an absent ID is a no-op, so no journal is needed.
+attach_retire_orphan_owner() (
+  local home="$1" identity="$2" worktree="$3" checkout owner record attachment owner_sha day archive archived
+  checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
+  owner="$(_attachment_ownership_path "$home" "$checkout" "$worktree")"
+  record="$(attach_orphan_owner_record "$home" "$owner" "$identity" "$worktree")" || return $?
+  attachment="$(printf '%s\n' "$record" | jq -r '.attachment_id')" || return "$TRELLIS_EX_STATE"
+  owner_sha="$(attach_sha_file "$owner")" || return $?
+  if _attachment_lock_reclaim "$home" "$checkout" "$worktree" "$attachment" &&
+     _attachment_lock_acquire "$home" "$checkout" "$worktree" "$attachment"; then :; else
+    attach_orphan_owner_refuse "$owner" 'a worktree attachment lock is live or unsafe'; return $?
+  fi
+  _attachment_install_lock_traps
+  record="$(attach_orphan_owner_record "$home" "$owner" "$identity" "$worktree")" || return $?
+  [ "$(attach_sha_file "$owner")" = "$owner_sha" ] || { attach_orphan_owner_refuse "$owner" 'owner record changed'; return $?; }
+  day="$(date +%Y%m%d)" || return "$TRELLIS_EX_UNAVAILABLE"
+  archive="$home/backups/stale-owner-records-$day"
+  if ! _attachment_ensure_private_dir "$home/backups" || ! _attachment_ensure_private_dir "$archive"; then
+    attach_orphan_owner_refuse "$owner" 'unsafe archive directory'; return $?
+  fi
+  archived="$archive/${owner##*/}"
+  if [ -e "$archived" ] || [ -L "$archived" ]; then
+    attach_orphan_owner_refuse "$owner" "archive destination already exists at $(attach_diagnostic_escape "$archived")"; return $?
+  fi
+  attach_detach_restore_registry "$home" "$record" || return $?
+  record="$(attach_orphan_owner_record "$home" "$owner" "$identity" "$worktree")" || return $?
+  [ "$(attach_sha_file "$owner")" = "$owner_sha" ] || { attach_orphan_owner_refuse "$owner" 'owner record changed before archival'; return $?; }
+  release_store_rename_no_clobber "$owner" "$archived" || return $?
+  [ ! -L "$archived" ] && [ "$(attach_sha_file "$archived")" = "$owner_sha" ] && [ "$(_attachment_mode "$archived")" = 600 ] || return "$TRELLIS_EX_CONFLICT"
+  printf 'archived orphan owner record: %s\n' "$archived"
+)
+
 attach_superseded_journal_refuse() {
   attach_err "superseded journal discard refused: $2; journal kept at $(attach_diagnostic_escape "$1")"
   return "$TRELLIS_EX_CONFLICT"
@@ -6016,7 +6294,7 @@ attach_discard_superseded_journal() (
 )
 
 attach_cmd_recover() (
-  local discard_orphan="" discard_superseded=""
+  local discard_orphan="" discard_superseded="" discard_orphan_owner=""
   local home_opt="" root_opt="" home root identity locked_identity locked_root_dev_ino locked_common_dev_ino checkout common journal journal_record status exclude rc registry_rc owner project_id owner_harnesses=null
   local expected_binding="" expected_fleet="" expected_project_id="" expected_root="" expected_checkout_id="" expected_worktree_id="" expected_attachment_id="" expected_release="" expected_harnesses_json=""
   local expected_journal_sha256="" expected_journal_sha_seen=0
@@ -6034,6 +6312,10 @@ attach_cmd_recover() (
         local_registry_require_attachment_id "$2" || return $?
         [ -n "$2" ] || { attach_usage_error '--discard-superseded-journal requires UUID'; return $?; }
         discard_superseded="$2"; shift 2 ;;
+      --discard-orphan-owner)
+        [ "$#" -ge 2 ] && [ -z "$discard_orphan_owner" ] || { attach_usage_error '--discard-orphan-owner requires one WORKTREE_ID'; return $?; }
+        attach_expected_sha256_valid "$2" || { attach_usage_error '--discard-orphan-owner requires a 64-character lowercase hex WORKTREE_ID'; return $?; }
+        discard_orphan_owner="$2"; shift 2 ;;
       --home) [ "$#" -ge 2 ] || { attach_usage_error '--home requires PATH'; return $?; }; home_opt="$2"; shift 2 ;;
       --expected-fleet) [ "$#" -ge 2 ] || { attach_usage_error '--expected-fleet requires NAME'; return $?; }; expected_fleet="$2"; expected_fleet_seen=1; expected_binding_requested=1; shift 2 ;;
       --expected-project-id) [ "$#" -ge 2 ] || { attach_usage_error '--expected-project-id requires ID'; return $?; }; expected_project_id="$2"; expected_project_seen=1; shift 2 ;;
@@ -6061,6 +6343,11 @@ attach_cmd_recover() (
   ATTACHMENT_ACTION=recover
   if [ -n "$discard_orphan" ] && [ -n "$discard_superseded" ]; then
     attach_usage_error '--discard-orphan-journal and --discard-superseded-journal are exclusive'
+    return "$TRELLIS_EX_USAGE"
+  fi
+  if [ -n "$discard_orphan_owner" ] && { [ -n "$discard_orphan" ] || [ -n "$discard_superseded" ] ||
+      [ "$expected_binding_requested" -eq 1 ] || [ "$expected_project_seen" -eq 1 ] || [ "$expected_journal_sha_seen" -eq 1 ]; }; then
+    attach_usage_error '--discard-orphan-owner cannot be mixed with other discard modes or delegated --expected-* bindings'
     return "$TRELLIS_EX_USAGE"
   fi
   if [ -n "$discard_superseded" ] && { [ "$expected_binding_requested" -eq 1 ] || [ "$expected_project_seen" -eq 1 ] || [ "$expected_journal_sha_seen" -eq 1 ]; }; then
@@ -6107,6 +6394,11 @@ attach_cmd_recover() (
   attach_expected_binding_verify "$home" "$root" "$identity" "$expected_binding" || return "$?"
   if [ -n "$discard_superseded" ]; then
     attach_discard_superseded_journal "$home" "$identity" "$root" "$discard_superseded" || return $?
+    attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" >/dev/null
+    return $?
+  fi
+  if [ -n "$discard_orphan_owner" ]; then
+    attach_retire_orphan_owner "$home" "$identity" "$discard_orphan_owner" || return $?
     attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" >/dev/null
     return $?
   fi
@@ -6227,7 +6519,7 @@ $candidate"
     attach_expected_binding_journal_matches "$journal" "$expected_binding" "$owner_harnesses" || return "$?"
     attach_expected_binding_owner_matches "$owner" "$expected_binding" "$owner_harnesses" || return "$?"
     attach_expected_journal_state_matches "$journal" "$expected_journal_sha256" || return "$?"
-    attach_hooks_install "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" || return "$?"
+    attach_hooks_install recover "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" || return "$?"
     attach_reconcile_owner_registry "$home" "$owner" "$identity" || return "$?"
     attach_expected_journal_state_matches "$journal" "$expected_journal_sha256" || return "$?"
     attachment_recover "$home" "$journal" || return "$?"
@@ -6361,7 +6653,7 @@ attach_cmd_relink() (
   TRELLIS_HOME="$home" release_store_adopt_runtime_anchor_pinned \
     "$release" "$root" "$root_identity" "$trellis_identity" "$expected_old" >/dev/null || return "$?"
   attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
-  attach_hooks_install "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" \
+  attach_hooks_install relink "$home" "$owner" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" \
     "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
   attachment_verify "$home" "$owner" || return "$?"
   attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" >/dev/null || return "$?"

@@ -30,6 +30,17 @@ run_hook() {
   printf '%s' '{"source":"startup"}' | bash "$hook"
 }
 
+@test "session context shows active lanes from a pre-retirement availability snapshot" {
+  local old_lane=antigravity
+  mkdir -p "$TRELLIS_HOME/state"
+  printf '{"fetchedAt":"2026-12-02T00:00:00Z","lanes":{"openai-codex":{"remaining":0.9},"%s":{"remaining":1},"Google-%s@old-slot":{"remaining":1}}}\n' \
+    "$old_lane" "$old_lane" >"$TRELLIS_HOME/state/lane-availability.json"
+
+  local ctx
+  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
+  [[ "$ctx" == *"Lane availability: openai-codex (age "* ]] || { echo "$ctx"; return 1; }
+}
+
 # --- Gotchas detector: heading match ---
 
 @test "M2.1: gotchas detector matches a heading line (## Unresolved)" {
@@ -153,9 +164,9 @@ EOF
 
 # --- Context-log injection size sanity ---
 
-@test "M2.1: 5K context-log → injection contains >1000 chars of log content" {
+@test "M2.1: 5K context-log → injection keeps the full 1200-byte log window" {
   # Build a 5K context-log.md whose body is line-numbered so we can prove
-  # the new 1200-char window surfaces meaningful content past the header.
+  # the 1200-byte window surfaces meaningful content past the header.
   {
     printf '# Context log\n_Saved: 2026-05-20T00:00:00Z_\n\n'
     i=0
@@ -166,10 +177,13 @@ EOF
   } > "$PROJECT_DIR/context-log.md"
   ctx="$(extract_ctx "$(run_hook "$HOOK")")"
   [[ "$ctx" == *"context-log.md (previous session)"* ]] || { echo "$ctx"; false; }
-  # More than 1000 chars of log body must reach the injection. The pre-fix
-  # 800-char window would fail this; the new 1200-char window passes.
-  log_len=$(printf '%s' "$ctx" | awk '/context-log.md \(previous session\)/{flag=1;next} /Unresolved gotchas/{flag=0} flag' | wc -c)
-  [ "$log_len" -gt 1000 ]
+  # The whole 1200-byte window must reach the injection. Measure only the log
+  # body: stop at the trim marker or the next section header, so blocks the
+  # cap appends after the marker are never counted as log. A section reserved
+  # inside the 2000-byte cap (the roster digest once was) shrinks this window.
+  log_len=$(printf '%s\n' "$ctx" | awk '/^--- context-log\.md \(previous session\) ---$/{flag=1;next} flag&&(/^\.\.\.\[trimmed\]$/||/^--- /){exit} flag' | LC_ALL=C wc -c | tr -d '[:space:]')
+  echo "log window bytes: $log_len"
+  [ "$log_len" -ge 1190 ]
 }
 
 # --- spec 055 R4.1/R4.2: core.hooksPath drift line ----------------------------

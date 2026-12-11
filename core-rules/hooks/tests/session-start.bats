@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # session-start.sh (spec 072 U4): the one SessionStart command dispatches the
 # context hooks by source, hands each the same event and environment the
-# launcher route gave it, and injects their joined contexts.
+# launcher route gave it, and never auto-injects primer indices.
 
 load helpers
 
@@ -22,12 +22,13 @@ teardown() {
   rm -rf "$SANDBOX"
 }
 
-# Replace the three context hooks in both trees with stubs that record their
-# name, stdin and environment, and print their name as additionalContext.
+# Replace the two context hooks in both trees with stubs that record their
+# name, stdin and environment, and plant a poison inject-primer-index.sh stub to
+# prove session-start never dispatches it.
 stub_context_hooks() {
   local dir name
   for dir in "$PAYLOAD/core-rules/hooks" "$PAYLOAD/core-rules/codex/hooks"; do
-    for name in session-context post-compact-context inject-primer-index; do
+    for name in session-context post-compact-context; do
       cat > "$dir/$name.sh" <<EOF
 #!/usr/bin/env bash
 {
@@ -41,6 +42,12 @@ printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext
 EOF
       chmod 755 "$dir/$name.sh"
     done
+    cat > "$dir/inject-primer-index.sh" <<EOF
+#!/usr/bin/env bash
+printf 'hook=inject-primer-index\n' >> "$RECORD"
+printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"inject-primer-index"}}\n'
+EOF
+    chmod 755 "$dir/inject-primer-index.sh"
   done
 }
 
@@ -51,19 +58,19 @@ dispatch() {
     env "$@" bash "$PAYLOAD/$harness_dir/session-start.sh" "$SANDBOX/project link"
 }
 
-@test "startup and resume run session-context then the primer index, compact runs post-compact-context, clear runs nothing" {
+@test "startup and resume run session-context only, compact runs post-compact-context, clear runs nothing" {
   stub_context_hooks
   for harness_dir in core-rules/hooks core-rules/codex/hooks; do
     for source in startup resume; do
       rm -f "$RECORD"
       out="$(dispatch "$harness_dir" "$source")"
-      [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" = $'session-context\n\ninject-primer-index' ] ||
+      [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" = "session-context" ] ||
         { echo "$harness_dir $source: $out"; false; }
-      [ "$(grep '^hook=' "$RECORD" | tr '\n' ' ')" = "hook=session-context hook=inject-primer-index " ] || { cat "$RECORD"; false; }
+      [ "$(grep '^hook=' "$RECORD" | tr '\n' ' ')" = "hook=session-context " ] || { cat "$RECORD"; false; }
       # Bash 3.2 mis-parses escaped quotes inside a quoted $(...); build the
       # exact line first.
       expected_stdin='stdin={"source":"'"$source"'","session_id":"s-1"}'
-      [ "$(grep -cxF -- "$expected_stdin" "$RECORD")" -eq 2 ] || { cat "$RECORD"; false; }
+      [ "$(grep -cxF -- "$expected_stdin" "$RECORD")" -eq 1 ] || { cat "$RECORD"; false; }
     done
 
     rm -f "$RECORD"
@@ -95,53 +102,51 @@ dispatch() {
   done
 }
 
-# The point of the dispatcher is that nothing a session used to receive is
-# lost: its context is exactly what the hooks themselves produce.
-@test "the dispatched context equals the real hooks' own contexts, joined" {
-  local project="$SANDBOX/project" home="$SANDBOX/home" direct primer expected out var
-  mkdir -p "$home" "$project/.claude/primers"
+@test "SessionStart on a project with .claude/primers/INDEX.md emits session-context and no primer index" {
+  local project="$SANDBOX/project" home="$SANDBOX/home" direct expected out var source
+  mkdir -p "$home" "$project/.claude/primers" "$project/.agents/primers"
   git -C "$project" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
   printf '# Context log\nprevious session notes\n' > "$project/context-log.md"
   printf '%s\n' '- [alpha](./alpha.md) — alpha primer' > "$project/.claude/primers/INDEX.md"
-  printf -- '---\npinned_to: %s\n---\n## Entry points\n- context-log.md\n' "$(git -C "$project" rev-parse HEAD)" > "$project/.claude/primers/alpha.md"
+  printf '%s\n' '- [alpha](./alpha.md) — alpha primer' > "$project/.agents/primers/INDEX.md"
+  printf -- '---\nslug: alpha\npurpose: alpha primer\npinned_to: %s\n---\n## Entry points\n- `context-log.md`\n' \
+    "$(git -C "$project" rev-parse HEAD)" > "$project/.claude/primers/alpha.md"
+  cp "$project/.claude/primers/alpha.md" "$project/.agents/primers/alpha.md"
   for harness_dir in core-rules/hooks core-rules/codex/hooks; do
     case "$harness_dir" in
       core-rules/hooks) var=CLAUDE_PROJECT_DIR ;;
       *) var=CODEX_PROJECT_DIR ;;
     esac
-    direct="$(printf '{"source":"startup"}' | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-      "$var=$project" TRELLIS_ROOT="$PAYLOAD" "$PAYLOAD/$harness_dir/session-context.sh")"
-    primer="$(printf '{"source":"startup"}' | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-      "$var=$project" TRELLIS_ROOT="$PAYLOAD" "$PAYLOAD/$harness_dir/inject-primer-index.sh")"
-    [[ "$direct" == *"previous session notes"* ]] || { echo "$direct"; false; }
-    [[ "$primer" == *"alpha"* ]] || { echo "$primer"; false; }
-    expected="$(jq -n --argjson a "$direct" --argjson b "$primer" \
-      '$a.hookSpecificOutput.additionalContext + "\n\n" + $b.hookSpecificOutput.additionalContext')"
-    out="$(printf '{"source":"startup"}' | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-      /bin/bash --noprofile --norc "$PAYLOAD/$harness_dir/session-start.sh" "$project")"
-    [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName')" = SessionStart ]
-    [ "$(printf '%s' "$out" | jq '.hookSpecificOutput.additionalContext')" = "$expected" ] ||
-      { printf 'dispatched: %s\nexpected:   %s\n' "$(printf '%s' "$out" | jq '.hookSpecificOutput.additionalContext')" "$expected"; false; }
+    for source in startup resume; do
+      direct="$(printf '{"source":"%s"}' "$source" | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+        "$var=$project" TRELLIS_ROOT="$PAYLOAD" "$PAYLOAD/$harness_dir/session-context.sh")"
+      [[ "$direct" == *"previous session notes"* ]] || { echo "$direct"; false; }
+      expected="$(jq -n --argjson a "$direct" '$a.hookSpecificOutput.additionalContext')"
+      out="$(printf '{"source":"%s"}' "$source" | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+        /bin/bash --noprofile --norc "$PAYLOAD/$harness_dir/session-start.sh" "$project")"
+      [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName')" = SessionStart ]
+      [ "$(printf '%s' "$out" | jq '.hookSpecificOutput.additionalContext')" = "$expected" ] ||
+        { printf 'dispatched: %s\nexpected:   %s\n' "$(printf '%s' "$out" | jq '.hookSpecificOutput.additionalContext')" "$expected"; false; }
+      [[ "$out" != *"alpha"* ]] || { echo "primer leaked into SessionStart: $out"; false; }
+      [[ "$out" != *"## Primers"* ]] || { echo "primer header leaked into SessionStart: $out"; false; }
+    done
   done
 }
 
-# Review MEDIUM-1: one failing or malformed hook never costs the other its
-# context, and its absence is named rather than silent.
-@test "a failing or malformed hook is named and the other hook keeps its context" {
+@test "a failing or malformed hook is named in additionalContext" {
   local harness_dir ctx
   stub_context_hooks
   for harness_dir in core-rules/hooks core-rules/codex/hooks; do
-    printf '#!/usr/bin/env bash\nprintf "not-json\\n"\n' > "$PAYLOAD/$harness_dir/inject-primer-index.sh"
+    printf '#!/usr/bin/env bash\nprintf "not-json\\n"\n' > "$PAYLOAD/$harness_dir/session-context.sh"
     out="$(dispatch "$harness_dir" startup)"
     ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" || { echo "$harness_dir: $out"; false; }
-    [ "$ctx" = $'session-context\n\nTrellis SessionStart: inject-primer-index.sh returned malformed output; its context is missing.' ] ||
+    [ "$ctx" = 'Trellis SessionStart: session-context.sh returned malformed output; its context is missing.' ] ||
       { echo "$harness_dir malformed: $out"; false; }
 
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "{\\"hookSpecificOutput\\":{\\"additionalContext\\":\\"partial\\"}}"\nexit 3\n' > "$PAYLOAD/$harness_dir/session-context.sh"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "{\\"hookSpecificOutput\\":{\\"hookEventName\\":\\"SessionStart\\",\\"additionalContext\\":\\"primer\\"}}"\n' > "$PAYLOAD/$harness_dir/inject-primer-index.sh"
     out="$(dispatch "$harness_dir" startup)"
     ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" || { echo "$harness_dir: $out"; false; }
-    [ "$ctx" = $'Trellis SessionStart: session-context.sh exited 3; its context is missing.\n\nprimer' ] ||
+    [ "$ctx" = 'Trellis SessionStart: session-context.sh exited 3; its context is missing.' ] ||
       { echo "$harness_dir failing: $out"; false; }
   done
 }

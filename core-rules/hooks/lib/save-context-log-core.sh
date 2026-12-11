@@ -75,6 +75,10 @@ if [ $_TMPDIR_STATUS -ne 0 ] || [ -z "$_TMPDIR_MK" ]; then
   exit 0
 fi
 TMPDIR="$_TMPDIR_MK"
+trap 'rm -rf "${TMPDIR:?}"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 TMP_OUT="${TMPDIR}/context-log.tmp"
 _porcelain_tmp="${TMPDIR}/porcelain.tmp"
 _todos_out="${TMPDIR}/todos_out.tmp"
@@ -292,7 +296,6 @@ _WRITE_FAILED=0
 _WRITE_STATUS=$?
 if [ $_WRITE_STATUS -ne 0 ]; then
   echo "save-context-log: failed to write temp file $TMP_OUT — write error $_WRITE_STATUS" >&2
-  rm -rf "${TMPDIR:?}"
   exit 0
 fi
 
@@ -300,12 +303,10 @@ _MV_OUT=$(mv "$TMP_OUT" "$OUT" 2>&1)
 _MV_STATUS=$?
 if [ $_MV_STATUS -ne 0 ]; then
   echo "save-context-log: failed to rename temp file to $OUT — $_MV_OUT" >&2
-  rm -rf "${TMPDIR:?}"
   exit 0
 fi
 if [ -n "$SCL_STATE" ] && SCL_KEY=$(_se_stat_lines "s:$TRANSCRIPT" "l:$OUT"); then
   ( umask 077 && mkdir -p "${SCL_STATE%/*}" && printf '%s\n' "$SCL_KEY" > "$SCL_STATE" ) 2>/dev/null
 fi
 
-rm -rf "${TMPDIR:?}"
 exit 0

@@ -26,8 +26,8 @@ All four are `warn`, matching the v1 advisory-only posture (spec §4).
 2. Needs Rust 1.74+ — older toolchains ignore `[lints]` silently, which reads exactly like a
    clean run. Check `cargo --version` before believing a zero.
 3. Set `gate_profiles.anti_slop.posture` in the project's `.trellis.json` (`"advisory"` first).
-4. `post-edit-verify` and `stop-verify` already dispatch `clippy` (plan §1 D1) — the manifest
-   table is what those hooks pick up, no new hook wiring.
+4. `stop-verify` already dispatches `clippy` (plan §1 D1) — the manifest table is what
+   that hook picks up, no new hook wiring.
 
 ## Test code: the carve-out does the work, not a lint exception
 

@@ -85,6 +85,7 @@ run_case() {
           esac
           case "$T12_TEST_MODE" in
             registry) chmod 644 "$home/registry.json"; chmod 600 "$home/registry.json" ;;
+            registry-once) [ "$count" -ne 1 ] || { chmod 644 "$home/registry.json"; chmod 600 "$home/registry.json"; } ;;
             owner) chmod 644 "$OWNER"; chmod 600 "$OWNER" ;;
             secondary) chmod 644 "$home/state/attachments/$T12_TEST_CHECKOUT/secondary.json"; chmod 600 "$home/state/attachments/$T12_TEST_CHECKOUT/secondary.json" ;;
             mixed-config|unavailable-config) chmod 644 "$home/config.json"; chmod 600 "$home/config.json" ;;
@@ -128,7 +129,8 @@ run_case late-no-proof 4 1 'guarded input changed' || exit 13
 run_case late-unavailable 5 1 'guarded input changed' || exit 13
 run_case rename-state 0 2 VALID-SENTINEL || exit 14
 run_case continuous 4 3 'state directory kept changing' || exit 15
-run_case registry 4 1 'guarded input changed' || exit 16
+run_case registry 4 3 'registry changed during diagnostic' || exit 16
+run_case registry-once 0 2 VALID-SENTINEL || exit 16
 run_case owner 4 1 'guarded input changed' || exit 17
 run_case secondary 4 1 'guarded input changed' || exit 18
 run_case mixed-config 4 1 'guarded input changed' || exit 19

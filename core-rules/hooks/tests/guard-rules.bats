@@ -373,3 +373,68 @@ PY
   echo "$output"
   [ "$status" -eq 0 ]
 }
+
+@test "rm-outside-cwd: _gr_destructive requires leading non-word boundary in both engines" {
+  local allow_file="$T/rm-allow.txt" deny_file="$T/rm-deny.txt"
+  cat > "$allow_file" <<'EOF'
+hc run --cwd /Users/me/projects/example-platform /abs/path
+ls example-platform /abs/path
+terraform /abs/path
+npm run platform /abs/path
+/x/platform /abs
+firm -rf /tmp
+EOF
+  cat > "$deny_file" <<'EOF'
+rm -rf /Users/me/foo
+rm ~/Library/Caches/*
+sudo rm -rf /usr/local
+xargs rm -rf ~/work < list.txt
+find /tmp -name '*.tmp' -exec rm -rf /tmp/x {} +
+command rm -rf /tmp/x
+exec rm -rf /tmp/x
+nice -n 10 rm -rf /tmp/x
+time rm -rf /tmp/x
+\rm -rf /tmp/x
+/bin/rm -rf /tmp/x
+a; rm -rf /tmp/x
+a && rm -rf /tmp/x
+a || rm -rf /tmp/x
+a | rm -rf /tmp/x
+echo $(rm -rf /tmp/x)
+echo `rm -rf /tmp/x`
+env VAR=1 rm -rf /tmp/x
+FOO=1 rm -rf /tmp/x
+if rm -rf /tmp/x; then :; fi
+case $x in *) rm -rf /tmp/x;; esac
+timeout 5 rm -rf /tmp/x
+FOO="a b" rm -rf /tmp/x
+2>/dev/null rm -rf /tmp/x
+git rm -rf ..
+ls rm /abs/path
+ls /x/rm /abs/path
+grep rm /etc/hosts
+EOF
+  run bash -c '
+    set -u
+    . "$1"
+    for engine in claude codex; do
+      while IFS= read -r cmd; do
+        if _gr_destructive "$engine" "$cmd"; then
+          echo "$engine falsely denied ($GR_DENY_ID): $cmd"
+          exit 1
+        fi
+      done < "$2"
+      while IFS= read -r cmd; do
+        if ! _gr_destructive "$engine" "$cmd" || [ "$GR_DENY_ID" != rm-outside-cwd ]; then
+          echo "$engine missed ($GR_DENY_ID): $cmd"
+          exit 1
+        fi
+      done < "$3"
+      if ! _gr_destructive "$engine" "$(printf "echo ok\nrm -rf /tmp/x")" || [ "$GR_DENY_ID" != rm-outside-cwd ]; then
+        echo "$engine missed newline rm"
+        exit 1
+      fi
+    done' _ "$INCLUDE" "$allow_file" "$deny_file"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}

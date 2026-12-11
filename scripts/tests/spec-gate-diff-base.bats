@@ -484,6 +484,59 @@ foreign_marker() {
   done
 }
 
+# Audit 2026-12-02 T5. A branch built in a linked worktree carries clarify.md
+# and its decisions-log.md entry. Both files are absent from the main
+# checkout. The repository gate (pre-push and manual --gate) and the managed
+# Stop gate must agree.
+wt_case() {
+  local level="$1" clarify="$2"
+  WT_BRANCH="feature/wt-$level-$clarify"
+  WT="$SANDBOX/wt-$level-$clarify"
+  git -C "$REPO_DIR" checkout -q main || return 1
+  printf '{"template":{"branch":"main"},"autonomy":%s,"mandatory_pipeline":{"enabled":true,"spec_required_diff_lines":80,"surgical_max_diff_lines":400}}\n' "$level" > "$REPO_DIR/.trellis.json" || return 1
+  git -C "$REPO_DIR" commit -q --allow-empty -am "L$level policy" || return 1
+  WT_BASE="$(git -C "$REPO_DIR" rev-parse HEAD)" || return 1
+  git -C "$REPO_DIR" update-ref refs/remotes/origin/main "$WT_BASE" || return 1
+  git -C "$REPO_DIR" worktree add -q -b "$WT_BRANCH" "$WT" main || return 1
+  WT="$(cd "$WT" && pwd -P)" || return 1
+  cd "$WT" || return 1
+  lines src/wt.js 120 || return 1
+  triad 020-wt || return 1
+  [ "$clarify" = yes ] || rm specs/020-wt/clarify.md || return 1
+  printf -- '- intake decisions recorded for `%s`\n' "$WT_BRANCH" > decisions-log.md || return 1
+  git add -A || return 1
+  git commit -qm 'worktree branch' || return 1
+  WT_TIP="$(git rev-parse HEAD)" || return 1
+  [ ! -e "$REPO_DIR/specs/020-wt/clarify.md" ] && [ ! -e "$REPO_DIR/decisions-log.md" ] || return 1
+}
+
+# One word per gate route, pass or block: both twins, three routes each.
+wt_verdicts() {
+  local gate out rc words=""
+  for gate in "$GATE" "$CODEX_GATE"; do
+    rc=0; bash "$gate" --gate --ref "refs/heads/$WT_BRANCH" --head "$WT_TIP" --range "$WT_BASE..$WT_TIP" >/dev/null 2>&1 || rc=$?
+    words="$words $([ "$rc" -eq 0 ] && echo pass || echo block)"
+    rc=0; bash "$gate" --gate >/dev/null 2>&1 || rc=$?
+    words="$words $([ "$rc" -eq 0 ] && echo pass || echo block)"
+    rc=0; out=$(CLAUDE_PROJECT_DIR="$WT" CODEX_PROJECT_DIR="$WT" bash "$gate" <<<'{"stop_hook_active":false}' 2>/dev/null) || rc=$?
+    if [ "$rc" -eq 0 ] && [[ "$out" != *'"decision":"block"'* ]]; then words="$words pass"; else words="$words block"; fi
+  done
+  printf '%s\n' "${words# }"
+}
+
+@test "audit-1202 worktree-only clarify and branch decisions-log entry pass the repository and managed gates alike" {
+  local level
+  for level in 3 4; do
+    wt_case "$level" yes || return 1
+    run wt_verdicts
+    [ "$output" = "pass pass pass pass pass pass" ] || { echo "L$level with clarify: $output"; return 1; }
+    cd "$REPO_DIR" || return 1
+  done
+  wt_case 3 no || return 1
+  run wt_verdicts
+  [ "$output" = "block block block block block block" ] || { echo "L3 without clarify: $output"; return 1; }
+}
+
 @test "rename accounting classifies the destination without inflating benign moves" {
   mkdir -p specs/007-doc src docs || return 1
   lines specs/007-doc/notes.md 1000 || return 1

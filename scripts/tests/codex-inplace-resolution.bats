@@ -18,7 +18,7 @@ REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 setup() {
   export TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis-home"
   unset TRELLIS_ROOT CODEX_PROJECT_DIR CLAUDE_PROJECT_DIR CODE_REVIEWER_CMD \
-    TRELLIS_REVIEW_IN_PROGRESS TRELLIS_REVIEW_OVERRIDE SLOP_TRIPWIRE \
+    TRELLIS_REVIEW_IN_PROGRESS SLOP_TRIPWIRE \
     HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_SOCKET
   TMP="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
   export TRELLIS_HOME="$TMP/trellis-home"
@@ -31,8 +31,6 @@ setup() {
   mkdir -p "$PAYLOAD/core-rules/skills/process-gate/scripts/lib"
   cp "$REPO/core-rules/skills/process-gate/scripts/lib/diff-base.sh" \
     "$PAYLOAD/core-rules/skills/process-gate/scripts/lib/diff-base.sh"
-  # code-review-subagent resolves its trusted Python through the payload's
-  # scripts/lib/trellis-python.sh (T29) and stays unmet without it.
   mkdir -p "$PAYLOAD/scripts/lib"
   cp "$REPO/scripts/lib/trellis-python.sh" "$PAYLOAD/scripts/lib/trellis-python.sh"
   printf '%s\n' '{ "template": { "branch": "main" }, "mandatory_pipeline": { "enabled": true, "spec_required_diff_lines": 80, "surgical_max_diff_lines": 400 } }' \
@@ -73,23 +71,6 @@ passing_branch() {
   printf 'const a = 1;\n' > "$PROJECT/src/f.js"
   git -C "$PROJECT" add -A
   git -C "$PROJECT" commit -qm "fix: small"
-}
-
-# Three staged non-doc files: enough for the code-review threshold.
-review_trigger() {
-  printf 'def alpha():\n    return 1\n' > "$PROJECT/alpha.py"
-  printf 'def beta():\n    return 2\n' > "$PROJECT/beta.py"
-  printf 'def gamma():\n    return 3\n' > "$PROJECT/gamma.py"
-  git -C "$PROJECT" add alpha.py beta.py gamma.py
-}
-
-critical_reviewer() {
-  local reviewer="$TMP/critical-reviewer.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' \
-    'printf "%s\n" "{\"findings\":[{\"severity\":\"critical\",\"file\":\"alpha.py\",\"line\":1,\"msg\":\"stub critical\"}]}"' \
-    > "$reviewer"
-  chmod +x "$reviewer"
-  printf '%s' "$reviewer"
 }
 
 # sentinel <path>: a file that records it ran, whether sourced or executed.
@@ -148,17 +129,6 @@ run_inplace() {
   [[ "$output" == *"stub-core-block"* ]] || { echo "$output"; false; }
 }
 
-@test "A1.1 in-place code-review-subagent reaches the reviewer ladder and blocks on a critical" {
-  review_trigger
-  run_inplace "$RUNTIME/core-rules/codex/hooks/code-review-subagent.sh" '{}' \
-    TRELLIS_ROOT="$RUNTIME" CODE_REVIEWER_CMD="$(critical_reviewer)"
-  # Codex Stop block contract (spec 045 amendment): stdout JSON on exit 0.
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *'"decision":"block"'* ]] || { echo "$output"; false; }
-  [[ "$output" == *"stub critical"* ]] || { echo "$output"; false; }
-  [[ "$output" != *"reviewer library unavailable"* ]] || { echo "$output"; false; }
-}
-
 @test "A1.1 in-place slop-tripwire reaches its patterns and reports an added slop line" {
   mkdir -p "$PROJECT/src"
   printf 'const bad = JSON.parse(body) as any;\n' > "$PROJECT/src/client.ts"
@@ -214,11 +184,8 @@ run_inplace() {
   [[ "$output" == *'session-context-core.sh'*'sync-codex-hooks'* ]] || { echo "$output"; false; }
 }
 
-@test "A1.1 all five lifecycle adapters run from the declared in-place layout" {
-  local hook="$RUNTIME/core-rules/codex/hooks" i
-  mkdir -p "$PROJECT/.claude/primers" "$PROJECT/src/new-subsystem"
-  printf '%s\n' '- [known](./known.md) — known subsystem' > "$PROJECT/.claude/primers/INDEX.md"
-  for i in 1 2 3; do printf 'x = %s\n' "$i" > "$PROJECT/src/new-subsystem/$i.py"; done
+@test "A1.1 all three lifecycle adapters run from the declared in-place layout" {
+  local hook="$RUNTIME/core-rules/codex/hooks"
 
   run_inplace "$hook/save-context-log.sh" '{}' TRELLIS_ROOT="$RUNTIME"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -227,14 +194,6 @@ run_inplace() {
   run_inplace "$hook/post-compact-context.sh" '{"source":"compact"}' TRELLIS_ROOT="$RUNTIME"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   jq -e '.hookSpecificOutput.additionalContext | contains("# Context log") and contains("task-context v1:")' <<< "$output" >/dev/null
-
-  run_inplace "$hook/inject-primer-index.sh" '{"source":"resume"}' TRELLIS_ROOT="$RUNTIME"
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  jq -e '.hookSpecificOutput.additionalContext | contains("known")' <<< "$output" >/dev/null
-
-  run_inplace "$hook/primer-capture-nudge.sh" '{}' TRELLIS_ROOT="$RUNTIME"
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  jq -e '.systemMessage | contains("/primer new-subsystem")' <<< "$output" >/dev/null
 
   git -C "$PROJECT" checkout -qb feature/base
   run_inplace "$hook/pr-gate-shiftleft.sh" '{"tool_name":"Bash","tool_input":{"command":"gh pr create --base main"}}' TRELLIS_ROOT="$RUNTIME"
@@ -247,13 +206,9 @@ run_inplace() {
 @test "A1.2 deployed hooks with a missing sibling never source <project>/hooks/lib" {
   local codex="$PROJECT/.codex/hooks" pair hook lib f input
   for pair in \
-    code-review-subagent.sh:code-review-subagent-core.sh \
-    decision-receipt.sh:decision-receipt-core.sh \
-    inject-primer-index.sh:inject-primer-index-core.sh \
     post-compact-context.sh:post-compact-context-core.sh \
     post-edit-verify.sh:action-normalize.sh \
     pr-gate-shiftleft.sh:pr-gate-shiftleft-core.sh \
-    primer-capture-nudge.sh:primer-capture-nudge-core.sh \
     reread-guard.sh:action-normalize.sh \
     reread-guard.sh:reread-guard-core.sh \
     save-context-log.sh:save-context-log-core.sh \
@@ -261,8 +216,7 @@ run_inplace() {
     slop-tripwire.sh:action-normalize.sh \
     stop-verify.sh:stop-verify-core.sh \
     track-read.sh:action-normalize.sh \
-    track-read.sh:track-read-core.sh \
-    wiki-skill-suggest.sh:action-normalize.sh; do
+    track-read.sh:track-read-core.sh; do
     hook="${pair%%:*}" lib="${pair#*:}"
     # The manifest's deployed layout: hook links in .codex/hooks/, every lib
     # linked into .codex/hooks/lib/ — minus the one under test.
@@ -288,21 +242,17 @@ run_inplace() {
   local spoof="$PROJECT/vendor/core-rules/codex/hooks" hook core
   mkdir -p "$spoof/lib"
   cp "$INPLACE"/lib/*.sh "$spoof/lib/"
-  local hooks=(spec-gate ui-verify code-review-subagent slop-tripwire inject-primer-index
-    post-compact-context pr-gate-shiftleft primer-capture-nudge save-context-log session-context stop-verify track-read)
+  local hooks=(spec-gate ui-verify slop-tripwire
+    post-compact-context pr-gate-shiftleft save-context-log session-context stop-verify track-read)
   for hook in "${hooks[@]}"; do
     cp "$INPLACE/$hook.sh" "$spoof/$hook.sh"
     sentinel "$PROJECT/vendor/core-rules/hooks/lib/$hook-core.sh"
   done
   ln -s "$CLAUDE_INPLACE/lib/action-normalize.sh" "$spoof/lib/action-normalize.sh"
-  # Also exercise the ladder guard independently: a legitimate sibling core
-  # must not make the spoof's adjacent reviewer reachable.
-  cp "$CLAUDE_INPLACE/lib/code-review-subagent-core.sh" "$spoof/lib/review-core.aside"
   for core in code-reviewer.sh slop-patterns.sh action-normalize.sh verification-receipt.sh; do
     sentinel "$PROJECT/vendor/core-rules/hooks/lib/$core"
   done
   blocking_branch
-  review_trigger
   for hook in "${hooks[@]/%/.sh}"; do
     run bash -c 'cd "$1" && printf "{}" | env CODEX_PROJECT_DIR="$1" TRELLIS_ROOT="$2" "$3"' _ \
       "$PROJECT" "$PAYLOAD" "$spoof/$hook"
@@ -310,14 +260,6 @@ run_inplace() {
   done
   run bash -c 'cd "$1" && TRELLIS_ROOT="$2" "$3" --gate' _ "$PROJECT" "$PAYLOAD" "$spoof/spec-gate.sh"
   [ "$status" -eq 1 ]
-  [ ! -e "$MARK" ]
-
-  mv "$spoof/lib/review-core.aside" "$spoof/lib/code-review-subagent-core.sh"
-  mkdir -p "$PROJECT/vendor/scripts/lib"
-  cp "$PAYLOAD/scripts/lib/trellis-python.sh" "$PROJECT/vendor/scripts/lib/"
-  run_inplace "$spoof/code-review-subagent.sh" '{}' TRELLIS_ROOT="$PAYLOAD"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'review degraded: reviewer library unavailable'* ]] || { echo "$output"; false; }
   [ ! -e "$MARK" ]
 
   # Even with a sibling Stop core, the optional receipt library must not fall
@@ -394,27 +336,4 @@ run_inplace() {
     [ "$status" -eq 0 ] || { echo "$hook guard: $status $output"; false; }
     [[ "$output" != *'"decision":"block"'* ]] || { echo "$hook guard: $output"; false; }
   done
-}
-
-@test "A1.3 missing review core is fail-open for both adapters and cannot mint a marker" {
-  local hook
-  review_trigger
-  rm "$CLAUDE_INPLACE/lib/code-review-subagent-core.sh"
-  for hook in "$INPLACE/code-review-subagent.sh" "$CLAUDE_INPLACE/code-review-subagent.sh"; do
-    run_inplace "$hook" '{}' TRELLIS_ROOT="$RUNTIME" CODE_REVIEWER_CMD="$(critical_reviewer)"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *'review degraded: core library missing'*'code-review-subagent-core.sh'* ]] || { echo "$output"; false; }
-    [[ "$output" != *'"decision":"block"'* ]] || false
-  done
-  [ -z "$(find "$PROJECT" -name '.review-done-*' -print)" ]
-}
-
-@test "A1.3 missing reviewer: code-review-subagent stays advisory with a degraded line" {
-  review_trigger
-  mv "$PAYLOAD/core-rules/hooks/lib/code-reviewer.sh" "$TMP/code-reviewer.sh.aside"
-  run_inplace "$RUNTIME/core-rules/codex/hooks/code-review-subagent.sh" '{}' \
-    TRELLIS_ROOT="$RUNTIME" CODE_REVIEWER_CMD="$(critical_reviewer)"
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"review degraded"* ]] || { echo "$output"; false; }
-  [[ "$output" != *'"decision":"block"'* ]] || { echo "$output"; false; }
 }

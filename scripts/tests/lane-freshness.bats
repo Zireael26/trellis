@@ -66,7 +66,7 @@ assert_normalized() {
   snapshot="$TRELLIS_HOME/state/lane-availability.json"
   jq -e '.fetchedAt and (.lanes | type == "object") and (.errors | type == "array")' "$snapshot" >/dev/null
   jq -e '.lanes["codex"].remaining == 0.2 and .lanes["codex"].utilization == 0.8' "$snapshot" >/dev/null
-  jq -e '.lanes["antigravity"].remaining == 0.75 and .lanes["copilot"].remaining == 1' "$snapshot" >/dev/null
+  jq -e '(.lanes | keys) == ["codex", "copilot"] and .lanes["copilot"].remaining == 1' "$snapshot" >/dev/null
   jq -e '.stale == false and .errors == [] and (.lanes.codex.resetsAt == "2026-09-03T01:00:00Z") and (.lanes.codex.fetchedAt == .fetchedAt)' "$snapshot" >/dev/null
   assert_private_snapshot
 }
@@ -80,16 +80,22 @@ assert_normalized() {
   refresh success
   snapshot="$TRELLIS_HOME/state/lane-availability.json"
   # Nonempty prior errors ensure preservation cannot pass by replacing with [].
+  before="$(jq -Sc '{lanes, errors: [{provider: "prior", message: "retained error"}], fetchedAt}' "$snapshot")"
   python3 - "$snapshot" <<'PY'
 import json
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 data = json.loads(path.read_text())
-data["errors"] = [{"provider": "prior", "message": "retained error"}]
+retired_provider = "antigravity"
+legacy_provider = f"google-{retired_provider}"
+data["errors"] = [
+    {"provider": "prior", "message": "retained error"},
+    {"providerId": legacy_provider, "message": "removed provider error"},
+]
+data["lanes"][legacy_provider] = {"remaining": 0.75}
 path.write_text(json.dumps(data))
 PY
-  before="$(jq -Sc '{lanes, errors, fetchedAt}' "$snapshot")"
   for attempt in 1 2; do
     refresh failure
     jq -e '.stale == true and (.lastErrorAt | type == "string")' "$snapshot" >/dev/null

@@ -3,9 +3,9 @@
 Trellis ships a primer system that gives agents pre-built context for stable
 features, cutting exploration cost on tasks like testing, debugging, or extending
 those features. `core-rules/CLAUDE.md` § Feature primers carries the load rule —
-read the primer before exploring code when the task names a feature in INDEX.
-This file carries the rest of the system: opt-in, authoring, staleness, storage,
-and the command set.
+check `INDEX.md` on demand and read any matching primer before exploring code.
+This file carries the rest of the system: opt-in, on-demand discovery, authoring,
+staleness, storage, and the command set.
 
 ## Opt-in
 
@@ -13,26 +13,27 @@ Project-level and implicit: if `<canonical-root>/.claude/primers/INDEX.md`
 exists, primers are live for that project. Projects without that directory are
 unaffected by any of this.
 
-## At session start
+## On-demand discovery
 
-The `inject-primer-index` SessionStart hook auto-injects
-`.claude/primers/INDEX.md` — one line per primer, with a drift flag (FRESH /
-CHANGED / MISSING_PATHS / UNREACHABLE_PIN / BROKEN / NO_ENTRY_POINTS / UNKNOWN).
-At startup the hook only compares the entry-point trees at the pin and HEAD; it
-does not count commits, so WARM / STALE come from `/primer-check`. You
-do not need to read INDEX manually. The path resolves at the canonical repo root
-via `git rev-parse --git-common-dir`, the same pattern as `context-log.md`.
+`.claude/primers/INDEX.md` is read on demand — it is no longer injected at
+session start. When starting work on a feature, directory, or subsystem, read
+`<canonical-root>/.claude/primers/INDEX.md` if present (one line per primer).
+Run `/primer-check` on demand to compute drift flags (FRESH / WARM / CHANGED /
+STALE / MISSING_PATHS / UNREACHABLE_PIN / BROKEN / NO_ENTRY_POINTS / UNKNOWN).
+The path resolves at the canonical repo root via `git rev-parse --git-common-dir`,
+the same pattern as `context-log.md`.
 
 ## Loading policy
 
-1. **If the user's task names a feature, directory, or subsystem listed in INDEX,
-   you MUST read that primer before exploring code.** Loading is not optional —
-   that is why the primer exists. Cost is ~3 KB; re-exploring costs 50× that.
+1. **When the user's task names a feature, directory, or subsystem, check
+   `INDEX.md` on demand; if listed, read that primer before exploring code.**
+   Cost is ~3 KB; re-exploring costs 50× that.
 2. If the relevant primer shows drift status WARM, FRESH, or no flag, load and
    use it.
-3. If it shows CHANGED / STALE / MISSING_PATHS / UNREACHABLE_PIN / BROKEN, tell
-   the user before relying on it and offer `/primer-refresh` (`/primer-check`
-   sizes a CHANGED primer's drift as WARM or STALE).
+3. If `/primer-check` or a quick path check shows CHANGED / STALE /
+   MISSING_PATHS / UNREACHABLE_PIN / BROKEN, tell the user before relying on it
+   and offer `/primer-refresh` (`/primer-check` sizes a CHANGED primer's drift
+   as WARM or STALE).
 4. If the task touches a feature with no primer, do the work, then propose
    `/primer <feature-slug>` at the end to capture what you learned.
 

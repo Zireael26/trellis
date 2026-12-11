@@ -140,8 +140,118 @@
     {
       "id": "rm-inside-word",
       "command": "firm -rf /tmp",
-      "expect": "deny:rm-outside-cwd",
-      "note": "the rule matches text, not argv"
+      "expect": "allow",
+      "note": "rm requires a leading non-word boundary, so words ending in rm do not match"
+    },
+    {
+      "id": "rm-word-boundary-hc-cwd-example-platform",
+      "command": "hc run --cwd /Users/me/projects/example-platform /abs/path",
+      "expect": "allow"
+    },
+    {
+      "id": "rm-word-boundary-ls-example-platform",
+      "command": "ls example-platform /abs/path",
+      "expect": "allow"
+    },
+    {
+      "id": "rm-word-boundary-terraform",
+      "command": "terraform /abs/path",
+      "expect": "allow"
+    },
+    {
+      "id": "rm-word-boundary-npm-run-platform",
+      "command": "npm run platform /abs/path",
+      "expect": "allow"
+    },
+    {
+      "id": "rm-word-boundary-path-component-platform",
+      "command": "/x/platform /abs",
+      "expect": "allow"
+    },
+    {
+      "id": "rm-shell-keyword-if",
+      "command": "if rm -rf /tmp/x; then :; fi",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-case-arm",
+      "command": "case $x in *) rm -rf /tmp/x;; esac",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-wrapper-timeout",
+      "command": "timeout 5 rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-quoted-env-assignment",
+      "command": "FOO=\"a b\" rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-leading-redirection",
+      "command": "2>/dev/null rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-git-rm-parent",
+      "command": "git rm -rf ..",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-caches-glob",
+      "command": "rm ~/Library/Caches/*",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-find-exec",
+      "command": "find /tmp -name '*.tmp' -exec rm -rf /tmp/x {} +",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-command-prefix",
+      "command": "command rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-exec-prefix",
+      "command": "exec rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-nice-prefix",
+      "command": "nice -n 10 rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-time-prefix",
+      "command": "time rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-backslash-escape",
+      "command": "\\rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-absolute-bin",
+      "command": "/bin/rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-backtick",
+      "command": "echo `rm -rf /tmp/x`",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-env-var-prefix",
+      "command": "env VAR=1 rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
+      "id": "rm-sudo-flag-arg",
+      "command": "sudo -u root rm -rf /tmp/x",
+      "expect": "deny:rm-outside-cwd"
     },
     {
       "id": "rm-echoed",

@@ -652,6 +652,22 @@ run_gate_range() {
     echo "[pre-push] cannot create the gate output file — blocking (fail-closed)." >&2
     return 1
   }
+  # Name the git push this gate serves: trellis heavy cancels the gate's test
+  # run once that process is gone, so a killed push cannot leave its gate
+  # waiting for, or holding, the shared process-gate slot. Husky puts a shell
+  # between git and this hook, so walk up to the nearest git process.
+  unset TRELLIS_HEAVY_OWNER_PID
+  owner_pid=$PPID
+  owner_hops=0
+  while [ "$owner_hops" -lt 8 ] && [ "$owner_pid" -gt 1 ] 2>/dev/null; do
+    owner_comm=$(ps -o comm= -p "$owner_pid" 2>/dev/null | sed 's/[[:space:]]*$//')
+    if [ "${owner_comm##*/}" = git ]; then
+      export TRELLIS_HEAVY_OWNER_PID="$owner_pid"
+      break
+    fi
+    owner_pid=$(ps -o ppid= -p "$owner_pid" 2>/dev/null | tr -d ' ')
+    owner_hops=$((owner_hops + 1))
+  done
   # shellcheck disable=SC2094  # one file on purpose: written via fd 3, read back via fd 4
   exec 3>"$gate_out" 4<"$gate_out"
   rm -f "$gate_out"

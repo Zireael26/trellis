@@ -25,7 +25,10 @@ function fixture(t) {
     writeFileSync(resolve(cwd, '.trellis/runtime/core-rules/codex/hooks', name), `#!/bin/bash\nprintf '%s' ${quote(output)}\nprintf '%s' ${quote(stderr)} >&2\nexit ${rc}\n`, { mode: 0o755 });
   };
   const run = (optional = false, command = 'printf harmless', env = {}) => {
-    const event = { schema_version: 1, harness: 'pi', cwd, session_id: 'scratch', phase: optional ? 'post_action' : 'pre_action', native_event: optional ? 'tool_result' : 'tool_call', action: { family: 'shell', tool_name: 'bash', input: { command }, targets: [] }, result: optional ? { status: 'succeeded', is_error: false, output: [] } : null };
+    const action = optional
+      ? { family: 'file_read', tool_name: 'read', input: { path: 'file' }, targets: [] }
+      : { family: 'shell', tool_name: 'bash', input: { command }, targets: [] };
+    const event = { schema_version: 1, harness: 'pi', cwd, session_id: 'scratch', phase: optional ? 'post_action' : 'pre_action', native_event: optional ? 'tool_result' : 'tool_call', action, result: optional ? { status: 'succeeded', is_error: false, output: [] } : null };
     const result = spawnSync('bash', [script, '--base64', Buffer.from(JSON.stringify(event)).toString('base64')], { cwd, env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: resolve(cwd, 'tmp'), ...env }, encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.error, undefined);
     assert.equal(result.signal, null);
@@ -48,12 +51,12 @@ for (const [name, payload, reason] of [['top', top, 'top reason'], ['nested', ne
     });
     test(`optional ${name} denial exit ${rc} warns without hard denial`, t => {
       const f = fixture(t);
-      f.hook('truncation-check.sh', JSON.stringify(payload), rc);
+      f.hook('track-read.sh', JSON.stringify(payload), rc);
       const result = f.run(true);
       assert.equal(result.status, 0);
       assert.equal(result.decision.decision, 'warn');
       assert.equal(result.decision.capability_status, 'advisory');
-      assert.equal(result.decision.reason, `truncation-check.sh: ${reason}`);
+      assert.equal(result.decision.reason, `track-read.sh: ${reason}`);
     });
   }
 }
@@ -148,7 +151,7 @@ test('real deployed non-block stderr remains unknown and warns', t => {
 
 test('optional stderr remains advisory and warns without denying', t => {
   const f = fixture(t);
-  f.hook('truncation-check.sh', '', 0, 'optional diagnostic');
+  f.hook('track-read.sh', '', 0, 'optional diagnostic');
   const result = f.run(true);
   assert.equal(result.status, 0);
   assert.equal(result.decision.decision, 'warn');

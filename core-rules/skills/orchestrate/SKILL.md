@@ -161,8 +161,13 @@ subtasks share context, give them to **one agent that keeps that context across
 them** rather than spawning a fresh agent per subtask: the re-read cost of a cold
 agent usually exceeds the parallelism it buys, and a wave of short agents bottlenecks
 on its slowest member. Intervene when an agent goes off track or is missing context;
-do not re-dispatch around it. `references/speed-doctrine.md` specializes this rule
-for the cross-harness case.
+do not re-dispatch around it. To hand an agent that already holds the context more
+work, continue it (`SendMessage`; `hc send` for a pi agent) before spawning a
+fresh one, and batch same-shape units into one agent's order. Each agent's `model`
+and `effort` follow the Claude-family routing rule in
+`core-rules/references/model-routing.md` (Opus high, Opus medium for judgement
+fan-out, Haiku xhigh for bounded mechanical units). `references/speed-doctrine.md`
+specializes this rule for the cross-harness case.
 
 **Fan-out vehicle preference (teams-enabled harnesses).** When the harness offers
 both a workflow-orchestration tool and named-teammate spawning, default fan-out
@@ -243,7 +248,7 @@ recurring loop, each mapped to machinery Trellis already ships:
 1. **Detect** — an operator-owned recurring task checks for incoming work (a conductor can rank the backlog; audits surface findings).
 2. **Triage** — classify and route the detected items, fanning out over coherent bounded groups at the concurrency the harness supports; one agent per item only where the items genuinely share no context.
 3. **Resolve** — worktree-isolated agents work each item in parallel (`isolation: "worktree"`); `drift-holdpr` is this stage for mechanical drift.
-4. **Review** — an adversarial judge checks each fix before it counts (the `code-review-subagent` floor; the **skeptical evaluator** below for builds that exceed solo-model reliability).
+4. **Review** — an adversarial judge checks each fix before it counts (the `code-review-subagent` floor; the **skeptical evaluator** below for builds that exceed solo-model reliability). A review-fix loop runs at most 3 rounds and stops once no high-severity finding remains (`core-rules/loop-safety.md` § Review loops).
 5. **Respond** — open a **HOLD PR** / update the channel; **never merge** (the Component-D merge bright-line holds at every stage).
 
 Every stage inherits the loop-safety ceilings; a proactive routine declares a conservative `budget_ceiling_usd` and pilots first.

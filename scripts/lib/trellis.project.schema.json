@@ -88,6 +88,13 @@
         "semgrep_timeout": { "type": "integer", "minimum": 1, "maximum": 600 }
       }
     },
+    "post_edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format_on_save": { "type": "boolean" }
+      }
+    },
     "gate_profiles": {
       "type": "object",
       "additionalProperties": {

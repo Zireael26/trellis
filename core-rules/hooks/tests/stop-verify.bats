@@ -64,6 +64,7 @@ prepare_python_tool_project() {
   ln -s "$(command -v jq)" "$fake_bin/jq"
   printf '[mypy]\n' > "$PROJECT_DIR/mypy.ini"
   printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
+  touch "$PROJECT_DIR/test_changed.py"
   make_dirty
 }
 
@@ -161,31 +162,21 @@ EOF
   printf '%s' "$output" | jq -e '.reason | startswith("git status:")' >/dev/null
 }
 
-@test "selected subtree cd failure blocks instead of silently checking repo root" {
+@test "a selected subtree whose name starts with a hyphen is entered, not left at the root" {
   local subtree="$PROJECT_DIR/-unenterable"
-  local fake_bin="$BATS_TEST_TMPDIR/dirname-bin"
-  local real_dirname
-  real_dirname="$(command -v dirname)"
+  local fake_bin="$BATS_TEST_TMPDIR/lint-bin" log="$BATS_TEST_TMPDIR/lint.log"
   mkdir -p -- "$subtree" "$fake_bin"
   printf '%s\n' '{"name":"nested"}' > "$subtree/package.json"
+  printf '{}\n' > "$subtree/.oxlintrc.json"
   printf '%s\n' 'changed' > "$subtree/app.js"
-  # BSD dirname parses the leading '-' as an option before selection. Delegate
-  # normally except for this fixture path so the selected directory reaches cd,
-  # whose own option parsing then supplies the real failure under test.
-  cat > "$fake_bin/dirname" <<'EOF'
-#!/usr/bin/env bash
-case "${1:-}" in
-  -unenterable/*) printf '%s\n' '-unenterable' ;;
-  *) exec "$REAL_DIRNAME" "$@" ;;
-esac
-EOF
-  chmod +x "$fake_bin/dirname"
+  # Selection resolves directories without dirname, so an option-like name
+  # can neither break it nor send the checks to the repository root.
+  printf '#!/bin/sh\npwd -P >> "%s"\n' "$log" > "$fake_bin/oxlint"
+  chmod +x "$fake_bin/oxlint"
 
-  run env PROCESS_GATE_NO_RECEIPTS=1 REAL_DIRNAME="$real_dirname" \
-    PATH="$fake_bin:$PATH" bash "$HOOK" <<<'{}'
-  [ "$status" -eq 2 ]
-  printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
-  printf '%s' "$output" | jq -e '.reason | startswith("subtree:")' >/dev/null
+  run env PROCESS_GATE_NO_RECEIPTS=1 PATH="$fake_bin:$PATH" bash "$HOOK" <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$log")" = "$(cd -- "$subtree" && pwd -P)" ]
 }
 
 @test "malformed package.json blocks instead of reading as no test script" {
@@ -220,24 +211,25 @@ EOF
   done
 }
 
-@test "M14: absolute edited Go file resolves to repo-relative package in both post-edit verifier twins" {
+@test "M14: absolute edited Go file formats in place via gofmt in both post-edit verifier twins" {
   local module_dir="$PROJECT_DIR/services/api"
   local source_file
   local fake_bin="$BATS_TEST_TMPDIR/bin"
   local call_log="$BATS_TEST_TMPDIR/go-calls.log"
   local input candidate
 
+  printf '{"schema_version":1,"project_id":"go-fx","post_edit":{"format_on_save":true}}\n' > "$PROJECT_DIR/.trellis.json"
   mkdir -p "$module_dir/pkg" "$fake_bin"
   module_dir="$(cd "$module_dir" && pwd -P)"
   source_file="$module_dir/pkg/handler.go"
   printf 'module example.com/api\n\ngo 1.22\n' > "$module_dir/go.mod"
   printf 'package pkg\n' > "$source_file"
   ln -s "$(command -v jq)" "$fake_bin/jq"
-  cat > "$fake_bin/go" <<'EOF'
+  cat > "$fake_bin/gofmt" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\t%s\n' "$PWD" "$*" >> "$GO_CALL_LOG"
+printf '%s\n' "$*" >> "$GO_CALL_LOG"
 EOF
-  chmod +x "$fake_bin/go"
+  chmod +x "$fake_bin/gofmt"
   input="$(jq -nc --arg path "$source_file" '{tool_input: {file_path: $path}}')"
 
   # The Codex twin runs in place from this tree, as the rendered hooks.json
@@ -249,12 +241,7 @@ EOF
     [ "$status" -eq 0 ]
     [ -z "$output" ]
     [ "$(wc -l < "$call_log" | tr -d ' ')" -eq 1 ]
-    [ "$(cut -f1 "$call_log")" = "$module_dir" ]
-    [ "$(cut -f2- "$call_log")" = "vet ./pkg/..." ]
-    # Counted, not `! grep`: a leading `!` never trips `set -e`, so the bare
-    # form could not have failed on a leaked `.//` or absolute path.
-    [ "$(grep -cF './/' "$call_log")" -eq 0 ] || { cat "$call_log"; false; }
-    [ "$(cut -f2- "$call_log" | grep -cF "$PROJECT_DIR")" -eq 0 ] || { cat "$call_log"; false; }
+    [ "$(cat "$call_log")" = "-w $source_file" ]
   done
 }
 
@@ -267,7 +254,7 @@ EOF
   seed_todos completed
   mkdir -p "$PROJECT_DIR/.venv/bin" "$fake_bin"
   printf '[tool.mypy]\n' > "$PROJECT_DIR/pyproject.toml"
-  printf 'value: int = 1\n' > "$PROJECT_DIR/scratch.py"
+  printf 'value: int = 1\n' > "$PROJECT_DIR/test_changed.py"
 
   for tool in mypy pytest; do
     cat > "$PROJECT_DIR/.venv/bin/$tool" <<'EOF'
@@ -289,7 +276,7 @@ EOF
       GLOBAL_TOOL_LOG="$global_log" PATH="$fake_bin:/usr/bin:/bin" \
       bash "$candidate" <<<'{}'
     [ "$status" -eq 0 ]
-    [ "$(sort "$local_log")" = $'mypy .\npytest --tb=short -q' ]
+    [ "$(sort "$local_log")" = 'mypy ./test_changed.py' ]
     [ ! -s "$global_log" ]
   done
 }
@@ -303,6 +290,7 @@ prepare_mypy_files_project() {
 
   mkdir -p "$fake_bin"
   ln -s "$(command -v jq)" "$fake_bin/jq"
+  touch "$PROJECT_DIR/test_changed.py"
   make_dirty
   make_python_command "$fake_bin/mypy" global-mypy
 }
@@ -316,7 +304,7 @@ run_mypy_files_hook() {
     PATH="$fake_bin:/usr/bin:/bin" bash "${3:-$HOOK}" <<<'{}'
 }
 
-@test "mypy files: configured [tool.mypy] files drops the positional . target" {
+@test "mypy files: configured [tool.mypy] files are deferred to the gate" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
 
@@ -324,21 +312,21 @@ run_mypy_files_hook() {
   printf '%s\n' '[tool.ruff]' 'line-length = 100' \
     '[tool.mypy] # typed' 'files=["src"]' > "$PROJECT_DIR/pyproject.toml"
 
-  # Trailing space: make_python_command prints label, space, then empty argv.
-  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy '
+  assert_python_hook_calls "$fake_bin" "$call_log" ''
+  [[ "$output" == *'typecheck (mypy) deferred to the gate'* ]] || { echo "$output"; false; }
 }
 
-@test "mypy files: [tool.mypy] without files keeps the . default" {
+@test "mypy files: [tool.mypy] without files checks changed Python files" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
 
   prepare_mypy_files_project "$fake_bin"
   printf '%s\n' '[tool.mypy]' 'strict = true' > "$PROJECT_DIR/pyproject.toml"
 
-  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy .'
+  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy ./test_changed.py'
 }
 
-@test "mypy files: commented, other-table, and override files keys keep the . default" {
+@test "mypy files: commented, other-table, and override files keys keep changed-file targeting" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
 
@@ -353,10 +341,10 @@ run_mypy_files_hook() {
     '[[tool.mypy.overrides]]' 'module = "pkg.*"' 'files = ["override"]' \
     > "$PROJECT_DIR/pyproject.toml"
 
-  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy .'
+  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy ./test_changed.py'
 }
 
-@test "mypy files: mypy.ini keeps the . default over pyproject files" {
+@test "mypy files: mypy.ini keeps changed-file targeting over pyproject files" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
 
@@ -364,10 +352,10 @@ run_mypy_files_hook() {
   printf '[mypy]\n' > "$PROJECT_DIR/mypy.ini"
   printf '[tool.mypy]\nfiles = ["src"]\n' > "$PROJECT_DIR/pyproject.toml"
 
-  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy .'
+  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy ./test_changed.py'
 }
 
-@test "mypy files: .mypy.ini keeps the . default over pyproject files" {
+@test "mypy files: .mypy.ini keeps changed-file targeting over pyproject files" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
 
@@ -375,10 +363,10 @@ run_mypy_files_hook() {
   printf '[mypy]\n' > "$PROJECT_DIR/.mypy.ini"
   printf '[tool.mypy]\nfiles = ["src"]\n' > "$PROJECT_DIR/pyproject.toml"
 
-  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy .'
+  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy ./test_changed.py'
 }
 
-@test "mypy files: empty or malformed [tool.mypy] files still blocks on mypy failure" {
+@test "mypy files: empty or malformed [tool.mypy] files are gate work" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
   local body candidate
@@ -394,20 +382,14 @@ EOF
     for body in 'files = []' 'files = ['; do
       printf '[tool.mypy]\n%s\n' "$body" > "$PROJECT_DIR/pyproject.toml"
       run_mypy_files_hook "$fake_bin" "$call_log" "$candidate"
-      if [ "$candidate" = "$CODEX_HOOK" ]; then
-        [ "$status" -eq 0 ]
-      else
-        [ "$status" -eq 2 ]
-      fi
-      printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
-      printf '%s' "$output" | jq -e '.reason | startswith("typecheck (mypy):")' >/dev/null
-      printf '%s' "$output" | jq -e '.reason | contains("fixture failure")' >/dev/null
-      [ "$(cat "$call_log")" = 'global-mypy ' ]
+      [ "$status" -eq 0 ]
+      [[ "$output" == *'typecheck (mypy) deferred to the gate'* ]] || { echo "$output"; false; }
+      [ ! -s "$call_log" ]
     done
   done
 }
 
-@test "mypy files: venv mypy beats uv and global with no positional target" {
+@test "mypy files: configured files defer mypy and the venv pytest never runs" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
   local local_log="$BATS_TEST_TMPDIR/mypy-venv.log"
@@ -432,12 +414,12 @@ EOF
     run env PROCESS_GATE_NO_RECEIPTS=1 LOCAL_TOOL_LOG="$local_log" \
       PYTHON_TOOL_LOG="$call_log" PATH="$fake_bin:/usr/bin:/bin" bash "$candidate" <<<'{}'
     [ "$status" -eq 0 ]
-    [ "$(sort "$local_log")" = $'mypy \npytest --tb=short -q' ]
+    [ ! -s "$local_log" ]
     [ ! -s "$call_log" ]
   done
 }
 
-@test "mypy files: uv run gets no positional target when files is configured" {
+@test "mypy files: configured files defer mypy and uv runs no pytest" {
   local fake_bin="$BATS_TEST_TMPDIR/mypy-files-bin"
   local call_log="$BATS_TEST_TMPDIR/mypy-files.log"
 
@@ -446,10 +428,25 @@ EOF
   touch "$PROJECT_DIR/uv.lock"
   make_python_command "$fake_bin/uv" uv
 
-  assert_python_hook_calls "$fake_bin" "$call_log" "$(printf '%s\n' 'uv run mypy' 'uv run pytest --tb=short -q')"
+  assert_python_hook_calls "$fake_bin" "$call_log" ''
 }
 
-@test "mixed Python and Rust manifests fall through when pytest is unavailable" {
+# The doc-only classifier reads its input to the end: a producer that writes
+# after the first code path never meets a closed pipe (the intermittent
+# "printf: write error: Broken pipe" on stderr beside the Stop document).
+@test "the doc-only classifier drains its input after the first code path" {
+  local core="$HOOKS_DIR/lib/stop-verify-core.sh" defs
+  defs="$(awk '/^_se_doc_path\(\) \{/,/^\}/; /^_se_all_doc_paths\(\) \{/,/^\}/' "$core")"
+  [ -n "$defs" ]
+  run bash -c 'eval "$1"; trap "" PIPE
+    { printf "src/app.py\n"; sleep 0.3; for i in $(seq 1 2000); do printf "docs/n%s.md\n" "$i"; done; } | _se_all_doc_paths' _ "$defs"
+  [ "$status" -eq 1 ] || { echo "$status: $output"; false; }
+  [[ "$output" != *'Broken pipe'* ]] || { echo "$output"; false; }
+  run bash -c 'eval "$1"; printf "a.md\nb.rst\n" | _se_all_doc_paths' _ "$defs"
+  [ "$status" -eq 0 ]
+}
+
+@test "mixed Python and Rust manifests defer every cargo command, the build checks included" {
   local fake_bin="$BATS_TEST_TMPDIR/bin"
   local cargo_log="$BATS_TEST_TMPDIR/cargo.log"
   local candidate
@@ -469,12 +466,12 @@ EOF
     run env PROCESS_GATE_NO_RECEIPTS=1 CARGO_LOG="$cargo_log" \
       PATH="$fake_bin:/usr/bin:/bin" bash "$candidate" <<<'{}'
     [ "$status" -eq 0 ]
-    grep -Fx 'check' "$cargo_log"
-    grep -Fx 'test --quiet' "$cargo_log"
+    [ ! -s "$cargo_log" ] || { cat "$cargo_log"; false; }
+    [[ "$output" == *'checks that run project build code deferred to the push gate, not run at Stop: cargo check, cargo clippy.'* ]] || { echo "$output"; false; }
   done
 }
 
-@test "T8: uv lock selects uv and ignores poetry.lock in both stop verifiers" {
+@test "T8: lock files do not make Stop provision mypy" {
   local fake_bin="$BATS_TEST_TMPDIR/python-bin"
   local call_log="$BATS_TEST_TMPDIR/python-calls.log"
 
@@ -485,12 +482,10 @@ EOF
   make_python_command "$fake_bin/mypy" global-mypy
   make_python_command "$fake_bin/pytest" global-pytest
 
-  assert_python_hook_calls "$fake_bin" "$call_log" "$(printf '%s\n' \
-    'uv run mypy .' \
-    'uv run pytest --tb=short -q')"
+  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy ./test_changed.py'
 }
 
-@test "T8: uv lock selects uv before global tools in both stop verifiers" {
+@test "T8: Stop uses installed mypy when uv also has a lockfile" {
   local fake_bin="$BATS_TEST_TMPDIR/python-bin"
   local call_log="$BATS_TEST_TMPDIR/python-calls.log"
 
@@ -500,9 +495,7 @@ EOF
   make_python_command "$fake_bin/mypy" global-mypy
   make_python_command "$fake_bin/pytest" global-pytest
 
-  assert_python_hook_calls "$fake_bin" "$call_log" "$(printf '%s\n' \
-    'uv run mypy .' \
-    'uv run pytest --tb=short -q')"
+  assert_python_hook_calls "$fake_bin" "$call_log" 'global-mypy ./test_changed.py'
 }
 
 @test "T8: poetry.lock alone does not select Poetry in both stop verifiers" {
@@ -516,8 +509,7 @@ EOF
   make_python_command "$fake_bin/pytest" global-pytest
 
   assert_python_hook_calls "$fake_bin" "$call_log" "$(printf '%s\n' \
-    'global-mypy .' \
-    'global-pytest --tb=short -q')"
+    'global-mypy ./test_changed.py')"
 }
 
 @test "T8: global Python tools remain the final fallback in both stop verifiers" {
@@ -529,6 +521,5 @@ EOF
   make_python_command "$fake_bin/pytest" global-pytest
 
   assert_python_hook_calls "$fake_bin" "$call_log" "$(printf '%s\n' \
-    'global-mypy .' \
-    'global-pytest --tb=short -q')"
+    'global-mypy ./test_changed.py')"
 }

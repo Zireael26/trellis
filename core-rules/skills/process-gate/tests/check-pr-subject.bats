@@ -118,3 +118,565 @@ commit_and_check() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"commit-subject"* ]] || false
 }
+
+@test "length: 72-char conventional subject passes, 73-char warns, non-conventional >72-char fails" {
+  local subject_72 subject_73 bad_75
+  subject_72="feat(gate): $(printf '%60s' '' | tr ' ' 'a')"
+  subject_73="feat(gate): $(printf '%61s' '' | tr ' ' 'a')"
+  bad_75="Update gate $(printf '%63s' '' | tr ' ' 'a')"
+  [ "${#subject_72}" -eq 72 ]
+  [ "${#subject_73}" -eq 73 ]
+  [ "${#bad_75}" -eq 75 ]
+
+  commit_and_check "$subject_72"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  commit_and_check "$subject_73"
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "commit-subject: $subject_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+
+  commit_and_check "$bad_75"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "commit-subject: $bad_75" <<<"$output" || { echo "$output"; false; }
+}
+
+@test "pr-title: 72-char passes while 73-char, non-conventional, and multiline PR titles fail" {
+  local title_72 title_73
+  title_72="feat(gate): $(printf '%60s' '' | tr ' ' 'b')"
+  title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'b')"
+  [ "${#title_72}" -eq 72 ]
+  [ "${#title_73}" -eq 73 ]
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+
+  run "$SCRIPT" --range=HEAD~1..HEAD --pr-title="$title_72"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  run "$SCRIPT" --range=HEAD~1..HEAD --pr-title="$title_73"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+
+  run "$SCRIPT" --range=HEAD~1..HEAD --pr-title="Update gate"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: Update gate' <<<"$output" || { echo "$output"; false; }
+
+  run "$SCRIPT" --range=HEAD~1..HEAD --pr-title=$'feat(gate): ok\nsecond-line-payload'
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: feat(gate): ok' <<<"$output" || { echo "$output"; false; }
+}
+
+@test "pr-title: push mode makes no gh call via PG_MODE=push or --mode=push" {
+  local title_73 head_oid bin_dir prs_json gh_log
+  title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'b')"
+  [ "${#title_73}" -eq 73 ]
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  head_oid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" remote add origin https://github.com/example/repo.git
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-push-bin"
+  prs_json="$BATS_TEST_TMPDIR/prs-push.json"
+  gh_log="$BATS_TEST_TMPDIR/gh-push.log"
+  mkdir -p "$bin_dir"
+  jq -n --arg h "$head_oid" --arg t "$title_73" \
+    '[{number:1,headRefOid:$h,state:"OPEN",title:$t}]' > "$prs_json"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '$gh_log'
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  run env PATH="$bin_dir:$PATH" PG_MODE=push "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$gh_log" ] || { cat "$gh_log"; false; }
+
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --mode=push --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$gh_log" ] || { cat "$gh_log"; false; }
+
+  run env PATH="$bin_dir:$PATH" PG_MODE=merge "$SCRIPT" --mode=push --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$gh_log" ] || { cat "$gh_log"; false; }
+
+  # Explicit --mode=merge overrides PG_MODE=push and fails on the 73-char PR title.
+  run env PATH="$bin_dir:$PATH" PG_MODE=push "$SCRIPT" --mode=merge --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ -s "$gh_log" ] || { echo "expected gh call in merge mode"; false; }
+  grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+}
+
+@test "pr-title: non-GitHub remotes never invoke gh" {
+  local bin_dir gh_log url
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  git -C "$PROJECT_DIR" remote add origin https://gitlab.example.com/team/repo.git
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-non-github-bin"
+  gh_log="$BATS_TEST_TMPDIR/gh-non-github.log"
+  mkdir -p "$bin_dir"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '$gh_log'
+exit 1
+EOF
+  chmod +x "$bin_dir/gh"
+
+  for url in \
+    "https://gitlab.example.com/team/repo.git" \
+    "git@gitlab.com:team/repo.git" \
+    "https://bitbucket.org/team/repo.git" \
+    "https://example.com/github.com/repo.git" \
+    "https://notgithub.com/team/repo.git" \
+    "/tmp/local-origin.git"; do
+    git -C "$PROJECT_DIR" config remote.origin.url "$url"
+    run env -u PG_MODE -u GH_HOST PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+    [ "$status" -eq 0 ] || { echo "url=$url: $output"; false; }
+    [ ! -e "$gh_log" ] || { echo "gh called for $url:"; cat "$gh_log"; false; }
+  done
+}
+
+@test "pr-title: gh empty list passes, gh failure on GitHub remote warns, and standalone jq is unnecessary" {
+  local title_73 head_oid bin_dir prs_json gh_log no_jq_bin jq_bin util util_path url
+  title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'c')"
+  [ "${#title_73}" -eq 73 ]
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  head_oid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" remote add origin https://github.com/example/repo.git
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-state-bin"
+  prs_json="$BATS_TEST_TMPDIR/prs-state.json"
+  gh_log="$BATS_TEST_TMPDIR/gh-state.log"
+  mkdir -p "$bin_dir"
+
+  # 1. Empty [] response from gh (no open PR yet) -> pass (0).
+  printf '[]\n' > "$prs_json"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '$gh_log'
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -s "$gh_log" ] || { echo "expected gh lookup"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  # 2. Failing gh (offline/unauthenticated) on HTTPS and SSH GitHub remotes -> visible warn (2).
+  cat > "$bin_dir/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "error connecting to api.github.com" >&2
+exit 1
+EOF
+  chmod +x "$bin_dir/gh"
+
+  for url in "https://github.com/example/repo.git" "git@github.com:example/repo.git"; do
+    git -C "$PROJECT_DIR" config remote.origin.url "$url"
+    run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+    [ "$status" -eq 2 ] || { echo "url=$url status=$status: $output"; false; }
+    grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+    grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+  done
+
+  # 2b. Hung gh is bounded by PROCESS_GATE_GH_TIMEOUT and degrades to warn (2).
+  cat > "$bin_dir/gh" <<'EOF'
+#!/usr/bin/env bash
+sleep 30
+EOF
+  chmod +x "$bin_dir/gh"
+  run env -u PG_MODE PROCESS_GATE_GH_TIMEOUT=1 PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 2 ] || { echo "status=$status: $output"; false; }
+  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+
+  cat > "$bin_dir/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "error connecting to api.github.com" >&2
+exit 1
+EOF
+  chmod +x "$bin_dir/gh"
+
+  # 3. Failing gh does not downgrade an already-failing commit-subject finding.
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "bad non-conventional commit"
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+
+  # 4. Standalone jq absent from PATH still invokes gh --jq and catches a 73-char PR title.
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): clean commit"
+  head_oid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  jq_bin="$(command -v jq)"
+  "$jq_bin" -n --arg h "$head_oid" --arg t "$title_73" \
+    '[{number:1,headRefOid:$h,state:"OPEN",title:$t}]' > "$prs_json"
+
+  no_jq_bin="$BATS_TEST_TMPDIR/no-jq-bin"
+  mkdir -p "$no_jq_bin"
+  for util in bash dirname git env tr grep sed awk head tail cat wc cut mktemp rm mkdir; do
+    util_path="$(type -P "$util" || true)"
+    if [ -n "$util_path" ]; then
+      ln -sf "$util_path" "$no_jq_bin/$util"
+    fi
+  done
+  cat > "$no_jq_bin/gh" <<EOF
+#!/bin/bash
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+'$jq_bin' -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$no_jq_bin/gh"
+  if PATH="$no_jq_bin" command -v jq >/dev/null 2>&1; then
+    echo "jq unexpectedly remained on PATH"
+    false
+  fi
+
+  run env -u PG_MODE PATH="$no_jq_bin" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+}
+
+@test "pr-title: multiline gh PR title fails and CLAUDE_PROJECT_DIR overrides caller PWD" {
+  local title_73 head_oid bin_dir prs_json gh_pwd other_repo
+  title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'd')"
+  [ "${#title_73}" -eq 73 ]
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  head_oid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" remote add origin https://github.com/example/repo.git
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-multi-bin"
+  prs_json="$BATS_TEST_TMPDIR/prs-multi.json"
+  gh_pwd="$BATS_TEST_TMPDIR/gh-pwd.txt"
+  mkdir -p "$bin_dir"
+
+  # 1. Multiline title in JSON evaluated through gh --jq fails closed.
+  jq -n --arg h "$head_oid" --arg t $'feat(gate): ok\nsecond-line-payload' \
+    '[{number:1,headRefOid:$h,state:"OPEN",title:$t}]' > "$prs_json"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+pwd > '$gh_pwd'
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: feat(gate): ok' <<<"$output" || { echo "$output"; false; }
+
+  # 2. Raw unescaped trailing line emitted by gh also fails closed.
+  cat > "$bin_dir/gh" <<'EOF'
+#!/usr/bin/env bash
+printf 'title:feat(gate): ok\nsecond-line-payload\n'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  # 3. Caller PWD in a different repository still inspects CLAUDE_PROJECT_DIR for git & gh.
+  other_repo="$BATS_TEST_TMPDIR/other-repo"
+  mkdir -p "$other_repo"
+  git -C "$other_repo" init -q -b main
+  git -C "$other_repo" config user.email "other@example.com"
+  git -C "$other_repo" config user.name "other"
+  git -C "$other_repo" commit --allow-empty -q -m "chore: other init"
+  git -C "$other_repo" commit --allow-empty -q -m "chore: other second"
+  git -C "$other_repo" remote add origin https://gitlab.example.com/other/repo.git
+
+  jq -n --arg h "$head_oid" --arg t "$title_73" \
+    '[{number:1,headRefOid:$h,state:"OPEN",title:$t}]' > "$prs_json"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+pwd > '$gh_pwd'
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  run bash -c "cd '$other_repo' && env -u PG_MODE PATH='$bin_dir:$PATH' CLAUDE_PROJECT_DIR='$PROJECT_DIR' '$SCRIPT' --range=HEAD~1..HEAD"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+  [ "$(cd "$(cat "$gh_pwd")" && pwd -P)" = "$(cd "$PROJECT_DIR" && pwd -P)" ] || {
+    echo "gh ran in $(cat "$gh_pwd") instead of $PROJECT_DIR"
+    false
+  }
+}
+
+@test "pr-title: missing gh on PATH warns on GitHub remotes in merge mode without affecting non-GitHub or push mode" {
+  local no_gh_bin util util_path url
+  no_gh_bin="$BATS_TEST_TMPDIR/no-gh-bin"
+  mkdir -p "$no_gh_bin"
+  for util in bash dirname git env tr grep sed awk head tail cat wc cut mktemp rm mkdir; do
+    util_path="$(type -P "$util" || true)"
+    if [ -n "$util_path" ]; then
+      ln -sf "$util_path" "$no_gh_bin/$util"
+    fi
+  done
+  if PATH="$no_gh_bin" command -v gh >/dev/null 2>&1; then
+    echo "gh unexpectedly remained on PATH"
+    false
+  fi
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+
+  # 1. Local repo without origin passes without gh.
+  run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  # 2. Non-GitHub origin passes without gh.
+  git -C "$PROJECT_DIR" remote add origin https://gitlab.example.com/team/repo.git
+  run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  # 3. GitHub origin in merge mode without gh degrades visibly to warn (rc=2).
+  for url in "https://github.com/example/repo.git" "git@github.com:example/repo.git"; do
+    git -C "$PROJECT_DIR" config remote.origin.url "$url"
+    run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
+    [ "$status" -eq 2 ] || { echo "url=$url status=$status: $output"; false; }
+    grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+    grep -Fq 'pr-title: unable to look up open PR (gh not found on PATH); pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+  done
+
+  # 4. Push mode and explicit --pr-title still pass without gh on a GitHub origin.
+  run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --mode=push --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run env -u GH_HOST PG_MODE=push PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD --pr-title="feat(gate): explicit title"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # 5. Missing gh does not downgrade an already-failing commit subject.
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "bad non-conventional commit"
+  run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: unable to look up open PR (gh not found on PATH); pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+}
+
+@test "pr-title: url.<base>.insteadOf aliases, uppercase URL schemes, and GH_HOST match GitHub remotes" {
+  local title_73 head_oid bin_dir prs_json gh_log url
+  title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'e')"
+  [ "${#title_73}" -eq 73 ]
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  head_oid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-insteadof-bin"
+  prs_json="$BATS_TEST_TMPDIR/prs-insteadof.json"
+  gh_log="$BATS_TEST_TMPDIR/gh-insteadof.log"
+  mkdir -p "$bin_dir"
+  jq -n --arg h "$head_oid" --arg t "$title_73" \
+    '[{number:1,headRefOid:$h,state:"OPEN",title:$t}]' > "$prs_json"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '$gh_log'
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  # 1. url.<base>.insteadOf shorthand resolving to GitHub invokes gh and catches the >72-char PR title.
+  git -C "$PROJECT_DIR" config 'url.git@github.com:.insteadOf' 'gh:'
+  git -C "$PROJECT_DIR" remote add origin 'gh:example/repo.git'
+  rm -f "$gh_log"
+  run env -u PG_MODE -u GH_HOST PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ -s "$gh_log" ] || { echo "expected gh call via url.insteadOf"; false; }
+  grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+
+  # 2. Uppercase and mixed-case URL schemes targeting github.com / ssh.github.com invoke gh.
+  git -C "$PROJECT_DIR" config --unset 'url.git@github.com:.insteadOf'
+  for url in \
+    "HTTPS://github.com/example/repo.git" \
+    "Http://GitHub.COM/example/repo.git" \
+    "SSH://git@ssh.github.com:443/example/repo.git" \
+    "GIT+SSH://git@github.com/example/repo.git" \
+    "GIT://github.com/example/repo.git"; do
+    git -C "$PROJECT_DIR" config remote.origin.url "$url"
+    rm -f "$gh_log"
+    run env -u PG_MODE -u GH_HOST PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+    [ "$status" -eq 1 ] || { echo "url=$url status=$status: $output"; false; }
+    [ -s "$gh_log" ] || { echo "expected gh call for $url"; false; }
+  done
+
+  # 3. GH_HOST matches an enterprise host case-insensitively, including with an uppercase scheme.
+  git -C "$PROJECT_DIR" config remote.origin.url "HTTPS://ghe.example.com/team/repo.git"
+  rm -f "$gh_log"
+  run env -u PG_MODE GH_HOST="GHE.Example.COM" PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ -s "$gh_log" ] || { echo "expected gh call for GH_HOST"; false; }
+}
+
+@test "pr-title: multi-zero and leading-zero PROCESS_GATE_GH_TIMEOUT values normalize to positive base-10 seconds" {
+  local bin_dir timeout_log perl_bin util util_path raw expected
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  git -C "$PROJECT_DIR" remote add origin https://github.com/example/repo.git
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-timeout-bin"
+  timeout_log="$BATS_TEST_TMPDIR/gh-timeout.log"
+  mkdir -p "$bin_dir"
+
+  cat > "$bin_dir/timeout" <<EOF
+#!/usr/bin/env bash
+dur="\$1"
+shift
+printf 'dur=%s ' "\$dur" > '$timeout_log'
+exec "\$@"
+EOF
+  chmod +x "$bin_dir/timeout"
+  cp "$bin_dir/timeout" "$bin_dir/gtimeout"
+
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+printf 'http=%s\n' "\${GH_HTTP_TIMEOUT:-unset}" >> '$timeout_log'
+exit 0
+EOF
+  chmod +x "$bin_dir/gh"
+
+  for pair in "0:10" "00:10" "000:10" "08:8" "009:9"; do
+    raw="${pair%%:*}"
+    expected="${pair#*:}"
+    rm -f "$timeout_log"
+    run env -u PG_MODE -u GH_HTTP_TIMEOUT PROCESS_GATE_GH_TIMEOUT="$raw" PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+    [ "$status" -eq 0 ] || { echo "raw=$raw status=$status: $output"; false; }
+    [ "$(cat "$timeout_log")" = "dur=$expected http=${expected}s" ] || {
+      echo "raw=$raw got '$(cat "$timeout_log")', expected 'dur=$expected http=${expected}s'"
+      false
+    }
+  done
+
+  # Leading-zero positive timeout (01) also bounds a hung gh on the perl fallback path.
+  perl_bin="$BATS_TEST_TMPDIR/perl-only-bin"
+  mkdir -p "$perl_bin"
+  for util in bash dirname git env tr grep sed awk head tail cat wc cut mktemp rm mkdir perl sleep; do
+    util_path="$(type -P "$util" || true)"
+    if [ -n "$util_path" ]; then
+      ln -sf "$util_path" "$perl_bin/$util"
+    fi
+  done
+  cat > "$perl_bin/gh" <<'EOF'
+#!/bin/bash
+sleep 30
+EOF
+  chmod +x "$perl_bin/gh"
+
+  run env -u PG_MODE -u GH_HTTP_TIMEOUT PROCESS_GATE_GH_TIMEOUT=01 PATH="$perl_bin" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 2 ] || { echo "status=$status: $output"; false; }
+  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+}
+
+@test "pr-title: truncated 100-result gh open-PR search without a head match degrades to warn" {
+  local title_73 head_oid bin_dir prs_json
+  title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'f')"
+  [ "${#title_73}" -eq 73 ]
+
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): short commit subject"
+  head_oid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" remote add origin https://github.com/example/repo.git
+
+  bin_dir="$BATS_TEST_TMPDIR/gh-trunc-bin"
+  prs_json="$BATS_TEST_TMPDIR/prs-trunc.json"
+  mkdir -p "$bin_dir"
+  cat > "$bin_dir/gh" <<EOF
+#!/usr/bin/env bash
+filter=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --jq|-q) filter="\$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq -r "\$filter" '$prs_json'
+EOF
+  chmod +x "$bin_dir/gh"
+
+  # 1. 99 non-matching open PRs (below --limit 100) -> not truncated -> pass (0).
+  jq -n '[range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]' > "$prs_json"
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  # 2. 100 non-matching open PRs (hits --limit 100 with no match) -> warn (2).
+  jq -n '[range(1; 101) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]' > "$prs_json"
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 2 ] || { echo "status=$status: $output"; false; }
+  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: open-PR search returned 100 results and may be truncated; pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+
+  # 3. 100 open PRs where one matches range_head still validates the matched PR title directly.
+  jq -n --arg h "$head_oid" \
+    '([range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]) + [{number: 100, headRefOid: $h, state: "OPEN", title: "feat(gate): matching valid title"}]' > "$prs_json"
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+
+  jq -n --arg h "$head_oid" --arg t "$title_73" \
+    '([range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]) + [{number: 100, headRefOid: $h, state: "OPEN", title: $t}]' > "$prs_json"
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
+
+  # 4. Truncated search does not downgrade an already-failing commit subject.
+  jq -n '[range(1; 101) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]' > "$prs_json"
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m "bad non-conventional commit"
+  run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr-title: open-PR search returned 100 results and may be truncated; pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+}

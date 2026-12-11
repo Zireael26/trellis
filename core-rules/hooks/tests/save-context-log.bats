@@ -286,6 +286,48 @@ EOF
   grep -Fq 'rm -rf "${TMPDIR:?}"' "$core"
 }
 
+# A hook timeout terminates the writer mid-run; the adjacent temp directory must
+# not outlive it. The slow git holds the run inside the write, after mktemp.
+@test "guard: a terminated or failed run leaves no temp directory beside the log (both twins)" {
+  local hook real slow="$BATS_TEST_TMPDIR/slow-git" pid git_pid temp_dir leftovers rc diagnostic i
+  real="$(command -v git)"
+  mkdir -p "$slow"
+  # The sleep inherits the fake git's PID, so the test can unblock the hook
+  # after TERM even when the sandbox denies process enumeration.
+  printf '#!/bin/bash\ncase " $* " in *" status "*) echo "$$" > %q; exec sleep 30 ;; esac\nexec %q "$@"\n' \
+    "$slow/child-pid" "$real" > "$slow/git"
+  chmod 755 "$slow/git"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    rm -f "$slow/child-pid"
+    PATH="$slow:$PATH" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" </dev/null >/dev/null 2>&1 &
+    pid=$!
+    for i in $(seq 1 100); do [ -s "$slow/child-pid" ] && break; sleep 0.1; done
+    if ! IFS= read -r git_pid < "$slow/child-pid"; then
+      kill -TERM "$pid" 2>/dev/null || :
+      wait "$pid" || :
+      echo "$hook never reached git status"
+      false
+    fi
+    temp_dir="$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')"
+    kill -TERM "$pid"
+    kill -TERM "$git_pid" 2>/dev/null || :
+    rc=0
+    wait "$pid" || rc=$?
+    [ -n "$temp_dir" ] || { echo "$hook had no temp dir mid-run"; false; }
+    leftovers="$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')"
+    [ -z "$leftovers" ] || { echo "$hook left after TERM: $leftovers"; false; }
+    [ "$rc" -eq 143 ] || { echo "$hook exited $rc after TERM"; false; }
+  done
+  # A write failure takes the error path; it must clean up the same way.
+  jq -nc --arg x "$(printf 'x%.0s' {1..5000})" '{type:"user",message:{role:"user",content:$x}}' > "$BATS_TEST_TMPDIR/t.jsonl"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    diagnostic="$(trap '' XFSZ; ulimit -f 1; printf '{"transcript_path":"%s"}' "$BATS_TEST_TMPDIR/t.jsonl" | CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" 2>&1)"
+    [[ "$diagnostic" == *'failed to write temp file'* ]] || { echo "$hook: $diagnostic"; false; }
+    leftovers="$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')"
+    [ -z "$leftovers" ] || { echo "$hook left after write failure: $leftovers"; false; }
+  done
+}
+
 @test "guard: mktemp -d setup failure logs and exits 0 (canonical)" {
   chmod 500 "$PROJECT_DIR"
   run_with_stderr "$HOOK" '{}'

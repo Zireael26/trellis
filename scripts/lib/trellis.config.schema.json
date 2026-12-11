@@ -478,6 +478,16 @@
         }
       ],
       "additionalProperties": true
+    },
+    "post_edit": {
+      "description": "Optional. Post-edit formatting policy (core-rules/hooks.md). Default OFF: post-edit-verify exits immediately without running any formatter unless post_edit.format_on_save is true. Applies only when set in a project's own .trellis.json (or legacy project-local .trellis.config.json / trellis.config.json) and is not inherited from the central Trellis config.",
+      "type": "object",
+      "properties": {
+        "format_on_save": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": true

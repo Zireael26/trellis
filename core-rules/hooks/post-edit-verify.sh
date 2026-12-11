@@ -1,28 +1,21 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
-# post-edit-verify.sh — PostToolUse on Edit|Write|MultiEdit. Lint the touched file.
+# post-edit-verify.sh — PostToolUse on Edit|Write|MultiEdit. Async opt-in formatter.
 # Source: Trellis / core-rules / hooks.md
 #
 # Contract:
-#   - Reads tool event JSON on stdin, extracts tool_input.file_path.
-#   - Runs the per-file linter for the file's extension.
-#   - On failure: emits {"decision":"block","reason":...} on stdout, exit 2.
-#   - On success / non-code file / no linter: exit 0 silently.
+#   - Default OFF: runs only when post_edit.format_on_save is true in
+#     <repo>/.trellis.json (or .trellis.config.json / trellis.config.json).
+#   - Formats the touched file in place using the repo's per-file formatter.
+#   - Never runs linters or workspace-wide cargo clippy; never exits 2 or emits
+#     a blocking decision.
 #
-# Dependencies: jq (required). Linters are opportunistic: absence → skip.
-#
-# Budget: must complete in <3s. Type-checking is deferred to stop-verify.
-#
-# Base: github.com/iamfakeguru/claude-md (MIT). Extensions vs upstream:
-#   - Added Go support (golangci-lint, fallback `go vet`).
-#   - Added .rs support via `cargo clippy` (Rust has no practical per-file lint).
-#   - Extension filter is explicit: .ts .tsx .js .jsx .py .rs .go.
+# Dependencies: jq (required). Formatters are opportunistic: absence -> skip.
 
 set -u
 
 INPUT=$(cat)
 
-# Source shared lib (sibling to this script) + enforce jq dependency.
 __se_lib="$(dirname "${BASH_SOURCE[0]}")/lib/deps.sh"
 [ -f "$__se_lib" ] || { echo "post-edit-verify: missing sibling lib at $__se_lib — re-run sync-hooks" >&2; exit 1; }
 # shellcheck source=lib/deps.sh disable=SC1090
@@ -31,174 +24,153 @@ _se_load_heavy || { echo "post-edit-verify: missing sibling lib deps-heavy.sh be
 _se_require_jq "post-edit-verify"
 
 FILE_PATH=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.filePath // empty')
+[ -n "$FILE_PATH" ] || exit 0
 
-if [ -z "$FILE_PATH" ]; then
-  exit 0
-fi
-
-# Only check supported source extensions. Everything else is silent.
 case "$FILE_PATH" in
   *.ts|*.tsx|*.js|*.jsx|*.py|*.rs|*.go) ;;
   *) exit 0 ;;
 esac
 
-_se_prepare_toolchain_shims "$(_se_project_dir)"
+PROJECT_DIR=$(_se_project_dir)
+REPO_ROOT=$(_se_repo_root "$PROJECT_DIR")
 
-ERRORS=""
-FILE_DIR=$(dirname "$FILE_PATH")
+format_opted_in() {
+  local cand state
+  for cand in \
+    "$PROJECT_DIR/.trellis.json" \
+    "$REPO_ROOT/.trellis.json" \
+    "$PROJECT_DIR/.trellis.config.json" \
+    "$REPO_ROOT/.trellis.config.json" \
+    "$PROJECT_DIR/trellis.config.json" \
+    "$REPO_ROOT/trellis.config.json"; do
+    [ -f "$cand" ] && [ ! -L "$cand" ] || continue
+    if ! state=$(jq -r 'if type != "object" then "stop"
+      elif has("post_edit") then
+        if (.post_edit | type == "object") and (.post_edit.format_on_save == true) then "yes" else "no" end
+      else "absent" end' "$cand" 2>/dev/null); then
+      return 1
+    fi
+    case "$state" in
+      yes) return 0 ;;
+      no|stop) return 1 ;;
+    esac
+  done
+  return 1
+}
 
-# --- JS / TS ---
+format_opted_in || exit 0
+
 case "$FILE_PATH" in
+  /*) TARGET_FILE="$FILE_PATH" ;;
+  *) TARGET_FILE="$PROJECT_DIR/$FILE_PATH" ;;
+esac
+[ -f "$TARGET_FILE" ] || exit 0
+
+_se_prepare_toolchain_shims "$PROJECT_DIR"
+
+find_js_formatter() {
+  local file="$1" dir root bin_dir parent kind=""
+  SE_FMT_KIND="" SE_FMT_DIR="" SE_FMT_BIN="" SE_FMT_FILE=""
+  dir=$(unset CDPATH; cd -P -- "$(dirname -- "$file")" 2>/dev/null && pwd -P) || return 1
+  SE_FMT_FILE="$dir/$(basename -- "$file")"
+  root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root="$PROJECT_DIR"
+  root=$(unset CDPATH; cd -P -- "$root" 2>/dev/null && pwd -P) || return 1
+  if [ "$root" != / ]; then
+    case "$dir" in "$root"|"$root/"*) ;; *) return 1 ;; esac
+  fi
+  while :; do
+    if [ -f "$dir/biome.json" ] || [ -f "$dir/biome.jsonc" ]; then
+      kind="biome"; SE_FMT_DIR="$dir"; break
+    fi
+    if [ -f "$dir/.prettierrc" ] || [ -f "$dir/.prettierrc.json" ] || [ -f "$dir/.prettierrc.json5" ] \
+       || [ -f "$dir/.prettierrc.yml" ] || [ -f "$dir/.prettierrc.yaml" ] || [ -f "$dir/.prettierrc.toml" ] \
+       || [ -f "$dir/.prettierrc.js" ] || [ -f "$dir/.prettierrc.cjs" ] || [ -f "$dir/.prettierrc.mjs" ] \
+       || [ -f "$dir/.prettierrc.ts" ] || [ -f "$dir/.prettierrc.cts" ] || [ -f "$dir/.prettierrc.mts" ] \
+       || [ -f "$dir/prettier.config.js" ] || [ -f "$dir/prettier.config.cjs" ] || [ -f "$dir/prettier.config.mjs" ] \
+       || [ -f "$dir/prettier.config.ts" ] || [ -f "$dir/prettier.config.cts" ] || [ -f "$dir/prettier.config.mts" ]; then
+      kind="prettier"; SE_FMT_DIR="$dir"; break
+    fi
+    if [ -f "$dir/package.json" ] && jq -e 'type == "object" and has("prettier")' "$dir/package.json" >/dev/null 2>&1; then
+      kind="prettier"; SE_FMT_DIR="$dir"; break
+    fi
+    [ "$dir" != "$root" ] && [ "$dir" != / ] || return 1
+    parent=${dir%/*}; dir=${parent:-/}
+  done
+  SE_FMT_KIND="$kind"
+  bin_dir="$SE_FMT_DIR"
+  while :; do
+    if [ -f "$bin_dir/node_modules/.bin/$kind" ] && [ -x "$bin_dir/node_modules/.bin/$kind" ]; then
+      SE_FMT_BIN="$bin_dir/node_modules/.bin/$kind"
+      break
+    fi
+    [ "$bin_dir" != "$root" ] && [ "$bin_dir" != / ] || break
+    parent=${bin_dir%/*}; bin_dir=${parent:-/}
+  done
+  if [ -z "$SE_FMT_BIN" ] && command -v "$kind" >/dev/null 2>&1; then
+    SE_FMT_BIN=$(command -v "$kind")
+  fi
+  return 0
+}
+
+report_failure() {
+  local label="$1" out="$2"
+  echo "post-edit-verify: ${label} failed for ${FILE_PATH}${out:+: $(printf '%s' "$out" | head -5)}" >&2
+}
+
+case "$TARGET_FILE" in
   *.ts|*.tsx|*.js|*.jsx)
-    SE_LINTER_KIND="" SE_LINTER_DIR="" SE_LINTER_BIN="" SE_LINTER_FILE=""
-    SE_ESLINT_DIR="" SE_ESLINT_BIN="" SE_ESLINT_FILE=""
-    if _se_find_js_linter "$FILE_PATH"; then
-      case "$SE_LINTER_KIND" in
-        oxlint)
-          if [ -n "$SE_LINTER_BIN" ]; then
-            OUT=$(cd "$SE_LINTER_DIR" && "$SE_LINTER_BIN" --quiet "$SE_LINTER_FILE" 2>&1)
-            if [ $? -ne 0 ]; then
-              ERRORS="${ERRORS}oxlint: ${FILE_PATH}
-${OUT}
-
-"
-            fi
-          else
-            echo "post-edit-verify: oxlint not found on PATH; JS/TS lint skipped for ${FILE_PATH}" >&2
-          fi
-          ;;
+    if find_js_formatter "$TARGET_FILE"; then
+      case "$SE_FMT_KIND" in
         biome)
-          if [ -n "$SE_LINTER_BIN" ]; then
-            OUT=$(cd "$SE_LINTER_DIR" && "$SE_LINTER_BIN" check "$SE_LINTER_FILE" 2>&1)
-            if [ $? -ne 0 ]; then
-              ERRORS="${ERRORS}biome: ${FILE_PATH}
-${OUT}
-
-"
+          if [ -n "$SE_FMT_BIN" ]; then
+            OUT=$(cd "$SE_FMT_DIR" && "$SE_FMT_BIN" format --write "$SE_FMT_FILE" 2>&1)
+            RC=$?
+            if [ "$RC" -ne 0 ] && (cd "$SE_FMT_DIR" && "$SE_FMT_BIN" --version >/dev/null 2>&1); then
+              report_failure "biome format" "$OUT"
             fi
+          elif command -v npx >/dev/null 2>&1 && (cd "$SE_FMT_DIR" && npx --no-install biome --version >/dev/null 2>&1); then
+            OUT=$(cd "$SE_FMT_DIR" && npx --no-install biome format --write "$SE_FMT_FILE" 2>&1) || report_failure "biome format" "$OUT"
           else
-            echo "post-edit-verify: biome not found on PATH; JS/TS lint skipped for ${FILE_PATH}" >&2
+            echo "post-edit-verify: biome not found on PATH; JS/TS format skipped for ${FILE_PATH}" >&2
           fi
           ;;
-        eslint)
-          ESLINT=()
-          if [ -n "$SE_ESLINT_BIN" ]; then
-            ESLINT=("$SE_ESLINT_BIN")
-          elif command -v npx >/dev/null 2>&1 && (cd "$SE_ESLINT_DIR" && npx --no-install eslint --version >/dev/null 2>&1); then
-            ESLINT=(npx --no-install eslint)
-          fi
-          if [ "${#ESLINT[@]}" -gt 0 ]; then
-            OUT=$(cd "$SE_ESLINT_DIR" && "${ESLINT[@]}" --quiet "$SE_ESLINT_FILE" 2>&1)
+        prettier)
+          if [ -n "$SE_FMT_BIN" ]; then
+            OUT=$(cd "$SE_FMT_DIR" && "$SE_FMT_BIN" --write "$SE_FMT_FILE" 2>&1)
             RC=$?
-            # Preserve the existing opportunistic treatment of a broken install.
-            if [ "$RC" -ne 0 ] && [ -n "$SE_ESLINT_BIN" ] &&
-               ! (cd "$SE_ESLINT_DIR" && "$SE_ESLINT_BIN" --version >/dev/null 2>&1); then
-              RC=0
+            if [ "$RC" -ne 0 ] && (cd "$SE_FMT_DIR" && "$SE_FMT_BIN" --version >/dev/null 2>&1); then
+              report_failure "prettier" "$OUT"
             fi
-            if [ "$RC" -ne 0 ]; then
-              ERRORS="${ERRORS}eslint: ${FILE_PATH}
-${OUT}
-
-"
-            fi
+          elif command -v npx >/dev/null 2>&1 && (cd "$SE_FMT_DIR" && npx --no-install prettier --version >/dev/null 2>&1); then
+            OUT=$(cd "$SE_FMT_DIR" && npx --no-install prettier --write "$SE_FMT_FILE" 2>&1) || report_failure "prettier" "$OUT"
           else
-            echo "post-edit-verify: eslint not found (no local install and no npx eslint on PATH); JS/TS lint skipped for ${FILE_PATH}" >&2
+            echo "post-edit-verify: prettier not found (no local install and no npx prettier on PATH); JS/TS format skipped for ${FILE_PATH}" >&2
           fi
           ;;
       esac
     fi
     ;;
-esac
-
-# --- Python ---
-case "$FILE_PATH" in
   *.py)
     if command -v ruff >/dev/null 2>&1; then
-      OUT=$(ruff check "$FILE_PATH" 2>&1)
-      if [ $? -ne 0 ]; then
-        ERRORS="${ERRORS}ruff: ${FILE_PATH}
-${OUT}
-
-"
-      fi
+      OUT=$(ruff format "$TARGET_FILE" 2>&1) || report_failure "ruff format" "$OUT"
     else
-      echo "post-edit-verify: ruff not found on PATH; Python lint skipped for ${FILE_PATH}" >&2
+      echo "post-edit-verify: ruff not found on PATH; Python format skipped for ${FILE_PATH}" >&2
     fi
     ;;
-esac
-
-# --- Rust (project-wide; cargo has no per-file lint) ---
-case "$FILE_PATH" in
   *.rs)
-    if command -v cargo >/dev/null 2>&1 && [ -f "Cargo.toml" ]; then
-      OUT=$(cargo clippy --quiet --message-format=short -- -D warnings 2>&1)
-      if [ $? -ne 0 ]; then
-        ERRORS="${ERRORS}clippy: (project-wide)
-${OUT}
-
-"
-      fi
-    elif [ -f "Cargo.toml" ] && ! command -v cargo >/dev/null 2>&1; then
-      echo "post-edit-verify: cargo not found on PATH; Rust lint skipped for ${FILE_PATH}" >&2
+    if command -v rustfmt >/dev/null 2>&1; then
+      OUT=$(rustfmt "$TARGET_FILE" 2>&1) || report_failure "rustfmt" "$OUT"
+    else
+      echo "post-edit-verify: rustfmt not found on PATH; Rust format skipped for ${FILE_PATH}" >&2
     fi
     ;;
-esac
-
-# --- Go ---
-case "$FILE_PATH" in
   *.go)
-    if ! ABS_FILE_DIR=$(cd "$FILE_DIR" 2>/dev/null && pwd -P); then
-      echo "post-edit-verify: skipping Go lint for ${FILE_PATH}: file directory not found" >&2
-      exit 0
-    fi
-
-    MODULE_ROOT="$ABS_FILE_DIR"
-    while [ ! -f "$MODULE_ROOT/go.mod" ]; do
-      PARENT_DIR=$(dirname "$MODULE_ROOT")
-      if [ "$PARENT_DIR" = "$MODULE_ROOT" ]; then
-        echo "post-edit-verify: skipping Go lint for ${FILE_PATH}: no owning go.mod found" >&2
-        exit 0
-      fi
-      MODULE_ROOT="$PARENT_DIR"
-    done
-
-    if [ "$ABS_FILE_DIR" = "$MODULE_ROOT" ]; then
-      REL_DIR="."
-      PACKAGE_PATH="./..."
+    if command -v gofmt >/dev/null 2>&1; then
+      OUT=$(gofmt -w "$TARGET_FILE" 2>&1) || report_failure "gofmt" "$OUT"
     else
-      REL_DIR=${ABS_FILE_DIR#"$MODULE_ROOT"/}
-      PACKAGE_PATH="./$REL_DIR/..."
-    fi
-    REL_FILE="./$REL_DIR/$(basename "$FILE_PATH")"
-
-    if command -v golangci-lint >/dev/null 2>&1; then
-      OUT=$(cd "$MODULE_ROOT" && golangci-lint run "$REL_FILE" 2>&1)
-      if [ $? -ne 0 ]; then
-        ERRORS="${ERRORS}golangci-lint: ${FILE_PATH}
-${OUT}
-
-"
-      fi
-    elif command -v go >/dev/null 2>&1; then
-      OUT=$(cd "$MODULE_ROOT" && go vet "$PACKAGE_PATH" 2>&1)
-      if [ $? -ne 0 ]; then
-        ERRORS="${ERRORS}go vet: ${FILE_DIR}
-${OUT}
-
-"
-      fi
-    else
-      echo "post-edit-verify: neither golangci-lint nor go found on PATH; Go lint skipped for ${FILE_PATH}" >&2
+      echo "post-edit-verify: gofmt not found on PATH; Go format skipped for ${FILE_PATH}" >&2
     fi
     ;;
 esac
-
-if [ -n "$ERRORS" ]; then
-  TRUNCATED=$(printf '%s' "$ERRORS" | head -50)
-  REASON="Lint failed — fix before continuing:
-${TRUNCATED}"
-  jq -nc --arg reason "$REASON" '{decision: "block", reason: $reason}'
-  exit 2
-fi
 
 exit 0

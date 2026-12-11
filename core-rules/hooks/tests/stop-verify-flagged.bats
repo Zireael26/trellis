@@ -8,12 +8,13 @@ setup() {
   export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
   mkdir -p "$HOME" "$TRELLIS_HOME" "$BATS_TEST_TMPDIR/bin"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
-  cat > "$BATS_TEST_TMPDIR/bin/pnpm" <<'EOF'
+  # Stop runs no test suite; a lint check is the verification it executes.
+  cat > "$BATS_TEST_TMPDIR/bin/oxlint" <<'EOF'
 #!/bin/sh
 printf x >> "$RUN_MARKER"
 exit 0
 EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/pnpm"
+  chmod +x "$BATS_TEST_TMPDIR/bin/oxlint"
 }
 
 fixture() {
@@ -25,9 +26,10 @@ fixture() {
   git -C "$PROJECT_DIR" config user.email ci-bats@trellis.test
   printf 'export const x = 1;\n' > "$PROJECT_DIR/app.js"
   printf '# documentation\n' > "$PROJECT_DIR/notes.md"
-  printf '%s\n' '{"scripts":{"test":"echo ok"}}' > "$PROJECT_DIR/package.json"
+  printf '%s\n' '{"name":"flags"}' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/.oxlintrc.json"
   : > "$PROJECT_DIR/pnpm-lock.yaml"
-  git -C "$PROJECT_DIR" add app.js notes.md package.json pnpm-lock.yaml
+  git -C "$PROJECT_DIR" add app.js notes.md package.json .oxlintrc.json pnpm-lock.yaml
   git -C "$PROJECT_DIR" commit -qm base
   printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$PROJECT_DIR/.claude/settings.local.json"
   printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$PROJECT_DIR/.codex/hooks.json"
@@ -67,6 +69,14 @@ exec "$REAL_GIT" "$@"
 EOF
   chmod +x "$dir/git"
   COUNTER_BIN="$dir"
+}
+
+make_checks_unrunnable() {
+  local project="${1:-$PROJECT_DIR}"
+  printf '{"name":"unrunnable-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$project/package.json"
+  printf '{}\n' > "$project/.eslintrc.json"
+  mkdir -p "$project/.git/info"
+  printf 'package.json\n.eslintrc.json\n' >> "$project/.git/info/exclude"
 }
 
 _r5_l1_corrupt_cache() {
@@ -141,12 +151,15 @@ PY
   _r5_l1_corrupt_cache codex valid
 }
 
+# _r5_l1_stop_tamper <harness> [passing]: with "passing" the project has no
+# other check, so ruff passing is the receipt and the verified path must still
+# fail closed when ruff erases the cache.
 _r5_l1_stop_tamper() {
-  local harness="$1" mode project bin temp state hook
+  local harness="$1" checks="${2:-unrunnable}" mode project bin temp state hook
   if [ "$harness" = claude ]; then hook="$HOOKS_DIR/stop-verify.sh"; else hook="$CODEX_HOOKS_DIR/stop-verify.sh"; fi
   for mode in corrupt valid; do
-    project="$BATS_TEST_TMPDIR/stop-$harness-$mode"
-    bin="$project/.fakebin"; temp="$BATS_TEST_TMPDIR/tmp-$harness-$mode"; state="$BATS_TEST_TMPDIR/state-$harness-$mode"
+    project="$BATS_TEST_TMPDIR/stop-$harness-$checks-$mode"
+    bin="$project/.fakebin"; temp="$BATS_TEST_TMPDIR/tmp-$harness-$checks-$mode"; state="$BATS_TEST_TMPDIR/state-$harness-$checks-$mode"
     mkdir -p "$project" "$bin" "$temp" "$state"
     git -C "$project" init -q
     git -C "$project" config user.name 'Trellis CI'
@@ -155,6 +168,9 @@ _r5_l1_stop_tamper() {
     git -C "$project" add app.py ruff.toml
     git -C "$project" commit -qm base
     printf '/.fakebin/\n' >> "$project/.git/info/exclude"
+    # A configured check that cannot run keeps the receipts gate inspecting
+    # the tree after ruff; passing checks alone would be the receipt.
+    [ "$checks" = passing ] || make_checks_unrunnable "$project"
     git -C "$project" update-index --assume-unchanged app.py
     printf 'x = 2\n' > "$project/app.py"
     cat > "$bin/ruff" <<'EOF'
@@ -173,6 +189,11 @@ EOF
       CODEX_PROJECT_DIR="$project" TMPDIR="$temp" R5_STATE="$state" R5_MODE="$mode" \
       bash "$hook" <<<'{"session_id":"r5-cache","last_assistant_message":"Done, without a receipt."}'
     [ -s "$state/calls" ] || { echo 'fixture did not execute ruff'; false; }
+    if [ "$checks" = passing ] && [ "$mode" = valid ]; then
+      [ "$status" -eq 0 ] || { echo "$status $output"; false; }
+      [[ "$output" != *'"decision":"block"'* ]] || { echo "$output"; false; }
+      continue
+    fi
     if [ "$harness" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
     if [ "$mode" = corrupt ]; then
       printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("git changed files:"))' >/dev/null
@@ -184,6 +205,8 @@ EOF
 
 @test "R5 L1: Claude Stop blocks when a check erases cached flagged rows" { _r5_l1_stop_tamper claude; }
 @test "R5 L1: Codex Stop blocks when a check erases cached flagged rows" { _r5_l1_stop_tamper codex; }
+@test "R5 L1: Claude passing checks cannot certify a Stop whose check erased cached flagged rows" { _r5_l1_stop_tamper claude passing; }
+@test "R5 L1: Codex passing checks cannot certify a Stop whose check erased cached flagged rows" { _r5_l1_stop_tamper codex passing; }
 
 @test "R5 L1: valid Claude and Codex unflagged caches are reused" {
   local lib cache
@@ -297,6 +320,7 @@ _r4_m1_sparse_stop() {
   git -C "$PROJECT_DIR" add b.py ruff.toml
   git -C "$PROJECT_DIR" commit -qm base
   printf '/.fakebin/\n' >> "$PROJECT_DIR/.git/info/exclude"
+  make_checks_unrunnable
   git -C "$PROJECT_DIR" config core.sparseCheckout true
   git -C "$PROJECT_DIR" update-index --skip-worktree b.py
   printf 'x = 2\n' > "$PROJECT_DIR/b.py"
@@ -606,23 +630,27 @@ EOF
     run env PATH="$dir:$PATH" REAL_GIT="$real_git" bash "$hook" <<<'{"last_assistant_message":"Done."}'
     if [ "$h" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
     printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("git changed files:"))' >/dev/null
-    run bash "$hook" <<<'{"last_assistant_message":"Done. <!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
+    run bash "$hook" <<<'{"last_assistant_message":"Done."}'
     [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
   done
 }
 
 @test "R3 L8: the private index cache is removed on pass and block" {
-  local h hook temp="$BATS_TEST_TMPDIR/hook-tmp"
-  mkdir -p "$temp"
+  local h hook temp="$BATS_TEST_TMPDIR/hook-tmp" fail_bin="$BATS_TEST_TMPDIR/fail-bin"
+  mkdir -p "$temp" "$fail_bin"
+  printf '#!/bin/sh\nexit 1\n' > "$fail_bin/oxlint"
+  chmod +x "$fail_bin/oxlint"
   for h in claude codex; do
     fixture "cleanup-$h"
     printf 'changed\n' >> "$PROJECT_DIR/app.js"
     if [ "$h" = claude ]; then hook="$HOOKS_DIR/stop-verify.sh"; else hook="$CODEX_HOOKS_DIR/stop-verify.sh"; fi
-    run env TMPDIR="$temp" bash "$hook" <<<'{"last_assistant_message":"Done."}'
+    # A failing check blocks; the fixture's passing oxlint then passes. (Stop
+    # runs no test suite, so the failing check has to be one Stop runs.)
+    run env TMPDIR="$temp" PATH="$fail_bin:$PATH" bash "$hook" <<<'{"last_assistant_message":"Done."}'
     if [ "$h" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
     printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
     [ -z "$(find "$temp" -name 'trellis-stop-flags.*' -print)" ]
-    run env TMPDIR="$temp" bash "$hook" <<<'{"last_assistant_message":"Done. <!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
+    run env TMPDIR="$temp" bash "$hook" <<<'{"last_assistant_message":"Done."}'
     [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
     [ -z "$(find "$temp" -name 'trellis-stop-flags.*' -print)" ]
   done
@@ -691,9 +719,10 @@ EOF
       prompt "$h"
       printf 'export const y = 2;\n' >> "$PROJECT_DIR/app.js"
       stop "$h"
-      if [ "$h" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
-      printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null
+      # The checks ran and passed: the hook records the receipt itself.
+      [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
       [ -s "$RUN_MARKER" ]
+      jq -e '.checks_run >= 1' "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
     done
   done
 }

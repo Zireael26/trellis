@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
+export DOCKER_HOST=unix:///nonexistent/docker.sock
+unset DOCKER_CONTEXT CONTAINER_HOST
 # Stop transport and library resolution. Verification policy lives in the shared core.
 set -u
 [ "${TRELLIS_REVIEW_IN_PROGRESS:-0}" != 1 ] || exit 0

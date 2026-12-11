@@ -1015,16 +1015,15 @@ T34_FUSED: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("claude", "PreToolUse"): ("block-destructive", "pr-gate-shiftleft", "skill-preload-guard", "reread-guard"),
     ("claude", "UserPromptExpansion"): ("skill-slash-guard",),
     ("claude", "UserPromptSubmit"): ("turn-baseline",),
-    ("claude", "PostToolUse"): ("post-edit-verify", "slop-tripwire", "track-read", "wiki-skill-suggest", "hookspath-guard"),
+    ("claude", "PostToolUse"): ("slop-tripwire", "track-read", "hookspath-guard"),
     ("claude", "PreCompact"): ("save-context-log",),
-    ("claude", "Stop"): ("spec-gate", "decision-receipt", "stop-verify", "code-review-subagent", "ui-verify", "stamp-turn"),
+    ("claude", "Stop"): ("spec-gate", "stop-verify", "ui-verify", "stamp-turn"),
     ("claude", "WorktreeCreate"): ("trellis-worktree-create",),
     ("claude", "WorktreeRemove"): ("trellis-worktree-remove",),
     ("codex", "PreToolUse"): ("block-destructive", "pr-gate-shiftleft", "reread-guard"),
     ("codex", "UserPromptSubmit"): ("turn-baseline",),
-    ("codex", "PostToolUse"): ("post-edit-verify", "slop-tripwire", "track-read", "wiki-skill-suggest", "hookspath-guard"),
-    ("codex", "Stop"): ("spec-gate", "save-context-log", "decision-receipt", "stop-verify", "code-review-subagent",
-                        "ui-verify", "stamp-turn"),
+    ("codex", "PostToolUse"): ("post-edit-verify", "slop-tripwire", "track-read", "hookspath-guard"),
+    ("codex", "Stop"): ("spec-gate", "save-context-log", "stop-verify", "ui-verify", "stamp-turn"),
 }
 NATIVE_ADAPTER = re.compile(r"trellis-hooks '([^']*/bin/native/[^']*/trellis-hooks)' '(claude|codex)' '([A-Za-z]+)'")
 # T34b user worktree callbacks: a shell-form `env -i ... <companion> event-client`.
@@ -1053,6 +1052,8 @@ def fused_members(project: str, harness: str, event: str, tool: Optional[str],
         name = "claude-settings.local.json" if harness == "claude" else "codex-hooks.local.json"
     legacy = load_hooks(os.path.join(project, ".trellis", "runtime", "core-rules", "legacy-hooks", name))
     names = [member.name for member in matched_hooks(legacy, event, tool, project, payload_bytes)]
+    if (harness, event) == ("claude", "PostToolUse"):
+        names = [n for n in names if n != "post-edit-verify"]
     inventory = T34_FUSED.get((harness, event))
     if not names or inventory is None or not set(names) <= set(inventory):
         raise BenchError("native {} {} entry has no fused members in the T34 inventory: {!r}".format(
@@ -1232,9 +1233,15 @@ def active_python_fixture(sb: Sandbox, event: str, env: Dict[str, str]):
         encoding="utf-8")
     quote = lambda value: "'" + str(value).replace("'", "'\\''") + "'"
     adapter = folder / "ruff"
-    adapter.write_text("#!/bin/sh\n[ \"$1\" = check ] || exit 2\nshift\nexec " + quote(sys.executable) +
+    adapter.write_text("#!/bin/sh\n{ [ \"$1\" = check ] || [ \"$1\" = format ]; } || exit 2\nshift\nexec " + quote(sys.executable) +
                        " -I " + quote(checker) + " lint \"$1\" " + quote(marker) + "\n")
     adapter.chmod(0o700)
+    manifest = Path(sb.project, ".trellis.json")
+    original_manifest = manifest.read_bytes() if manifest.is_file() else None
+    if original_manifest is not None:
+        doc = json.loads(original_manifest)
+        doc.setdefault("post_edit", {})["format_on_save"] = True
+        manifest.write_text(json.dumps(doc) + "\n")
     source = Path(sb.project, "src", "b.py")
     original_source = source.read_bytes()
     config = Path(sb.trellis_home, "config.json")
@@ -1260,6 +1267,8 @@ def active_python_fixture(sb: Sandbox, event: str, env: Dict[str, str]):
 
     def cleanup() -> None:
         source.write_bytes(original_source)
+        if original_manifest is not None:
+            manifest.write_bytes(original_manifest)
         config.write_bytes(original_config)
         config.chmod(0o600)
         fixture_unlink(sb, marker)

@@ -387,6 +387,18 @@ EOF
 # skipped tests below are known gaps: matching inside wrapper bodies returns
 # with the argv-parse proposal, never as a test that a destructive command runs.
 
+assert_both_allow() {
+  local cmd="$1" out rc
+  out="$(run_with_cmd "$cmd")"
+  [[ "$out" != *'"permissionDecision":"deny"'* ]] || { echo "claude denied: $cmd ($out)"; return 1; }
+  set +e
+  out="$(run_codex_with_cmd "$cmd")"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || { echo "codex rc=$rc: $cmd ($out)"; return 1; }
+  [[ "$out" != *'"decision":"block"'* ]] || { echo "codex denied: $cmd ($out)"; return 1; }
+}
+
 assert_both_deny() {
   local cmd="$1" out rc
   out="$(run_with_cmd "$cmd")"
@@ -397,6 +409,76 @@ assert_both_deny() {
   set -e
   [ "$rc" -eq 2 ] || { echo "codex rc=$rc: $cmd"; return 1; }
   [[ "$out" == *'"decision":"block"'* ]] || { echo "codex allowed: $cmd"; return 1; }
+}
+
+@test "rm word boundary: allows words and paths ending in rm before absolute, ~, \$HOME, or .." {
+  local cmd
+  while IFS= read -r cmd; do
+    assert_both_allow "$cmd" || return 1
+  done <<'EOF'
+hc run --cwd /Users/me/projects/example-platform /abs/path
+hc run --cwd /Users/me/projects/example-platform echo /tmp/out
+hc run --cwd /Users/me/projects/example-platform -- ls ~/work
+ls example-platform /abs/path
+terraform /abs/path
+npm run platform /abs/path
+/x/platform /abs
+firm -rf /tmp
+EOF
+}
+
+@test "rm word boundary: still denies rm across keywords, case arms, wrappers, assignments, redirections, and prefixes" {
+  local cmd
+  while IFS= read -r cmd; do
+    assert_both_deny "$cmd" || return 1
+  done <<'EOF'
+rm -rf /Users/me/foo
+rm -rf ~/work
+rm -rf $HOME/cache
+rm -rf ..
+rm -rf ../foo/bar
+rm -rf ~/Library/Caches/*
+rm ~/Library/Caches/*
+sudo rm -rf /usr/local
+sudo -u root rm -rf /tmp/x
+xargs rm -rf ~/work < list.txt
+find . -name '*.tmp' -print0 | xargs -0 rm -rf /Users/me/foo
+find /tmp -name '*.tmp' -exec rm -rf /tmp/x {} +
+find . -name '*.tmp' -exec rm -f /tmp/x \;
+command rm -rf /tmp/x
+command -p rm -rf /tmp/x
+exec rm -rf /tmp/x
+nice rm -rf /tmp/x
+nice -n 10 rm -rf /tmp/x
+time rm -rf /tmp/x
+time -p rm -rf /tmp/x
+\rm -rf /tmp/x
+/bin/rm -rf /tmp/x
+/usr/bin/rm -rf /tmp/x
+cd repo; rm -rf ../sibling
+cd repo;rm -rf /tmp/x
+make clean && rm -rf ~/build
+make clean &&rm -rf /tmp/x
+test -d x || rm -rf ~/cache
+test -d x ||rm -rf /tmp/x
+yes | rm -rf /tmp/x
+yes |rm -rf /tmp/x
+echo $(rm -rf /tmp/x)
+echo `rm -rf /tmp/x`
+env VAR=1 rm -rf /tmp/x
+env -i VAR=1 rm -rf /tmp/x
+FOO=1 BAR=2 rm -rf /tmp/x
+if rm -rf /tmp/x; then :; fi
+case $x in *) rm -rf /tmp/x;; esac
+timeout 5 rm -rf /tmp/x
+FOO="a b" rm -rf /tmp/x
+2>/dev/null rm -rf /tmp/x
+git rm -rf ..
+ls rm /abs/path
+ls /x/rm /abs/path
+grep rm /etc/hosts
+EOF
+  assert_both_deny $'echo start\nrm -rf /tmp/x'
 }
 
 @test "N2: wrapped forms denied today stay denied in both twins" {

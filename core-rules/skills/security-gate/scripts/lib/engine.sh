@@ -26,7 +26,7 @@ done
 builtin unset _sg_rl
 
 sg_physical_dir() {
-  (builtin cd -P "$1" 2>/dev/null && builtin pwd -P)
+  (CDPATH='' builtin cd -P -- "$1" 2>/dev/null && builtin pwd -P)
 }
 
 # Discover the checkout without first executing a git that the as-yet-unknown
@@ -69,8 +69,31 @@ sg_inside() {
 }
 
 sg_path_sanitize() {
-  local root="" entry phys kept=""
+  local root="" entry phys kept="" orig_pwd="" old_pwd="${OLDPWD-}" old_set="${OLDPWD+1}"
   local -a entries=()
+  if [ -n "${PWD:-}" ] && [ -d "$PWD" ]; then
+    orig_pwd="$PWD"
+    if [ -n "${1:-}" ]; then
+      if ! CDPATH='' builtin cd -P -- "$1" 2>/dev/null; then
+        if [ -n "$old_set" ]; then OLDPWD="$old_pwd"; else builtin unset OLDPWD; fi
+        return 1
+      fi
+      root="$PWD"
+      CDPATH='' builtin cd -- "$orig_pwd" 2>/dev/null || CDPATH='' builtin cd -P -- "$orig_pwd" 2>/dev/null || return 1
+    fi
+    IFS=: builtin read -r -a entries <<<"$PATH"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      case "$entry" in /*) ;; *) continue ;; esac
+      CDPATH='' builtin cd -P -- "$entry" 2>/dev/null || continue
+      phys="$PWD"
+      if [ -n "$root" ] && sg_inside "$phys" "$root"; then continue; fi
+      kept="${kept:+$kept:}$entry"
+    done
+    CDPATH='' builtin cd -- "$orig_pwd" 2>/dev/null || CDPATH='' builtin cd -P -- "$orig_pwd" 2>/dev/null || return 1
+    if [ -n "$old_set" ]; then OLDPWD="$old_pwd"; else builtin unset OLDPWD; fi
+    PATH="$kept"
+    return 0
+  fi
   if [ -n "${1:-}" ]; then
     root="$(sg_physical_dir "$1")" || return 1
   fi
@@ -84,9 +107,27 @@ sg_path_sanitize() {
   PATH="$kept"
 }
 
+# Classify the leading bytes of a regular executable using shell builtins only
+# (zero external /usr/bin/od forks). None of the 4-byte ELF or Mach-O magics
+# contain a NUL byte, so a 4-byte C-locale NUL-delimited read captures them.
+_sg_magic_kind() {
+  local hdr="" old_lc="${LC_ALL-}" old_set="${LC_ALL+1}"
+  LC_ALL=C
+  IFS= builtin read -r -n 4 -d '' hdr 2>/dev/null < "$1" || true
+  if [ -n "$old_set" ]; then LC_ALL="$old_lc"; else builtin unset LC_ALL; fi
+  case "$hdr" in
+    $'\x7fELF'|$'\xcf\xfa\xed\xfe'|$'\xce\xfa\xed\xfe'|$'\xfe\xed\xfa\xcf'|$'\xfe\xed\xfa\xce'|$'\xca\xfe\xba\xbe'|$'\xbe\xba\xfe\xca')
+      _SG_MAGIC=native ;;
+    '#!'*)
+      _SG_MAGIC=script ;;
+    *)
+      _SG_MAGIC=other ;;
+  esac
+}
+
 # sg_realpath <absolute-path>: follow every symlink, then canonicalize the dir.
-sg_realpath() {
-  local p="$1" link dir n=0
+_sg_realpath_var() {
+  local p="$1" link dir="" n=0 orig_pwd="" old_pwd="${OLDPWD-}" old_set="${OLDPWD+1}"
   while [ -L "$p" ]; do
     n=$((n + 1))
     [ "$n" -le 40 ] || return 1
@@ -94,15 +135,30 @@ sg_realpath() {
     link="$("$SG_READLINK" "$p")" || return 1
     case "$link" in /*) p="$link" ;; *) p="${p%/*}/$link" ;; esac
   done
-  dir="$(sg_physical_dir "${p%/*}")" || return 1
-  builtin printf '%s/%s\n' "$dir" "${p##*/}"
+  if [ -n "${PWD:-}" ] && [ -d "$PWD" ]; then
+    orig_pwd="$PWD"
+    if CDPATH='' builtin cd -P -- "${p%/*}" 2>/dev/null; then
+      dir="$PWD"
+    fi
+    CDPATH='' builtin cd -- "$orig_pwd" 2>/dev/null || CDPATH='' builtin cd -P -- "$orig_pwd" 2>/dev/null || return 1
+    if [ -n "$old_set" ]; then OLDPWD="$old_pwd"; else builtin unset OLDPWD; fi
+    [ -n "$dir" ] || return 1
+  else
+    dir="$(sg_physical_dir "${p%/*}")" || return 1
+  fi
+  _SG_REALPATH="$dir/${p##*/}"
+}
+
+sg_realpath() {
+  _sg_realpath_var "$@" || return $?
+  builtin printf '%s\n' "$_SG_REALPATH"
 }
 
 # Walk *each* component and symlink, not just the final realpath. A link
 # outside the checkout may bounce through a project-controlled link and back
 # out again; accepting only the final target would trust that intermediate
 # component. The only external reader used here is the fixed system readlink.
-sg_checked_path() {
+_sg_checked_path_var() {
   local pending="$1" root="$2" current=/ part rest candidate target links=0
   [ -d "$root" ] || return 3
   case "$pending" in /*) pending="${pending#/}" ;; *) pending="${PWD#/}/$pending" ;; esac
@@ -131,7 +187,12 @@ sg_checked_path() {
       current="$candidate"
     fi
   done
-  builtin printf '%s\n' "$current"
+  _SG_CHECKED_PATH="$current"
+}
+
+sg_checked_path() {
+  _sg_checked_path_var "$@" || return $?
+  builtin printf '%s\n' "$_SG_CHECKED_PATH"
 }
 
 # Check executable scripts as well as their interpreters. In particular env's
@@ -140,29 +201,28 @@ sg_checked_path() {
 # choose a project-owned executable from the cwd or inherited environment.
 # Reject ambiguous env options/assignments and scripts without a shebang:
 # Bash otherwise runs executable text after ENOEXEC. A depth bound rejects cycles.
-sg_checked_program() {
-  local path="$1" root="$2" depth="${3:-0}" real magic first interpreter env_program i
+_sg_checked_program_var() {
+  local path="$1" root="$2" depth="${3:-0}" real first interpreter env_program i
   local -a words=()
   [ "$depth" -lt 16 ] || return 3
-  real="$(sg_checked_path "$path" "$root")" || return 3
+  _sg_checked_path_var "$path" "$root" || return 3
+  real="$_SG_CHECKED_PATH"
   [ -f "$real" ] && [ -x "$real" ] || return 3
-  [ -x /usr/bin/od ] || return 3
-  sg_inside /usr/bin/od "$root" && return 3
-  magic="$(/usr/bin/od -An -tx1 -N4 "$real" 2>/dev/null)" || return 3
-  magic="${magic//[[:space:]]/}"
-  case "$magic" in
-    7f454c46|cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|bebafeca) ;;
-    2321*)
+  _sg_magic_kind "$real"
+  case "$_SG_MAGIC" in
+    native) ;;
+    script)
       IFS= builtin read -r first < "$real" || [ -n "$first" ] || return 3
       first="${first#\#!}"
       IFS=$' \t' builtin read -r -a words <<< "$first"
       [ "${#words[@]}" -gt 0 ] || return 3
       interpreter="${words[0]}"
       case "$interpreter" in /*) ;; *) return 3 ;; esac
-      interpreter="$(sg_checked_path "$interpreter" "$root")" || return 3
+      _sg_checked_path_var "$interpreter" "$root" || return 3
+      interpreter="$_SG_CHECKED_PATH"
       if { [ -e /usr/bin/env ] && [ "$interpreter" -ef /usr/bin/env ]; } \
          || { [ -e /bin/env ] && [ "$interpreter" -ef /bin/env ]; }; then
-        sg_checked_program "$interpreter" "$root" $((depth + 1)) >/dev/null || return 3
+        _sg_checked_program_var "$interpreter" "$root" $((depth + 1)) || return 3
         i=1
         if [ "${words[$i]:-}" = -S ]; then i=$((i + 1)); fi
         if [ "${words[$i]:-}" = -- ]; then i=$((i + 1)); fi
@@ -174,23 +234,26 @@ sg_checked_program() {
           *) interpreter="$(sg_path_sanitize "$root" && builtin type -P "$env_program")" || return 3 ;;
         esac
       fi
-      interpreter="$(sg_checked_program "$interpreter" "$root" $((depth + 1)))" || return 3
-      magic="$(/usr/bin/od -An -tx1 -N4 "$interpreter" 2>/dev/null)" || return 3
-      case "${magic//[[:space:]]/}" in
-        7f454c46|cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|bebafeca) ;;
-        *) return 3 ;;
-      esac
+      _sg_checked_program_var "$interpreter" "$root" $((depth + 1)) || return 3
+      interpreter="$_SG_CHECKED_PROGRAM"
+      _sg_magic_kind "$interpreter"
+      [ "$_SG_MAGIC" = native ] || return 3
       ;;
     *) return 3 ;;
   esac
-  builtin printf '%s\n' "$real"
+  _SG_CHECKED_PROGRAM="$real"
 }
 
-sg_resolve_engine() {
-  local bin real
+sg_checked_program() {
+  _sg_checked_program_var "$@" || return $?
+  builtin printf '%s\n' "$_SG_CHECKED_PROGRAM"
+}
+
+_sg_resolve_engine_var() {
+  local bin
   bin="$(builtin type -P "$1")" || return 1
   [ -n "$bin" ] || return 1
-  if ! real="$(sg_checked_program "$bin" "$2")"; then
+  if ! _sg_checked_program_var "$bin" "$2"; then
     builtin printf 'security-gate: refusing %s at %s: unsafe path or interpreter for project %s\n' "$1" "$bin" "$2" >&2
     return 3
   fi
@@ -198,19 +261,24 @@ sg_resolve_engine() {
   # while requiring an absolute path. The checked links must stay stable for
   # the run, the same filesystem assumption made by sg_resolve_python.
   case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
-  builtin printf '%s\n' "$bin"
+  _SG_RESOLVED_ENGINE="$bin"
+}
+
+sg_resolve_engine() {
+  _sg_resolve_engine_var "$@" || return $?
+  builtin printf '%s\n' "$_SG_RESOLVED_ENGINE"
 }
 
 # Pin each bare helper to its checked path. Missing optional helpers retain
 # their normal command-not-found behavior; an unsafe helper is never run.
 sg_vet_helpers() {
-  local root="$1" name path rc
+  local root="$1" name rc
   shift
   for name in "$@"; do
     rc=0
-    path="$(sg_resolve_engine "$name" "$root")" || rc=$?
+    _sg_resolve_engine_var "$name" "$root" || rc=$?
     [ "$rc" -ne 3 ] || return 3
-    [ "$rc" -ne 0 ] || builtin hash -p "$path" "$name"
+    [ "$rc" -ne 0 ] || builtin hash -p "$_SG_RESOLVED_ENGINE" "$name"
   done
 }
 
@@ -287,29 +355,34 @@ sg_parse_local_config() {
 # rewriting a real CPython's report. Directory entries on the resolved paths
 # are assumed stable for the run (a concurrent swap is out of scope).
 sg_resolve_python() {
-  local candidate real exe magic env_bin rc=0
+  local candidate real exe env_bin rc=0 sanitized_path saved_path="$PATH"
   [ -d "$1" ] || return 3
   if [ -x /usr/bin/env ]; then env_bin=/usr/bin/env
   elif [ -x /bin/env ]; then env_bin=/bin/env
   else return 3
   fi
-  [ -x /usr/bin/od ] || return 3
-  candidate="$(sg_path_sanitize "$1" && sg_resolve_engine python3 "$1")" || rc=$?
+  if ! sg_path_sanitize "$1"; then
+    PATH="$saved_path"
+    return 3
+  fi
+  sanitized_path="$PATH"
+  _sg_resolve_engine_var python3 "$1" || rc=$?
+  PATH="$saved_path"
   [ "$rc" -eq 0 ] || return "$rc"
-  real="$(sg_realpath "$candidate")" || return 3
+  candidate="$_SG_RESOLVED_ENGINE"
+  _sg_realpath_var "$candidate" || return 3
+  real="$_SG_REALPATH"
   if sg_inside "$real" "$1"; then return 3; fi
-  exe="$(sg_path_sanitize "$1" && builtin cd / \
-         && "$env_bin" -i PATH="$PATH" HOME="${HOME:-/}" LANG=C \
+  exe="$(builtin cd / \
+         && "$env_bin" -i PATH="$sanitized_path" HOME="${HOME:-/}" LANG=C \
               "$real" -I -c 'import sys; print(sys.executable)' 2>/dev/null)" || return 3
   case "$exe" in /*) ;; *) return 3 ;; esac
   case "$exe" in *$'\n'*) return 3 ;; esac
-  exe="$(sg_checked_path "$exe" "$1")" || return 3
+  _sg_checked_path_var "$exe" "$1" || return 3
+  exe="$_SG_CHECKED_PATH"
   [ -f "$exe" ] && [ -x "$exe" ] || return 3
   if sg_inside "$exe" "$1"; then return 3; fi
-  magic="$(/usr/bin/od -An -tx1 -N4 "$exe" 2>/dev/null)" || return 3
-  case "${magic//[[:space:]]/}" in
-    7f454c46|cffaedfe|cefaedfe|feedfacf|feedface|cafebabe) ;;
-    *) return 3 ;;
-  esac
+  _sg_magic_kind "$exe"
+  [ "$_SG_MAGIC" = native ] || return 3
   builtin printf '%s\n' "$exe"
 }

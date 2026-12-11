@@ -40,6 +40,7 @@ build_release_repo() {
   mkdir -p "$RELEASE_REPO/core-rules"
   cp -R "$REPO/scheduled-tasks" "$RELEASE_REPO/scheduled-tasks"
   cp "$REPO/trellis.config.json" "$RELEASE_REPO/trellis.config.json"
+  cp "$REPO/dependency-baseline.json" "$RELEASE_REPO/dependency-baseline.json"
   printf '%s\n' '1.2.3' > "$RELEASE_REPO/core-rules/VERSION"
   (
     cd "$RELEASE_REPO" || exit 1
@@ -595,6 +596,143 @@ SH
   [ "$(grep -cF '{{' "$root/prompt.md")" -eq 0 ] || { cat "$root/prompt.md"; false; }
 }
 
+@test "dep-major-upgrade-watch renders local registry entries and overrides into watchlist.md" {
+  local alpha="$SANDBOX/personal/alpha" beta="$SANDBOX/personal/beta"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  local template="$REPO/scheduled-tasks/dep-major-upgrade-watch/watchlist.md"
+  local next_entry='{"package":"next","ecosystem":"npm","target":"^16.0.0","target_set":"2026-08-14","reasoning":"routing and caching semantics change across majors"}'
+  local node_entry='{"package":"node","ecosystem":"engine","target":"26","target_set":"2026-07-21","reasoning":"platform runtime lane"}'
+  make_repo "$alpha" alpha
+  make_repo "$beta" beta
+  register_repo personal alpha "$alpha" '{"task_targets":{"dep-major-upgrade-watch":{"entries":['"$next_entry"','"$node_entry"']}}}'
+  register_repo personal beta "$beta" '{"task_targets":{"dep-major-upgrade-watch":{"entries":['"$next_entry"'],"overrides":[{"package":"node","ecosystem":"engine","target":"22","reason":"Firebase Functions supports Node 20 and 22"}]}}}'
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.status' "$root/manifest.json")" = ready ]
+  # The release policy text is kept verbatim ahead of the rendered entries.
+  head -c "$(wc -c < "$template")" "$root/watchlist.md" | cmp -s - "$template"
+  [ "$(grep -cFx '### next  (npm)' "$root/watchlist.md")" -eq 1 ] || { cat "$root/watchlist.md"; false; }
+  grep -Fxq '### node  (engine)' "$root/watchlist.md"
+  grep -Fxq -- '- Target: ^16.0.0' "$root/watchlist.md"
+  grep -Fxq -- '- Target set: 2026-08-14' "$root/watchlist.md"
+  grep -Fxq -- '  - beta: 22 (Firebase Functions supports Node 20 and 22)' "$root/watchlist.md"
+  [ "$(grep -cFx -- '  - none' "$root/watchlist.md")" -eq 1 ] || { cat "$root/watchlist.md"; false; }
+  # Local entries never flow back into the tracked template.
+  if grep -Fq 'Firebase' "$template"; then false; fi
+}
+
+@test "dep-major-upgrade-watch with no local watchlist entries is a planned error" {
+  local personal="$SANDBOX/personal/alpha"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  make_repo "$personal" alpha
+  register_repo personal alpha "$personal"
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 5 ] || { echo "rc=$status; $output"; false; }
+  [ "$(jq -r '.status' "$root/manifest.json")" = planned-error ]
+  [[ "$output" == *'no watchlist entries in local registry metadata'* ]] || { echo "$output"; false; }
+  if grep -Fq '## Rendered local entries' "$root/watchlist.md"; then false; fi
+}
+
+@test "dep-major-upgrade-watch refuses invalid, conflicting, and orphaned local entries" {
+  local alpha="$SANDBOX/personal/alpha" beta="$SANDBOX/personal/beta"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  make_repo "$alpha" alpha
+  make_repo "$beta" beta
+  register_repo personal alpha "$alpha" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"react","ecosystem":"npm","target":"^19","target_set":"2026-08-14","reasoning":"concurrent rendering"},{"package":"vite","ecosystem":"npm","target":"^7","target_set":"August","reasoning":"plugin API"}]}}}'
+  register_repo personal beta "$beta" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"react","ecosystem":"npm","target":"^18","target_set":"2026-08-14","reasoning":"concurrent rendering"}],"overrides":[{"package":"unity","ecosystem":"engine","target":"6000","reason":"editor pin"}]}}}'
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 5 ] || { echo "rc=$status; $output"; false; }
+  [ "$(jq -r '.status' "$root/manifest.json")" = planned-error ]
+  [[ "$output" == *'alpha: metadata.task_targets["dep-major-upgrade-watch"].entries[1] requires'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'react (npm): conflicting metadata.task_targets["dep-major-upgrade-watch"] entries from alpha, beta'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'beta: override for unity (engine) has no matching'* ]] || { echo "$output"; false; }
+  if grep -Fq '## Rendered local entries' "$root/watchlist.md"; then false; fi
+}
+
+@test "dep-major-upgrade-watch rematerializes byte-identically" {
+  local personal="$SANDBOX/personal/alpha"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  make_repo "$personal" alpha
+  register_repo personal alpha "$personal" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"next","ecosystem":"npm","target":"^16.0.0","target_set":"2026-08-14","reasoning":"routing semantics"},{"package":"node","ecosystem":"engine","target":"26","target_set":"2026-07-21","reasoning":"platform runtime lane"}],"overrides":[{"package":"node","ecosystem":"engine","target":"22","reason":"functions runtime"}]}}}'
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cp "$root/manifest.json" "$SANDBOX/manifest.first"
+  cp "$root/watchlist.md" "$SANDBOX/watchlist.first"
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp "$SANDBOX/manifest.first" "$root/manifest.json"
+  cmp "$SANDBOX/watchlist.first" "$root/watchlist.md"
+}
+
+@test "dep-major-upgrade-watch refuses control characters and invalid override items" {
+  local personal="$SANDBOX/personal/alpha"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  make_repo "$personal" alpha
+  register_repo personal alpha "$personal" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"next","ecosystem":"npm","target":"^16\t","target_set":"2026-08-14","reasoning":"routing"},{"package":"vite","ecosystem":"npm","target":"^7","target_set":"2026-08-14","reasoning":"plugin API\n### injected (npm)"},{"package":"react","ecosystem":"npm","target":"^19","target_set":"2026-08-14","reasoning":"rendering"}],"overrides":[{"package":"react","ecosystem":"npm","target":"^18"},{"package":"react","ecosystem":"npm","target":"^18","reason":"pinned\u0007"}]}}}'
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 5 ] || { echo "rc=$status; $output"; false; }
+  [ "$(jq -r '.status' "$root/manifest.json")" = planned-error ]
+  [[ "$output" == *'alpha: metadata.task_targets["dep-major-upgrade-watch"].entries[0] requires'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'alpha: metadata.task_targets["dep-major-upgrade-watch"].entries[1] requires'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'alpha: metadata.task_targets["dep-major-upgrade-watch"].overrides[0] requires'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'alpha: metadata.task_targets["dep-major-upgrade-watch"].overrides[1] requires'* ]] || { echo "$output"; false; }
+  if grep -Fq '## Rendered local entries' "$root/watchlist.md"; then false; fi
+}
+
+@test "dep-major-upgrade-watch scopes entries by registry state" {
+  local alpha="$SANDBOX/personal/alpha" beta="$SANDBOX/personal/beta"
+  local gamma="$SANDBOX/personal/gamma" delta="$SANDBOX/personal/delta"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  make_repo "$alpha" alpha
+  make_repo "$beta" beta
+  make_repo "$gamma" gamma
+  make_repo "$delta" delta
+  register_repo personal alpha "$alpha" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"next","ecosystem":"npm","target":"^16.0.0","target_set":"2026-08-14","reasoning":"routing semantics"}]}}}'
+  # Excluded and detached projects contribute nothing, so their conflicting
+  # and extra entries neither render nor raise a conflict.
+  register_repo personal beta "$beta" '{"legacy":{"blacklisted":true,"blacklist":{"reason":"local hold","added":"2026-01-01","review_after":"2026-02-01"}},"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"next","ecosystem":"npm","target":"^15","target_set":"2026-01-01","reasoning":"held"},{"package":"vite","ecosystem":"npm","target":"^7","target_set":"2026-01-01","reasoning":"held"}]}}}'
+  register_repo personal gamma "$gamma" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"next","ecosystem":"npm","target":"^14","target_set":"2026-01-01","reasoning":"retired"},{"package":"react","ecosystem":"npm","target":"^19","target_set":"2026-01-01","reasoning":"retired"}]}}}'
+  mark_detached personal gamma
+  # An explicit null is the same as no declaration.
+  register_repo personal delta "$delta" '{"task_targets":{"dep-major-upgrade-watch":null}}'
+  # A registered project whose volume is offline still declares policy.
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash -c \
+    '. "$1"; local_registry_record_unavailable_root "$TRELLIS_HOME" "$2" "$3" "$4" "$5"' \
+    _ "$REGISTRY_LIB" personal offline "$SANDBOX/missing/offline" \
+    '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"node","ecosystem":"engine","target":"26","target_set":"2026-07-21","reasoning":"platform runtime lane"}]}}}'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '.status' "$root/manifest.json")" = ready ]
+  [ "$(jq -r '.requirements.excluded_rows[].project_id' "$root/manifest.json")" = offline ]
+  grep -Fxq '### next  (npm)' "$root/watchlist.md"
+  grep -Fxq -- '- Target: ^16.0.0' "$root/watchlist.md"
+  grep -Fxq '### node  (engine)' "$root/watchlist.md"
+  [ "$(grep -c '^### ' "$root/watchlist.md")" -eq 3 ] || { cat "$root/watchlist.md"; false; }
+}
+
+@test "dep-major-upgrade-watch prompt reads the dependency baseline from the verified release payload" {
+  local personal="$SANDBOX/personal/alpha"
+  local root="$TRELLIS_HOME_FIX/tasks/personal/dep-major-upgrade-watch"
+  local baseline="$TRELLIS_HOME_FIX/releases/1.2.3/payload/dependency-baseline.json"
+  make_repo "$personal" alpha
+  register_repo personal alpha "$personal" '{"task_targets":{"dep-major-upgrade-watch":{"entries":[{"package":"next","ecosystem":"npm","target":"^16.0.0","target_set":"2026-08-14","reasoning":"routing semantics"}]}}}'
+
+  materialize_task personal dep-major-upgrade-watch
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # dep-consistency's validator reads the same file in place from the pinned
+  # payload; the prompt must name a path that exists, not an unstaged copy.
+  grep -Fq "$baseline" "$root/prompt.md" || { cat "$root/prompt.md"; false; }
+  [ -f "$baseline" ]
+  if grep -Fq 'Materialized dependency baseline' "$root/prompt.md"; then false; fi
+}
+
 @test "conductor preserves only snapshot-validated private backlog state" {
   local personal="$SANDBOX/personal/alpha"
   local root="$TRELLIS_HOME_FIX/tasks/personal/conductor"
@@ -667,6 +805,43 @@ SH
   ' _ "$REPO/scheduled-tasks"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+# One generic contract instead of a wording mirror per prompt: the README holds
+# the canonical run-receipt section, and every tracked prompt must carry it
+# byte-for-byte, so a prompt that drops or rewords the step fails here.
+@test "every tracked prompt carries the README run-receipt section verbatim" {
+  run python3 -I - "$REPO/scheduled-tasks" <<'PY'
+import glob
+import os
+import sys
+
+root = sys.argv[1]
+with open(os.path.join(root, "README.md"), encoding="utf-8") as handle:
+    readme = handle.read()
+start = readme.index("<!-- run-receipt-section:start -->\n```markdown\n")
+start = readme.index("```markdown\n", start) + len("```markdown\n")
+end = readme.index("```\n<!-- run-receipt-section:end -->", start)
+section = readme[start:end]
+for token in ("## Run receipt", "{{OUTPUT_ROOT}}/<date>-<task>.receipt.json",
+              "`clean-no-report`", "`exit_class`", "`snapshot_sha256`",
+              "`release_version`", "`report`"):
+    if token not in section:
+        sys.exit("canonical receipt section lacks " + token)
+prompts = sorted(glob.glob(os.path.join(root, "*", "prompt.md")))
+if not prompts:
+    sys.exit("no tracked prompts found")
+missing = []
+for prompt in prompts:
+    with open(prompt, encoding="utf-8") as handle:
+        if section not in handle.read():
+            missing.append(os.path.relpath(prompt, root))
+if missing:
+    sys.exit("prompts without the verbatim receipt section: " + ", ".join(missing))
+print(len(prompts))
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" -eq "$(find "$REPO/scheduled-tasks" -mindepth 2 -maxdepth 2 -name prompt.md | wc -l)" ]
+}
+
 @test "tracked scheduled task templates contain no machine-root leakage" {
   # This guard used to name two real projects as extra leak tokens. That is a
   # weaker check than it looks — it covers exactly the two names someone

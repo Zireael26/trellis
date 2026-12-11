@@ -372,6 +372,11 @@ vals = {
         "1", "2", "0", "-1", "3", '"2"', "true", "null", "[]", "{}",
         "2.0", "2e0", "2.0000000000000000001", "1e400",
     ],
+    # Process-gate overflow tuning keys: typed by the supervisor, so admitted here.
+    "process_gate_max_hold_seconds": ["1800", "0", '"x"', "{}"],
+    "process_gate_overflow_load_per_cpu": ["6", "4.5", "-1", '"6"', "null"],
+    "process_gate_overflow_disk_floor_gib": ["20", "15.5", "0", '"20"', "null"],
+    "process_gate_overflow_disk_floor_pct": ["5", "0", "100", '"5"', "{}"],
     "process_gate_slot": ["2"],  # The machine object stays closed.
     "projects": ['{"x":[1,2]}', "null"],
     "surprise": ["1"],

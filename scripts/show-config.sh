@@ -300,14 +300,13 @@ show_config_validate_active_presets() {
 
 command -v jq >/dev/null 2>&1 || { echo 'show-config: jq is required' >&2; exit "$TRELLIS_EX_UNAVAILABLE"; }
 
-# Classify two unchanged-format _local_registry_file_token results. A retry is
-# allowed only for metadata drift on the home or its state directory; the read
-# file's own row and every other ancestor must remain exact. These guards cover
-# config.json, the guarded registry and owner files, and the release inputs.
+# Classify two unchanged-format _local_registry_file_token results. Permit
+# metadata drift on home and its state directory, plus a change to the registry
+# file itself when checking that file. Other guarded inputs stay exact.
 # Hook sidecars, project policy/session files and Git internals retain their
 # existing per-check validation; a directory token is not proof of those files.
 _show_config_token_delta() {
-  local before="$1" after="$2" parent="$3" root="$4" home="$5"
+  local before="$1" after="$2" parent="$3" root="$4" home="$5" input="${6:-}"
   local line cursor present count i=0 changed=0 old_dev old_ino old_size old_mode old_mt old_ct
   local new_dev new_ino new_size new_mode new_mt new_ct
   local -a old_rows=() new_rows=() paths=()
@@ -332,7 +331,8 @@ EOF
   count=$((1 + ${#paths[@]} + present))
   [ "${#old_rows[@]}" -eq "$count" ] || return 4
   if [ "$present" = 1 ] && [ "${old_rows[$((count - 1))]}" != "${new_rows[$((count - 1))]}" ]; then
-    return 4
+    [ "$input" = registry ] || return 4
+    changed=11
   fi
   for cursor in "${paths[@]}"; do
     i=$((i + 1))
@@ -343,10 +343,9 @@ EOF
     [ -n "$old_dev" ] && [ -n "$old_ino" ] && [ -n "$old_size" ] && [ -n "$old_mode" ] &&
       [ -n "$old_mt" ] && [ -n "$old_ct" ] && [ -n "$new_size" ] && [ -n "$new_mt" ] && [ -n "$new_ct" ] &&
       [ "$old_dev:$old_ino:$old_mode" = "$new_dev:$new_ino:$new_mode" ] || return 4
-    changed=1
+    [ "$changed" -ne 0 ] || changed=10
   done
-  [ "$changed" = 0 ] || return 10
-  return 0
+  return "$changed"
 }
 
 _show_config_compare_read_token() {
@@ -355,6 +354,7 @@ _show_config_compare_read_token() {
   case "$rc" in
     0) ;;
     10) _SC_PARENT_DRIFT=1; export -n _SC_PARENT_DRIFT ;;
+    11) _SC_REGISTRY_DRIFT=1; export -n _SC_REGISTRY_DRIFT ;;
     *) _SC_INPUT_DRIFT=1; export -n _SC_INPUT_DRIFT ;;
   esac
 }
@@ -418,7 +418,7 @@ show_config_attempt() (
 local _SC_RETRY_SAFE=1 _SC_PARENT_DRIFT=0 _SC_INPUT_DRIFT=0
 local _SC_CONFIG_FINGERPRINT="" _SC_CONFIG_ACTIVE=0 _SC_CONFIG_HASH="" _SC_CONFIG_MODE="" _SC_CONFIG_HASH_ACTIVE=0
 local _SC_CONFIG_HASH_FAILED=0
-local _SC_REGISTRY_TOKEN="" _SC_REGISTRY_ACTIVE=0
+local _SC_REGISTRY_TOKEN="" _SC_REGISTRY_ACTIVE=0 _SC_REGISTRY_DRIFT=0
 local _SC_OWNER_HOME="" _SC_OWNER_PATH="" _SC_OWNER_TOKEN="" _SC_OWNER_ACTIVE=0
 local _SC_RELEASE_ACTIVE=0 _SC_EXTRA_ACTIVE=0 _SC_EXTRA_INVALID=0 _SC_CALLBACK_RAN=0
 local _SC_CURRENT="" _SC_ITEM="" _SC_INDEX=0 _SC_RC=0
@@ -427,7 +427,7 @@ local -a _SC_RELEASE_PATHS=() _SC_RELEASE_KINDS=() _SC_RELEASE_ROWS=()
 local -a _SC_EXTRA_PATHS=() _SC_EXTRA_KINDS=() _SC_EXTRA_ROWS=()
 export -n _SC_RETRY_SAFE _SC_PARENT_DRIFT _SC_INPUT_DRIFT \
   _SC_CONFIG_FINGERPRINT _SC_CONFIG_ACTIVE _SC_CONFIG_HASH _SC_CONFIG_MODE _SC_CONFIG_HASH_ACTIVE _SC_CONFIG_HASH_FAILED \
-  _SC_REGISTRY_TOKEN _SC_REGISTRY_ACTIVE \
+  _SC_REGISTRY_TOKEN _SC_REGISTRY_ACTIVE _SC_REGISTRY_DRIFT \
   _SC_OWNER_HOME _SC_OWNER_PATH _SC_OWNER_TOKEN _SC_OWNER_ACTIVE \
   _SC_RELEASE_ACTIVE _SC_EXTRA_ACTIVE _SC_EXTRA_INVALID _SC_CALLBACK_RAN \
   _SC_CURRENT _SC_ITEM _SC_INDEX _SC_RC _SC_LEDGER_PATHS _SC_LEDGER_TOKENS \
@@ -994,9 +994,9 @@ else
 fi
 export -n _SC_RC
 
-# Always classify the actual read-file rows first. A changed or unreadable row
-# is never made safe by a later retry. Missing/coarse tokens disable retry and
-# retain the existing legacy/coarse-state path.
+# Classify all guarded inputs before considering a retry. Unreadable rows or
+# changes outside the registry still block it. Missing/coarse tokens retain
+# the existing legacy/coarse-state path.
 if [ "$_SC_CONFIG_ACTIVE" = 1 ]; then
   if _SC_CURRENT="$(_local_registry_file_token "$HOME_PATH" "$MACHINE_CONFIG" "$HOME_PATH")"; then
     _show_config_compare_read_token "$_SC_CONFIG_FINGERPRINT" "$_SC_CURRENT" "$HOME_PATH" "$HOME_PATH" "$HOME_PATH"
@@ -1010,7 +1010,7 @@ elif [ "$_SC_CONFIG_HASH_ACTIVE" = 1 ]; then
 fi
 if [ "$_SC_REGISTRY_ACTIVE" = 1 ]; then
   if _SC_CURRENT="$(_local_registry_diagnostic_token "$HOME_PATH")"; then
-    _show_config_compare_read_token "$_SC_REGISTRY_TOKEN" "$_SC_CURRENT" "$HOME_PATH" "$HOME_PATH" "$HOME_PATH"
+    _show_config_compare_read_token "$_SC_REGISTRY_TOKEN" "$_SC_CURRENT" "$HOME_PATH" "$HOME_PATH" "$HOME_PATH" registry
   else _SC_INPUT_DRIFT=1; fi
 fi
 if [ "$_SC_OWNER_ACTIVE" = 1 ]; then
@@ -1030,7 +1030,7 @@ if [ "$_SC_INPUT_DRIFT" = 1 ]; then
   [ "$_SC_RC" -le "$TRELLIS_EX_STATE" ] || exit 77
   exit 76
 fi
-if [ "$_SC_PARENT_DRIFT" = 1 ]; then
+if [ "$_SC_PARENT_DRIFT" = 1 ] || [ "$_SC_REGISTRY_DRIFT" = 1 ]; then
   if [ "$_SC_RETRY_SAFE" = 1 ] && [ "$_SC_CALLBACK_RAN" = 1 ] &&
      [ "$_SC_RC" -le "$TRELLIS_EX_STATE" ] && [ "$_SC_RELEASE_ACTIVE" = 1 ] &&
      [ "$_SC_EXTRA_INVALID" = 0 ] &&
@@ -1038,19 +1038,18 @@ if [ "$_SC_PARENT_DRIFT" = 1 ]; then
     # A failed release recheck is a finding, never permission to publish the
     # earlier successful guard or retry over changed release inputs.
     _show_config_release_rows_match || exit 76
+    [ "$_SC_REGISTRY_DRIFT" != 1 ] || exit 74
     exit 75
   fi
-  # A parent changed but its inputs cannot all be rechecked: refuse rather
-  # than publish an earlier verdict or retry on incomplete evidence.
+  # Refuse if the guarded inputs cannot all be rechecked.
   [ "$_SC_RC" -le "$TRELLIS_EX_STATE" ] || exit 77
   exit 76
 fi
 exit "$_SC_RC"
 )
 
-# Internal statuses 75/76/77 never escape: they request a bounded fresh attempt
-# or suppress stale rows without lowering an unavailable result. Persistent
-# parent churn gets at most two retries.
+# Internal statuses 74–77 request a bounded fresh attempt or suppress stale
+# rows. Registry and parent churn share a limit of two retries.
 _SHOW_RETRY_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/trellis-show-config-retry.XXXXXX")" || exit "$TRELLIS_EX_UNAVAILABLE"
 _SHOW_RETRY_COUNT=0
 while :; do
@@ -1060,13 +1059,18 @@ while :; do
     _SHOW_RETRY_RC=$?
   fi
   case "$_SHOW_RETRY_RC" in
-    75)
+    74|75)
       if [ "$_SHOW_RETRY_COUNT" -lt 2 ]; then
         _SHOW_RETRY_COUNT=$((_SHOW_RETRY_COUNT + 1))
+        [ "$_SHOW_RETRY_RC" -ne 74 ] || sleep 0.1
         continue
       fi
       rm -rf "${_SHOW_RETRY_ROOT:?}"
-      echo 'show-config: state directory kept changing; refusing stale rows' >&2
+      if [ "$_SHOW_RETRY_RC" -eq 74 ]; then
+        echo 'show-config: registry changed during diagnostic; refusing stale rows' >&2
+      else
+        echo 'show-config: state directory kept changing; refusing stale rows' >&2
+      fi
       exit "$TRELLIS_EX_STATE" ;;
     76|77)
       cat "$_SHOW_RETRY_ROOT/err" >&2 || :

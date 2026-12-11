@@ -1093,32 +1093,30 @@ hc_turbo_outputs() {
 
 # hc_reviewer_resolvable <project> <canonical>
 # STATIC (DL-P8a-01/02): NEVER invokes the reviewer — doctor runs this across
-# every registered project as a read-only sweep, so executing the rung-2
-# `claude -p` would spawn N side-effecting LLM calls. The 3-rung ladder's rung 3
-# (deterministic regex) ALWAYS resolves, so "no reviewer at any rung" is
-# structurally impossible. The meaningful inheritance-health condition is a
-# deployed review hook wired with a MISSING sibling core or ladder: review
-# silently fails open. Check both Claude and Codex, but only where the review
-# hook is present. A project with no review hook is OK (no manufactured noise).
-# The <canonical> arg ($2) is part of the standard signature but unused here.
+# every registered project as a read-only sweep. When the active runtime (or
+# canonical tree) ships lib/code-reviewer.sh, verify every deployed hook
+# surface (.claude/hooks/lib, .codex/hooks/lib) also has code-reviewer.sh.
 hc_reviewer_resolvable() {
-  local proj="$1" dir lib wired=false missing=""
+  local proj="$1" root="$2" dir wired=false missing=""
+  [ -e "$proj/.trellis/runtime" ] && root="$proj/.trellis/runtime"
+  if [ ! -f "$root/core-rules/hooks/lib/code-reviewer.sh" ]; then
+    echo "reviewer-resolvable: no reviewer ladder in active runtime (OK)"
+    return "$HC_OK"
+  fi
   for dir in .claude/hooks .codex/hooks; do
-    [ -f "$proj/$dir/code-review-subagent.sh" ] || continue
+    [ -d "$proj/$dir/lib" ] || continue
     wired=true
-    for lib in code-reviewer.sh code-review-subagent-core.sh; do
-      [ -f "$proj/$dir/lib/$lib" ] || missing="${missing:+$missing; }$dir/lib/$lib MISSING"
-    done
+    [ -f "$proj/$dir/lib/code-reviewer.sh" ] || missing="${missing:+$missing; }$dir/lib/code-reviewer.sh MISSING"
   done
   if [ "$wired" = false ]; then
-    echo "reviewer-resolvable: no review hook wired — project runs no code-review (OK)"
+    echo "reviewer-resolvable: no hook surface deployed — runtime code-reviewer.sh available (OK)"
     return "$HC_OK"
   fi
   if [ -n "$missing" ]; then
-    echo "reviewer-resolvable: code-review hook wired but $missing — review silently fails open"
+    echo "reviewer-resolvable: reviewer library missing ($missing)"
     return "$HC_WARN"
   fi
-  echo "reviewer-resolvable: wired review hooks have their core and reviewer libs"
+  echo "reviewer-resolvable: deployed hook surfaces have code-reviewer.sh"
   return "$HC_OK"
 }
 
@@ -1221,7 +1219,7 @@ hc_prepush_wired_runall() {
 
 # hc_receipt_grammar_present <canonical>
 # STATIC (DL-P8a-01/05): SINGLE-ARG canonical-side check (Tier-0). Greps the
-# canonical core-rules/CLAUDE.md for the literal `dod-receipt` grammar anchor.
+# canonical rules file for the hook-recorded receipt (last-verified.json).
 # Present -> OK; absent (or file missing) -> WARN.
 hc_receipt_grammar_present() {
   local canon="$1"
@@ -1231,17 +1229,20 @@ hc_receipt_grammar_present() {
     rulefile="$canon/core-rules/AGENTS.md"
     rel="core-rules/AGENTS.md"
   fi
-  if [ -f "$rulefile" ] && grep -Eq 'dod-receipt|last-verified\.json' "$rulefile" 2>/dev/null; then
-    echo "receipt-grammar-present: dod-receipt grammar present in $rel"
+  if [ -f "$rulefile" ] && grep -Fq 'last-verified.json' "$rulefile" 2>/dev/null; then
+    echo "receipt-grammar-present: hook-recorded receipt (last-verified.json) documented in $rel"
     return "$HC_OK"
   fi
-  echo "receipt-grammar-present: dod-receipt grammar MISSING from $rel — execute receipts have no canonical contract"
+  echo "receipt-grammar-present: hook-recorded receipt (last-verified.json) MISSING from $rel — agents have no receipt contract"
   return "$HC_WARN"
 }
 
 # hc_claudemd_budget <canonical> (aliased as hc_agentsmd_budget)
-# Enforces <=200 lines (attention cliff) and <=24,000 bytes (AGY per-file cap)
-# across canonical core-rules/AGENTS.md (or legacy core-rules/CLAUDE.md).
+# Enforces <=200 lines (attention cliff) and the byte target the rules file
+# declares for itself ("≤N bytes", 19,800 today) across canonical
+# core-rules/AGENTS.md (or legacy core-rules/CLAUDE.md). The 24,000-byte
+# per-file cap of the antigravity harness is the fallback when no target is
+# declared and the ceiling when one is declared higher.
 hc_claudemd_budget() {
   local canon="$1"
   local claudemd="$canon/core-rules/CLAUDE.md"
@@ -1256,7 +1257,9 @@ hc_claudemd_budget() {
     echo "claudemd-budget: $rel absent — line-budget check skipped"
     return "$HC_OK"
   fi
-  local lines bytes
+  local lines bytes declared
+  declared="$(grep -oE '≤[0-9][0-9,]* bytes' "$claudemd" 2>/dev/null | head -1 | tr -cd '0-9')"
+  if [ -n "$declared" ] && [ "$declared" -lt "$byte_budget" ]; then byte_budget="$declared"; fi
   lines="$(awk 'END{print NR}' "$claudemd" 2>/dev/null || echo 0)"
   bytes="$(wc -c < "$claudemd" 2>/dev/null | tr -d '[:space:]' || echo 0)"
   [ -n "$lines" ] || lines=0
@@ -1266,7 +1269,7 @@ hc_claudemd_budget() {
     return "$HC_WARN"
   fi
   if [ "$bytes" -gt "$byte_budget" ]; then
-    echo "claudemd-budget: $rel is $bytes bytes (budget: $byte_budget) — exceeds the 24,000-byte per-file rule limit; trim or split reference into sibling docs"
+    echo "claudemd-budget: $rel is $bytes bytes (budget: $byte_budget) — exceeds the byte target the file declares (24,000-byte per-file cap at most); trim or split reference into sibling docs"
     return "$HC_WARN"
   fi
   echo "claudemd-budget: $rel is $lines lines (budget: $budget)"
@@ -1736,7 +1739,8 @@ hc_portable_normalize_harnesses() {
 
 # This mirrors attach_exclude_block, but derives the block from the installed
 # immutable payload's surface planner rather than trusting bytes in an owner
-# record.
+# record. A planner older than state_excludes wrote its block without them, so
+# their absence is that release's exact plan.
 hc_portable_expected_exclude_block() (
   local home="$1" release="$2" payload="$3" registry_harnesses="$4" deferred="${5:-[]}"
   local normalized plan harness
@@ -1752,6 +1756,7 @@ hc_portable_expected_exclude_block() (
     ($deferred | map(.path)) as $skip
     | ["/.trellis/runtime"]
       + [.artifacts[].destination | . as $d | select(($skip | index($d)) == null) | "/" + .]
+      + (.state_excludes // [])
     | unique | sort | .[]
   ' || return 1
   printf '%s\n' '# --- end Trellis local attachment exclude block ---'
@@ -1831,9 +1836,10 @@ hc_portable_machine_config() {
       and ((.discovery_roots | unique | length) == (.discovery_roots | length))
       and ((has("shared_infra_root") | not) or (.shared_infra_root | absolute_safe_path));
     # The heavy supervisor owns slot typing (spec 054). A bad
-    # process_gate_slots value must reach it for diagnosis and a cap of 1.
+    # process_gate_slots value must reach it for diagnosis and a cap of 1;
+    # so must the process-gate overflow tuning keys.
     # The Stop hook alone types projects (spec 072).
-    closed_object(["schema_version", "source_root", "release_remote", "active_cli_release", "default_fleet", "fleets"]; ["$schema", "heavy_slots", "heavy_light_slots", "process_gate_slots", "projects"])
+    closed_object(["schema_version", "source_root", "release_remote", "active_cli_release", "default_fleet", "fleets"]; ["$schema", "heavy_slots", "heavy_light_slots", "process_gate_slots", "process_gate_max_hold_seconds", "process_gate_overflow_load_per_cpu", "process_gate_overflow_disk_floor_gib", "process_gate_overflow_disk_floor_pct", "projects"])
     and ((has("$schema") | not) or (.["$schema"] | no_machine_controls and length > 0))
     and .schema_version == 1
     and (.source_root | absolute_safe_path)
@@ -2893,7 +2899,7 @@ _hc_portable_managed_hooks_scan() {
 HC_PORTABLE_HOOKS_AUTHORITY=""
 hc_portable_hooks_path() {
   local home="$1" root="$2" checkout_id="$3" owner="$4" expected authority status enabled current
-  local current_display root_display expected_display
+  local current_display root_display expected_display cause=""
   HC_PORTABLE_HOOKS_AUTHORITY=""
   expected="$home/state/git-hooks/$checkout_id"
   expected_display="$(hc_diagnostic_escape "$expected")" || return "$HC_ERROR"
@@ -2917,7 +2923,10 @@ hc_portable_hooks_path() {
     fi
     current_display="$(hc_diagnostic_escape "$current")" || return "$HC_ERROR"
     root_display="$(hc_diagnostic_escape "$root")" || return "$HC_ERROR"
-    echo "git hook authority: core.hooksPath is $current_display in $root_display; the Trellis managed dispatcher is $expected_display; run trellis doctor --fix, which repairs it only when it is safe (likely cause: \`husky\` \`prepare\` after a package install resets core.hooksPath)"
+    if [ "$current" = .husky/_ ]; then
+      cause=' (likely cause: Husky prepare after a package install)'
+    fi
+    printf '%s\n' "git hook authority: core.hooksPath is $current_display in $root_display; the Trellis managed dispatcher is $expected_display; run trellis doctor --fix, which repairs it only when it is safe$cause"
     return "$HC_ERROR"
   fi
   if [ "$status" -ne 0 ]; then
@@ -3888,8 +3897,9 @@ hc_guard_supervisor_perl() {
 }
 
 # INFO when TRELLIS_HOME config.json sets projects.<root>.stop_checks.fast for
-# any project (spec 072): the Stop hook then runs that command in place of the
-# detected test step there. WARN when the value would be ignored because the
+# any project (spec 072): the setting is retired at Stop, which names it and
+# never runs it, and the push gate reads only tracked commands, so its coverage
+# must come from one. WARN when the value would be ignored because the
 # file fails the hook's checks (owned by this user, mode 0600 or stricter, in a
 # directory with no group or other write bit). Silent when nothing is set.
 hc_stop_checks_fast() {
@@ -3906,7 +3916,7 @@ hc_stop_checks_fast() {
     my @d = stat $d;
     exit !(@l && ($l[2] & 0170000) == 0100000 && $l[4] == $> && ($l[2] & 07177) == 0
       && @d && ($d[2] & 022) == 0);' "$cfg"; then
-    echo "stop_checks.fast: the Stop hook runs a configured faster suite instead of the detected test step for $roots (never reused; the merge gate still runs its own checks)"
+    echo "stop_checks.fast: set for $roots but retired: Stop never runs it and the push gate reads only tracked commands, so its coverage must come from a tracked gate command (PROCESS_GATE_TEST_CMD in process-gate-local/local.config.sh)"
     return "$HC_INFO"
   fi
   echo "stop_checks.fast: set for $roots but ignored: $cfg must be a regular file you own with mode 0600 or stricter, in a directory with no group or other write bit"
@@ -3918,9 +3928,11 @@ hc_stop_checks_fast() {
 # through guard-supervise.pl, a client timeout below 30 s, or a supervisor file
 # that is not there (the entry would then deny every guarded call). The
 # attach-rendered Claude settings must also carry `onFailure: "block"` when the
-# installed Claude Code supports it. Rendered settings change only on detach +
-# attach; `release adopt` never rewrites them. A legacy direct-copy
-# .claude/settings.json is checked too.
+# installed Claude Code supports it. A native-bearing `release adopt` (either
+# generation ships core-rules/native/artifacts.json) re-renders owned settings
+# from the new release's template; a legacy-to-legacy adoption never rewrites
+# them, so on that path they change only on detach + attach. A legacy
+# direct-copy .claude/settings.json is checked too.
 hc_guard_registrations() {
   local root="$1" file harness state deps home context template source expected
   # Report malformed settings by path before the shared fail-closed arming
@@ -3974,7 +3986,7 @@ hc_guard_registrations() {
           }
         fi
         if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
-          echo "guard registration: $harness native member coverage or wiring differs from its expected render"
+          echo "guard registration: $harness native member coverage or wiring differs from its expected render — re-render it with trellis release adopt or detach + attach"
           return "$HC_ERROR"
         fi ;;
       unarmed|legacy) ;;
@@ -4045,7 +4057,7 @@ hc_guard_registrations_legacy() {
     done <<< "$rows"
   done
   [ -n "$found" ] || return "$HC_OK"
-  echo "guard registration not stall-safe: $found — re-render it with detach + attach"
+  echo "guard registration not stall-safe: $found — re-render it with trellis release adopt (native-bearing) or detach + attach"
   return "$HC_WARN"
 }
 
@@ -5318,6 +5330,24 @@ hc_anti_slop_profile() {
   return "$HC_INFO"
 }
 
+# hc_project_rules <project>
+# Root rule: a project AGENTS.md (CLAUDE.md as legacy fallback) holds
+# project-specific rules only, under 5 KB, with no verbatim copy of the parent
+# layer. READ-ONLY, WARN or nothing; scripts/check-project-agents-md.sh measures.
+hc_project_rules() {
+  local proj="$1" dir="${BASH_SOURCE[0]%/*}" script out summary dupn
+  [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+  script="$dir/../check-project-agents-md.sh"
+  [ -f "$script" ] || return "$HC_OK"
+  out="$(bash "$script" "$proj" 2>/dev/null)" && return "$HC_OK"
+  [ -n "$out" ] || return "$HC_OK"
+  summary="$(printf '%s\n' "$out" | sed -n 's/^project-rules: //p' | sed 's/:$//' | paste -sd ';' - | sed 's/;/; /g')"
+  dupn="$(printf '%s\n' "$out" | grep -c '^  [0-9][0-9]*:' || true)"
+  [ "$dupn" -eq 0 ] || summary="$summary ($dupn lines; scripts/check-project-agents-md.sh lists them)"
+  echo "project-rules: $summary"
+  return "$HC_WARN"
+}
+
 # hc_test_runner_exposure <project>
 # Spec 055 R3.2 — READ-ONLY, conservative heuristic for vitest collecting the
 # payload's tests. `.trellis/runtime` is a symlink to the absolute payload path;
@@ -5425,5 +5455,280 @@ hc_test_runner_exposure() {
   [ -z "$failing" ] || reasons="$reasons; no literal '**/.trellis/**' in test.exclude of:$failing"
   [ -n "$reasons" ] || return "$HC_OK"
   echo "test-runner exposure: .trellis/runtime holds JS/TS test files that vitest may collect — ${reasons#; } — add '**/.trellis/**' to test.exclude (core-rules/inheritance.md, Test runners and the runtime anchor)"
+  return "$HC_WARN"
+}
+
+# Stale roster copies (owner direction 2026-12-07): herdr-foreman/roles.json is
+# the single source of routing rules and SessionStart prints its digest, so a
+# copy of model/effort routes in project instructions or project memory goes
+# stale at the next roster update. WARN or nothing. A file counts as a copy when
+# its non-pointer lines name at least three distinct roster model/effort pairs
+# ("Sol xhigh", "haiku-xhigh", "gpt-6.2-sol:xhigh"); a line that mentions
+# model-routing.md or roles.json is a pointer and never counts. Symlinks are
+# skipped. Read-only: it never edits the files it names.
+hc_roster_copies() {
+  local proj="$1" home="$2" roles out
+  roles="$(unset CDPATH; cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd -P)/core-rules/skills/herdr-foreman/roles.json"
+  [ -f "$roles" ] || return "$HC_OK"
+  out="$(python3 -I - "$roles" "$proj" "$home" <<'PY' 2>/dev/null
+import json, os, re, sys
+roles_path, proj, home = sys.argv[1:4]
+proj = proj.rstrip(os.sep) or os.sep
+cfg = json.load(open(roles_path, encoding="utf-8"))
+current = {(name.split("-")[0], agent["effort"]) for name, agent in cfg["agents"].items()}
+routing = cfg.get("claude_roles", {}).get("routing", {})
+for row in routing.get("rows", []):
+    current.add((row["model"], row["effort"]))
+    if "escalate_to" in row:
+        current.add((row["model"], row["escalate_to"]))
+models = sorted({name.split("-")[0] for name in cfg["agents"]} | {m for m, _ in current}, key=len, reverse=True)
+# Between model and effort only spacing and markup: Opus high, haiku-xhigh,
+# sol:xhigh, opus/high, bold, backticks and table cells, or the effort alone in
+# parens. The effort word is lowercase and whole, so a High/Low column, a
+# parenthesised low cost or a high-level design is not a route.
+pair = re.compile(r"(?<![a-z0-9_])(?P<model>" + "|".join(map(re.escape, models)) +
+                  r")(?:[ -]?\d+(?:\.\d+)*)?(?:[\s:/|)*\x60_-]*(?P<paren>\()[\s*\x60]*|[\s:/|)*\x60_-]+)"
+                  r"(?-i:(?P<effort>low|medium|high|xhigh|max))(?![a-z0-9_-])(?(paren)[\s*\x60]*\))", re.I)
+pointer = re.compile(r"model-routing\.md|roles\.json")
+files = [os.path.join(proj, rel) for rel in ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")]
+memory = os.path.join(home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", proj), "memory")
+if os.path.isdir(memory) and not os.path.islink(memory):
+    files += sorted(os.path.join(memory, n) for n in os.listdir(memory) if n.endswith(".md"))
+found = []
+for path in files:
+    if os.path.islink(path) or not os.path.isfile(path):
+        continue
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    pairs = set()
+    for line in text.splitlines():
+        if pointer.search(line):
+            continue
+        pairs.update((m.group("model").lower(), m.group("effort")) for m in pair.finditer(line))
+    if len(pairs) >= 3:
+        stale = len(pairs - current)
+        shown = path[len(proj) + 1:] if path.startswith(proj + os.sep) else path.replace(home, "~", 1)
+        found.append(f"{shown} ({len(pairs)} pairs, {stale} not in the current roster)")
+if found:
+    print("roster copies: " + "; ".join(found) +
+          " — replace the copied routes with a pointer to core-rules/references/model-routing.md; SessionStart already prints the Claude roster")
+PY
+)" || return "$HC_OK"
+  [ -n "$out" ] || return "$HC_OK"
+  printf '%s\n' "$out"
+  return "$HC_WARN"
+}
+
+# Read-only mode/ownership/symlink check for $TRELLIS_HOME/roster.json and its
+# parent directory, independent of Python. Prints a "; "-joined problem list on
+# stdout (empty when clean). Never follows symlinks, never opens or modifies files.
+_hc_machine_roster_mode_issues() {
+  local roster="$1" parent perl_bin="" stat_bin="" issues="" p_issues="" uid="" mode=""
+  parent="${roster%/*}"
+  [ "$parent" != "$roster" ] || parent="."
+  if command -v perl >/dev/null 2>&1; then
+    perl_bin="perl"
+  elif [ -x /usr/bin/perl ]; then
+    perl_bin="/usr/bin/perl"
+  fi
+  if [ -n "$perl_bin" ]; then
+    "$perl_bin" -MFcntl=:mode -e '
+      my ($parent, $roster) = @ARGV;
+      my @out;
+      if (my @p = lstat($parent)) {
+        my @pi;
+        push @pi, "not a directory" unless S_ISDIR($p[2]);
+        push @pi, "owned by uid $p[4], expected $<" if $p[4] != $<;
+        my $pm = $p[2] & 07777;
+        push @pi, sprintf("mode %04o, expected 0700", $pm) if $pm != 0700;
+        push @out, "parent directory: " . join("; ", @pi) if @pi;
+      } else {
+        push @out, "cannot stat parent directory ($!)";
+      }
+      if (my @r = lstat($roster)) {
+        if (S_ISLNK($r[2])) {
+          push @out, "symlink is not permitted (expected regular file, mode 0600)";
+        } else {
+          my @ri;
+          push @ri, "not a regular file" unless S_ISREG($r[2]);
+          push @ri, "owned by uid $r[4], expected $<" if $r[4] != $<;
+          my $rm = $r[2] & 07777;
+          push @ri, sprintf("mode %04o, expected 0600", $rm) if $rm != 0600;
+          push @out, @ri if @ri;
+        }
+      } else {
+        push @out, "cannot stat roster ($!)";
+      }
+      print join("; ", @out) if @out;
+    ' -- "$parent" "$roster" 2>/dev/null
+    return 0
+  fi
+  if command -v stat >/dev/null 2>&1; then
+    stat_bin="stat"
+  elif [ -x /usr/bin/stat ]; then
+    stat_bin="/usr/bin/stat"
+  fi
+  if [ -n "$stat_bin" ]; then
+    if read -r uid mode < <("$stat_bin" -f '%u %Mp%Lp' "$parent" 2>/dev/null || "$stat_bin" -c '%u %04a' "$parent" 2>/dev/null); then
+      [ -d "$parent" ] && [ ! -L "$parent" ] || p_issues="not a directory"
+      [ "$uid" = "${UID:-}" ] || p_issues="${p_issues:+$p_issues; }owned by uid $uid, expected ${UID:-}"
+      [ "$mode" = "0700" ] || p_issues="${p_issues:+$p_issues; }mode $mode, expected 0700"
+      [ -z "$p_issues" ] || issues="parent directory: $p_issues"
+    fi
+  fi
+  if [ -L "$roster" ]; then
+    issues="${issues:+$issues; }symlink is not permitted (expected regular file, mode 0600)"
+  elif [ -n "$stat_bin" ]; then
+    if read -r uid mode < <("$stat_bin" -f '%u %Mp%Lp' "$roster" 2>/dev/null || "$stat_bin" -c '%u %04a' "$roster" 2>/dev/null); then
+      [ -f "$roster" ] || issues="${issues:+$issues; }not a regular file"
+      [ "$uid" = "${UID:-}" ] || issues="${issues:+$issues; }owned by uid $uid, expected ${UID:-}"
+      [ "$mode" = "0600" ] || issues="${issues:+$issues; }mode $mode, expected 0600"
+    fi
+  fi
+  [ -z "$issues" ] || printf '%s' "$issues"
+  return 0
+}
+
+_hc_machine_roster_emit_failure() {
+  local shown="$1" mode_issues="$2" diag_err="$3"
+  if [ -n "$mode_issues" ] && [ -n "$diag_err" ]; then
+    printf 'machine roster: %s: %s; %s\n' "$shown" "$mode_issues" "$diag_err"
+    return "$HC_ERROR"
+  fi
+  if [ -n "$mode_issues" ]; then
+    printf 'machine roster: %s: %s\n' "$shown" "$mode_issues"
+    return "$HC_ERROR"
+  fi
+  printf 'machine roster: %s: %s\n' "$shown" "$diag_err"
+  return "$HC_WARN"
+}
+
+# Machine roster ($TRELLIS_HOME/roster.json): read-only diagnosis of the
+# machine-local roster read by core-rules/skills/herdr-foreman/scripts/resolve-roles.py.
+# Silent (HC_OK) when roster.json does not exist or passes every check. Returns
+# HC_ERROR naming the exact problem(s) — wrong file or parent mode with expected
+# 0600/0700, symlink, or the exact JSON path of each unknown field or seat —
+# without ever rewriting or chmodding the roster. A failed diagnosis (missing
+# python3, missing resolver or schema, or Python crash) is never reported as OK:
+# it returns HC_WARN (or HC_ERROR when mode/symlink issues are also present).
+hc_machine_roster() {
+  local home="$1" roster shown script_dir repo_root resolver mode_issues="" out="" rc=0
+  [ -n "$home" ] || return "$HC_OK"
+  roster="$home/roster.json"
+  if [ ! -e "$roster" ] && [ ! -L "$roster" ]; then
+    return "$HC_OK"
+  fi
+  if command -v tr >/dev/null 2>&1; then
+    shown="$(printf '%s' "$roster" | LC_ALL=C tr '\000-\037\177' '?')"
+  elif [ -x /usr/bin/tr ]; then
+    shown="$(printf '%s' "$roster" | LC_ALL=C /usr/bin/tr '\000-\037\177' '?')"
+  else
+    shown="$roster"
+  fi
+  mode_issues="$(_hc_machine_roster_mode_issues "$roster")"
+
+  script_dir="${BASH_SOURCE[0]%/*}"
+  [ "$script_dir" != "${BASH_SOURCE[0]}" ] || script_dir="."
+  repo_root="$(unset CDPATH; cd -P -- "$script_dir/../.." 2>/dev/null && pwd -P)" || repo_root=""
+  resolver="${repo_root:+$repo_root/core-rules/skills/herdr-foreman/scripts/resolve-roles.py}"
+  if [ -z "$resolver" ] || [ ! -f "$resolver" ]; then
+    _hc_machine_roster_emit_failure "$shown" "$mode_issues" "diagnosis failed (resolver missing)" || return "$?"
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    _hc_machine_roster_emit_failure "$shown" "$mode_issues" "diagnosis failed (python3 not found)" || return "$?"
+  fi
+  out="$(python3 -I -B - "$resolver" "$roster" <<'PY' 2>/dev/null
+import importlib.util, re, sys
+sys.dont_write_bytecode = True
+resolver_path, roster_path = sys.argv[1:3]
+try:
+    spec = importlib.util.spec_from_file_location("trellis_doctor_roster", resolver_path)
+    if spec is None or spec.loader is None:
+        raise ImportError("resolver spec unavailable")
+    rr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rr)
+    problems = rr.diagnose_roster(roster_path)
+except Exception as exc:
+    print("diagnosis failed ({0})".format(type(exc).__name__))
+    raise SystemExit(2)
+if problems:
+    shown = re.sub(r"[\x00-\x1f\x7f]", "?", roster_path)
+    print("machine roster: {0}: {1}".format(shown, "; ".join(problems)))
+    raise SystemExit(1)
+PY
+)" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
+    if [ -n "$mode_issues" ]; then
+      printf 'machine roster: %s: %s\n' "$shown" "$mode_issues"
+      return "$HC_ERROR"
+    fi
+    return "$HC_OK"
+  fi
+  if [ "$rc" -eq 1 ]; then
+    case "$out" in
+      'machine roster: '*)
+        printf '%s\n' "$out"
+        return "$HC_ERROR"
+        ;;
+    esac
+  fi
+  if [ "$rc" -eq 2 ]; then
+    case "$out" in
+      'diagnosis failed ('*)
+        _hc_machine_roster_emit_failure "$shown" "$mode_issues" "$out" || return "$?"
+        ;;
+    esac
+  fi
+  _hc_machine_roster_emit_failure "$shown" "$mode_issues" "diagnosis failed (python3 exited $rc)" || return "$?"
+}
+
+# Scratch reap (owner rule 2026-12-07): agent scratch that must survive a reboot
+# lives in ~/scratch/<project>/<YYYYMMDD>-<topic>/, and ~/scratch/reap.sh lists
+# the entries idle for 14 days without a .keep file. Doctor runs that list in
+# its default dry-run mode and reports it as a WARN; it never passes --apply, so
+# only the operator moves anything. No reap.sh (or a symlinked one) is a quiet
+# skip. Doctor runs it only when ~/scratch and reap.sh are real paths owned by
+# this user and writable by no one else. It runs in its own process group:
+# after 60 s (or the second argument) the whole group gets TERM, then KILL, and
+# anything it leaves behind when it exits gets KILL, so a find or du it started
+# cannot hold the output pipe and hang doctor.
+hc_scratch_reap() {
+  local home="$1" limit="${2:-60}" reap out rc=0 count
+  [ -n "$home" ] || return "$HC_OK"
+  reap="$home/scratch/reap.sh"
+  [ -f "$reap" ] && [ ! -L "$reap" ] || return "$HC_OK"
+  if [ -L "$home/scratch" ] ||
+     ! perl -e 'for (@ARGV) { my @s = lstat($_) or exit 1; exit 1 if $s[4] != $< || ($s[2] & 022) }' \
+       "$home/scratch" "$reap"; then
+    echo "scratch reap: ~/scratch/reap.sh not run — it or ~/scratch is a symlink, not yours, or group/world-writable"
+    return "$HC_WARN"
+  fi
+  out="$(cd "$home/scratch" && /usr/bin/env HOME="$home" perl -e '
+    my $limit = shift;
+    defined(my $pid = fork) or exit 127;
+    if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    setpgrp($pid, $pid);
+    $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 1; kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
+    alarm $limit;
+    waitpid($pid, 0);
+    my $st = $?;
+    alarm 0;
+    kill "KILL", -$pid;
+    exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+  ' "$limit" bash "$reap" </dev/null 2>&1)" || rc=$?
+  out="$(printf '%s\n' "$out" | LC_ALL=C tr -d '\000-\010\013-\037' | sed '/^$/d')"
+  if [ "$rc" -eq 124 ]; then
+    echo "scratch reap: ~/scratch/reap.sh (dry run) did not finish in $limit s and was stopped — run it by hand to see why"
+    return "$HC_WARN"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "scratch reap: ~/scratch/reap.sh (dry run) exited $rc — run it by hand to see why"
+    return "$HC_WARN"
+  fi
+  [ -n "$out" ] || return "$HC_OK"
+  count="$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]')"
+  echo "scratch reap: $count idle ~/scratch entr$([ "$count" -eq 1 ] && echo y || echo ies) without .keep — $(printf '%s\n' "$out" | paste -sd ';' - | sed 's/;/; /g') — add a .keep with a reason or run ~/scratch/reap.sh --apply yourself (doctor never applies it)"
   return "$HC_WARN"
 }

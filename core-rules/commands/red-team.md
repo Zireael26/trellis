@@ -27,7 +27,7 @@ Use the operator-approved `GLM-5.3` (`zhipu`; `glm-max` / `glm` via the `opencod
 
 ### 2. Independently judge the source evidence
 
-Use `Gemini 4 Carbon` (`google`; `carbon` — medium effort only, never low or high) for an independent call-graph review. Trace each reported control from entry point through middleware and service logic to persistence or the downstream boundary. Cite exact `file:line` evidence for the decision: `CONFIRMED CONTROL DEFECT`, `DEFENSE-IN-DEPTH GAP`, `REFUTED`, or `UNVERIFIED` when the approved source is insufficient. A source verdict is not a claim of demonstrated exploitability.
+Use operator-approved `GPT-6.2 Sol` (`openai`; `sol-xhigh`) for an independent call-graph review, or select an approved reviewer from a family distinct from the first reviewer. Trace each reported control from entry point through middleware and service logic to persistence or the downstream boundary. Cite exact `file:line` evidence for the decision: `CONFIRMED CONTROL DEFECT`, `DEFENSE-IN-DEPTH GAP`, `REFUTED`, or `UNVERIFIED` when the approved source is insufficient. A source verdict is not a claim of demonstrated exploitability.
 
 ### 3. Test the security contract before patching
 

@@ -35,11 +35,25 @@ setup() {
     printf 'pre-existing edit\n' >> app.js
     printf 'pre-existing scratch\n' > scratch.js
   )
+  make_checks_unrunnable
   TX="$BATS_TEST_TMPDIR/transcript.jsonl"
   cat > "$TX" <<'EOF'
 {"type":"user","message":{"role":"user","content":"what does app.js do?"}}
 {"type":"assistant","message":{"role":"assistant","content":"It prints one line."}}
 EOF
+}
+
+# A configured check that cannot run: an ESLint config and declared
+# dependencies with no node_modules make stop-verify report "dependencies not
+# installed", so a changed or unknown turn still demands a receipt (a repo with
+# no checks passes as unverified, and a test script alone is a deferral that
+# passes). Both files are excluded from Git so they never count as changes.
+make_checks_unrunnable() {
+  local project="${1:-$PROJECT_DIR}"
+  printf '{"name":"unrunnable-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$project/package.json"
+  printf '{}\n' > "$project/.eslintrc.json"
+  mkdir -p "$project/.git/info"
+  printf 'package.json\n.eslintrc.json\n' >> "$project/.git/info/exclude"
 }
 
 prompt_payload() {
@@ -420,19 +434,26 @@ baseline_file() {
 }
 
 # --- bug #6: non-code dirty status must not run the heavy checks -------------
-# A fake TypeScript toolchain (npx for tsc, npm for the test script) logs every
-# call to FULL_LOG. A non-empty log means typecheck, lint or the suite ran.
+# Record the compiler inventory and typecheck calls separately. The npm
+# stub records any attempt by Stop to start the deferred package test.
 suite_project() {
   local fake_bin="$BATS_TEST_TMPDIR/suite-bin" tool
   FULL_LOG="$BATS_TEST_TMPDIR/full-suite.log"
   export FULL_LOG
   : > "$FULL_LOG"
-  mkdir -p "$fake_bin"
+  mkdir -p "$fake_bin" "$PROJECT_DIR/node_modules"
   for tool in npx npm; do
     cat > "$fake_bin/$tool" <<'EOF'
 #!/bin/sh
-printf '%s %s\n' "$(basename "$0")" "$*" >> "$FULL_LOG"
-exit 0
+tool=${0##*/}
+printf '%s %s\n' "$tool" "$*" >> "$FULL_LOG"
+if [ "$tool" = npx ]; then
+  case " $* " in *" --listFilesOnly "*)
+    for file in "$PWD/app.js" "$PWD/lib.js"; do
+      [ ! -f "$file" ] || printf '%s\n' "$file"
+    done
+  ;; esac
+fi
 EOF
     chmod +x "$fake_bin/$tool"
   done
@@ -440,8 +461,8 @@ EOF
   (
     cd "$PROJECT_DIR" || exit 1
     printf '{"scripts":{"test":"fake-test"}}\n' > package.json
-    printf '{}\n' > tsconfig.json
-    git add package.json tsconfig.json
+    printf '{"compilerOptions":{"allowJs":true}}\n' > tsconfig.json
+    git add -f package.json tsconfig.json
     git commit -q -m "toolchain manifests"
   )
 }
@@ -456,15 +477,23 @@ assert_no_heavy_checks() {
 }
 
 assert_heavy_checks_ran() {
-  [ -s "$FULL_LOG" ] || { echo "heavy checks did not run"; return 1; }
+  grep -Fxq 'npx --no-install tsc --noEmit' "$FULL_LOG" || { echo "typecheck did not run"; cat "$FULL_LOG"; return 1; }
+  ! grep -q '^npm ' "$FULL_LOG" || { echo "Stop invoked the deferred test runner"; cat "$FULL_LOG"; return 1; }
 }
 
-# The deployed Codex hook warns on stderr when no verification-receipt lib sits
-# beside it; `run` merges stderr, so the block JSON is the last output line.
-assert_receipt_block_last_line() {
+# The receipts gate was reached and the only gap was the deferred test suite
+# (option A, 2026-12-08): the Stop passes with a systemMessage naming it and
+# records it unverified. The deployed Codex hook warns on stderr when no
+# verification-receipt lib sits beside it; `run` merges stderr, so the JSON
+# document is the last output line.
+assert_deferral_recorded_last_line() {
   [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
-  printf '%s\n' "$output" | tail -n 1 | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null ||
-    { echo "not a receipts block: $output"; return 1; }
+  printf '%s\n' "$output" | tail -n 1 | jq -e '(has("decision") | not)
+    and (.systemMessage | contains("tests deferred to the push gate, not run at Stop: package test script."))' >/dev/null ||
+    { echo "not a deferral pass: $output"; return 1; }
+  jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and (.deferred | index("package test script"))' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "no deferred receipt: $(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json" 2>/dev/null)"; return 1; }
 }
 
 @test "codex: bug #6: a doc-only edit on a dirty tree runs no typecheck, lint or test" {
@@ -487,7 +516,7 @@ assert_receipt_block_last_line() {
   assert_no_heavy_checks
 }
 
-@test "codex: bug #6: a code edit still runs the checks and demands a receipt" {
+@test "codex: bug #6: a code edit still runs the checks and reaches the receipts gate" {
   suite_project
   clean_code_dirt
   turn_entry
@@ -495,7 +524,7 @@ assert_receipt_block_last_line() {
   printf 'notes\n' > "$PROJECT_DIR/notes.md"
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_block_last_line
+  assert_deferral_recorded_last_line
 }
 
 @test "codex: bug #6: a committed code change plus doc dirt still runs the checks" {
@@ -507,7 +536,7 @@ assert_receipt_block_last_line() {
   printf 'notes\n' > "$PROJECT_DIR/notes.md"
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_block_last_line
+  assert_deferral_recorded_last_line
 }
 
 @test "codex: bug #6: pre-existing dirty code does not rerun checks on a known no-op turn" {
@@ -526,7 +555,7 @@ assert_receipt_block_last_line() {
   ( cd "$PROJECT_DIR" && git add lib.js && git commit -q -m "code committed this turn" )
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_block_last_line
+  assert_deferral_recorded_last_line
 }
 
 @test "codex: bug #6: a committed code-to-doc rename plus doc dirt still runs checks" {
@@ -537,7 +566,7 @@ assert_receipt_block_last_line() {
   printf 'notes\n' > "$PROJECT_DIR/notes.md"
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_block_last_line
+  assert_deferral_recorded_last_line
 }
 
 @test "codex: bug #6: a new doc in a new directory runs no typecheck, lint or test" {

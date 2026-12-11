@@ -10,17 +10,6 @@
       ]
     },
     {
-      "provider": "antigravity",
-      "limits": [
-        {
-          "id": "window",
-          "amount": {
-            "remainingFraction": 0.1
-          }
-        }
-      ]
-    },
-    {
       "provider": "openai-codex",
       "limits": [
         {
@@ -53,7 +42,7 @@
           "id": "flash-window",
           "status": "exhausted",
           "scope": {
-            "modelId": "grok-4.6"
+            "modelId": "deepseek-v4.1-flash"
           }
         }
       ]
@@ -80,6 +69,9 @@
   "disabledCredentials": [
     {
       "provider": "opencode-go-2"
+    },
+    {
+      "provider": "opencode-go-3"
     }
   ]
 }

@@ -97,32 +97,6 @@ resolver_globals() {
   chmod 600 "$PROJECT_DIR/.trellis.config.json"
 }
 
-@test "143-stop decision receipt blocks unresolved autonomy on both transports" {
-  write_runtime_config 5
-  write_canonical_project_config 4 '[]'
-  printf 'changed\n' > "$PROJECT_DIR/app.js"
-  chmod 000 "$PROJECT_DIR/.trellis.json"
-  local harness dir hook
-  export CODEX_PROJECT_DIR="$PROJECT_DIR"
-  for harness in claude codex; do
-    dir="$BATS_TEST_TMPDIR/deploy-$harness/hooks"
-    mkdir -p "$dir/lib"
-    cp "$HOOKS_DIR/lib/decision-receipt-"*.sh "$dir/lib/"
-    if [ "$harness" = claude ]; then
-      cp "$HOOKS_DIR/decision-receipt.sh" "$dir/decision-receipt.sh"
-      cp "$HOOKS_DIR/lib/deps.sh" "$HOOKS_DIR/lib/deps-heavy.sh" "$HOOKS_DIR/lib/autonomy.sh" "$dir/lib/"
-    else
-      cp "$CODEX_HOOKS_DIR/decision-receipt.sh" "$dir/decision-receipt.sh"
-      cp "$CODEX_HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps-heavy.sh" "$CODEX_HOOKS_DIR/lib/autonomy.sh" "$dir/lib/"
-    fi
-    hook="$dir/decision-receipt.sh"
-    run --separate-stderr bash "$hook" <<<'{"last_assistant_message":"Done."}'
-    if [ "$harness" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
-    printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("autonomy"))' >/dev/null
-  done
-  chmod 600 "$PROJECT_DIR/.trellis.json"
-}
-
 @test "143-stop reread guard refuses unknown autonomy but keeps new files exempt" {
   write_canonical_project_config 4 '[]'
   printf 'old\n' > "$PROJECT_DIR/existing.js"
@@ -182,35 +156,6 @@ resolver_globals() {
   chmod 600 "$PROJECT_DIR/.trellis.json"
   run --separate-stderr bash -c 'source "$1"; sg_autonomy_level "$2"' _ "$HOOKS_DIR/lib/spec-gate-core.sh" "$PROJECT_DIR"
   [ "$status" -eq 0 ]; [ "$output" = 4 ]
-}
-
-@test "143-stop reviewer never records coverage under unreadable autonomy" {
-  write_canonical_project_config 4 '[]'
-  local name hook harness n=0
-  for name in one two three; do printf '%s\n' "$name" > "$PROJECT_DIR/$name.py"; done
-  cat > "$BATS_TEST_TMPDIR/reviewer" <<'EOF'
-#!/bin/bash
-printf x >> "$REVIEW_CALLS"
-printf '%s\n' '{"status":"completed","findings":[]}'
-EOF
-  chmod +x "$BATS_TEST_TMPDIR/reviewer"
-  export CODE_REVIEWER_CMD="$BATS_TEST_TMPDIR/reviewer" REVIEW_CALLS="$BATS_TEST_TMPDIR/review-calls"
-  export CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"
-  chmod 000 "$PROJECT_DIR/.trellis.json"
-  for harness in claude codex; do
-    if [ "$harness" = claude ]; then hook="$HOOKS_DIR/code-review-subagent.sh"; else hook="$CODEX_HOOKS_DIR/code-review-subagent.sh"; fi
-    run --separate-stderr bash "$hook" <<<'{}'
-    [ "$status" -eq 0 ]; [[ "$stderr" == *'autonomy policy unavailable'* ]]
-    [ ! -e "$REVIEW_CALLS" ]
-  done
-  chmod 600 "$PROJECT_DIR/.trellis.json"
-  for harness in claude codex; do
-    if [ "$harness" = claude ]; then hook="$HOOKS_DIR/code-review-subagent.sh"; else hook="$CODEX_HOOKS_DIR/code-review-subagent.sh"; fi
-    run --separate-stderr bash "$hook" <<<'{}'
-    [ "$status" -eq 0 ]
-    n=$((n + 1))
-    [ "$(wc -c < "$REVIEW_CALLS" | tr -d ' ')" -eq "$n" ]
-  done
 }
 
 @test "autonomy: no policy defaults to L3 (Standard)" {
@@ -409,11 +354,16 @@ EOF
     .hookSpecificOutput.additionalContext
     | contains("Requested autonomy L5, clamped to L2 (preset strict).")
   ' >/dev/null
+  # The cap covers everything but the roster digest, which follows the capped
+  # context under its own 700-byte budget.
   context_bytes=$(printf '%s' "$output" \
     | jq -rj '.hookSpecificOutput.additionalContext' \
-    | wc -c \
+    | awk '/^--- Roster /{skip=1} skip{if (/^$/) skip=0; next} {print}' \
+    | LC_ALL=C wc -c \
     | tr -d '[:space:]')
-  [ "$context_bytes" -le 2000 ]
+  roster_bytes=$(additional_context | awk '/^--- Roster /{on=1} on&&/^$/{exit} on' | LC_ALL=C wc -c | tr -d '[:space:]')
+  [ "$context_bytes" -le 2000 ] && [ "$context_bytes" -ge 1990 ] || { echo "capped=$context_bytes"; false; }
+  [ "$roster_bytes" -gt 0 ] && [ "$roster_bytes" -le 700 ] || { echo "roster=$roster_bytes"; false; }
   additional_context | grep -q '\.\.\.\[trimmed\]'
 }
 

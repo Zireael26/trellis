@@ -3,13 +3,13 @@
 // T64b/T33: the Pi agent_before_settle gate over T64a's exact native member set.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { deliveredFixture } from './delivered-fixture.mjs';
 
-export const MEMBERS = ['spec-gate', 'decision-receipt', 'stop-verify', 'code-review-subagent', 'ui-verify', 'required-post-action', 'stamp-turn'];
-export const MANDATORY = ['decision-receipt', 'stop-verify', 'required-post-action'];
+export const MEMBERS = ['spec-gate', 'stop-verify', 'ui-verify', 'stamp-turn'];
+export const MANDATORY = ['spec-gate', 'stop-verify'];
 const TARGETS = { 'darwin:arm64': 'aarch64-apple-darwin', 'linux:x64': 'x86_64-unknown-linux-musl', 'linux:arm64': 'aarch64-unknown-linux-musl' };
 const noop = { status: 'no_op', exit_code: 0, context: '', reason: '', error_class: null };
 
@@ -95,7 +95,7 @@ for (const [label, rows] of [['missing', { 'stop-verify': 'missing' }], ['malfor
 
 test('T64b: advisory-open review/spec errors warn but accept', async t => {
   const f = await gateFixture(t); if (!f) return;
-  f.respond({ 'code-review-subagent': { status: 'error', exit_code: 5, context: '', reason: 'review infra', error_class: 'review_infrastructure' } }, { decision: 'warn', boundary: {} });
+  f.respond({ 'ui-verify': { status: 'error', exit_code: 5, context: '', reason: 'review infra', error_class: 'review_infrastructure' } }, { decision: 'warn', boundary: {} });
   assert.equal(await f.settle(), undefined);
   assert.equal(f.state().status, 'accepted');
 });
@@ -162,34 +162,26 @@ test('T33: reload restores a blocked state; missing or malformed state is needs_
     const ctx = { ...f.ctx, sessionManager: { ...f.ctx.sessionManager, getBranch: () => data === undefined ? [] : [{ type: 'custom', customType: 'trellis-completion', data }] } };
     await f.fire('session_start', { reason: 'reload' }, ctx);
     assert.equal(await f.fire('tool_call', f.call('bash', { command: 'ls' })), undefined);
-    f.respond({ 'decision-receipt': deny('still checked') });
+    f.respond({ 'stop-verify': deny('still checked') });
     const result = await f.settle();
     assert.equal(f.entryState(result).status, 'blocked', 'needs_check after reload still runs the full check');
   }
 });
 
-test('T33: a mandatory local post-edit failure latches completion until that target passes again', async t => {
+test('T33: a local post-edit formatter failure warns on tool_result without blocking completion', async t => {
   const f = await gateFixture(t); if (!f) return;
-  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default [];\n');
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}\n');
   mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
-  const eslint = resolve(f.cwd, 'node_modules/.bin/eslint');
-  const lint = code => { writeFileSync(eslint, `#!/bin/sh\n[ "$1" = --version ] && exit 0\necho lint-sentinel\nexit ${code}\n`); chmodSync(eslint, 0o755); };
-  lint(1);
+  const prettier = resolve(f.cwd, 'node_modules/.bin/prettier');
+  writeFileSync(prettier, '#!/bin/sh\n[ "$1" = --version ] && exit 0\necho format-sentinel\nexit 1\n');
+  chmodSync(prettier, 0o755);
   writeFileSync(resolve(f.cwd, 'a.ts'), 'export const a = 1;\n');
-  const edit = async () => { const call = f.call('write', { path: 'a.ts', content: 'export const a = 1;\n' }); await f.fire('tool_call', call); return f.result(call); };
-  await edit();
-  assert.equal(f.state().status, 'blocked');
-  assert.match(Object.values(f.state().postFailures)[0], /lint-sentinel/);
-  const before = f.calls().length;
-  const blocked = await f.settle();
-  assert.equal(f.entryState(blocked).status, 'blocked');
-  assert.match(blocked.entries.at(-1).content, /a\.ts/);
-  assert.equal(f.calls().length, before, 'a standing local failure blocks without claiming a native pass');
-  assert.equal(await f.fire('tool_call', f.call('write', { path: 'a.ts', content: 'x' })), undefined, 'repair edits stay allowed');
-  lint(0);
-  await edit();
-  assert.deepEqual(f.state().postFailures, {});
-  assert.equal(await f.settle(), undefined, 'a fresh passing check accepts');
+  const call = f.call('write', { path: 'a.ts', content: 'export const a = 1;\n' });
+  await f.fire('tool_call', call);
+  const res = await f.result(call);
+  assert.match(res.content.at(-1).text, /format-sentinel/);
+  assert.equal(await f.settle(), undefined, 'NeverBlocks post-edit-verify does not block settle');
   assert.equal(f.state().status, 'accepted');
 });
 
@@ -249,7 +241,7 @@ for (const member of MANDATORY) {
 test('T65: unknown enforcement keeps denying covered actions across every callback and reload', async t => {
   const f = await gateFixture(t); if (!f) return;
   const h = host(f);
-  f.respond({ 'required-post-action': 'missing' });
+  f.respond({ 'ui-verify': 'missing' });
   await h.settle(false);
   await sequence(f, h);
   assert.equal((await f.fire('tool_call', f.call('write', { path: 'x.ts', content: 'x' }), h.ctx)).block, true);
@@ -304,7 +296,7 @@ function providerFailure(f) {
 test('provider failure before tools leaves dirty work pending without success gates or settled diagnostics', async t => {
   const f = await gateFixture(t); if (!f) return;
   writeFileSync(resolve(f.cwd, 'dirty.ts'), 'pre-existing work\n');
-  f.respond({ 'decision-receipt': deny('no readable assistant message or transcript') });
+  f.respond({ 'stop-verify': deny('unverified dirty tree') });
   assert.equal(await providerFailure(f), undefined);
   assert.equal(f.state().status, 'needs_check');
   assert.equal(f.calls().length, 0, 'no success check or stamp for an unanswered request');
@@ -396,8 +388,8 @@ test('QP H2: a gate-requested retry runs a fresh check, never a reentrant Stop',
 });
 
 const error = (reason, error_class) => ({ status: 'error', exit_code: 5, context: '', reason, error_class });
-for (const [member, row] of [...[...MANDATORY, 'spec-gate'].map(m => [m, error(`${m} crashed`, 'required')]),
-  ['code-review-subagent', error('review crashed', 'required')], ['ui-verify', error('ui crashed', null)]]) {
+for (const [member, row] of [...MANDATORY.map(m => [m, error(`${m} crashed`, 'required')]),
+  ['ui-verify', error('ui crashed', null)]]) {
   test(`QP H3: a ${member} ${row.error_class ?? 'unclassed'} error that denies completion is unknown enforcement`, async t => {
     const f = await gateFixture(t); if (!f) return;
     f.respond({ [member]: row }, { decision: 'deny' });
@@ -412,34 +404,25 @@ for (const [member, row] of [...[...MANDATORY, 'spec-gate'].map(m => [m, error(`
   });
 }
 
-test('QP H3: a local verifier launch failure is unknown enforcement, rechecked at settle', async t => {
+test('QP H3: a local verifier launch failure warns without blocking completion', async t => {
   const f = await gateFixture(t); if (!f) return;
-  writeFileSync(resolve(f.cwd, 'eslint.config.js'), 'export default [];\n');
+  writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify({ schema_version: 1, project_id: 'pi-fx', post_edit: { format_on_save: true } }));
+  writeFileSync(resolve(f.cwd, '.prettierrc'), '{}\n');
   mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
-  const eslint = resolve(f.cwd, 'node_modules/.bin/eslint');
-  writeFileSync(eslint, '#!/bin/sh\n[ "$1" = --version ] && exit 0\nexit 0\n');
-  chmodSync(eslint, 0o755);
+  const prettier = resolve(f.cwd, 'node_modules/.bin/prettier');
+  writeFileSync(prettier, '#!/bin/sh\n[ "$1" = --version ] && exit 0\nexit 0\n');
+  chmodSync(prettier, 0o755);
+  const realPrettier = realpathSync.native(prettier);
   writeFileSync(resolve(f.cwd, 'a.ts'), 'export const a = 1;\n');
   const original = f.pi.exec;
   f.pi.exec = async (cmd, args, opts) => {
-    if (cmd === eslint) throw new Error('verifier launch failed sentinel');
+    if (cmd === prettier || cmd === realPrettier) throw new Error('verifier launch failed sentinel');
     return original(cmd, args, opts);
   };
   const call = f.call('write', { path: 'a.ts', content: 'x' });
   await f.fire('tool_call', call);
-  await f.result(call);
-  assert.equal(f.state().status, 'blocked');
-  assert.equal(f.state().unknown, true);
-  assert.match(Object.values(f.state().postFailures)[0], /launch failed sentinel/);
-  assert.equal((await f.fire('tool_call', f.call('bash', { command: 'ls' }))).block, true);
-  assert.equal((await f.fire('tool_call', f.call('write', { path: 'a.ts', content: 'y' }))).block, true);
-  // Still broken: settle rechecks, stays unknown, never claims a native pass.
-  const before = f.calls().length;
-  const blocked = await f.settle();
-  assert.equal(f.entryState(blocked).unknown, true);
-  assert.equal(f.calls().length, before);
-  // The verifier works again (repaired out of band): the settle recheck
-  // clears the latch and the native check accepts.
+  const res = await f.result(call);
+  assert.match(res.content.at(-1).text, /launch failed sentinel/);
   f.pi.exec = original;
   assert.equal(await f.settle(), undefined);
   assert.equal(f.state().status, 'accepted');

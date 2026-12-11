@@ -13,7 +13,8 @@ setup_file() {
   export SOURCE="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
   : "${TRELLIS_T9_TEST_ROOT:?caller must supply a new retained directory outside source}"
   export EVIDENCE="$TRELLIS_T9_TEST_ROOT"
-  export PYTHON="$(command -v python3)"
+  export PYTHON
+  PYTHON="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
   export MODULE="$SOURCE/scripts/skill-eval-pi.py"
   export PROVIDER=fixture-provider
   export MODEL=fixture-model-1
@@ -24,7 +25,10 @@ setup_file() {
   case "$EVIDENCE" in "$SOURCE"/*) echo "evidence root must live outside the source tree" >&2; return 1 ;; esac
 
   # PATH tripwire: any resolution of a bare `pi` records itself and fails loudly.
+  # Also pin python3 directly to the real interpreter binary so standalone runs
+  # do not pay pyenv shell-shim forks on every fake-pi shebang exec.
   mkdir -p "$EVIDENCE/tripwire"
+  ln -s "$PYTHON" "$EVIDENCE/tripwire/python3"
   cat > "$EVIDENCE/tripwire/pi" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$(dirname "$0")/REAL-PI-INVOKED"
@@ -76,8 +80,12 @@ PY
 # ---------------------------------------------------------------------------
 
 write_fake_native() {
-  cat > "$1" <<'FAKE'
-#!/usr/bin/env python3
+  {
+    case "$PYTHON" in
+      *' '*|*$'\t'*) printf '#!/usr/bin/env python3\n' ;;
+      *) printf '#!%s -S\n' "$PYTHON" ;;
+    esac
+    cat <<'FAKE'
 """Fixture stand-in for the native `pi` executable.
 
 Records generation and version invocations separately; emits saved entries to
@@ -87,18 +95,23 @@ the adapter under test is required. Never contacts a provider.
 """
 import json
 import os
-import subprocess
 import sys
-import time
-from pathlib import Path
 
-SELF = Path(__file__).resolve()
-SCENARIO = json.loads(Path(str(SELF) + '.scenario.json').read_text())
+SELF_PATH = os.path.realpath(__file__)
+with open(SELF_PATH + '.scenario.json', encoding='utf-8') as _sf:
+    SCENARIO = json.load(_sf)
 ARGS = sys.argv[1:]
 if ARGS == ['--version']:
-    Path(str(SELF) + '.version-invocation.json').write_text(json.dumps(sys.argv))
+    with open(SELF_PATH + '.version-invocation.json', 'w', encoding='utf-8') as _vf:
+        json.dump(sys.argv, _vf)
     print(SCENARIO.get('version_text', '0.85.1'))
     sys.exit(SCENARIO.get('version_exit', 0))
+
+from pathlib import Path
+import subprocess
+import time
+
+SELF = Path(SELF_PATH)
 
 
 def flag(name):
@@ -292,12 +305,15 @@ for path in SCENARIO.get('drift_paths', []):
 
 if SCENARIO.get('sleep_seconds'):
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
-    Path(str(SELF) + '.pids.json').write_text(json.dumps(
+    pids_tmp = Path(str(SELF) + '.pids.json.tmp')
+    pids_tmp.write_text(json.dumps(
         {'pid': os.getpid(), 'pgid': os.getpgid(0), 'child': child.pid}))
+    pids_tmp.replace(Path(str(SELF) + '.pids.json'))
     time.sleep(float(SCENARIO['sleep_seconds']))
 
 sys.exit(SCENARIO.get('exit_code', 0))
 FAKE
+  } > "$1"
   chmod 0755 "$1"
 }
 
@@ -346,10 +362,14 @@ adapter() {  # runs the real module; extra argv appended
 }
 
 receipt() {  # <expected status> <expected reason or '-'> ; asserts the exit code too
-  "$PYTHON" - "$OUT/generation.json" "$1" "$2" "$CASE/adapter.exit" <<'PY'
+  "$PYTHON" - "$OUT/generation.json" "$1" "$2" "$CASE/adapter.exit" "$CASE/adapter.output" <<'PY'
 import json
+from pathlib import Path
 import sys
-receipt, want_status, want_reason, exit_file = sys.argv[1:]
+receipt, want_status, want_reason, exit_file, out_file = sys.argv[1:]
+if not Path(receipt).is_file():
+    detail = Path(out_file).read_text(errors='replace') if Path(out_file).is_file() else ''
+    raise AssertionError(f'missing {receipt} (exit={Path(exit_file).read_text().strip()!r}):\n{detail}')
 g = json.loads(open(receipt).read())
 code = int(open(exit_file).read().strip())
 assert g['schema_version'] == 1, g
@@ -778,13 +798,27 @@ JSON
 JSON
   adapter --timeout 2
   receipt unavailable timeout
-  "$PYTHON" - "$PI.pids.json" "$OUT/generation.json" <<'PY'
+  "$PYTHON" - "$PI.pids.json" "$OUT/generation.json" "$MODULE" <<'PY'
+import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 pids = json.load(open(sys.argv[1]))
 g = json.load(open(sys.argv[2]))
+spec = importlib.util.spec_from_file_location('skill_eval_pi', sys.argv[3])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# Deterministic zombie-group race: when SIGTERM finishes killing the session
+# group before SIGKILL runs, Darwin killpg raises PermissionError (EPERM) on
+# the unreaped zombie leader; _cleanup must still reap and return True.
+zombie = subprocess.Popen([sys.executable, '-I', '-c', 'pass'],
+                          start_new_session=True, stdout=subprocess.PIPE)
+zombie.stdout.read()
+zombie.stdout.close()
+assert mod._cleanup(zombie) is True
+assert zombie.returncode == 0
 assert g['elapsed_seconds'] > 0, 'timeout must never report a fabricated zero elapsed'
 deadline = time.time() + 10
 alive = None

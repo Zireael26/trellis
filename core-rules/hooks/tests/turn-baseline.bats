@@ -45,6 +45,7 @@ setup() {
     printf 'pre-existing edit\n' >> app.js
     printf 'pre-existing scratch\n' > scratch.js
   )
+  make_checks_unrunnable
   TX="$BATS_TEST_TMPDIR/transcript.jsonl"
   cat > "$TX" <<'EOF'
 {"type":"user","message":{"role":"user","content":"what does app.js do?"}}
@@ -54,6 +55,19 @@ EOF
 
 teardown() {
   teardown_project_dir
+}
+
+# A configured check that cannot run: an ESLint config and declared
+# dependencies with no node_modules make stop-verify report "dependencies not
+# installed", so a changed or unknown turn still demands a receipt (a repo with
+# no checks passes as unverified, and a test script alone is a deferral that
+# passes). Both files are excluded from Git so they never count as changes.
+make_checks_unrunnable() {
+  local project="${1:-$PROJECT_DIR}"
+  printf '{"name":"unrunnable-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$project/package.json"
+  printf '{}\n' > "$project/.eslintrc.json"
+  mkdir -p "$project/.git/info"
+  printf 'package.json\n.eslintrc.json\n' >> "$project/.git/info/exclude"
 }
 
 prompt_payload() {
@@ -774,6 +788,8 @@ SH
   chmod 755 "$PROJECT_DIR/.venv/bin/mypy"
   printf '[mypy]\n' > "$PROJECT_DIR/mypy.ini"
   turn_entry 't30-no-durable-poison'
+  # Stop scopes mypy to changed Python files, so the turn edits one.
+  printf 'x = 1\n' > "$PROJECT_DIR/app.py"
   lib="$hooks/lib/deps.sh"
   state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$lib" "$PROJECT_DIR")"
   mkdir "$state/.nonces.lock"
@@ -909,6 +925,8 @@ open(my \$f,'>>',q{$count}) or die \$!; print \$f "run\\n"; close \$f; exit 0;
 SH
   chmod 755 "$PROJECT_DIR/.venv/bin/mypy"; printf '[mypy]\n' > "$PROJECT_DIR/mypy.ini"
   turn_entry 't30-reentry-contention'
+  # Stop scopes mypy to changed Python files, so the turn edits one.
+  printf 'x = 1\n' > "$PROJECT_DIR/app.py"
   state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
   mkdir "$state/.nonces.lock"
   input="$(stop_payload 't30-reentry-contention' | jq '.stop_hook_active = true')"
@@ -1279,8 +1297,8 @@ assert_native_armed_clean_stop() {
   for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
     source "$lib"
     for harness in claude codex pi; do
-      file="$PROJECT_DIR/.codex/hooks.json"; command='.codex/hooks/code-review-subagent.sh'
-      if [ "$harness" = claude ]; then file="$PROJECT_DIR/.claude/settings.local.json"; command='.claude/hooks/code-review-subagent.sh'; fi
+      file="$PROJECT_DIR/.codex/hooks.json"; command='.codex/hooks/stop-verify.sh'
+      if [ "$harness" = claude ]; then file="$PROJECT_DIR/.claude/settings.local.json"; command='.claude/hooks/stop-verify.sh'; fi
       jq -n --arg cmd "$command" '{hooks:{PreToolUse:[{hooks:[{type:"command",command:$cmd}]}]}}' > "$file"
       result="$(_se_turn_baseline_arming "$PROJECT_DIR" "$harness")"
       [ "$result" = unknown ] || { echo "$lib $harness managed registration: $result"; return 1; }
@@ -1894,11 +1912,20 @@ assert_native_acl_is_unknown() {
   printf 'edited this turn\n' >> "$PROJECT_DIR/app.js"
   turn_stop
   assert_receipt_demanded
-  cat >> "$TX" <<'EOT'
-{"type":"assistant","message":{"role":"assistant","content":"Done. <!-- dod-receipt cmd=\"node app.js\" exit=0 diff=\"+1/-0 (1 files)\" --> <!-- follow-ups: none -->"}}
-EOT
+  # The checks become runnable and pass, so stop-verify records the receipt.
+  # Biome, which Stop runs; with no test script nothing is deferred.
+  rm -f "$PROJECT_DIR/.eslintrc.json"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  printf '{"name":"passing-fx"}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/biome.json"
+  printf '#!/bin/sh\nexit 0\n' > "$PROJECT_DIR/node_modules/.bin/biome"
+  chmod +x "$PROJECT_DIR/node_modules/.bin/biome"
+  printf 'biome.json\nnode_modules/\n' >> "$PROJECT_DIR/.git/info/exclude"
   turn_stop
   assert_no_receipt_demand
+  # Unrunnable again: only the unchanged turn can let the next Stop pass.
+  rm -rf "$PROJECT_DIR/node_modules" "$PROJECT_DIR/biome.json"
+  make_checks_unrunnable
   printf '%s\n' '{"type":"user","message":{"role":"user","content":"(background task finished)"}}' >> "$TX"
   turn_stop
   assert_no_receipt_demand
@@ -2054,19 +2081,26 @@ EOT
 }
 
 # --- bug #6: non-code dirty status must not run the heavy checks -------------
-# A fake TypeScript toolchain (npx for tsc, npm for the test script) logs every
-# call to FULL_LOG. A non-empty log means typecheck, lint or the suite ran.
+# Record the compiler inventory and typecheck calls separately. The npm
+# stub records any attempt by Stop to start the deferred package test.
 suite_project() {
   local fake_bin="$BATS_TEST_TMPDIR/suite-bin" tool
   FULL_LOG="$BATS_TEST_TMPDIR/full-suite.log"
   export FULL_LOG
   : > "$FULL_LOG"
-  mkdir -p "$fake_bin"
+  mkdir -p "$fake_bin" "$PROJECT_DIR/node_modules"
   for tool in npx npm; do
     cat > "$fake_bin/$tool" <<'EOF'
 #!/bin/sh
-printf '%s %s\n' "$(basename "$0")" "$*" >> "$FULL_LOG"
-exit 0
+tool=${0##*/}
+printf '%s %s\n' "$tool" "$*" >> "$FULL_LOG"
+if [ "$tool" = npx ]; then
+  case " $* " in *" --listFilesOnly "*)
+    for file in "$PWD/app.js" "$PWD/lib.js"; do
+      [ ! -f "$file" ] || printf '%s\n' "$file"
+    done
+  ;; esac
+fi
 EOF
     chmod +x "$fake_bin/$tool"
   done
@@ -2074,8 +2108,8 @@ EOF
   (
     cd "$PROJECT_DIR" || exit 1
     printf '{"scripts":{"test":"fake-test"}}\n' > package.json
-    printf '{}\n' > tsconfig.json
-    git add package.json tsconfig.json
+    printf '{"compilerOptions":{"allowJs":true}}\n' > tsconfig.json
+    git add -f package.json tsconfig.json
     git commit -q -m "toolchain manifests"
   )
 }
@@ -2089,8 +2123,20 @@ assert_no_heavy_checks() {
   [ ! -s "$FULL_LOG" ] || { echo "heavy checks ran:"; cat "$FULL_LOG"; return 1; }
 }
 
+# The receipts gate was reached and the only gap was the deferred test
+# suite (option A, 2026-12-08): the Stop passes and records it unverified.
+assert_deferral_recorded() {
+  [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
+  [[ "$output" != *'"decision"'* ]] || { echo "unexpected block: $output"; return 1; }
+  [[ "$output" == *'tests deferred to the push gate, not run at Stop: package test script.'* ]] || { echo "deferral not named: $output"; return 1; }
+  jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and (.deferred | index("package test script"))' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "no deferred receipt: $(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json" 2>/dev/null)"; return 1; }
+}
+
 assert_heavy_checks_ran() {
-  [ -s "$FULL_LOG" ] || { echo "heavy checks did not run"; return 1; }
+  grep -Fxq 'npx --no-install tsc --noEmit' "$FULL_LOG" || { echo "typecheck did not run"; cat "$FULL_LOG"; return 1; }
+  ! grep -q '^npm ' "$FULL_LOG" || { echo "Stop invoked the deferred test runner"; cat "$FULL_LOG"; return 1; }
 }
 
 @test "bug #6: a doc-only edit on a dirty tree runs no typecheck, lint or test" {
@@ -2113,7 +2159,7 @@ assert_heavy_checks_ran() {
   assert_no_heavy_checks
 }
 
-@test "bug #6: a code edit still runs the checks and demands a receipt" {
+@test "bug #6: a code edit still runs the checks and reaches the receipts gate" {
   suite_project
   clean_code_dirt
   turn_entry
@@ -2121,7 +2167,7 @@ assert_heavy_checks_ran() {
   printf 'notes\n' > "$PROJECT_DIR/notes.md"
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_demanded
+  assert_deferral_recorded
 }
 
 @test "bug #6: a committed code change plus doc dirt still runs the checks" {
@@ -2133,7 +2179,7 @@ assert_heavy_checks_ran() {
   printf 'notes\n' > "$PROJECT_DIR/notes.md"
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_demanded
+  assert_deferral_recorded
 }
 
 @test "bug #6: pre-existing dirty code does not rerun checks on a known no-op turn" {
@@ -2152,7 +2198,7 @@ assert_heavy_checks_ran() {
   ( cd "$PROJECT_DIR" && git add lib.js && git commit -q -m "code committed this turn" )
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_demanded
+  assert_deferral_recorded
 }
 
 @test "bug #6: a committed code-to-doc rename plus doc dirt still runs checks" {
@@ -2163,7 +2209,7 @@ assert_heavy_checks_ran() {
   printf 'notes\n' > "$PROJECT_DIR/notes.md"
   turn_stop
   assert_heavy_checks_ran
-  assert_receipt_demanded
+  assert_deferral_recorded
 }
 
 @test "bug #6: a new doc in a new directory runs no typecheck, lint or test" {
@@ -2196,7 +2242,7 @@ assert_heavy_checks_ran() {
 
 # Merge of fx1 turn-start with B9 locking: a prompt that cannot take the nonce
 # lock still starts a fresh turn-start, marked unknown, and a carry that cannot
-# take it leaves no turn-start, so decision-receipt runs its gate.
+# take it leaves no turn-start, so Stop gates fail closed.
 assert_turn_start_fails_closed_on_lock() {
   local lib="$1"/lib/deps.sh harness="$2" state key ts lock
   state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$lib" "$PROJECT_DIR")"

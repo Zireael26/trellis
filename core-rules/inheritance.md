@@ -308,10 +308,13 @@ hook from that payload in a deliberately small environment with no `BASH_ENV`,
 no `ENV`, no exported functions, no inherited Git loader or config variables,
 and Git configured only by two command-scoped entries. `PROJECT_ROOT` MUST be an
 absolute canonical directory; anything else is a usage error, and an
-unresolvable one is unavailable. Claude Code and Codex each have three routes —
-`session-context`, `post-compact-context`, `inject-primer-index`; an unsupported
-route is refused rather than defaulted. A project's `.trellis/runtime` anchor is consequently data that
-diagnosis reads, never a hook source anything executes.
+unresolvable one is unavailable. Claude Code and Codex each route through
+`session-start` (with legacy single-hook compatibility routes `session-context`
+and `post-compact-context`, plus silent no-ops for retired routes; primer
+`INDEX.md` is read on demand rather than injected at session start); an
+unsupported route is refused rather than defaulted. A project's
+`.trellis/runtime` anchor is consequently data that diagnosis reads, never a
+hook source anything executes.
 
 ## 9. Detach, recovery, and relink
 

@@ -5,7 +5,8 @@
 # primitive (`task-state.py capture`) in a real Git worktree, and every
 # assertion reads the actual lifecycle event envelope the hook emits. The
 # Claude and Codex hooks are exercised through the same cases because the
-# reserved 2000-byte cap is required parity, not a Claude-only property.
+# reserved 2000-byte cap is required parity, not a Claude-only property. The
+# roster digest is outside that cap and follows it under its own budget.
 
 CLAUDE_HOOKS="$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)"
 CODEX_HOOKS="$(cd "$BATS_TEST_DIRNAME/../../codex/hooks" && pwd -P)"
@@ -94,6 +95,18 @@ ctx_bytes() {
   printf '%s' "$output" | jq -rj '.hookSpecificOutput.additionalContext' \
     | LC_ALL=C wc -c | tr -d '[:space:]'
 }
+# The roster digest follows the capped context outside the 2000-byte cap,
+# under its own budget (scripts/roster-digest.py MAX_BYTES).
+roster_section() {
+  printf '%s' "$output" | jq -rj '.hookSpecificOutput.additionalContext' \
+    | awk '/^--- Roster /{on=1} on&&/^$/{exit} on'
+}
+capped_bytes() {
+  printf '%s' "$output" | jq -rj '.hookSpecificOutput.additionalContext' \
+    | awk '/^--- Roster /{skip=1} skip{if (/^$/) skip=0; next} {print}' \
+    | LC_ALL=C wc -c | tr -d '[:space:]'
+}
+roster_bytes() { roster_section | LC_ALL=C wc -c | tr -d '[:space:]'; }
 event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'; }
 
 big_git_history() {
@@ -236,7 +249,11 @@ EOF
   printf '%*s' 1300 '' | tr ' ' c > "$PROJECT_DIR/context-log.md"
   run bash "$CLAUDE_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  [ "$(ctx_bytes)" -le 2000 ]
+  # The cap covers everything but the roster, so trimming spends the whole
+  # 2000 bytes on the rest and the roster block follows under its own budget.
+  [ "$(capped_bytes)" -le 2000 ] && [ "$(capped_bytes)" -ge 1990 ] || { echo "capped=$(capped_bytes)"; false; }
+  [ "$(roster_bytes)" -gt 0 ] && [ "$(roster_bytes)" -le 700 ] || { echo "roster=$(roster_bytes)"; false; }
+  [ "$(ctx | awk 'NF{l=$0} END{print l}')" = "$(roster_section | tail -n 1)" ] || { ctx | tail -n 3; false; }
   ctx | grep -q '\.\.\.\[trimmed\]'
   ctx | grep -q 'Level: L4 (Initiative)'
   ctx | grep -q 'task-context v1: status=available documents=1 foreign_records=0 checked=2 pending=3'
@@ -251,7 +268,11 @@ EOF
   printf '%*s' 1300 '' | tr ' ' c > "$PROJECT_DIR/context-log.md"
   run bash "$CODEX_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  [ "$(ctx_bytes)" -le 2000 ]
+  # The cap covers everything but the roster, so trimming spends the whole
+  # 2000 bytes on the rest and the roster block follows under its own budget.
+  [ "$(capped_bytes)" -le 2000 ] && [ "$(capped_bytes)" -ge 1990 ] || { echo "capped=$(capped_bytes)"; false; }
+  [ "$(roster_bytes)" -gt 0 ] && [ "$(roster_bytes)" -le 700 ] || { echo "roster=$(roster_bytes)"; false; }
+  [ "$(ctx | awk 'NF{l=$0} END{print l}')" = "$(roster_section | tail -n 1)" ] || { ctx | tail -n 3; false; }
   ctx | grep -q '\.\.\.\[trimmed\]'
   ctx | grep -q 'Level: L4 (Initiative)'
   ctx | grep -q 'task-context v1: status=available documents=1 foreign_records=0 checked=2 pending=3'
@@ -271,7 +292,7 @@ EOF
   } > "$PROJECT_DIR/context-log.md"
   run bash "$CLAUDE_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  [ "$(ctx_bytes)" -le 2000 ]
+  [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ]
   replacement="$(printf '\357\277\275')"
   [[ "$(ctx)" != *"$replacement"* ]] || { ctx | od -c | tail -20; false; }
   ctx | grep -q 'Level: L4 (Initiative)'
@@ -291,7 +312,7 @@ EOF
   } > "$PROJECT_DIR/context-log.md"
   run bash "$CODEX_HOOK" <<<'{"source":"resume"}'
   [ "$status" -eq 0 ]
-  [ "$(ctx_bytes)" -le 2000 ]
+  [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ]
   replacement="$(printf '\357\277\275')"
   [[ "$(ctx)" != *"$replacement"* ]] || { ctx | od -c | tail -20; false; }
   ctx | grep -qE '^- "?tasks\.md"?: current checked=2 pending=3$'

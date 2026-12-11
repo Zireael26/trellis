@@ -146,10 +146,6 @@ _r2_m3_wrapper_cases() {
   cp "$source/$kind.sh" "$deploy/$kind.sh"
   cp "$source/lib/deps.sh" "$deploy/lib/deps.sh"
   cp "$source/lib/deps-heavy.sh" "$deploy/lib/deps-heavy.sh"
-  if [ "$kind" = decision-receipt ]; then
-    cp "$source/lib/autonomy.sh" "$deploy/lib/autonomy.sh"
-    cp "$HOOKS_DIR/lib/decision-receipt-"*.sh "$deploy/lib/"
-  fi
   jq_free="$(make_jq_free_path)"
   _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" \
     '{"hook_event_name":"Stop","nested":{"stop_hook_active":false},"stop_hook_active":true}' active
@@ -168,22 +164,6 @@ _r2_m3_wrapper_cases() {
     _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"stop_hook_active":false}' blocked
     mv "$deploy/lib/$file.missing" "$deploy/lib/$file"
   done
-  if [ "$kind" = decision-receipt ]; then
-    for file in autonomy.sh decision-receipt-core.sh; do
-      mv "$deploy/lib/$file" "$deploy/lib/$file.missing"
-      _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"stop_hook_active":true}' active
-      _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"continuationActive":true,"session_id":"s"}' active
-      _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"stop_hook_active":null,"continuationActive":true}' blocked
-      _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"stop_hook_active":false,"continuationActive":true}' blocked
-      mv "$deploy/lib/$file.missing" "$deploy/lib/$file"
-    done
-    # If both shared libraries are missing, only exact Boolean envelopes
-    # suppress the failure. There is no PATH-selected parsing at that point.
-    rm -f "$deploy/lib/decision-receipt-core.sh" "$deploy/lib/decision-receipt-envelope.sh"
-    _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"stop_hook_active":true}' active
-    _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"continuationActive":true}' active
-    _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$PATH" '{"continuationActive":"true"}' blocked
-  fi
 }
 
 @test "R2 M3: Claude Stop infrastructure faults do not loop on an active Stop" {
@@ -192,14 +172,6 @@ _r2_m3_wrapper_cases() {
 
 @test "R2 M3: Codex Stop infrastructure faults do not loop on an active Stop" {
   _r2_m3_wrapper_cases codex stop-verify
-}
-
-@test "R2 M3: Claude decision infrastructure faults do not loop on an active Stop" {
-  _r2_m3_wrapper_cases claude decision-receipt
-}
-
-@test "R2 M3: Codex decision infrastructure faults do not loop on an active Stop" {
-  _r2_m3_wrapper_cases codex decision-receipt
 }
 
 # Relocate only the system-Perl executable in deployed fixture copies. This
@@ -214,11 +186,6 @@ _r3_l5_cases() {
   cp "$source/lib/deps.sh" "$deploy/lib/deps.sh"
   cp "$source/lib/deps-heavy.sh" "$deploy/lib/deps-heavy.sh"
   parser="$deploy/$kind.sh"
-  if [ "$kind" = decision-receipt ]; then
-    cp "$source/lib/autonomy.sh" "$deploy/lib/autonomy.sh"
-    cp "$HOOKS_DIR/lib/decision-receipt-"*.sh "$deploy/lib/"
-    parser="$deploy/lib/decision-receipt-envelope.sh"
-  fi
   jq_free="$(make_jq_free_path)"
   real_python="$(command -v python3)"
   ln -s "$real_python" "$jq_free/python3"
@@ -242,10 +209,6 @@ PY
       _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" "$envelope" active
     done
     if [ "$mode" = no-module ]; then [ -s "$PERL_MARKER" ]; fi
-    if [ "$kind" = decision-receipt ]; then
-      _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" '{"continuationActive":true,"session_id":"s"}' active
-      _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" '{"stop_hook_active":null,"continuationActive":true}' blocked
-    fi
     for envelope in \
       '{"stop_hook_active":false}' \
       '{"nested":{"stop_hook_active":true},"stop_hook_active":false}' \
@@ -293,10 +256,6 @@ path.write_text(source)
 PY
   _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" '{"stop_hook_active":true}' active
   _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" '{"stop_hook_active":false}' blocked
-  if [ "$kind" = decision-receipt ]; then
-    _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" '{"continuationActive":true}' active
-    _r2_m3_assert_envelope "$deploy/$kind.sh" "$harness" "$jq_free" '{"continuationActive":"true"}' blocked
-  fi
 }
 
 @test "R3 L5: Claude Stop falls back when Perl or JSON::PP is missing" {
@@ -305,14 +264,6 @@ PY
 
 @test "R3 L5: Codex Stop falls back when Perl or JSON::PP is missing" {
   _r3_l5_cases codex stop-verify
-}
-
-@test "R3 L5: Claude decision falls back when Perl or JSON::PP is missing" {
-  _r3_l5_cases claude decision-receipt
-}
-
-@test "R3 L5: Codex decision falls back when Perl or JSON::PP is missing" {
-  _r3_l5_cases codex decision-receipt
 }
 
 # Exercise each distinct trust predicate directly, so selecting a later good
@@ -338,8 +289,7 @@ _r4_l1_layout() {
   cp /usr/bin/true "$R4_CWD/python3"
   chmod 755 "$R4_CWD/python3"
   local wrapper
-  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh" \
-    "$HOOKS_DIR/lib/decision-receipt-envelope.sh"; do
+  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     _r4_l1_extract "$wrapper"
     run env -u CLAUDE_PROJECT_DIR -u CODEX_PROJECT_DIR /bin/bash -c '
       cd "$1"; . "$2"; _stop_trusted_python "$3"
@@ -357,8 +307,7 @@ _r4_l1_layout() {
   printf '#!/bin/sh\nexit 0\n' > "$R4_BIN/python-shim"
   chmod 755 "$R4_BIN/python-shim"
   local wrapper
-  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh" \
-    "$HOOKS_DIR/lib/decision-receipt-envelope.sh"; do
+  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     _r4_l1_extract "$wrapper"
     run env CLAUDE_PROJECT_DIR="$R4_PROJECT" CODEX_PROJECT_DIR="$R4_PROJECT" /bin/bash -c '
       cd "$1"; . "$2"; _stop_trusted_python "$3"
@@ -375,8 +324,7 @@ _r4_l1_layout() {
   _r4_l1_layout
   chmod 775 "$R4_BIN/native-python"
   local wrapper
-  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh" \
-    "$HOOKS_DIR/lib/decision-receipt-envelope.sh"; do
+  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     _r4_l1_extract "$wrapper"
     run env CLAUDE_PROJECT_DIR="$R4_PROJECT" CODEX_PROJECT_DIR="$R4_PROJECT" /bin/bash -c '
       cd "$1"; . "$2"; _stop_trusted_python "$3"
@@ -396,8 +344,7 @@ _r4_l1_layout() {
   [ "$(id -u)" != "$foreign" ]
   printf '#!/bin/sh\nprintf "%%s 755\\n" "$R4_OWNER"\n' > "$stub"
   chmod 755 "$stub"
-  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh" \
-    "$HOOKS_DIR/lib/decision-receipt-envelope.sh"; do
+  for wrapper in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     _r4_l1_extract "$wrapper"
     # Override stat only in the extracted test fixture; no privilege or actual
     # ownership changes are needed to reach the foreign-uid branch.
@@ -459,8 +406,6 @@ _turn_baseline_degraded_notice() {
 
 @test "P1.5: every hook reports missing jq or emits a Codex Stop block" {
   jq_free_path="$(make_jq_free_path)"
-  # Only jq is missing: primer-capture-nudge supervises itself with python3
-  # (an advisory no-op without it) before it can report the missing jq.
   ln -s "$(command -v python3)" "$jq_free_path/python3"
   PATH_BACKUP="$PATH"
   failed=()
@@ -472,7 +417,7 @@ _turn_baseline_degraded_notice() {
       if ! _turn_baseline_degraded_notice; then
         failed+=("$h:rc=$status")
       fi
-    elif [ "$h" = "$CODEX_HOOKS_DIR/decision-receipt.sh" ] || [ "$h" = "$CODEX_HOOKS_DIR/stop-verify.sh" ]; then
+    elif [ "$h" = "$CODEX_HOOKS_DIR/stop-verify.sh" ]; then
       # Codex Stop blocks are JSON on stdout with exit 0, not exit 2.
       if [ "$status" -ne 0 ] || [[ "$output" != *'"decision":"block"'* ]] || ! [[ "$stderr" == *"install jq"* ]]; then
         failed+=("$h:rc=$status")
@@ -506,8 +451,6 @@ _turn_baseline_degraded_notice() {
 # (`_se_require_jq ... block`) still refuses with it set (spec 074 E5).
 @test "P1.5: every hook degrades cleanly when TRELLIS_NO_JQ_DEGRADE=1, except the bright-line guards" {
   jq_free_path="$(make_jq_free_path)"
-  # Only jq is missing: primer-capture-nudge supervises itself with python3
-  # (an advisory no-op without it) before it can report the missing jq.
   ln -s "$(command -v python3)" "$jq_free_path/python3"
   PATH_BACKUP="$PATH"
   export TRELLIS_NO_JQ_DEGRADE=1
@@ -518,18 +461,6 @@ _turn_baseline_degraded_notice() {
     if [ "${h##*/}" = turn-baseline.sh ]; then
       # T30: the prompt hook warns instead of degrading silently.
       if ! _turn_baseline_degraded_notice || [[ "$stderr" == *"degrading"* ]]; then
-        failed+=("$h:rc=$status")
-      fi
-    elif [ "${h##*/}" = decision-receipt.sh ]; then
-      # T27: mandatory decision policy is never a warning-only no-op, so the
-      # hatch does not apply; it blocks on its harness's Stop transport.
-      if [[ "$stderr" == *"degrading"* ]]; then
-        failed+=("$h:degraded")
-      elif [ "$h" = "$CODEX_HOOKS_DIR/decision-receipt.sh" ]; then
-        if [ "$status" -ne 0 ] || [[ "$output" != *'"decision":"block"'* ]]; then
-          failed+=("$h:rc=$status")
-        fi
-      elif [ "$status" -ne 2 ] || ! [[ "$stderr" == *"jq required but not found"* ]]; then
         failed+=("$h:rc=$status")
       fi
     elif grep -qE '^_se_require_jq "[a-z-]+" block$' "$h"; then

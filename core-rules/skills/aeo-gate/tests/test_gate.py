@@ -307,7 +307,7 @@ class CaptureTests(unittest.TestCase):
             [
                 "uvx",
                 "--from",
-                "geo-optimizer-skill==4.16",
+                "geo-optimizer-skill==4.31.2",
                 "geo",
                 "audit",
                 "--url",
@@ -381,7 +381,7 @@ class BaselineTests(unittest.TestCase):
                 (run_dir / "raw" / "geo-optimizer.receipt.json").read_text()
             )
             self.assertEqual(
-                scanner_receipt["scanner_package"], "geo-optimizer-skill==4.16"
+                scanner_receipt["scanner_package"], "geo-optimizer-skill==4.31.2"
             )
 
     def test_real_scanner_check_shape_retains_failed_observations(self):

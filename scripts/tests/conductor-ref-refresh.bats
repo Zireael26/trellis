@@ -78,7 +78,7 @@ json_assert() {
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
     authorAgent: "sol",
-    reviewerAgent: "gemini",
+    reviewerAgent: "deepseek",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -89,7 +89,7 @@ json_assert() {
   }')"
   run_recipe "$args"
   json_assert "!r.error && r.result.routing_status === \"routed\" && r.result.auto_execute_hold === false && r.result.reviews.length === 1 && r.result.executions.length === 1 && r.result.executions[0].pr_url === \"https://github.com/example/repo/pull/7\""
-  json_assert "(() => { const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); const rv=r.prompts.find(p=>p.opts.label===\"review:alpha\"); const ex=r.prompts.find(p=>p.opts.label===\"execute:alpha\"); return s && rv && ex && s.opts.agentType === \"sol\" && rv.opts.agentType === \"gemini\" && ex.opts.agentType === \"sol\" && !(\"agent\" in s.opts) && !(\"agent\" in rv.opts) && !(\"agent\" in ex.opts); })()"
+  json_assert "(() => { const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); const rv=r.prompts.find(p=>p.opts.label===\"review:alpha\"); const ex=r.prompts.find(p=>p.opts.label===\"execute:alpha\"); return s && rv && ex && s.opts.agentType === \"sol\" && rv.opts.agentType === \"deepseek\" && ex.opts.agentType === \"sol\" && !(\"agent\" in s.opts) && !(\"agent\" in rv.opts) && !(\"agent\" in ex.opts); })()"
 }
 
 @test "conductor auto-execution with same-family routing holds as DEGRADED" {
@@ -145,7 +145,7 @@ json_assert() {
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
     authorAgent: "ox-alpha",
-    reviewerAgent: "gemini",
+    reviewerAgent: "deepseek",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -155,7 +155,7 @@ json_assert() {
     }
   }')"
   run_recipe "$args1"
-  json_assert "!r.error && r.result.routing_status === \"routed\" && (()=>{const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); const rv=r.prompts.find(p=>p.opts.label===\"review:alpha\"); const ex=r.prompts.find(p=>p.opts.label===\"execute:alpha\"); return s.opts.agentType === \"ox-alpha\" && rv.opts.agentType === \"gemini\" && ex.opts.agentType === \"ox-alpha\" && !(\"agent\" in s.opts) && !(\"agent\" in rv.opts);})()"
+  json_assert "!r.error && r.result.routing_status === \"routed\" && (()=>{const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); const rv=r.prompts.find(p=>p.opts.label===\"review:alpha\"); const ex=r.prompts.find(p=>p.opts.label===\"execute:alpha\"); return s.opts.agentType === \"ox-alpha\" && rv.opts.agentType === \"deepseek\" && ex.opts.agentType === \"ox-alpha\" && !(\"agent\" in s.opts) && !(\"agent\" in rv.opts);})()"
 
   # routing object
   args2="$(jq -nc --arg sha "$SHA" '{
@@ -164,7 +164,7 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    routing: {author: {agent:"cheap", family:"meta"}, reviewer: {agent:"gemini", family:"google"}},
+    routing: {author: {agent:"muse", family:"meta"}, reviewer: {agent:"deepseek", family:"deepseek"}},
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -174,7 +174,7 @@ json_assert() {
     }
   }')"
   run_recipe "$args2"
-  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"gemini\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"cheap\" && r.prompts.find(p=>p.opts.label===\"spec:alpha\").opts.agentType === \"cheap\""
+  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"muse\" && r.prompts.find(p=>p.opts.label===\"spec:alpha\").opts.agentType === \"muse\""
 
   # resolver-fed structure
   args3="$(jq -nc --arg sha "$SHA" '{
@@ -183,7 +183,7 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    roles: {implementer: {chosen:{agent:"sol", model:"openai-codex/gpt-5.6-sol:xhigh", provider:"openai-codex"}}, reviewer: {chosen:{agent:"gemini", model:"antigravity/gemini-3.8-flash:high", provider:"antigravity"}}},
+    roles: {implementer: {chosen:{agent:"sol", model:"openai-codex/gpt-5.6-sol:xhigh", provider:"openai-codex"}}, reviewer: {chosen:{agent:"deepseek", model:"opencode-go/deepseek-v4.1-flash:xhigh", provider:"opencode-go"}}},
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -193,7 +193,7 @@ json_assert() {
     }
   }')"
   run_recipe "$args3"
-  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"gemini\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"sol\""
+  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"sol\""
 
   # unknown family also holds
   local unknownArgs
@@ -214,6 +214,12 @@ json_assert() {
   run_recipe "$unknownArgs"
   json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"unknown-family\" && r.result.auto_execute_hold === true"
 
+  # Stale resolver input cannot revive a retired seat by supplying its family.
+  local retiredArgs
+  retiredArgs="$(jq -c '.reviewerAgent = "hydrogen-high" | .reviewerFamily = "google"' <<<"$unknownArgs")"
+  run_recipe "$retiredArgs"
+  json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"retired-agent\" && r.result.auto_execute_hold === true && !r.prompts.some(p=>p.opts.agentType===\"hydrogen-high\")"
+
   # custom unknown agent with explicit family is allowed
   local customArgs
   customArgs="$(jq -nc --arg sha "$SHA" '{
@@ -223,8 +229,8 @@ json_assert() {
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
     authorAgent: "custom-author",
-    reviewerAgent: "gemini",
-    routing: {author: {agent:"custom-author", family:"custom"}, reviewer: {agent:"gemini", family:"google"}},
+    reviewerAgent: "deepseek",
+    routing: {author: {agent:"custom-author", family:"custom"}, reviewer: {agent:"deepseek", family:"deepseek"}},
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -246,7 +252,7 @@ json_assert() {
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
     authorAgent: "sol",
-    reviewerAgent: "gemini",
+    reviewerAgent: "deepseek",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -256,7 +262,7 @@ json_assert() {
     }
   }')"
   run_recipe "$routedArgs"
-  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"spec:alpha\").opts.agentType === \"sol\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"gemini\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"sol\""
+  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"spec:alpha\").opts.agentType === \"sol\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"sol\""
 
   # propose-only Auto-spec must inherit (no agentType) even with routed agents absent
   proposeArgs="$(jq -nc --arg sha "$SHA" '{
@@ -281,7 +287,7 @@ json_assert() {
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
     authorAgent: "sol",
-    reviewerAgent: "gemini",
+    reviewerAgent: "deepseek",
     authorFamily: "anthropic",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},

@@ -49,7 +49,6 @@ scripts/tests/test_tag_push_reuse.py|2|bf6d6c6fae0f6146|T31 fixtures: one valid 
 scripts/tests/test_full_trace.py|2|6dd620a2450f57ea|T32 fixtures: captured fd and relative tag-path operands; no tag discovery or release choice
 core-rules/hooks/trellis-worktree-remove.sh|1|b1520ea92ca3ed9c|worktree remove gate: merged-branch check between HEAD and a commit, never walks tags
 core-rules/hooks/lib/spec-gate-core.sh|6|c8e100318c515c7a|spec-gate range validation: ancestry between push-range base/head, integrated merge commit, recorded diff-base and declaring commit; never reads a tag
-core-rules/hooks/lib/code-review-subagent-core.sh|3|b5ffb07b31098a0d|delta review: is-ancestor between the last reviewed HEAD and HEAD, and between reviewed commit oids, never reads a tag
 core-rules/skills/herdr-foreman/scripts/accept-branch.sh|1|abcaa62ca08b5f1f|is-ancestor between two branch SHAs, no tag involved
 core-rules/skills/process-gate/scripts/lib/diff-base.sh|1|f2894e8dac5d879b|is-ancestor between two commits for base refinement, no tag involved
 scripts/verify-conductor-spec-inventory.mjs|2|b24ec11275dc1812|is-ancestor between main refs, no tag involved
@@ -71,7 +70,8 @@ specs/035-repository-debloat/dod-receipt.json|2|0433c9efd3446694|recorded receip
 specs/074-fast-hooks/evidence/t1-tick-receipt.md|2|49ced95c6b205601|recorded T1 tick receipt: is-ancestor between two fixed SHAs and HEAD, nothing discovers a tag
 specs/047-session-efficiency-cost-transparency/|31|b69fdc0eb6c65f91|spec 047 records: captured URLs and prose about published tags, nothing executed
 specs/055-routed-defects/|9|fd1a5e0fc66683eb|this spec: the audit and the pattern list themselves
-core-rules/skills/process-gate/tests/check-tests-docs-only.bats|3|9ea5906ea8335fb7|fixtures: tests that tag pushes and shallow clones force full tests; never discovers a release'
+core-rules/skills/process-gate/tests/check-tests-docs-only.bats|3|9ea5906ea8335fb7|fixtures: tests that tag pushes and shallow clones force full tests; never discovers a release
+core-rules/references/gotchas-operational.md|1|0e7e164a9a48a3e7|prose: confirm a push landed by reading one refs/heads/<branch> ref with ls-remote; no tag discovery or release choice'
 
 # consumer_hits <root> <pathlist>: "<path>\t<hit line, indentation trimmed>" for
 # every hit line in each scanned file.

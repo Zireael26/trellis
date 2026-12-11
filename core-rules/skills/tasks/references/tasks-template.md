@@ -34,9 +34,9 @@
 | <criterion> | T1, T3 |
 | <criterion> | T2 |
 
-## Follow-ups (discovered during implementation)
+## Deferred items
 
-*Items that didn't fit the original plan but need attention.* If a follow-up grows into substantive work, spawn a separate spec rather than appending tasks here.
+*Items discovered during implementation that didn't fit the original plan.* If a deferred item grows into substantive work, spawn a separate spec rather than appending tasks here.
 
 - <item>
 

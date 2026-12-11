@@ -349,6 +349,200 @@ run_detach() {
   printf '%s\n' "$output" | grep -Fq -- "$managed"
 }
 
+@test "attach reports a Husky reset and leaves repair to doctor even when Husky was the predecessor" {
+  local owner managed before
+  mkdir -p "$PROJECT/.husky/_"
+  git -C "$PROJECT" config --local core.hooksPath .husky/_
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$PROJECT")"
+  managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
+  [ "$(jq -r '.git_hooks.previous_hooks_path' "$owner")" = .husky/_ ]
+  [ "$(git -C "$PROJECT" config --local --get core.hooksPath)" = "$managed" ]
+
+  git -C "$PROJECT" config --local core.hooksPath .husky/_
+  before="$(sha256_file "$PROJECT/.git/config")"
+  run_attach
+
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is .husky/_ in $(printf '%q' "$PROJECT"). The Trellis managed dispatcher is $(printf '%q' "$managed")"*"Husky prepare"*"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [ "$(sha256_file "$PROJECT/.git/config")" = "$before" ]
+}
+
+@test "attaching a new linked worktree names the shared Husky reset before publishing its owner" {
+  local sibling="$SANDBOX/linked worktree" owner managed before
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$PROJECT")"
+  managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
+  git -C "$PROJECT" config --local core.hooksPath .husky/_
+  git -C "$PROJECT" worktree add -q -b husky-reset "$sibling"
+  before="$(sha256_file "$PROJECT/.git/config")"
+
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$sibling"
+
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is .husky/_ in $(printf '%q' "$sibling"). The Trellis managed dispatcher is $(printf '%q' "$managed")"*"Husky prepare"*"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [ "$(sha256_file "$PROJECT/.git/config")" = "$before" ]
+  [ -z "$(owner_for_root "$sibling")" ]
+}
+
+@test "reattach refuses a Husky reset that arrives after the checkout preflight" {
+  mkdir -p "$PROJECT/.husky/_"
+  git -C "$PROJECT" config --local core.hooksPath .husky/_
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  run bash -c '
+    . "$1"
+    attach_detach_hooks_current() {
+      git -C "$1" config --local core.hooksPath .husky/_ || return "$?"
+      _attachment_hooks_current_path "$1"
+    }
+    attach_cmd_attach --home "$2" --fleet personal --release 1.2.3 "$3"
+  ' _ "$ATTACH" "$TRELLIS_HOME" "$PROJECT"
+
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is .husky/_"*"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [ "$(git -C "$PROJECT" config --local --get-all core.hooksPath)" = .husky/_ ]
+}
+
+@test "attach_shared_exclude_state reports measured hooksPath, dispatcher, Husky cause, and doctor remedy on a raced fake husky reset" {
+  local sibling="$SANDBOX/linked raced" owner managed managed_display fake_husky
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$PROJECT")"
+  managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
+  managed_display="$(LC_ALL=C printf '%q' "$managed")"
+  git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q -b husky-raced "$sibling"
+
+  # Fake husky prepare (as triggered by pnpm install in another worktree).
+  fake_husky="$SANDBOX/fake-husky-prepare.sh"
+  cat > "$fake_husky" <<'SH'
+#!/usr/bin/env bash
+git -C "$1" config --local core.hooksPath "${2:-.husky/_}"
+SH
+  chmod 755 "$fake_husky"
+
+  FAKE_HUSKY="$fake_husky" PROJECT_ROOT="$PROJECT" run bash -c '
+    . "$1"
+    attach_try_donor_fastpath() { return 10; }
+    attach_exclude_parse() {
+      "$FAKE_HUSKY" "$PROJECT_ROOT" .husky/_ || return "$?"
+      printf "one\n"
+    }
+    attach_cmd_attach --home "$2" --fleet personal --release 1.2.3 "$3"
+  ' _ "$ATTACH" "$TRELLIS_HOME" "$sibling"
+
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is .husky/_"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$managed_display"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Husky prepare"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"shared exclude managed hooks verification failed for owner"* ]] || { echo "$output"; false; }
+  [ "$(git -C "$PROJECT" config --local --get-all core.hooksPath)" = .husky/_ ]
+  [ -z "$(owner_for_root "$sibling")" ]
+}
+
+@test "linked worktree attach reports measured hooksPath, dispatcher, Husky cause, and doctor remedy on absolute and v8 husky resets" {
+  local sibling="$SANDBOX/linked husky forms" owner managed managed_display value value_display before
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$PROJECT")"
+  managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
+  managed_display="$(LC_ALL=C printf '%q' "$managed")"
+  git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q -b husky-forms "$sibling"
+
+  for value in "$PROJECT/.husky/_" ".husky"; do
+    git -C "$PROJECT" config --local core.hooksPath "$value"
+    before="$(sha256_file "$PROJECT/.git/config")"
+    value_display="$(LC_ALL=C printf '%q' "$value")"
+
+    run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$sibling"
+
+    [ "$status" -eq 3 ] || { echo "value=$value: $output"; false; }
+    [[ "$output" == *"core.hooksPath is $value_display"* ]] || { echo "value=$value: $output"; false; }
+    [[ "$output" == *"$managed_display"* ]] || { echo "value=$value: $output"; false; }
+    [[ "$output" == *"Husky prepare"* ]] || { echo "value=$value: $output"; false; }
+    [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "value=$value: $output"; false; }
+    [ "$(sha256_file "$PROJECT/.git/config")" = "$before" ]
+    [ -z "$(owner_for_root "$sibling")" ]
+  done
+}
+
+@test "linked worktree attach reports measured hooksPath and doctor remedy for non-Husky, unset, and duplicated hooksPath drift" {
+  local sibling="$SANDBOX/linked other drift" owner managed managed_display other other_display before
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$PROJECT")"
+  managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
+  managed_display="$(LC_ALL=C printf '%q' "$managed")"
+  git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q -b other-drift "$sibling"
+
+  other="$SANDBOX/other hooks"
+  other_display="$(LC_ALL=C printf '%q' "$other")"
+  git -C "$PROJECT" config --local core.hooksPath "$other"
+  before="$(sha256_file "$PROJECT/.git/config")"
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$sibling"
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is $other_display"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$managed_display"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Husky prepare"* ]] || { echo "$output"; false; }
+  [ "$(sha256_file "$PROJECT/.git/config")" = "$before" ]
+
+  git -C "$PROJECT" config --local --unset core.hooksPath
+  before="$(sha256_file "$PROJECT/.git/config")"
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$sibling"
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is <unset>"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$managed_display"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Husky prepare"* ]] || { echo "$output"; false; }
+  [ "$(sha256_file "$PROJECT/.git/config")" = "$before" ]
+
+  git -C "$PROJECT" config --local core.hooksPath "$managed"
+  git -C "$PROJECT" config --local --add core.hooksPath .husky/_
+  before="$(sha256_file "$PROJECT/.git/config")"
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$sibling"
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"multiple local core.hooksPath values"* ]] || { echo "$output"; false; }
+  [[ "$output" == *".husky/_"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$managed_display"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Husky prepare"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [ "$(sha256_file "$PROJECT/.git/config")" = "$before" ]
+  [ -z "$(owner_for_root "$sibling")" ]
+}
+
+@test "reattach reports doctor remedy and Husky cause without changing what attach accepts" {
+  local owner managed managed_display
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$PROJECT")"
+  managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
+  managed_display="$(LC_ALL=C printf '%q' "$managed")"
+
+  git -C "$PROJECT" config --local core.hooksPath .husky
+  run_attach
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"core.hooksPath is .husky"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$managed_display"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Husky prepare"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+
+  git -C "$PROJECT" config --local core.hooksPath "$SANDBOX/rogue-hooks"
+  run_attach
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor --fix"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Husky prepare"* ]] || { echo "$output"; false; }
+
+  # Restoring managed hooksPath keeps reattach accepted as before.
+  git -C "$PROJECT" config --local core.hooksPath "$managed"
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "B5 rendered dispatcher exports managed XDG dirs" {
   body="$(_attachment_hooks_dispatcher_common_body "$TRELLIS_HOME/releases/1.2.3/payload" "core-rules/githooks/pre-push" "manifest")"
   printf '%s\n' "$body" | grep -Fq 'XDG_CONFIG_HOME'

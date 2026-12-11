@@ -296,9 +296,11 @@ The launcher verifies the active release, then the payload's dispatcher resolves
 `NAME`/`HARNESS` against a closed route table and executes the hook from the
 verified payload in a deliberately small environment: no `BASH_ENV`, no `ENV`,
 no exported functions, no inherited Git loader or config variables, and Git
-configured only by two command-scoped entries. Claude Code receives
-`session-context`, `post-compact-context`, and `inject-primer-index`; Codex
-receives the same three. An unsupported route is
+configured only by two command-scoped entries. Claude Code and Codex each
+dispatch through `session-start` (with legacy compatibility routes
+`session-context` and `post-compact-context`, plus silent no-ops for retired
+routes; primer `INDEX.md` is read on demand rather than injected at session
+start). An unsupported route is
 a usage error, not a fallback. The project's `.trellis/runtime` anchor is
 therefore something diagnosis reads, never a hook source anything executes.
 
@@ -522,6 +524,10 @@ advisory line. `--check` exits 78 on a bad config and `--status` lists both pool
 call inside a held slot of either pool, and any fan-out under it, counts as the same one
 workload and takes no slot. The gate is accounting, not a sandbox: a descendant that
 calls `setsid` leaves the count. The process gate's test battery runs through it (spec 054).
+The pre-push carrier names its `git push` as the run's owner (`TRELLIS_HEAVY_OWNER_PID`):
+once that process is gone, the run is cancelled as if sent HUP (exit 129), whether it is
+still waiting or already holds the slot, so a killed push cannot leave its gate holding
+the process-gate slot. `--status` shows a gate holder's `commit=` (its `PG_TESTS_HEAD`).
 
 **No publication side effects.** No release, adoption, or upgrade command tags,
 pushes, or mirrors. Tagging and public-mirror publication are the separate,
@@ -1138,11 +1144,11 @@ the consultation surface. L3 is the default and the historical behavior.
 Level resolution reads portable project policy from `.trellis.json`, then the
 active immutable release and its declared presets, then a session override, and
 finally clamps to the lowest preset `autonomy_ceiling`. Bright-line guardrails —
-hard hooks, destructive operations, external messages, secrets, DoD receipts,
-the code-review subagent, the untrusted-content boundary — stay mandatory at
-every level. At L4/L5, decisions taken on the operator's behalf are recorded in
-the project's `decisions-log.md`. Full matrix and precedence:
-`core-rules/autonomy.md`.
+one fresh-context review per change before merge; `stop-verify` plus the push
+gate; `ui-verify` kept; destructive operations; external messages; secrets; and
+the untrusted-content boundary — stay mandatory at every level. At L4/L5,
+decisions taken on the operator's behalf are recorded in the project's
+`decisions-log.md`. Full matrix and precedence: `core-rules/autonomy.md`.
 
 ---
 
@@ -1213,6 +1219,7 @@ clone/common-dir owner; common Git state persists until its final owner detaches
 | Install, verify, and adopt in one step | `trellis upgrade VERSION [--remote URL]` with exactly one selector; launcher-only, forward-only (§14.6). |
 | Measure the latency Trellis adds (hooks, lifecycle, gate) | `trellis bench [--suite hooks\|lifecycle\|gate] [--n N] [--out DIR]` in a sandbox; writes a redacted `bench-<date>-<label>.{json,md}` receipt (§6.5). |
 | Run a heavy test battery without starving other lanes | `trellis heavy --lane NAME -- <cmd...>` (add `--light` for a single-file run under 2 minutes); `trellis heavy --status` shows who holds the slots (§6.5). |
+| Wait for machine load, a project hold, or a priority job before heavy work; share a box one slot per project; pin the Docker endpoint; clean up only your own Testcontainers | `scripts/load-gate.sh -- trellis heavy ...`, `scripts/laptop-slot.sh`, `scripts/docker-endpoint.sh`, `scripts/tc-session.sh`; see [shared-resources.md](core-rules/references/shared-resources.md). |
 | Import or rebuild local inventory | Follow [AGENT_SETUP.md](AGENT_SETUP.md). |
 | Attach, move, recover, or detach a checkout | Follow [AGENT_SETUP.md](AGENT_SETUP.md). |
 | Roll back an adopted release | Verify the prior release, then explicitly adopt it; see [docs/UPGRADING.md](docs/UPGRADING.md). |

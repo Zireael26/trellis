@@ -466,6 +466,16 @@ PY
   [ -z "$named" ] || { echo "bats.yml hand-lists suites: $named"; false; }
 }
 
+@test "the source Node pin matches the exact platform dependency lane" {
+  local pin
+  pin="$(cat "$REPO_ROOT/.nvmrc")"
+  [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || false
+  jq -e --arg version "$pin" '
+    [.toolchains[] | select(.name == "node") | .lanes[] | select(.id == "platform")]
+    | length == 1 and .[0].match == "exact" and .[0].version == $version
+  ' "$REPO_ROOT/dependency-baseline.json"
+}
+
 @test "native crate unit tests reach exactly one stage in local and CI" {
   local scope count
   # The lib and bin carry #[cfg(test)] modules (pi_latch, session/save,

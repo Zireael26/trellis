@@ -1,5 +1,5 @@
 // Scratch dispatcher + stub ExtensionAPI contract tests; not a native SDK/session proof.
-// Run with Node >=24: node --test core-rules/pi/tests/advisory-transport.test.mjs
+// With Trellis's .nvmrc selected, run node --test core-rules/pi/tests/advisory-transport.test.mjs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
@@ -54,8 +54,7 @@ function fixture(t) {
 
 test('mixed streams retain structured context and reason, including in tool-result patch', async t => {
   const f = fixture(t);
-  f.hook('truncation-check.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"context sentinel"},"reason":"reason sentinel"}'\nprintf '%s\\n' 'stderr sentinel' >&2`);
-  f.hook('track-read.sh', 'exit 0');
+  f.hook('track-read.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"context sentinel"},"reason":"reason sentinel"}'\nprintf '%s\\n' 'stderr sentinel' >&2`);
   const result = f.run(f.event('post_action', 'tool_result'));
   assert.equal(result.status, 0);
   assert.equal(result.decision.context, 'context sentinel');
@@ -74,8 +73,7 @@ test('mixed streams retain structured context and reason, including in tool-resu
 
 test('allow plus pure context reaches the model-visible tool result', async t => {
   const f = fixture(t);
-  f.hook('truncation-check.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"pure context"}}'`);
-  f.hook('track-read.sh', 'exit 0');
+  f.hook('track-read.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"pure context"}}'`);
   const { decision } = f.run(f.event('post_action', 'tool_result'));
   assert.equal(decision.decision, 'allow');
   const patch = f.deliver({ toolCallId: 'x', toolName: 'read', input: {}, content: [], isError: false }, decision);
@@ -127,10 +125,10 @@ test('malformed optional fields and execution failure stay visible and advisory 
 
 test('unwired required checks are named unsupported and no-handler events do not claim enforcement', async t => {
   const f = fixture(t);
-  for (const name of ['spec-gate.sh', 'decision-receipt.sh', 'primer-capture-nudge.sh', 'ui-verify.sh', 'stamp-turn.sh']) f.hook(name, 'exit 0');
+  for (const name of ['spec-gate.sh', 'ui-verify.sh', 'stamp-turn.sh']) f.hook(name, 'exit 0');
   const result = f.run(f.event('lifecycle', 'agent_settled'));
   assert.equal(result.status, 0);
-  for (const name of ['save-context-log.sh', 'stop-verify.sh', 'code-review-subagent.sh', 'propose-rules.sh']) assert.ok(result.decision.reason.includes(`${name}: unsupported`));
+  for (const name of ['save-context-log.sh', 'stop-verify.sh']) assert.ok(result.decision.reason.includes(`${name}: unsupported`));
   await f.handlers.get('agent_settled')({}, f.ctx);
   assert.match(f.messages[0][0].content, /stop-verify.sh: unsupported/);
   const pre = f.run(f.event('pre_action', 'tool_call'));
@@ -157,8 +155,8 @@ test('unhandled post families, failed mutation, and shutdown report explicit uns
 
 test('startup names unwired inventory without running it or raising routine UI warnings', async t => {
   const f = fixture(t);
-  for (const name of ['session-context.sh', 'post-compact-context.sh', 'inject-primer-index.sh']) f.hook(name, 'exit 0');
-  const names = ['skill-preload-guard.sh', 'skill-slash-guard.sh', 'skill-size-preflight.sh', 'env-echo.sh'];
+  for (const name of ['session-context.sh', 'post-compact-context.sh']) f.hook(name, 'exit 0');
+  const names = ['skill-preload-guard.sh', 'skill-slash-guard.sh', 'env-echo.sh'];
   for (const name of names) f.hook(name, 'exit 99');
   await f.handlers.get('session_start')({ reason: 'startup' }, f.ctx);
   const start = f.handlers.get('before_agent_start')({ systemPrompt: 'parent' }, f.ctx);
@@ -185,7 +183,6 @@ test('pre-action context survives tool result and user bash queues next-turn con
   const f = fixture(t);
   f.hook('block-destructive.sh', 'exit 0');
   f.hook('pr-gate-shiftleft.sh', `printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"pre sentinel"}}'`);
-  f.hook('truncation-check.sh', 'exit 0');
   const call = { toolCallId: 'shell', toolName: 'bash', input: { command: 'gh pr create' } };
   assert.equal(await f.handlers.get('tool_call')(call, f.ctx), undefined);
   const result = await f.handlers.get('tool_result')({ ...call, content: [], isError: false }, f.ctx);
@@ -200,7 +197,6 @@ test('pre-action context survives tool result and user bash queues next-turn con
 
 test('unsupported reads stay model visible without UI fatigue; genuine errors stay visible', async t => {
   const f = fixture(t);
-  f.hook('truncation-check.sh', 'exit 0');
   f.hook('track-read.sh', 'exit 0');
   const call = { toolCallId: 'r', toolName: 'read', input: { path: 'file' } };
   await f.handlers.get('tool_call')(call, f.ctx);
@@ -347,12 +343,10 @@ for (const reason of ['startup', 'resume']) {
     writeFileSync(resolve(f.cwd, 'context-log.md'), 'stale context sentinel');
     f.hook('session-context.sh', `jq --rawfile history "$CODEX_PROJECT_DIR/context-log.md" '{hookSpecificOutput:{additionalContext:("context-log.md (previous session) — " + .source + "\\n" + $history)}}'`);
     f.hook('post-compact-context.sh', `jq -n --rawfile history "$CODEX_PROJECT_DIR/context-log.md" '{hookSpecificOutput:{additionalContext:("WRONG portable recovery: " + $history)}}'`);
-    f.hook('inject-primer-index.sh', `case "$(jq -r '.source')" in startup|resume) printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"applicable primer sentinel"}}' ;; esac`);
     await f.handlers.get('session_start')({ reason }, f.ctx);
     const start = f.handlers.get('before_agent_start')({ systemPrompt: 'parent' }, f.ctx);
     assert.match(start.message.content, new RegExp('context-log.md \\(previous session\\) — ' + reason));
     assert.match(start.message.content, /stale context sentinel/);
-    assert.match(start.message.content, /applicable primer sentinel/);
     assert.doesNotMatch(start.message.content, /WRONG portable recovery/);
     for (let i = 0; i < 2; i++) {
       const observed = f.run(f.event('lifecycle', 'session_compact'));
@@ -361,7 +355,6 @@ for (const reason of ['startup', 'resume']) {
       await f.handlers.get('session_compact')({ reason: 'manual' }, f.ctx);
       const next = f.handlers.get('before_agent_start')({ systemPrompt: 'parent' }, f.ctx);
       assert.doesNotMatch(next.message.content, /stale context sentinel|previous session|WRONG portable recovery/);
-      assert.doesNotMatch(next.message.content, /applicable primer sentinel/);
       assert.match(next.message.content, /task-context v1:/);
       // Machine observations persist; routine model notices dedupe per session.
       if (i === 0) assert.match(next.message.content, /unsupported.*portable.*recovery.*not wired/);

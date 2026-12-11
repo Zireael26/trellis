@@ -18,7 +18,7 @@
       "effect": "deny",
       "reason": "Blocked destructive rm targeting absolute path, ~, $HOME, or .. — run manually if intentional.",
       "match": [
-        "rm[ \t\n\u000b\f\r]+([^;&|<>]*[ \t\n\u000b\f\r])?['\"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\u000b\f\r]*|(\\./)*\\.\\.(/[^ \t\n\u000b\f\r]*)?)([ \t\n\u000b\f\r]|$)"
+        "(^|[^A-Za-z0-9_])rm[ \t\n\u000b\f\r]+([^;&|<>]*[ \t\n\u000b\f\r])?['\"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\u000b\f\r]*|(\\./)*\\.\\.(/[^ \t\n\u000b\f\r]*)?)([ \t\n\u000b\f\r]|$)"
       ]
     },
     {

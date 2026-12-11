@@ -92,6 +92,26 @@ setup() {
   done
 }
 
+@test "manifest validator accepts boolean post_edit.format_on_save and rejects invalid post_edit shapes" {
+  local manifest="$SANDBOX/manifest.json" value
+  for value in true false; do
+    printf '{"schema_version":1,"project_id":"pev-%s","post_edit":{"format_on_save":%s}}\n' "$value" "$value" > "$manifest"
+    run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
+    [ "$status" -eq 0 ] && [ "$output" = "pev-$value" ] || { echo "refused format_on_save=$value: $output"; false; }
+  done
+  printf '{"schema_version":1,"project_id":"pev-empty","post_edit":{}}\n' > "$manifest"
+  run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
+  [ "$status" -eq 0 ] && [ "$output" = "pev-empty" ]
+  for value in '"true"' 1 null '[]'; do
+    printf '{"schema_version":1,"project_id":"pev-bad","post_edit":{"format_on_save":%s}}\n' "$value" > "$manifest"
+    run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
+    [ "$status" -ne 0 ] || { echo "accepted format_on_save=$value"; false; }
+  done
+  printf '{"schema_version":1,"project_id":"pev-extra","post_edit":{"format_on_save":true,"extra":1}}\n' > "$manifest"
+  run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
+  [ "$status" -ne 0 ] || { echo "accepted extra key in post_edit"; false; }
+}
+
 # The harness union has two readers: the registry schema on disk, and the
 # preload fallback a bundled verified command needs because a bundle has no
 # payload pathname. If they can disagree, one of them eventually will — that is

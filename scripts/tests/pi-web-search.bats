@@ -1,18 +1,10 @@
 #!/usr/bin/env bats
-# Coverage for the Pi web-search adapter's deterministic Node tests through the
-# fenced runner scripts/pi-web-search-tests.sh. Before this suite existed the
-# adapter's tests (core-rules/pi/web-search/tests/*.test.ts) were outside the
-# run-tests.sh inventory: their only evidence was the Spec 047 T18–T20 fenced
-# receipts. This suite makes the normal local gate cover them.
-#
-# The runner copies the adapter into a fresh private fence under TMPDIR, proves
-# the copy is hash-identical, strips provider/proxy/config environment, runs
-# `node --experimental-strip-types --test tests/*.test.ts` inside the fence and
-# removes the fence. No network, credentials or product modification.
+# Coverage for the Pi web-search extension's fenced Node test runner.
+# The runner proves the tested copy matches the source and removes its fence.
 
 REPO="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 RUNNER="$REPO/scripts/pi-web-search-tests.sh"
-SOURCE="$REPO/core-rules/pi/web-search"
+SOURCE="$REPO/core-rules/pi/extensions"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -25,10 +17,8 @@ teardown() {
 _sha() { shasum -a 256 "$1" | cut -c1-64; }
 
 # Full run: the real adapter tests pass inside the fence, the fence matched the
-# source file by file, and the fence is gone afterwards. This is the case that
-# carries the gate's coverage; it takes about 90 s because the deadline tests
-# use real timers.
-@test "adapter tests pass in a fresh fence and the fence is removed" {
+# source file by file, and the fence is gone afterwards.
+@test "extension tests pass in a fresh fence and the fence is removed" {
   command -v node >/dev/null || skip "node not on PATH"
   run bash "$RUNNER" --receipt "$SANDBOX/receipt.json"
   echo "$output" | tail -n 8
@@ -41,18 +31,19 @@ _sha() { shasum -a 256 "$1" | cut -c1-64; }
   fence="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["fence"])' "$SANDBOX/receipt.json")"
   [ "$fail" = "0" ]
   [ "$pass" = "$tests" ]
-  [ "$pass" -ge 100 ]
+  # Registered count from a known-good run; raise it when tests are added.
+  [ "$pass" -ge 111 ]
   [ ! -d "$fence" ]
   # Receipt hashes are the working-tree source hashes: the fence tested this tree.
-  for rel in index.ts antigravity.ts result.ts NOTICE; do
+  for rel in trellis-web-search.ts tests/trellis-web-search.test.ts tests/deny-net.mjs NOTICE; do
     local recorded
     recorded="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["fence_sha256"][sys.argv[2]])' "$SANDBOX/receipt.json" "$rel")"
     [ "$recorded" = "$(_sha "$SOURCE/$rel")" ]
   done
 }
 
-# A failing adapter test must fail the runner (no summary-only green), and the
-# fence must still be cleaned up. Uses a tiny synthetic adapter so it is fast.
+# A failing extension test must fail the runner (no summary-only green), and the
+# fence must still be cleaned up. Uses a tiny synthetic test tree so it is fast.
 @test "a failing test fails the runner and the fence is still removed" {
   command -v node >/dev/null || skip "node not on PATH"
   mkdir -p "$SANDBOX/adapter/tests"

@@ -26,8 +26,8 @@ setup() {
   # refuses reuse, so the hooks must not inherit them.
   local f
   for f in $(declare -Fx | awk '{ print $3 }'); do export -fn "${f?}"; done
-  # Runners export variables that refuse reuse by design (_se_env_moves_code,
-  # _se_pm_config): the Git fence's GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM and
+  # Runners export variables that refuse reuse by design (_se_env_moves_code):
+  # the Git fence's GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM and
   # GIT_OPTIONAL_LOCKS, XDG_CONFIG_HOME and XDG_CACHE_HOME, COREPACK_*. Inherited,
   # they fail every reuse test and pass every refusal test for the wrong reason,
   # so the hooks run without those families; tests below prove each refuses.
@@ -60,6 +60,7 @@ make_fake_tool() {
 # version ${2:-1}
 my (\$n, \$s) = ("$1", \$ENV{FAKE_STATE});
 if (@ARGV && \$ARGV[0] eq "--version") { print "\$n ${2:-1}\n"; exit 0 }
+if (grep { \$_ eq "--listFilesOnly" } @ARGV) { print "\$ENV{PWD}/app.ts\n"; exit 0 }
 sub slurp { open(my \$f, "<", \$_[0]) or return undef; local \$/; my \$c = <\$f>; \$c }
 open(my \$c, ">>", "\$s/calls") or die; print \$c "\$n @ARGV\n"; close \$c;
 if (defined(my \$t = slurp("\$s/\$n.sleep"))) { select(undef, undef, undef, \$t) }
@@ -110,6 +111,17 @@ EOF
   echo 'x = 1' > "$PROJECT_DIR/app.js"
 }
 
+# A Go package linted by golangci-lint, the last check Stop plans.
+seed_go_lint() {
+  make_fake_tool go
+  make_fake_tool golangci-lint
+  # A committed manifest: a changed one defers the Go checks.
+  printf 'module example.invalid/fixture\n' > "$PROJECT_DIR/go.mod"
+  git -C "$PROJECT_DIR" add go.mod
+  git -C "$PROJECT_DIR" commit -qm go
+  printf 'package fixture\n' > "$PROJECT_DIR/main.go"
+}
+
 hook_for() {
   if [ "$1" = codex ]; then printf '%s' "$CODEX_HOOKS_DIR/stop-verify.sh"; else printf '%s' "$HOOKS_DIR/stop-verify.sh"; fi
 }
@@ -120,6 +132,22 @@ run_stop() {
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 \
     FAKE_STATE="$FAKE_STATE" "$@" bash "$hook" <<< '{}'
+}
+
+publish_fixture_baseline() {
+  local h="$1" sid="$2" hook
+  hook="$(hook_for "$h")"
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" \
+    CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
+    bash "${hook%/*}/turn-baseline.sh" <<<"{\"session_id\":\"$sid\"}"
+  [ "$status" -eq 0 ] || { echo "$h prompt failed: $output"; return 1; }
+}
+
+run_stop_with_session() {
+  local h="$1" sid="$2"
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 FAKE_STATE="$FAKE_STATE" \
+    bash "$(hook_for "$h")" <<<"{\"session_id\":\"$sid\"}"
 }
 
 reused() { printf '%s' "$output" | grep -q 'checks reused, not re-run'; }
@@ -140,7 +168,7 @@ assert_key_ingredients() {
   source_file="$BATS_TEST_TMPDIR/stop-key-$h.bash"
   awk '/^_se_stop_key\(\) \{/ { found=1 } /^# _se_check_job / { exit } found { print }' "$HOOKS_DIR/lib/stop-verify-core.sh" > "$source_file"
   grep -q '^_se_stop_key() {' "$source_file" || { echo "$h: could not extract key function"; return 1; }
-  fields='fingerprint cwd-physical cwd-logical check-id check-form check-dir check-command check2-id check2-form check2-dir check2-command tool-closure shell-closure package-digest package-argument package-config eslint-version env ignored stat-wrapper stat-core stat-deps stat-heavy stat-attachment stat-receipt stat-pm stat-policy stat-pyenv stat-rustup'
+  fields='fingerprint cwd-physical cwd-logical check-id check-form check-dir check-command check2-id check2-form check2-dir check2-command tool-closure eslint-version env ignored stat-wrapper stat-core stat-deps stat-heavy stat-attachment stat-receipt stat-policy stat-pyenv stat-rustup'
   [ -z "${T28_KEY_FIELD:-}" ] || fields="$T28_KEY_FIELD"
   for field in $fields; do
     run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} bash "$HOOKS_DIR/tests/t28-stop-key-fixture.bash" \
@@ -229,8 +257,13 @@ assert_degraded_never_reuses_pass() {
   printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$settings"
   printf '/%s\n' "${settings#"$PROJECT_DIR"/}" >> "$PROJECT_DIR/.git/info/exclude"
   seed_ruff
-  run_stop "$h"; [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h initial check: $output"; return 1; }
-  run_stop "$h"; [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 1 ] || { echo "$h control pass did not reuse: $output"; return 1; }
+  publish_fixture_baseline "$h" control-a
+  publish_fixture_baseline "$h" control-b
+  printf '# changed after both prompts\n' >> "$PROJECT_DIR/app.py"
+  run_stop_with_session "$h" control-a
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h initial check: $output"; return 1; }
+  run_stop_with_session "$h" control-b
+  [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 1 ] || { echo "$h control pass did not reuse: $output"; return 1; }
   baseline="$hooks/turn-baseline.sh"
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" bash "$baseline" <<<"{\"session_id\":\"$sid\"}"
@@ -245,9 +278,104 @@ assert_degraded_never_reuses_pass() {
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 FAKE_STATE="$FAKE_STATE" bash "$(hook_for "$h")" <<<"{\"session_id\":\"$sid\"}"
   [ "$status" -eq 0 ] && ! reused && [ "$(calls ruff)" -eq 2 ] || { echo "$h degraded Stop reused a prior pass: $output; calls=$(calls ruff)"; return 1; }
+  [[ "$output" == *'checks for committed paths deferred to the gate'* ]] || { echo "$output"; return 1; }
 }
 @test "T30 Claude degraded Stop cannot reuse an existing pass" { assert_degraded_never_reuses_pass claude; }
 @test "T30 Codex degraded Stop cannot reuse an existing pass" { assert_degraded_never_reuses_pass codex; }
+
+# A deferral leaves part of the lane unchecked. Beside a successful,
+# cache-eligible check it alone must stop a seeded pass receipt or structural
+# record from being reused, and stop the run from writing either. An unknown
+# turn range defers committed paths without changing the plan or its key.
+assert_deferral_never_reuses_or_writes_pass() {
+  local h="$1" settings evidence
+  if [ "$h" = codex ]; then settings="$PROJECT_DIR/.codex/hooks.json"
+  else settings="$PROJECT_DIR/.claude/settings.local.json"; fi
+  mkdir -p "${settings%/*}"
+  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$settings"
+  printf '/%s\n' "${settings#"$PROJECT_DIR"/}" >> "$PROJECT_DIR/.git/info/exclude"
+  seed_ruff
+  publish_fixture_baseline "$h" seed-a
+  publish_fixture_baseline "$h" seed-b
+  printf '# changed after both prompts\n' >> "$PROJECT_DIR/app.py"
+  run_stop_with_session "$h" seed-a
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h seed check: $output"; return 1; }
+  run_stop_with_session "$h" seed-b
+  [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 1 ] || { echo "$h seed pass is not reusable: $output"; return 1; }
+  evidence="$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)"
+  [ -n "$(receipt_files)" ] && [ -n "$evidence" ] || { echo "$h: no seeded pass or structural record"; return 1; }
+  run_stop_with_session "$h" unknown-turn
+  [ "$status" -eq 0 ] && ! reused && [ "$(calls ruff)" -eq 2 ] || { echo "$h deferred Stop reused the seeded pass: $output"; return 1; }
+  [[ "$output" == *'checks for committed paths deferred to the gate'* ]] || { echo "$output"; return 1; }
+  # The seeded verified record still matches this tree. With the receipts
+  # gate on, the deferral passes on its own terms (option A, 2026-12-08): it
+  # names the deferral and replaces the record with an unverified deferred
+  # one, never accepting the match.
+  [ -f "$evidence" ] || { echo "$h: the seeded structural record is gone"; return 1; }
+  run_stop_receipts() {
+    run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+      CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" \
+      bash "$(hook_for "$h")" <<<"{\"session_id\":\"$1\",\"last_assistant_message\":\"Done.\"}"
+  }
+  run_stop_receipts unknown-turn-3
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 3 ] || { echo "$h: $output; calls=$(calls ruff)"; return 1; }
+  [[ "$output" == *'receipt recorded as unverified (deferred to the push gate)'* ]] \
+    || { echo "$h deferred Stop accepted the seeded record: $output"; return 1; }
+  jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and .deferred == ["checks for committed paths"]' "$evidence" >/dev/null \
+    || { echo "$h: record after the deferral: $(cat "$evidence")"; return 1; }
+  # In an empty store, the deferred Stop writes no pass receipt and no
+  # verified record: only the unverified deferred one.
+  rm -f "$TRELLIS_HOME/state/stop-receipts/"* "$evidence"
+  run_stop_receipts unknown-turn-2
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 4 ] || { echo "$h: $output; calls=$(calls ruff)"; return 1; }
+  [ -z "$(receipt_files)" ] || { echo "$h deferred Stop wrote a pass receipt"; return 1; }
+  jq -e '.checks_run == 0 and .unverified == "deferred to the push gate"' "$evidence" >/dev/null \
+    || { echo "$h deferred Stop wrote a verified record: $(cat "$evidence" 2>/dev/null)"; return 1; }
+}
+@test "Claude deferral with a passing cache-eligible check neither reuses nor writes a pass" { assert_deferral_never_reuses_or_writes_pass claude; }
+@test "Codex deferral with a passing cache-eligible check neither reuses nor writes a pass" { assert_deferral_never_reuses_or_writes_pass codex; }
+
+# Every pytest layout Stop recognizes is a suite, whatever other manifest the
+# package has: a standalone .pytest.ini, a tox.ini [pytest] section, a
+# conftest or test-named files. Each is named, and the Stop writes and reuses
+# no pass receipt and no structural record.
+@test "every pytest layout is named and earns no reusable or structural pass (both adapters)" {
+  local layout h runs=0
+  seed_ruff
+  for layout in .pytest.ini tox.ini conftest.py test_unit.py unit_test.py; do
+    rm -f "$PROJECT_DIR/.pytest.ini" "$PROJECT_DIR/tox.ini" "$PROJECT_DIR/conftest.py" "$PROJECT_DIR/test_unit.py" "$PROJECT_DIR/unit_test.py"
+    case "$layout" in
+      *.ini) printf '[pytest]\n' > "$PROJECT_DIR/$layout" ;;
+      *) printf 'x = 1\n' > "$PROJECT_DIR/$layout" ;;
+    esac
+    for h in claude codex; do
+      run_stop "$h"
+      runs=$((runs + 1))
+      [ "$status" -eq 0 ] || { echo "$layout $h: $output"; return 1; }
+      note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: pytest.' || { echo "$layout $h: $output"; return 1; }
+      run_stop "$h"
+      runs=$((runs + 1))
+      ! reused || { echo "$layout $h reused a pass: $output"; return 1; }
+      [ "$(calls ruff)" -eq "$runs" ] || { echo "$layout $h: ruff ran $(calls ruff) of $runs times"; return 1; }
+      [ -z "$(receipt_files)" ] || { echo "$layout $h wrote a pass receipt"; return 1; }
+      [ -z "$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)" ] || { echo "$layout $h wrote a structural record"; return 1; }
+    done
+  done
+}
+
+@test "an indented pytest TOML table with custom names is deferred by both adapters" {
+  local h
+  seed_ruff
+  printf '  [tool.pytest.ini_options]\npython_files = ["custom_*.py"]\n' > "$PROJECT_DIR/pyproject.toml"
+  printf 'def test_fixture():\n    pass\n' > "$PROJECT_DIR/custom_suite.py"
+  for h in claude codex; do
+    run_stop "$h"
+    [ "$status" -eq 0 ] || { echo "$h: $output"; return 1; }
+    note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: pytest.' || { echo "$h: $output"; return 1; }
+    [ -z "$(receipt_files)" ] || { echo "$h wrote a pass receipt"; return 1; }
+    [ -z "$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)" ] || { echo "$h wrote a structural record"; return 1; }
+  done
+}
 
 # Keep ordinary system tools but exclude shasum from PATH: this reproduces an
 # Arch-style host with sha256sum and no Perl shasum, including in the actual
@@ -453,6 +581,7 @@ EOF
   seed_ruff
   make_fake_tool mypy
   make_fake_tool pytest
+  touch "$PROJECT_DIR/test_changed.py"
   printf '[tool.mypy]\n' > "$PROJECT_DIR/pyproject.toml"
   printf '.venv/\n' > "$PROJECT_DIR/.gitignore"
   run_stop claude
@@ -541,6 +670,8 @@ EOF
   [ "$status" -eq 0 ] || { echo "$h: prompt failed: $output"; return 1; }
   baseline="$(find "$TRELLIS_HOME/state/turn-baseline" -type f -name "$h.*")"
   [ -f "$baseline" ] || { echo "$h: prompt baseline missing"; return 1; }
+  publish_fixture_baseline "$h" retry-after-interrupt
+  publish_fixture_baseline "$h" reuse-after-interrupt
   printf 'changed after prompt\n' >> "$PROJECT_DIR/app.py"
   env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 FAKE_STATE="$FAKE_STATE" \
@@ -564,10 +695,10 @@ EOF
   [ -z "$(receipt_files)" ] || { echo "$h: interrupted check wrote a pass receipt"; return 1; }
   [ ! -e "$baseline" ] || { echo "$h: interrupted check published a carry"; return 1; }
   : > "$FAKE_STATE/allow-finish"
-  run_stop "$h"
+  run_stop_with_session "$h" retry-after-interrupt
   [ "$status" -eq 0 ] || { echo "$h: retry failed: $output"; return 1; }
   [ "$(calls ruff)" -eq 2 ] || { echo "$h: interrupted run was reused"; return 1; }
-  run_stop "$h"
+  run_stop_with_session "$h" reuse-after-interrupt
   [ "$status" -eq 0 ] && reused || { echo "$h: complete retry did not earn reuse: $output"; return 1; }
   [ "$(calls ruff)" -eq 2 ]
 }
@@ -626,74 +757,75 @@ assert_unsafe_receipt_refused() {
 
 @test "the first planned failure blocks even when a later check fails sooner" {
   seed_ruff
-  seed_npm_test
+  seed_go_lint
   printf 1 > "$FAKE_STATE/ruff.sleep"
   printf 1 > "$FAKE_STATE/ruff.exit"
   printf 'RUFF' > "$FAKE_STATE/ruff.out"
-  printf 1 > "$FAKE_STATE/npm.exit"
-  printf 'TEST' > "$FAKE_STATE/npm.out"
+  printf 1 > "$FAKE_STATE/golangci-lint.exit"
+  printf 'GOLANGCI' > "$FAKE_STATE/golangci-lint.out"
   run_stop claude
   [ "$status" -eq 2 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): RUFF" ]
+  # The deferred go test is named after the failure.
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = $'lint (ruff): RUFF\nstop-verify: tests deferred to the push gate, not run at Stop: go test.' ]
 }
 
 @test "a decisive failure stops the checks still running; none outlives the hook" {
   seed_ruff
-  seed_npm_test
+  seed_go_lint
   printf 1 > "$FAKE_STATE/ruff.exit"
-  printf 30 > "$FAKE_STATE/npm.sleep"
+  printf 30 > "$FAKE_STATE/golangci-lint.sleep"
   local start=$SECONDS
   run_stop claude FAKE_DONE=1
   [ "$status" -eq 2 ]
   [ $((SECONDS - start)) -lt 20 ]
   printf '%s' "$output" | jq -e '.reason | startswith("lint (ruff)")' >/dev/null
   sleep 1
-  [ ! -e "$FAKE_STATE/npm.done" ]
-  run pgrep -f "$FAKE_BIN/npm"
+  [ ! -e "$FAKE_STATE/golangci-lint.done" ]
+  run pgrep -f "$FAKE_BIN/golangci-lint"
   [ "$status" -eq 1 ]
 }
 
-# The job shells die at once on TERM, but a check may shut down slowly (npm
-# forwards TERM and waits for its child). The hook returns only once every
+# The job shells die at once on TERM, but a check may shut down slowly (a
+# linter that forwards TERM and waits for its child). The hook returns only once every
 # signalled check has exited, so nothing is left even with no grace period.
 @test "a check that exits slowly on TERM is gone when the hook returns" {
   local harness
   seed_ruff
-  seed_npm_test
+  seed_go_lint
   printf 1 > "$FAKE_STATE/ruff.exit"
-  printf 30 > "$FAKE_STATE/npm.sleep"
-  perl -0pi -e 's/^(my \(\$n, \$s\))/\$SIG{TERM} = sub { select(undef, undef, undef, 1.5); exit 143 };\n$1/m' "$FAKE_BIN/npm"
-  grep -q 'SIG{TERM}' "$FAKE_BIN/npm"
+  printf 30 > "$FAKE_STATE/golangci-lint.sleep"
+  perl -0pi -e 's/^(my \(\$n, \$s\))/\$SIG{TERM} = sub { select(undef, undef, undef, 1.5); exit 143 };\n$1/m' "$FAKE_BIN/golangci-lint"
+  grep -q 'SIG{TERM}' "$FAKE_BIN/golangci-lint"
   for harness in claude codex; do
     run_stop "$harness" FAKE_DONE=1
     if [ "$harness" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
     printf '%s' "$output" | grep -q 'lint (ruff)' || { echo "$harness: $output"; false; }
-    run pgrep -f "$FAKE_BIN/npm"
-    [ "$status" -eq 1 ] || { echo "$harness: npm outlived the hook: $output"; false; }
-    [ ! -e "$FAKE_STATE/npm.done" ]
+    run pgrep -f "$FAKE_BIN/golangci-lint"
+    [ "$status" -eq 1 ] || { echo "$harness: golangci-lint outlived the hook: $output"; false; }
+    [ ! -e "$FAKE_STATE/golangci-lint.done" ]
   done
 }
 
 @test "independent checks run concurrently" {
   seed_ruff
-  seed_npm_test
-  printf npm > "$FAKE_STATE/ruff.meet"
-  printf ruff > "$FAKE_STATE/npm.meet"
+  seed_go_lint
+  printf golangci-lint > "$FAKE_STATE/ruff.meet"
+  printf ruff > "$FAKE_STATE/golangci-lint.meet"
   run_stop claude
   [ "$status" -eq 0 ]
   [ "$(calls ruff)" -eq 1 ]
-  [ "$(calls npm)" -eq 1 ]
+  [ "$(calls golangci-lint)" -eq 1 ]
   # Each saw the other start before it finished. One after the other, the
   # first would wait out its 60 seconds alone and leave no mark.
   [ -e "$FAKE_STATE/ruff.met" ]
-  [ -e "$FAKE_STATE/npm.met" ]
+  [ -e "$FAKE_STATE/golangci-lint.met" ]
 }
 
-@test "a stop_checks.fast value in .trellis.json has no effect on the test step" {
+@test "a stop_checks.fast value in .trellis.json is never named or run" {
   seed_npm_test
   make_fake_tool fasttest
   # Committed, on a fetched origin/main, and in the working tree: none of it
-  # can swap the detected suite for an agent-chosen command.
+  # can add an agent-chosen command to Stop.
   printf '%s\n' '{"schema_version":1,"project_id":"fixture","stop_checks":{"fast":"fasttest"}}' > "$PROJECT_DIR/.trellis.json"
   # The host config names another project only; the repo cannot add one.
   write_host_fast fasttest /elsewhere/project
@@ -706,13 +838,8 @@ assert_unsafe_receipt_refused() {
   run_stop claude
   [ "$status" -eq 0 ]
   [ "$(calls fasttest)" -eq 0 ]
-  [ "$(calls npm)" -eq 1 ]
-  printf 4 > "$FAKE_STATE/npm.exit"
-  echo 'x = 2' > "$PROJECT_DIR/app.js"
-  run_stop claude
-  [ "$status" -eq 2 ]
-  printf '%s' "$output" | jq -e '.reason | startswith("test (npm run test)")' >/dev/null
-  [ "$(calls fasttest)" -eq 0 ]
+  [ "$(calls npm)" -eq 0 ]
+  note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: package test script.'
 }
 
 # write_host_fast <command> [root] [mode] — projects.<root>.stop_checks.fast in
@@ -733,34 +860,31 @@ note() {
   printf '%s' "$output" | jq -r '.additionalContext // .systemMessage // empty'
 }
 
-@test "a host stop_checks.fast replaces the test step and its failure still blocks (both adapters)" {
+@test "a host stop_checks.fast is named as retired and never runs (both adapters)" {
   seed_npm_test
   make_fake_tool fasttest
   write_host_fast fasttest
-  run_stop claude
-  [ "$status" -eq 0 ]
-  run_stop codex
-  [ "$status" -eq 0 ]
-  [ "$(calls fasttest)" -eq 2 ]
-  [ "$(calls npm)" -eq 0 ]
-  note | grep -q 'ran stop_checks.fast from TRELLIS_HOME config.json (fasttest)'
   printf 4 > "$FAKE_STATE/fasttest.exit"
   run_stop claude
-  [ "$status" -eq 2 ]
-  printf '%s' "$output" | jq -e '.reason | startswith("test (stop_checks.fast: fasttest)")' >/dev/null
+  [ "$status" -eq 0 ]
+  note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: package test script.'
+  note | grep -qxF 'stop-verify: stop_checks.fast (fasttest) is retired and never runs: the push gate runs only tracked commands, so cover it with PROCESS_GATE_TEST_CMD.'
   run_stop codex
-  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("test (stop_checks.fast: fasttest)"))' >/dev/null
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.decision == null' >/dev/null
+  note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: package test script.'
+  note | grep -qxF 'stop-verify: stop_checks.fast (fasttest) is retired and never runs: the push gate runs only tracked commands, so cover it with PROCESS_GATE_TEST_CMD.'
+  [ "$(calls fasttest)" -eq 0 ]
   [ "$(calls npm)" -eq 0 ]
 }
 
-@test "the host entry is keyed by the main checkout: a linked worktree uses it, another root's does not apply" {
+@test "the host entry is keyed by the main checkout: a linked worktree names it, another root's does not apply" {
   seed_npm_test
   make_fake_tool fasttest
   write_host_fast fasttest /elsewhere/project
   run_stop claude
   [ "$status" -eq 0 ]
-  [ "$(calls fasttest)" -eq 0 ]
-  [ "$(calls npm)" -eq 1 ]
+  ! note | grep -q 'stop_checks.fast'
   write_host_fast fasttest
   git -C "$PROJECT_DIR" add package.json app.js
   git -C "$PROJECT_DIR" commit -qm seed
@@ -771,8 +895,9 @@ note() {
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$wt" PROCESS_GATE_NO_RECEIPTS=1 \
     FAKE_STATE="$FAKE_STATE" bash -c 'cd "$1" && bash "$2" <<< "{}"' _ "$wt" "$HOOKS_DIR/stop-verify.sh"
   [ "$status" -eq 0 ]
-  [ "$(calls fasttest)" -eq 1 ]
-  [ "$(calls npm)" -eq 1 ]
+  note | grep -q 'stop_checks.fast (fasttest)'
+  [ "$(calls fasttest)" -eq 0 ]
+  [ "$(calls npm)" -eq 0 ]
 }
 
 @test "a host config that is loose, symlinked or in a writable directory is ignored and says so" {
@@ -794,7 +919,7 @@ note() {
     run_stop claude
     [ "$status" -eq 0 ] || { echo "$case_: $output"; false; }
     [ "$(calls fasttest)" -eq 0 ] || { echo "$case_ ran the fast suite"; false; }
-    [ "$(calls npm)" -eq "$n" ] || { echo "$case_ skipped the detected suite"; false; }
+    [ "$(calls npm)" -eq 0 ] || { echo "$case_ ran the package test script"; false; }
     note | grep -q 'stop_checks.fast ignored: TRELLIS_HOME config.json must be a regular file you own with mode 0600 or stricter' \
       || { echo "$case_: $output"; false; }
     rm -f "$TRELLIS_HOME/config.json"
@@ -806,10 +931,7 @@ note() {
   run_stop codex
   [ "$(calls fasttest)" -eq 0 ]
   note | grep -q 'stop_checks.fast ignored'
-  # A reused pass keeps the note beside its own.
-  run_stop codex
-  reused
-  note | grep -q 'stop_checks.fast ignored'
+  ! note | grep -q 'stop_checks.fast (fasttest)'
 }
 
 @test "a host config owned by another uid is ignored; an inherited EUID changes nothing" {
@@ -828,13 +950,15 @@ note() {
   make_fake_tool fasttest
   run_stop claude EUID=0
   [ "$status" -eq 0 ]
+  note | grep -q 'stop_checks.fast (fasttest)'
   echo 'x = 2' > "$PROJECT_DIR/app.js"
   run_stop codex EUID="$((uid + 1))"
-  [ "$(calls fasttest)" -eq 2 ]
+  note | grep -q 'stop_checks.fast (fasttest)'
+  [ "$(calls fasttest)" -eq 0 ]
   [ "$(calls npm)" -eq 0 ]
 }
 
-@test "a malformed host value or unreadable config runs the full test step and says so" {
+@test "a malformed host value or unreadable config is reported and still nothing runs" {
   seed_npm_test
   make_fake_tool fasttest
   local r="$PROJECT_DIR" cfg n=0
@@ -851,12 +975,12 @@ note() {
     run_stop claude
     [ "$status" -eq 0 ] || { echo "$cfg: $output"; false; }
     [ "$(calls fasttest)" -eq 0 ] || { echo "$cfg ran the fast suite"; false; }
-    [ "$(calls npm)" -eq "$n" ] || { echo "$cfg skipped the detected suite"; false; }
+    [ "$(calls npm)" -eq 0 ] || { echo "$cfg ran the package test script"; false; }
     note | grep -q 'stop_checks.fast in TRELLIS_HOME config.json is unreadable or malformed' || { echo "$cfg: $output"; false; }
   done
 }
 
-@test "a fast run is never reused and writes no pass receipt (both adapters)" {
+@test "a named fast command never runs and Stop writes no pass receipt (both adapters)" {
   seed_npm_test
   make_fake_tool fasttest
   write_host_fast fasttest
@@ -865,7 +989,7 @@ note() {
   run_stop codex
   run_stop codex
   [ "$status" -eq 0 ]
-  [ "$(calls fasttest)" -eq 4 ]
+  [ "$(calls fasttest)" -eq 0 ]
   local out="$output"
   run grep -q 'checks reused, not re-run' <<< "$out"
   [ "$status" -eq 1 ]
@@ -1049,375 +1173,6 @@ EOF
   [ -z "$(receipt_files)" ]
 }
 
-# make_pm <install root> <package dir> <name> <bin name> <script> — an installed
-# package manager: <bin name> on <install root>/bin links to <script> inside
-# the package, which logs a call and sources lib/deep/a/b/implementation.
-make_pm() {
-  local pkg="$2"
-  mkdir -p "$1/bin" "$pkg/bin" "$pkg/lib/deep/a/b"
-  printf '{"name":"%s","version":"1.0.0"}\n' "$3" > "$pkg/package.json"
-  printf 'return 0\n' > "$pkg/lib/deep/a/b/implementation"
-  cat > "$pkg/bin/$5" <<'EOF'
-#!/usr/bin/perl
-use Cwd "abs_path";
-(my $n = $0) =~ s{.*/}{};
-open(my $c, ">>", "$ENV{FAKE_STATE}/calls") or die; print $c "$n @ARGV\n"; close $c;
-(my $here = abs_path($0)) =~ s{/[^/]*$}{};
-open(my $i, "<", "$here/../lib/deep/a/b/implementation") or die;
-exit(<$i> =~ /(\d+)/ ? $1 : 0);
-EOF
-  chmod +x "$pkg/bin/$5"
-  ln -s "$pkg/bin/$5" "$1/bin/$4"
-}
-
-@test "a package manager is bound by its whole installation tree: a deep edit forces a rerun (both adapters)" {
-  local root="$BATS_TEST_TMPDIR/node" pkg h
-  pkg="$root/lib/node_modules/npm"
-  seed_npm_test
-  rm "$FAKE_BIN/npm"
-  make_pm "$root" "$pkg" npm npm npm-cli.js
-  for h in claude codex; do
-    : > "$FAKE_STATE/calls"
-    printf 'return 0\n' > "$pkg/lib/deep/a/b/implementation"
-    run_stop "$h" PATH="$root/bin:$PATH"
-    run_stop "$h" PATH="$root/bin:$PATH"
-    [ "$status" -eq 0 ]
-    [ "$(calls npm)" -eq 1 ] || { echo "$h: a bound package manager refused reuse"; false; }
-    reused
-    # Same manifest, same launcher: only code deep in the package changes.
-    printf 'return 7\n' > "$pkg/lib/deep/a/b/implementation"
-    run_stop "$h" PATH="$root/bin:$PATH"
-    [ "$(calls npm)" -eq 2 ] || { echo "$h: a deep package edit was reused"; false; }
-    printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
-  done
-}
-
-@test "a package manager with no package root, a foreign root name, an escaping link or over 20000 entries is never reused" {
-  local root="$BATS_TEST_TMPDIR/node" pkg case_ n=0
-  pkg="$root/lib/node_modules/npm"
-  seed_npm_test
-  rm "$FAKE_BIN/npm"
-  for case_ in no-root wrong-name escape huge; do
-    rm -rf "$root"
-    make_pm "$root" "$pkg" npm npm npm-cli.js
-    case "$case_" in
-      no-root) rm "$pkg/package.json" ;;
-      wrong-name) printf '{"name":"left-pad"}\n' > "$pkg/package.json" ;;
-      escape) ln -s "$BATS_TEST_TMPDIR" "$pkg/lib/out" ;;
-      huge) perl -e 'for (1 .. 20001) { open my $f, ">", "$ARGV[0]/f$_" or die }' "$pkg/lib/deep" ;;
-    esac
-    : > "$FAKE_STATE/calls"
-    run_stop claude PATH="$root/bin:$PATH"
-    run_stop claude PATH="$root/bin:$PATH"
-    [ "$status" -eq 0 ] || { echo "$case_: $output"; false; }
-    [ "$(calls npm)" -eq 2 ] || { echo "$case_ was reused"; false; }
-  done
-  [ -z "$(receipt_files)" ]
-}
-
-@test "a corepack shim binds corepack and the corepack home it dispatches into" {
-  local root="$BATS_TEST_TMPDIR/node" pkg home="$BATS_TEST_TMPDIR/corepack-home"
-  pkg="$root/lib/node_modules/corepack"
-  seed_npm_test
-  rm "$FAKE_BIN/npm"
-  printf '{"name":"fixture","packageManager":"pnpm@9.0.0","scripts":{"test":"true"}}\n' > "$PROJECT_DIR/package.json"
-  printf 'lockfileVersion: 9\n' > "$PROJECT_DIR/pnpm-lock.yaml"
-  make_pm "$root" "$pkg" corepack pnpm pnpm.js
-  mkdir -p "$home/v1/pnpm/9.0.0/dist"
-  printf 'pnpm\n' > "$home/v1/pnpm/9.0.0/dist/pnpm.cjs"
-  run_stop claude PATH="$root/bin:$PATH" COREPACK_HOME="$home"
-  run_stop claude PATH="$root/bin:$PATH" COREPACK_HOME="$home"
-  [ "$(calls pnpm)" -eq 1 ] || { cat "$FAKE_STATE/calls"; false; }
-  reused
-  printf 'pnpm, patched\n' > "$home/v1/pnpm/9.0.0/dist/pnpm.cjs"
-  run_stop claude PATH="$root/bin:$PATH" COREPACK_HOME="$home"
-  [ "$(calls pnpm)" -eq 2 ]
-  # No corepack home to bind: corepack would fetch one; never reused.
-  run_stop claude PATH="$root/bin:$PATH" COREPACK_HOME="$BATS_TEST_TMPDIR/absent"
-  run_stop claude PATH="$root/bin:$PATH" COREPACK_HOME="$BATS_TEST_TMPDIR/absent"
-  [ "$(calls pnpm)" -eq 4 ]
-}
-
-@test "npm and pnpm config files are bound: an .npmrc or pnpm rc change reruns; a code-moving key refuses reuse" {
-  seed_npm_test
-  # pnpm's rc lives under ~/.config with XDG_CONFIG_HOME unset (setting it
-  # at all refuses reuse).
-  local f n=0 h sep
-  for f in "$PROJECT_DIR/.npmrc" "$HOME/.npmrc" "$PROJECT_DIR/pnpm-workspace.yaml" "$HOME/.config/pnpm/rc" "$HOME/.config/pnpm/auth.ini"; do
-    for h in claude codex; do
-      : > "$FAKE_STATE/calls"
-      mkdir -p "${f%/*}"
-      sep='='; [ "${f%.yaml}" = "$f" ] || sep=': '
-      printf 'fund%sfalse\n' "$sep" > "$f"
-      run_stop "$h"
-      run_stop "$h"
-      [ "$(calls npm)" -eq 1 ] || { echo "$h ${f#$BATS_TEST_TMPDIR/}: no reuse"; false; }
-      printf 'fund%strue\n' "$sep" > "$f"
-      run_stop "$h"
-      [ "$(calls npm)" -eq 2 ] || { echo "$h ${f#$BATS_TEST_TMPDIR/}: a config change was reused"; false; }
-    done
-    rm "$f"
-  done
-  for n in 'script-shell=/bin/bash' 'pnpmfile=../x.cjs' 'globalconfig=/tmp/x' 'node-options=--require x'; do
-    printf '%s\n' "$n" > "$PROJECT_DIR/.npmrc"
-    : > "$FAKE_STATE/calls"
-    run_stop claude
-    run_stop claude
-    [ "$(calls npm)" -eq 2 ] || { echo "$n was reused"; false; }
-  done
-}
-
-@test "npm and pnpm config is read only in a strict simple grammar: any other shape refuses reuse" {
-  local lib f body
-  # This unit tests grammar, not the host's npm settings or node installation.
-  # HOME is private from setup; bind both inferred and explicit global prefixes.
-  make_fake_tool node
-  : > "$HOME/.npmrc"
-  for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-    # The shapes real projects write: read and bound.
-    printf '%s\n' 'registry=https://r.example/' '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' '# c' '@s:registry=https://x/' \
-      > "$PROJECT_DIR/.npmrc"
-    printf '%s\n' 'packages:' "  - 'packages/*'" '  - "apps/*"' 'nodeLinker: hoisted' > "$PROJECT_DIR/pnpm-workspace.yaml"
-    run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" PREFIX="$PROJECT_DIR" \
-      bash -c '. "$1"; _se_pm_config "$2"' _ "$lib" "$PROJECT_DIR"
-    [ "$status" -eq 0 ] || {
-      printf '%s: plain config refused (exit=%s)\n%s\n' "${lib#"$BATS_TEST_DIRNAME"/}" "$status" "$output"
-      false
-    }
-    for body in '.npmrc registry=a\b' '.npmrc "registry"=x' '.npmrc [sec]' '.npmrc   registry=x' '.npmrc ${X}=1' \
-                'pnpm-workspace.yaml "nodeLinker": hoisted' 'pnpm-workspace.yaml ? nodeLinker' \
-                'pnpm-workspace.yaml catalog: {a: 1}' 'pnpm-workspace.yaml packages: [a]' 'pnpm-workspace.yaml x: &a 1' \
-                'pnpm-workspace.yaml y: *a' 'pnpm-workspace.yaml <<: *a' $'pnpm-workspace.yaml x: |\n  a' \
-                $'pnpm-workspace.yaml x: a\n  b' $'pnpm-workspace.yaml onlyBuiltDependencies:\n  - esbuild' \
-                'pnpm-workspace.yaml x: "a\tb"' 'pnpm-workspace.yaml x: !!str a' 'pnpm-workspace.yaml ${X}: 1'; do
-      f=${body%% *}
-      printf '' > "$PROJECT_DIR/.npmrc"
-      printf '' > "$PROJECT_DIR/pnpm-workspace.yaml"
-      printf '%s\n' "${body#* }" > "$PROJECT_DIR/$f"
-      run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" PREFIX="$PROJECT_DIR" \
-        bash -c '. "$1"; _se_pm_config "$2"' _ "$lib" "$PROJECT_DIR"
-      [ "$status" -ne 0 ] || {
-        printf '%s: admitted %s (exit=%s)\n%s\n' "${lib#"$BATS_TEST_DIRNAME"/}" "$body" "$status" "$output"
-        false
-      }
-    done
-  done
-}
-
-@test "npm/pnpm reuse only runs a package.json script: exec, dlx, pnpx, npx and unknown subcommands refuse" {
-  local lib cmd
-  mkdir -p "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool vitest 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool npm
-  make_fake_tool pnpm
-  printf '{"scripts":{"test":"vitest run","lint":"pnpm exec eslint","sub":"vitest $(cat x)","redir":"vitest > out"}}\n' > "$PROJECT_DIR/package.json"
-  export PATH="$FAKE_BIN:$PATH"
-  for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-    for cmd in "npm run test" "npm run-script test" "npm test" "pnpm run test"; do
-      run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" $cmd
-      [ "$status" -eq 0 ] && [[ "$output" == *"/node_modules/.bin/vitest"* ]] || { echo "$cmd: $status $output"; false; }
-    done
-    for cmd in "pnpm exec vitest" "pnpm dlx vitest" "npm exec vitest" "npm x vitest" "pnpm create x" "pnpm install" \
-               "npm run" "npm run -s test" "pnpm run lint" "npm run test npx" "pnpm vitest" \
-               "npm run sub" "npm run redir" "npm run missing"; do
-      run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" $cmd
-      [ "$status" -ne 0 ] || { echo "$cmd was admitted: $output"; false; }
-    done
-  done
-  # Through the hook: the test script itself reaches for a fetching launcher.
-  seed_npm_test
-  for cmd in "pnpm dlx vitest" "pnpm exec vitest" "pnpx vitest" "npm exec vitest" "npx vitest"; do
-    jq --arg c "$cmd" '.scripts.test = $c' "$PROJECT_DIR/package.json" > "$PROJECT_DIR/p.json"
-    mv "$PROJECT_DIR/p.json" "$PROJECT_DIR/package.json"
-    : > "$FAKE_STATE/calls"
-    run_stop claude
-    run_stop claude
-    [ "$(calls npm)" -eq 2 ] || { echo "a test script running '$cmd' was reused"; false; }
-  done
-}
-
-# pm_script_admitted <script>... — runs _se_pm_progs on `npm run t` for each
-# script body as "t", on both deps copies; prints the bodies it admitted.
-pm_script_admitted() {
-  local body lib
-  for body in "$@"; do
-    jq -n --arg b "$body" '{scripts: {t: $b, unit: "vitest run"}}' > "$PROJECT_DIR/package.json"
-    for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-      if bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" npm run t >/dev/null 2>&1; then
-        printf '%s\n' "$body"
-      fi
-    done
-  done
-}
-
-# setup_pm_scripts — fake npm and an in-tree vitest the scripts can name.
-setup_pm_scripts() {
-  mkdir -p "$PROJECT_DIR/node_modules/.bin" "$PROJECT_DIR/sub"
-  make_fake_tool vitest 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool npm
-  export PATH="$FAKE_BIN:$PATH"
-}
-
-# reuse_with_test_script <body> — 0 when a second Stop with that test script
-# reused the first.
-reuse_with_test_script() {
-  jq -n --arg b "$1" '{name: "fixture", scripts: {test: $b, unit: "vitest run"}}' > "$PROJECT_DIR/package.json"
-  echo "x = $RANDOM" > "$PROJECT_DIR/app.js"
-  : > "$FAKE_STATE/calls"
-  run_stop claude
-  run_stop claude
-  [ "$(calls npm)" -eq 1 ]
-}
-
-@test "pm scripts: a leading assignment, cd, export, set, source or . refuses reuse; plain vitest run keeps it" {
-  setup_pm_scripts
-  [ "$(pm_script_admitted 'vitest run' 'true && vitest run' | wc -l | tr -d ' ')" -eq 4 ]
-  [ -z "$(pm_script_admitted 'NODE_ENV=test vitest run' 'cd sub && vitest run' 'export A=1; vitest run' \
-       'set -e; vitest run' 'source sub/x; vitest run' '. sub/x; vitest run' 'exit 0')" ]
-  reuse_with_test_script 'vitest run'
-  run reuse_with_test_script 'cd sub && vitest run'
-  [ "$status" -ne 0 ]
-  run reuse_with_test_script 'NODE_ENV=test vitest run'
-  [ "$status" -ne 0 ]
-}
-
-@test "pm scripts: a flag after a nested run's script name refuses reuse unless past --" {
-  setup_pm_scripts
-  [ "$(pm_script_admitted 'npm run unit' 'npm run unit -- --watch=false' 'npm run unit -- -u' | wc -l | tr -d ' ')" -eq 6 ]
-  [ -z "$(pm_script_admitted 'npm run unit --script-shell=/bin/bash' 'npm run unit --prefix=../x' \
-       'npm run unit -s' 'npm run unit x --silent')" ]
-  # The planned command takes the same rule.
-  local lib
-  for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-    run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" npm run unit --script-shell=/bin/sh
-    [ "$status" -ne 0 ]
-  done
-  reuse_with_test_script 'npm run unit -- --watch=false'
-  run reuse_with_test_script 'npm run unit --script-shell=/bin/bash'
-  [ "$status" -ne 0 ]
-}
-
-@test "pm scripts: arguments a nested run forwards reach the script's last command and take its rules" {
-  setup_pm_scripts
-  make_fake_tool node 1 "$PROJECT_DIR/node_modules/.bin"
-  local body lib
-  # npm appends them to the script, so `node --require=preload` is what runs.
-  # Forwarded into another npm run, a second reading of -- and flags would
-  # follow: refused outright, however plain the words.
-  for body in 'npm run base -- --require=preload' 'npm run base -- -e 1' 'npm run base -- --import=x' \
-              'npm run base preload -- -c' 'npm run chain -- -r preload' 'npm run unit -- --eval=1' \
-              'npm run nest -- --watch=false' 'npm run nest -- -- -e 1' 'npm run nest x'; do
-    jq -n --arg b "$body" '{scripts: {t: $b, base: "node", chain: "true && node", unit: "vitest run", nest: "npm run unit"}}' > "$PROJECT_DIR/package.json"
-    for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-      run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" npm run t
-      [ "$status" -eq 1 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: admitted $body ($status)"; false; }
-    done
-  done
-  # Plain forwarded words to a tool outside the option families stay admitted,
-  # and npm consumes the first --: node receives app.js as its first operand.
-  [ "$(pm_script_admitted 'npm run unit -- --watch=false app.test.ts' | wc -l | tr -d ' ')" -eq 2 ]
-  jq -n '{scripts: {t: "npm run base -- app.js", base: "node"}}' > "$PROJECT_DIR/package.json"
-  for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-    run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" npm run t
-    [ "$status" -eq 0 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: node app.js refused ($status)"; false; }
-  done
-}
-
-@test "pm scripts: inline interpreter code, a word with whitespace or an outside path argument refuses reuse" {
-  setup_pm_scripts
-  printf 'x\n' > "$PROJECT_DIR/sub/input"
-  printf 'x\n' > "$BATS_TEST_TMPDIR/outside-input"
-  # A sibling of the worktree, for a relative ../ escape.
-  local sib="${PROJECT_DIR%/*}/sibling-$$-$BATS_TEST_NUMBER"
-  printf 'x\n' > "$sib"
-  local rel="$TRELLIS_HOME/releases/1.0.0"
-  mkdir -p "$rel/payload"
-  printf '{}\n' > "$rel/release.json"
-  printf 'x\n' > "$rel/payload/data"
-  [ "$(pm_script_admitted 'vitest run sub/input' "vitest run $(type -P true)" "vitest run $rel/payload/data" \
-       'vitest run --reporter=dot' | wc -l | tr -d ' ')" -eq 8 ]
-  [ -z "$(pm_script_admitted "sh -c 'vitest run'" 'bash -lc true' 'node -e 1' 'node --eval=1' 'node -pe 1' \
-       'python3 -c 1' 'perl -e 1' 'ruby -e 1' "vitest 'a b'" "vitest run $BATS_TEST_TMPDIR/outside-input" \
-       "vitest run ../${sib##*/}" "vitest run $rel/release.json" "vitest run $PROJECT_DIR/.git/config")" ]
-  rm -f "$sib"
-  reuse_with_test_script 'vitest run sub/input'
-  # A payload argument binds that release: another release.json behind the
-  # same path reruns.
-  reuse_with_test_script "vitest run $rel/payload/data"
-  printf '{"rebuilt":true}\n' > "$rel/release.json"
-  run_stop claude
-  [ "$(calls npm)" -eq 2 ] || { echo "a changed release behind a script argument was reused"; false; }
-  run reuse_with_test_script "vitest run $BATS_TEST_TMPDIR/outside-input"
-  [ "$status" -ne 0 ]
-  run reuse_with_test_script 'node -e 1'
-  [ "$status" -ne 0 ]
-}
-
-@test "pm scripts follow an allowlist grammar: globs, ~, escaping flag values, wrappers and loader options refuse" {
-  setup_pm_scripts
-  make_fake_tool tsc 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool eslint 1 "$PROJECT_DIR/node_modules/.bin"
-  mkdir -p "$PROJECT_DIR/src"
-  # A link inside the worktree that leads out of it.
-  ln -s "$BATS_TEST_TMPDIR" "$PROJECT_DIR/out-link"
-  [ "$(pm_script_admitted 'vitest run' 'tsc --noEmit && vitest run --reporter=dot' 'eslint src --max-warnings=0' \
-       'vitest run --config=sub/vitest.config.ts' 'npm run unit -- src/a.test.ts' | wc -l | tr -d ' ')" -eq 10 ]
-  local refused
-  refused=$(pm_script_admitted 'vitest run src/*.test.ts' 'vitest run ~/x' 'vitest run --config=../x' 'eslint -c../x src' \
-    'env node -e 1' 'nice tsc' 'timeout 5 vitest' 'node -r ./x src' 'python -m pytest' 'node --import=./x src' \
-    'vitest run "src"' 'vitest run || true' 'vitest run; true' 'vitest run https://example.com/x' \
-    'vitest run src/../../x' 'vitest run src/../src' 'npm run unit -- ../x' 'eval true' 'unset A' 'command vitest' \
-    'exec vitest' 'xargs vitest' 'vitest run out-link/x' 'vitest run out-link' 'vitest run --dir=out-link/x')
-  [ -z "$refused" ] || { echo "admitted: $refused"; false; }
-  # Through the hook: a refused form reruns, an admitted chain reuses (with
-  # no link out of the worktree left in it, which alone refuses reuse).
-  mv "$PROJECT_DIR/out-link" "$BATS_TEST_TMPDIR/out-link.moved"
-  reuse_with_test_script 'tsc --noEmit && vitest run --reporter=dot'
-  run reuse_with_test_script 'vitest run src/*.test.ts'
-  [ "$status" -ne 0 ]
-  run reuse_with_test_script 'timeout 5 vitest'
-  [ "$status" -ne 0 ]
-}
-
-@test "pm scripts: value-taking options only attached, every shell family, and a backstop on inline-code flags" {
-  setup_pm_scripts
-  make_fake_tool python3 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool fish 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool csh 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool mytool 1 "$PROJECT_DIR/node_modules/.bin"
-  make_fake_tool busybox 1 "$PROJECT_DIR/node_modules/.bin"
-  printf 'print(1)\n' > "$PROJECT_DIR/script.py"
-  [ "$(pm_script_admitted 'python3 -Wignore script.py' 'python3 -u -Xdev script.py' 'mytool --check src' \
-       | wc -l | tr -d ' ')" -eq 6 ]
-  local refused
-  refused=$(pm_script_admitted 'python3 -W ignore -c x' 'python3 -W ignore script.py' 'python3 -X dev script.py' \
-    'python3 script.py -c x' 'python3 script.py -m x' 'python3 -Wignore -Ecode script.py' \
-    'fish -c x' 'csh -c x' 'fish -lc x' 'mytool -e x' 'mytool -r x' 'mytool --eval=x' 'mytool --require x' \
-    'mytool -p x' 'mytool --import=x' 'busybox sh -ec x' 'busybox sh -c x')
-  [ -z "$refused" ] || { echo "admitted: $refused"; false; }
-  reuse_with_test_script 'python3 -Wignore script.py'
-  run reuse_with_test_script 'python3 -W ignore -c x'
-  [ "$status" -ne 0 ]
-}
-
-@test "a script program outside the worktree must itself be bound: an outside script refuses, a tree one reuses" {
-  seed_npm_test
-  local outside="$BATS_TEST_TMPDIR/outside-bin"
-  mkdir -p "$outside" "$PROJECT_DIR/node_modules/.bin"
-  printf '#!/usr/bin/perl\nexit 0;\n' > "$outside/checker"
-  chmod +x "$outside/checker"
-  jq '.scripts.test = "checker --all"' "$PROJECT_DIR/package.json" > "$PROJECT_DIR/p.json"
-  mv "$PROJECT_DIR/p.json" "$PROJECT_DIR/package.json"
-  run_stop claude PATH="$FAKE_BIN:$outside:$PATH"
-  run_stop claude PATH="$FAKE_BIN:$outside:$PATH"
-  [ "$(calls npm)" -eq 2 ] || { echo "an outside script program was reused"; false; }
-  cp "$outside/checker" "$PROJECT_DIR/node_modules/.bin/checker"
-  : > "$FAKE_STATE/calls"
-  run_stop claude PATH="$FAKE_BIN:$outside:$PATH"
-  run_stop claude PATH="$FAKE_BIN:$outside:$PATH"
-  [ "$(calls npm)" -eq 1 ] || { echo "a node_modules/.bin program refused reuse"; false; }
-}
-
 # pnpm_shim <9|11> <shim> <target> <NODE_PATH> — a node_modules/.bin shim
 # byte for byte as pnpm writes it (8 writes the 9 shape), running <target>
 # (relative to the shim's directory) through node.
@@ -1444,7 +1199,8 @@ pnpm_shim() {
 }
 
 # seed_pnpm_tsc — a TypeScript project whose tsc is pnpm's shim layout, and a
-# native node (a copy of true) first on PATH as $SHIM_NODE_BIN/node.
+# native interpreter first on PATH as $SHIM_NODE_BIN/node. Its fixture entry
+# point returns the input inventory when Stop asks for it.
 seed_pnpm_tsc() {
   export SHIM_NODE_BIN="$BATS_TEST_TMPDIR/nodebin"
   PNPM_PKG="$PROJECT_DIR/node_modules/.pnpm/typescript@5.0.0/node_modules"
@@ -1452,8 +1208,14 @@ seed_pnpm_tsc() {
   printf 'node_modules/\n' > "$PROJECT_DIR/.gitignore"
   printf '{}\n' > "$PROJECT_DIR/tsconfig.json"
   echo 'export const x = 1;' > "$PROJECT_DIR/app.ts"
-  printf '#!/usr/bin/env node\n' > "$PNPM_PKG/typescript/bin/tsc"
-  cp "$(type -P true)" "$SHIM_NODE_BIN/node"
+  cat > "$PNPM_PKG/typescript/bin/tsc" <<'EOF'
+#!/usr/bin/perl
+use Cwd qw(abs_path);
+my $entry = abs_path($0);
+$entry =~ s{/node_modules/.*}{};
+print "$entry/app.ts\n" if grep { $_ eq "--listFilesOnly" } @ARGV;
+EOF
+  cp /usr/bin/perl "$SHIM_NODE_BIN/node"
   PNPM_NP="$PNPM_PKG/typescript/node_modules:$PNPM_PKG:$PROJECT_DIR/node_modules/.pnpm/node_modules"
   make_fake_tool npx
 }
@@ -1464,14 +1226,14 @@ seed_pnpm_tsc() {
   for v in 9 11; do
     pnpm_shim "$v" "$PROJECT_DIR/node_modules/.bin/tsc" ../.pnpm/typescript@5.0.0/node_modules/typescript/bin/tsc "$PNPM_NP"
     for h in claude codex; do
-      cp "$(type -P true)" "$SHIM_NODE_BIN/node.new" && mv "$SHIM_NODE_BIN/node.new" "$SHIM_NODE_BIN/node"
+      cp /usr/bin/perl "$SHIM_NODE_BIN/node.new" && mv "$SHIM_NODE_BIN/node.new" "$SHIM_NODE_BIN/node"
       run_stop "$h" PATH="$FAKE_BIN:$SHIM_NODE_BIN:$PATH"
       [ "$status" -eq 0 ]
       run_stop "$h" PATH="$FAKE_BIN:$SHIM_NODE_BIN:$PATH"
       [ "$status" -eq 0 ]
       reused || { echo "pnpm $v $h: the shim refused reuse: $output"; false; }
       # Same path, same bytes, a new file: what an in-place upgrade looks like.
-      cp "$(type -P true)" "$SHIM_NODE_BIN/node.new" && mv "$SHIM_NODE_BIN/node.new" "$SHIM_NODE_BIN/node"
+      cp /usr/bin/perl "$SHIM_NODE_BIN/node.new" && mv "$SHIM_NODE_BIN/node.new" "$SHIM_NODE_BIN/node"
       run_stop "$h" PATH="$FAKE_BIN:$SHIM_NODE_BIN:$PATH"
       run reused
       [ "$status" -eq 1 ] || { echo "pnpm $v $h: a replaced node was reused"; false; }
@@ -1617,8 +1379,7 @@ shim_plus() {
   # Paths to trusted caches or code, wrappers and flags: never reused.
   for e in "GOPATH=$BATS_TEST_TMPDIR" "GOCACHE=$BATS_TEST_TMPDIR" "GOMODCACHE=$BATS_TEST_TMPDIR" "GOWORK=off" \
            "GOTOOLCHAIN=local" "CARGO_HOME=$BATS_TEST_TMPDIR" "CARGO_TARGET_DIR=$BATS_TEST_TMPDIR" \
-           "CARGO_ENCODED_RUSTFLAGS=-Cx" "RUSTDOCFLAGS=-Zx" "RUSTC_BOOTSTRAP=1" "GIT_SSH_COMMAND=ssh" "GIT_EDITOR=vim" \
-           "GIT_CONFIG_GLOBAL=$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1; do
+           "CARGO_ENCODED_RUSTFLAGS=-Cx" "RUSTDOCFLAGS=-Zx" "RUSTC_BOOTSTRAP=1" "GIT_SSH_COMMAND=ssh" "GIT_EDITOR=vim"; do
     run_stop claude "$e"
     run_stop claude "$e"
     [ "$status" -eq 0 ]
@@ -1633,29 +1394,30 @@ shim_plus() {
     n=$((n + 1))
     [ "$(calls ruff)" -eq "$n" ] || { echo "$e refused reuse"; false; }
   done
-}
-
-# seed_toolchain <cargo|go> — a project the hook checks with a fake cargo or go.
-seed_toolchain() {
-  make_fake_tool "$1"
-  if [ "$1" = cargo ]; then printf '[package]\nname = "x"\n' > "$PROJECT_DIR/Cargo.toml"
-  else printf 'module x\n' > "$PROJECT_DIR/go.mod"; fi
-}
-
-@test "a Rust or Go check is never reused, even as a script the closure could bind" {
-  local tool
-  for tool in cargo go; do
-    seed_toolchain "$tool"
-    : > "$FAKE_STATE/calls"
-    run_stop claude
-    run_stop claude
+  # Stop clears Git's config routing before any check, as the gate does, so
+  # it neither reaches a check nor changes the key: the last pass is reused.
+  for e in "GIT_CONFIG_GLOBAL=$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1; do
+    run_stop claude "$e"
+    run_stop claude "$e"
     [ "$status" -eq 0 ]
-    [ "$(calls "$tool")" -ge 2 ] || { echo "$tool: no check ran"; false; }
-    run reused
-    [ "$status" -eq 1 ] || { echo "$tool was reused"; false; }
-    [ -z "$(receipt_files)" ]
-    rm -f "$PROJECT_DIR/Cargo.toml" "$PROJECT_DIR/go.mod"
+    [ "$(calls ruff)" -eq "$n" ] || { echo "$e reached the reuse key"; false; }
   done
+}
+
+# Stop runs no cargo command; go vet is the toolchain check it keeps.
+@test "a Go check is never reused, even as a script the closure could bind" {
+  make_fake_tool go
+  printf 'module x\n' > "$PROJECT_DIR/go.mod"
+  git -C "$PROJECT_DIR" add go.mod
+  git -C "$PROJECT_DIR" commit -qm go
+  printf 'package x\n' > "$PROJECT_DIR/main.go"
+  run_stop claude
+  run_stop claude
+  [ "$status" -eq 0 ]
+  [ "$(calls go)" -ge 2 ] || { echo "go: no check ran"; false; }
+  run reused
+  [ "$status" -eq 1 ] || { echo "go was reused"; false; }
+  [ -z "$(receipt_files)" ]
 }
 
 @test "a native program that is not a listed interpreter is never reused" {
@@ -1667,24 +1429,6 @@ seed_toolchain() {
   run reused
   [ "$status" -eq 1 ] || { echo "a native ruff was reused"; false; }
   [ -z "$(receipt_files)" ]
-}
-
-@test "npm settings in the environment that relocate config or code refuse reuse, in any case" {
-  seed_npm_test
-  local e n=0
-  for e in "npm_config_userconfig=$HOME/other.npmrc" "NPM_CONFIG_GLOBALCONFIG=$HOME/g.npmrc" "Npm_Config_Prefix=$HOME/p" \
-           "npm_config_script_shell=/bin/sh" "NPM_CONFIG_NODE_OPTIONS=--require=x" "pnpm_config_scriptshell=/bin/sh" \
-           "npm_config_global-pnpmfile=x"; do
-    run_stop claude "$e"
-    run_stop claude "$e"
-    [ "$status" -eq 0 ]
-    n=$((n + 2))
-    [ "$(calls npm)" -eq "$n" ] || { echo "reused with $e"; false; }
-  done
-  # A setting that moves nothing keeps reuse.
-  run_stop claude npm_config_loglevel=warn
-  run_stop claude npm_config_loglevel=warn
-  [ "$(calls npm)" -eq $((n + 1)) ]
 }
 
 @test "the environment is read raw: a name bash cannot list is bound, an exported function refuses reuse" {
@@ -2143,37 +1887,6 @@ fp() { bash -c '. "$1"; _se_tree_fingerprint "$2" "$3"' _ "$HOOKS_DIR/lib/deps.s
   [ "$(calls ruff)" -eq 6 ] || { echo "a link into hook state the fingerprint leaves out was reused"; false; }
 }
 
-@test "a pm script program is judged by the binary it resolves to: a link named runner to perl, perl5.x, a link to npm" {
-  local lib body
-  setup_pm_scripts
-  ln -s /usr/bin/perl "$PROJECT_DIR/node_modules/.bin/runner"
-  ln -s /usr/bin/perl5.34 "$PROJECT_DIR/node_modules/.bin/perl5.34"
-  mkdir -p "$PROJECT_DIR/node_modules/npm/bin"
-  printf '#!/usr/bin/env node\n' > "$PROJECT_DIR/node_modules/npm/bin/npm-cli.js"
-  chmod +x "$PROJECT_DIR/node_modules/npm/bin/npm-cli.js"
-  ln -s ../npm/bin/npm-cli.js "$PROJECT_DIR/node_modules/.bin/tool"
-  for body in 'runner -S ext_script' 'perl5.34 -S ext_script' 'tool run evil'; do
-    jq -n --arg b "$body" '{scripts: {t: $b, evil: "true"}}' > "$PROJECT_DIR/package.json"
-    for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-      run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" npm run t
-      [ "$status" -eq 1 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: admitted $body ($status)"; false; }
-    done
-  done
-}
-
-@test "pnpm run with a -- is refused: pnpm passes it on where npm consumes it" {
-  local lib
-  setup_pm_scripts
-  make_fake_tool pnpm
-  for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-    jq -n '{scripts: {t: "vitest run"}}' > "$PROJECT_DIR/package.json"
-    run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" pnpm run t -- --watch=false
-    [ "$status" -eq 1 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: pnpm run t -- admitted ($status)"; false; }
-    run bash -c '. "$1"; shift; _se_pm_progs "$@"' _ "$lib" "$PROJECT_DIR" "$PROJECT_DIR" npm run t -- --watch=false
-    [ "$status" -eq 0 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: npm run t -- refused ($status)"; false; }
-  done
-}
-
 @test "a program path outside the plain bytes, or an empty or relative PATH entry, is never reused" {
   local p
   seed_ruff
@@ -2192,31 +1905,6 @@ fp() { bash -c '. "$1"; _se_tree_fingerprint "$2" "$3"' _ "$HOOKS_DIR/lib/deps.s
       /bin/bash "$HOOKS_DIR/stop-verify.sh" <<< '{}'
     [ "$status" -eq 0 ]
     [ "$(calls ruff)" -eq 2 ] || { echo "reused with PATH=$p"; false; }
-  done
-}
-
-@test "relocating npm and pnpm settings refuse reuse: env outside a short safe list, workspace and dir keys, .corepack.env" {
-  local lib e body
-  seed_npm_test
-  # The environment: anything but loglevel, color, fund, audit, progress,
-  # yes and update-notifier.
-  for e in "pnpm_config_dir=$BATS_TEST_TMPDIR" "npm_config_workspaces=true" "NPM_CONFIG_WORKSPACE=x" "npm_config_registry=x"; do
-    : > "$FAKE_STATE/calls"
-    run_stop claude "$e"
-    run_stop claude "$e"
-    [ "$(calls npm)" -eq 2 ] || { echo "reused with $e"; false; }
-  done
-  for lib in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
-    for body in 'workspaces=true' 'dir=../x' 'include-workspace-root=true' 'recursive=true' 'virtual-store-dir=/x' 'node-gyp=/x'; do
-      printf '%s\n' "$body" > "$PROJECT_DIR/.npmrc"
-      run bash -c '. "$1"; _se_pm_config "$2"' _ "$lib" "$PROJECT_DIR"
-      [ "$status" -ne 0 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: admitted $body"; false; }
-    done
-    printf '' > "$PROJECT_DIR/.npmrc"
-    printf 'COREPACK_HOME=/x\n' > "$PROJECT_DIR/.corepack.env"
-    run bash -c '. "$1"; _se_pm_config "$2"' _ "$lib" "$PROJECT_DIR"
-    [ "$status" -ne 0 ] || { echo "${lib#"$BATS_TEST_DIRNAME"/}: a .corepack.env was admitted"; false; }
-    mv "$PROJECT_DIR/.corepack.env" "$BATS_TEST_TMPDIR/corepack.env.$RANDOM"
   done
 }
 

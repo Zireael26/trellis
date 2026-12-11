@@ -10,7 +10,7 @@ are fragments authored here against ruff's and mypy's own rule sets.
 
 | File | Owns | Lane |
 |---|---|---|
-| `ruff-fragment.toml` | Per-line pattern rules | `post-edit-verify` (per file), `stop-verify` (repo) |
+| `ruff-fragment.toml` | Per-line pattern rules | `stop-verify` (repo) |
 | `mypy-fragment.ini` | Type-flow rules | `stop-verify` (repo) |
 | `fixtures/{red,green}.py` | The profile's self-test | § Self-test |
 
@@ -90,8 +90,8 @@ Two mechanism limits cause that split:
   a partial-component wildcard — `test_*` fails config parsing with "Patterns must be
   fully-qualified module names" — so flat test modules cannot be named this way at all.
 - **`exclude` is ignored for explicitly-passed files.** It filters directory recursion
-  only, so it covers `stop-verify`'s repo-wide run and does nothing for
-  `post-edit-verify`'s per-file run.
+  only, so it covers `stop-verify`'s repo-wide run and does nothing for an explicit
+  per-file `mypy` invocation.
 
 For a flat layout, add to the project's `[mypy]` section:
 

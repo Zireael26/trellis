@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
+# Pin the Stop environment without changing the push gate or marker CLI.
+if [ -z "${1:-}" ]; then
+  export DOCKER_HOST=unix:///nonexistent/docker.sock
+  unset DOCKER_CONTEXT CONTAINER_HOST
+fi
 # spec-gate.sh — mandatory-pipeline gate (spec 006). Two modes:
 #   --gate  : harness-neutral CLI for the pre-push hook (the LOAD-BEARING teeth).
 #             Prints the remedy on a block and exits 1; else exits 0.
@@ -31,7 +36,7 @@ fi
 _sg_cli_mode="${1:-}"
 _sg_input=''
 [ -n "$_sg_cli_mode" ] || _sg_input=$(cat 2>/dev/null || true)
-# Same strict fallback as decision-receipt: a missing jq must not make a
+# Strict fallback: a missing jq must not make a
 # genuine reentrant Stop loop. Never execute a project/PATH Python shim.
 _sg_trusted_python() {
   local candidate="$1" resolve resolved info uid mode magic root physical me

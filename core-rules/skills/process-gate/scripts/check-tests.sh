@@ -73,6 +73,7 @@ if [ "$(pg_parse_mode "$@")" = push ]; then
 fi
 pg_verdict_inputs=""
 pg_check_scratch=""
+pg_suite_inventory=""
 mutation_work=""
 pg_check_pids=()
 pg_cleanup_check_tests() {
@@ -85,6 +86,7 @@ pg_cleanup_check_tests() {
   [ -z "${pg_tests_receipt_file:-}" ] || rm -f "$pg_tests_receipt_file"
   [ -z "${pg_verdict_inputs:-}" ] || rm -f "$pg_verdict_inputs"
   [ -z "${pg_check_scratch:-}" ] || rm -rf "$pg_check_scratch"
+  [ -z "${pg_suite_inventory:-}" ] || rm -f "$pg_suite_inventory"
   [ -z "${mutation_work:-}" ] || rm -rf "$mutation_work"
 }
 trap 'pg_cleanup_check_tests' EXIT
@@ -114,6 +116,24 @@ while IFS= read -r git_config_var; do
 done < <(compgen -A variable GIT_CONFIG_VALUE_ || true)
 GIT_OPTIONAL_LOCKS=0
 export GIT_OPTIONAL_LOCKS
+
+# pg_mypy_config_files  (cwd is PROJECT_DIR)
+#   Returns 0 when mypy's own config section declares files. The nearest INI
+#   config wins over pyproject.toml, as in mypy and the Stop hook's twin.
+pg_mypy_config_files() {
+  local config section
+  for config in mypy.ini .mypy.ini pyproject.toml setup.cfg; do
+    [ -f "$config" ] || continue
+    case "$config" in pyproject.toml) section='tool[.]mypy' ;; *) section=mypy ;; esac
+    awk -v section="$section" '
+    /^[[:space:]]*\[/ { in_mypy = ($0 ~ ("^[[:space:]]*\\[[[:space:]]*" section "[[:space:]]*\\]")); next }
+    in_mypy && /^[[:space:]]*files[[:space:]]*=/ { found = 1 }
+    END { exit (found ? 0 : 1) }
+    ' "$config"
+    return
+  done
+  return 1
+}
 
 # pg_has_npm_script <script-name>  (cwd is PROJECT_DIR)
 #   Returns 0 only when package.json declares the named script. Portable across
@@ -148,17 +168,301 @@ pg_has_npm_script() {
 
 worst="pass"
 findings=()
+pg_typecheck_passed=0
+pg_lint_passed=0
 auto_test_language=""
 auto_missing_suites=""
+auto_inventory_unavailable=0
+auto_cargo_clippy=0
+pg_deferral_finding=""
+
+# Stop deferral guard (option A, 2026-12-08). A Stop whose only gap was a
+# by-design deferral passes with an unverified record in
+# <git-dir>/trellis-local/last-verified.json naming what it deferred here
+# (shapes: core-rules/hooks/lib/deps-heavy.sh). When that record speaks for
+# the pushed head (tree_clean, same head), this gate refuses unless it ran
+# what was deferred, in this run or as a reused verdict of its own for the
+# same tree, and saw it pass: tests for a suite, build or scope deferral,
+# typecheck or lint for theirs (or a battery declared to cover them).
+# pg_stop_deferred_names <head> prints the deferred names, one per line;
+# status 1 when no record applies. A record that claims a deferral for <head>
+# but breaks the shape binds the gate as one generic deferral. When
+# last-verified.json exists, a missing or failing python3 falls back to jq and
+# fails closed as unreadable if neither can parse it.
+pg_stop_deferred_names() {
+  local head="$1" gdir lv py_out py_rc=0 jq_out jq_rc=0 sz
+  [ -n "$head" ] || return 1
+  gdir="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
+  lv="$gdir/trellis-local/last-verified.json"
+  [ -f "$lv" ] && [ ! -L "$lv" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    py_out="$(python3 -I -B -c '
+import json, sys
+DEFERRED = "deferred to the push gate"
+path, head = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "rb") as handle:
+        raw = handle.read((1 << 20) + 1)
+    if len(raw) > (1 << 20):
+        print("checks (unreadable deferred record)")
+        sys.exit(0)
+    doc = json.loads(raw)
+except Exception:
+    print("checks (unreadable deferred record)")
+    sys.exit(0)
+if not isinstance(doc, dict):
+    sys.exit(3)
+if doc.get("unverified") != DEFERRED and "deferred" not in doc:
+    sys.exit(3)
+if doc.get("head") != head:
+    sys.exit(3)
+def integer(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+def plain(name):
+    return isinstance(name, str) and name != "" and not any(ord(c) < 32 or ord(c) == 127 for c in name)
+# Same rules as lv_record_ok (native/trellis-hooks/src/stop/verify.rs) for this shape.
+fp = doc.get("tree_fingerprint")
+names = doc.get("deferred")
+shaped = (integer(doc.get("schema_version")) and doc.get("schema_version") == 1
+    and isinstance(fp, str) and fp != "" and doc.get("head") == fp.split(" ", 1)[0]
+    and integer(doc.get("checks_run")) and doc.get("checks_run") == 0
+    and doc.get("unverified") == DEFERRED and doc.get("commands") == []
+    and isinstance(names, list) and len(names) > 0 and all(plain(n) for n in names)
+    and isinstance(doc.get("tree_clean"), bool))
+if not shaped:
+    print("checks (malformed deferred record)")
+    sys.exit(0)
+if doc["tree_clean"] is not True:
+    sys.exit(3)
+for name in names:
+    print(name)
+' "$lv" "$head" 2>/dev/null)" || py_rc=$?
+    if [ "$py_rc" -eq 3 ]; then
+      return 1
+    elif [ "$py_rc" -eq 0 ] && [ -n "$py_out" ]; then
+      printf '%s\n' "$py_out"
+      return 0
+    fi
+  fi
+  if command -v jq >/dev/null 2>&1 && sz="$(wc -c < "$lv" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
+    jq_out="$(jq -r --arg head "$head" '
+      def plain: type == "string" and length > 0 and (explode | all(. >= 32 and . != 127));
+      if type != "object" then "NONE"
+      elif (.unverified != "deferred to the push gate") and (has("deferred") | not) then "NONE"
+      elif .head != $head then "NONE"
+      else
+        ((.schema_version | type == "number" and . == 1)
+          and (.tree_fingerprint | type == "string" and length > 0 and (split(" ")[0] == $head))
+          and (.checks_run | type == "number" and . == 0)
+          and (.unverified == "deferred to the push gate")
+          and (.commands | type == "array" and length == 0)
+          and (.deferred | type == "array" and length > 0 and all(plain))
+          and (.tree_clean | type == "boolean")) as $shaped |
+        if ($shaped | not) then "BIND\nchecks (malformed deferred record)"
+        elif .tree_clean != true then "NONE"
+        else "BIND\n" + (.deferred | join("\n"))
+        end
+      end
+    ' "$lv" 2>/dev/null)" || jq_rc=$?
+    if [ "$jq_rc" -eq 0 ]; then
+      if [ "$jq_out" = "NONE" ]; then
+        return 1
+      elif [[ "$jq_out" == $'BIND\n'* ]]; then
+        printf '%s\n' "${jq_out#$'BIND\n'}"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s\n' 'checks (unreadable deferred record)'
+  return 0
+}
+
+pg_stop_deferral_guard() {
+  local head names name need_tests=0 need_typecheck=0 need_lint=0 tests_ok=0 unmet="" list="" scope="${tests_scope:-not run}"
+  pg_deferral_finding=""
+  head="${docs_head:-$(git -C "$PROJECT_DIR" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)}"
+  names="$(pg_stop_deferred_names "$head")" || return 0
+  [ -n "$names" ] || return 0
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    list="${list:+$list, }$name"
+    case "$name" in
+      'typecheck ('*) need_typecheck=1 ;; # covers tsc, mypy, go vet
+      'lint ('*|'cargo clippy') need_lint=1 ;;
+      'Go vet and golangci-lint') need_typecheck=1; need_lint=1 ;;
+      'Go vet and tests') need_typecheck=1; need_tests=1 ;;
+      *) need_tests=1 ;;
+    esac
+  done <<< "$names"
+  # A docs-only or release-metadata range ran no project suite, whatever the
+  # targeted command reported. Partial, unknown or not-run scopes miss suites.
+  if [ -z "${docs_only_files:-}" ] && [ -z "${release_metadata_class:-}" ] && [ "${pg_autodetect_complete:-1}" -eq 1 ]; then
+    case "$scope" in
+      full|'narrowed: '*) [ "${pg_tests_passed:-0}" -eq 1 ] && tests_ok=1 ;;
+      'reused: configured command') { [ "${pg_tests_passed:-0}" -eq 1 ] || [ -n "${PG_REUSED_VERDICT:-}" ]; } && tests_ok=1 ;;
+    esac
+  fi
+  [ "$need_tests" -eq 0 ] || [ "$tests_ok" -eq 1 ] || unmet="tests"
+  if [ "$need_typecheck" -eq 1 ] && [ "$pg_typecheck_passed" -ne 1 ] &&
+     ! { [ -n "${static_checks_in_battery:-}" ] && [ "$tests_ok" -eq 1 ]; }; then
+    unmet="${unmet:+$unmet, }typecheck"
+  fi
+  if [ "$need_lint" -eq 1 ] && [ "$pg_lint_passed" -ne 1 ] &&
+     ! { [ -n "${static_checks_in_battery:-}" ] && [ "$tests_ok" -eq 1 ]; }; then
+    unmet="${unmet:+$unmet, }lint"
+  fi
+  [ -n "$unmet" ] || return 0
+  pg_deferral_finding="tests: stop deferral: the last Stop on ${head:0:12} deferred ${list} to the push gate, and this gate did not run and pass ${unmet} for that head (Tests: ${scope}); declare the project's commands (PROCESS_GATE_TEST_CMD, PROCESS_GATE_TYPECHECK_CMD, PROCESS_GATE_LINT_CMD) so the gate runs them, then push again"
+  findings+=("$pg_deferral_finding")
+  worst=fail
+}
+
+pg_pytest_config() {
+  [ -f "$1" ] || return 1
+  case "${1##*/}" in
+    pytest.ini|.pytest.ini) return 0 ;;
+    pyproject.toml) grep -Eq '^[[:space:]]*\[[[:space:]]*tool\.pytest(\.ini_options)?[[:space:]]*\]' "$1" ;;
+    setup.cfg) grep -Eq '^[[:space:]]*\[tool:pytest\]' "$1" ;;
+    tox.ini) grep -Eq '^[[:space:]]*\[pytest\]' "$1" ;;
+  esac
+}
+
+pg_add_missing_suite() {
+  auto_missing_suites="${auto_missing_suites:+$auto_missing_suites, }$1"
+}
+
+pg_add_nested_pytest_root() {
+  local root="$1" known
+  for known in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
+    [ "$known" != "$root" ] || return 0
+  done
+  nested_pytest_roots+=("$root")
+}
+
+# Match the Stop hook's npm-init placeholder exclusion. This inventory
+# cannot use the root script detector's coarse grep fallback: an unreadable
+# or unparseable manifest cannot establish that the nested package has no test.
+pg_nested_js_test() {
+  local status=0
+  [ -f "$1" ] && [ ! -L "$1" ] || return 2
+  jq -es --arg placeholder 'echo "Error: no test specified" && exit 1' '
+    if length == 1 and (.[0] | type == "object") then
+      .[0].scripts.test | type == "string" and length > 0 and . != $placeholder
+    else
+      error("expected one package object")
+    end
+  ' "$1" >/dev/null 2>&1 || status=$?
+  case "$status" in 0|1) return "$status" ;; *) return 2 ;; esac
+}
+
+# Read the complete listing before interpreting it. A short-reading probe
+# under pipefail can report SIGPIPE from Git as though no suite were present.
+pg_inventory_suites() {
+  local path dir config root_label status
+  for config in pytest.ini .pytest.ini pyproject.toml setup.cfg tox.ini; do
+    if pg_pytest_config "$config"; then root_pytest=1; fi
+  done
+  if [ -f conftest.py ]; then root_pytest=1; fi
+
+  if ! pg_suite_inventory="$(umask 077; mktemp "${TMPDIR:-/tmp}/pg-suite-inventory.XXXXXXXX")" ||
+    ! git ls-files -z -- Cargo.lock ':(glob)**/Cargo.toml' \
+      ':(glob)**/go.mod' ':(glob)**/go.work' ':(glob)**/package.json' \
+      ':(glob)**/pytest.ini' ':(glob)**/.pytest.ini' ':(glob)**/pyproject.toml' \
+      ':(glob)**/setup.cfg' ':(glob)**/tox.ini' ':(glob)**/conftest.py' \
+      ':(glob)**/test_*.py' ':(glob)**/*_test.py' \
+      ':(exclude,glob)**/node_modules/**/go.mod' ':(exclude,glob)**/node_modules/**/go.work' \
+      ':(exclude,glob)**/node_modules/**/package.json' \
+      > "$pg_suite_inventory" 2>/dev/null; then
+    auto_inventory_unavailable=1
+    return 0
+  fi
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      Cargo.lock) root_cargo_lock=1 ;;
+      Cargo.toml) root_cargo=1 ;;
+      */Cargo.toml) nested_cargo_manifests+=("$path") ;;
+      */go.mod|*/go.work)
+        # A root go test ./... stops at module boundaries. An autodetected
+        # Makefile target does not establish which modules or workspaces ran.
+        printf -v root_label '%q' "${path%/*}"
+        case "$path" in
+          */go.mod) pg_add_missing_suite "Go (go test at $root_label)" ;;
+          */go.work) pg_add_missing_suite "Go workspace (go test at $root_label)" ;;
+        esac
+        ;;
+      */package.json)
+        # A root package test script can run arbitrary commands. Package
+        # manager workspace membership alone does not prove test coverage.
+        status=0
+        pg_nested_js_test "./$path" || status=$?
+        case "$status" in
+          0)
+            printf -v root_label '%q' "${path%/*}"
+            pg_add_missing_suite "JavaScript (package.json test at $root_label)"
+            ;;
+          2) auto_inventory_unavailable=1 ;;
+        esac
+        ;;
+      */pytest.ini|*/.pytest.ini|*/pyproject.toml|*/setup.cfg|*/tox.ini)
+        if pg_pytest_config "./$path"; then pg_add_nested_pytest_root "${path%/*}"; fi
+        ;;
+      conftest.py|test_*.py|*_test.py|*/conftest.py|*/test_*.py)
+        # Default test names can live in ordinary subdirectories. Treat them
+        # as an independent suite only below a package or pytest boundary.
+        dir="$path"
+        while [[ "$dir" = */* ]]; do
+          dir="${dir%/*}"
+          if [ -f "./$dir/pyproject.toml" ] || [ -f "./$dir/setup.cfg" ] ||
+            [ -f "./$dir/pytest.ini" ] || [ -f "./$dir/.pytest.ini" ] || [ -f "./$dir/tox.ini" ]; then
+            pg_add_nested_pytest_root "$dir"
+            continue 2
+          fi
+        done
+        root_pytest=1
+        ;;
+    esac
+  done < "$pg_suite_inventory"
+}
+
+# Cargo itself knows the workspace members, including glob and auto-members.
+# Ask for metadata only when it can prove that a root run covers nested crates.
+pg_cargo_workspace_members() {
+  cargo metadata --format-version 1 --no-deps --locked --offline 2>/dev/null |
+    python3 -I -c '
+import json
+import os
+import sys
+
+metadata = json.load(sys.stdin)
+members = set(metadata["workspace_members"])
+packages = {package["id"]: package["manifest_path"] for package in metadata["packages"]}
+for member in members:
+    path = os.path.relpath(packages[member])
+    sys.stdout.buffer.write(os.fsencode(path) + b"\0")
+' > "$pg_suite_inventory" 2>/dev/null
+}
 
 # Auto-detect package manager if not declared
 if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE_TEST_CMD:-}" ]; then
+  root_pytest=0
+  root_cargo=0
+  root_cargo_lock=0
+  nested_pytest_roots=()
+  nested_cargo_manifests=()
+  pg_inventory_suites
   PM="$(pg_resolve_pm "$PROJECT_DIR")"
   # Configured-but-missing PM → surface as WARN and skip the JS toolchain rather
   # than hard-failing the gate (mirrors stop-verify / pre-push skip-on-absent-PM).
   if [ -n "$PM" ] && [ -f "package.json" ] && ! command -v "$PM" >/dev/null 2>&1; then
-    pg_log warn "Tests & coverage"
+    # A head whose Stop deferred checks here cannot pass on a skipped run.
+    pg_stop_deferral_guard
+    if [ -n "$pg_deferral_finding" ]; then
+      pg_log fail "Tests & coverage"
+    else
+      pg_log warn "Tests & coverage"
+    fi
     pg_finding "package manager '$PM' not on PATH — JS typecheck/lint/test skipped (install $PM, or set PROCESS_GATE_*_CMD in local.config.sh)"
+    [ -z "$pg_deferral_finding" ] || { pg_finding "$pg_deferral_finding"; exit 1; }
     exit 2
   fi
   # `$PM run <script>` is the portable form across pnpm/npm/yarn/bun — bare
@@ -201,8 +505,9 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
     fi
   fi
 
-  # Python toolchain detection (order: uv → pdm → bare pyproject)
-  if [ -z "${PM:-}" ] && [ -f "pyproject.toml" ]; then
+  # Python toolchain detection (order: uv → pdm → bare pyproject). A project
+  # configured by mypy.ini alone is a Python project too.
+  if [ -z "${PM:-}" ] && { [ -f "pyproject.toml" ] || [ -f "mypy.ini" ] || [ -f ".mypy.ini" ] || [ "$root_pytest" -eq 1 ]; }; then
     if   [ -f "uv.lock" ];     then PY_RUN="uv run"
     elif [ -f "pdm.lock" ];    then PY_RUN="pdm run"
     else PY_RUN="python -m"
@@ -216,8 +521,14 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
     # venv/uv-managed tool; `--version` is fast and side-effect-free). A
     # configured-but-not-installed tool leaves the cmd EMPTY → run_check WARNs
     # (couldn't-run), instead of failing at runtime → BLOCK.
-    if { grep -q '^\[tool\.mypy\]' pyproject.toml 2>/dev/null || [ -f "mypy.ini" ]; } && $PY_RUN mypy --version >/dev/null 2>&1; then
-      PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-$PY_RUN mypy .}"
+    # A files list in mypy's config is its target set (Stop defers it here);
+    # a positional . would replace that list, so it is passed only without one.
+    if { grep -q '^\[tool\.mypy\]' pyproject.toml 2>/dev/null || [ -f "mypy.ini" ] || [ -f ".mypy.ini" ]; } && $PY_RUN mypy --version >/dev/null 2>&1; then
+      if pg_mypy_config_files; then
+        PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-$PY_RUN mypy}"
+      else
+        PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-$PY_RUN mypy .}"
+      fi
     fi
 
     # Default lint: ruff if configured and runnable.
@@ -225,9 +536,8 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
       PROCESS_GATE_LINT_CMD="${PROCESS_GATE_LINT_CMD:-$PY_RUN ruff check .}"
     fi
 
-    # Default tests: pytest if configured and runnable.
-    if { grep -q '^\[tool\.pytest\.ini_options\]' pyproject.toml 2>/dev/null \
-       || [ -f "pytest.ini" ] || [ -f "conftest.py" ]; } && $PY_RUN pytest --version >/dev/null 2>&1; then
+    # Default tests: pytest if Stop would defer it and it is runnable.
+    if [ "$root_pytest" -eq 1 ] && $PY_RUN pytest --version >/dev/null 2>&1; then
       if [ -z "${PROCESS_GATE_TEST_CMD:-}" ]; then
         PROCESS_GATE_TEST_CMD="$PY_RUN pytest"
         auto_test_language=python
@@ -286,23 +596,57 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
     fi
   fi
 
+  # Rust: Stop defers cargo check, clippy and cargo test here. One command
+  # covers a crate and a workspace; it runs only against a tracked lockfile,
+  # so the gate neither resolves nor rewrites dependencies.
+  if [ "$root_cargo" -eq 1 ] && [ "$root_cargo_lock" -eq 1 ] && command -v cargo >/dev/null 2>&1; then
+    if [ -z "${PROCESS_GATE_TEST_CMD:-}" ]; then
+      PROCESS_GATE_TEST_CMD="cargo test --workspace --locked"
+      auto_test_language=rust
+    fi
+    if [ -z "${PROCESS_GATE_LINT_CMD:-}" ] && cargo clippy --version >/dev/null 2>&1; then
+      PROCESS_GATE_LINT_CMD="cargo clippy --workspace --locked -- -D warnings"
+      auto_cargo_clippy=1
+    fi
+  fi
+
   # Autodetection chooses one command; it cannot prove that command dispatches
-  # the other detected languages. A base-declared command remains authoritative.
-  suite_count=0
+  # the other detected languages. Every suite Stop defers that this command
+  # does not run is named, so the scope is partial or not run, never full.
+  # A base-declared command remains authoritative.
   if [ -f package.json ] && pg_has_npm_script test; then
-    suite_count=$((suite_count + 1))
-    [ "$auto_test_language" = js ] || auto_missing_suites="${auto_missing_suites:+$auto_missing_suites, }JavaScript (package.json test)"
+    [ "$auto_test_language" = js ] || pg_add_missing_suite 'JavaScript (package.json test)'
   fi
-  if [ -f pyproject.toml ] && { grep -q '^\[tool\.pytest\.ini_options\]' pyproject.toml 2>/dev/null ||
-       [ -f pytest.ini ] || [ -f conftest.py ]; }; then
-    suite_count=$((suite_count + 1))
-    [ "$auto_test_language" = python ] || auto_missing_suites="${auto_missing_suites:+$auto_missing_suites, }Python (pytest)"
+  if [ "$root_pytest" -eq 1 ] && [ "$auto_test_language" != python ]; then
+    pg_add_missing_suite 'Python (pytest)'
   fi
+  for pytest_root in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
+    printf -v pytest_root_label '%q' "$pytest_root"
+    pg_add_missing_suite "Python (pytest at $pytest_root_label)"
+  done
   if [ -f go.mod ] || [ -f go.work ]; then
-    suite_count=$((suite_count + 1))
-    [ "$auto_test_language" = go ] || auto_missing_suites="${auto_missing_suites:+$auto_missing_suites, }Go (go test)"
+    [ "$auto_test_language" = go ] || pg_add_missing_suite 'Go (go test)'
   fi
-  [ "$suite_count" -gt 1 ] || auto_missing_suites=""
+  if [ "$root_cargo" -eq 1 ] && [ "$auto_test_language" != rust ]; then
+    pg_add_missing_suite 'Rust (cargo test --workspace --locked)'
+  fi
+  cargo_members=()
+  if [ "$auto_test_language" = rust ] && [ "${nested_cargo_manifests[0]+present}" = present ] &&
+    pg_cargo_workspace_members; then
+    while IFS= read -r -d '' cargo_member; do
+      cargo_members+=("$cargo_member")
+    done < "$pg_suite_inventory"
+  fi
+  for cargo_manifest in ${nested_cargo_manifests[@]+"${nested_cargo_manifests[@]}"}; do
+    cargo_covered=0
+    for cargo_member in ${cargo_members[@]+"${cargo_members[@]}"}; do
+      if [ "$cargo_manifest" = "$cargo_member" ]; then cargo_covered=1; break; fi
+    done
+    if [ "$cargo_covered" -eq 0 ]; then
+      printf -v cargo_root_label '%q' "${cargo_manifest%/*}"
+      pg_add_missing_suite "Rust (cargo test --workspace --locked at $cargo_root_label)"
+    fi
+  done
 fi
 
 # Docs-only Tests path (C08, Sol's FOLD-GATE rule). The test battery is
@@ -578,6 +922,18 @@ fi
 # recorded here after a passing full run. A narrowed or docs-only range, a dirty
 # checkout, a different gated HEAD, a tag push or `.trellis.json`
 # gate.verdict_reuse=false misses and runs the command.
+pg_autodetect_complete=1
+if [ -z "$docs_only_files" ]; then
+  if [ "$auto_inventory_unavailable" -eq 1 ]; then
+    pg_autodetect_complete=0
+    findings+=("tests: tracked suite inventory unavailable; autodetection could not determine project-wide coverage")
+  fi
+  if [ -n "$auto_missing_suites" ]; then
+    pg_autodetect_complete=0
+    findings+=("tests: autodetection did not run $auto_missing_suites; declare PROCESS_GATE_TEST_CMD in process-gate-local/local.config.sh as a project-wide command")
+  fi
+  if [ "$pg_autodetect_complete" -eq 0 ] && [ "$worst" = pass ]; then worst=warn; fi
+fi
 PG_REUSED_VERDICT=""
 PG_TAG_VERDICT=""
 pg_verdict_helper="$SKILL_DIR/../../../scripts/lib/gate_verdict.py"
@@ -594,13 +950,14 @@ if [ "$tag_push" -eq 1 ] && [ -n "$release_tag" ] && [ "$(pg_parse_mode "$@")" =
     PROCESS_GATE_TEST_CMD="${tag_result#*$'\n'}"
   fi
 fi
-# A forced-full run (PG_PUSH_TEST_SCOPE=full) never reads a pass, but is still
-# tracked: the lookup persists its intent before it executes, so its failure,
-# or its exit without a verdict, invalidates passes for the same tree and
-# command. Tag pushes keep their own verified path. Store errors are reported,
-# never swallowed.
+# A forced-full run (PG_PUSH_TEST_SCOPE=full) or a run with incomplete
+# autodetection never reuses a pass. The lookup still persists the run's
+# intent so a failure invalidates passes for the same tree and command.
+# Tag pushes keep their own verified path.
 pg_verdict_reuse=0
-[ "$pg_push_scope" = full ] || pg_verdict_reuse=1
+if [ "$pg_push_scope" != full ] && [ "$pg_autodetect_complete" -eq 1 ]; then
+  pg_verdict_reuse=1
+fi
 pg_verdict_errors=()
 pg_verdict_untracked=""
 if [ "$tag_push" -eq 0 ] && [ "$diff_tests_count" -eq 0 ] && [ -z "$docs_only_files" ] &&
@@ -1069,6 +1426,10 @@ pg_finalize_check_result() {
     worst="fail"
   elif [ "$label" = tests ] && [ "$receipt_failed" -eq 0 ]; then
     pg_tests_passed=1
+  elif [ "$label" = typecheck ]; then
+    pg_typecheck_passed=1
+  elif [ "$label" = lint ]; then
+    pg_lint_passed=1
   fi
 }
 
@@ -1161,7 +1522,11 @@ else
     _nonempty_stages=$((_nonempty_stages + 1))
   fi
   _max_parallel="$(pg_host_cores)"
+  # Both autodetected Cargo commands build in the same directory. Let lint
+  # finish before tests so the shorter check timeout does not count its lock wait.
   if [ "${PROCESS_GATE_SERIAL_CHECKS:-0}" = "1" ] || [ "$_max_parallel" -le 1 ] || [ "$_nonempty_stages" -le 1 ] ||
+    { [ "$auto_cargo_clippy" -eq 1 ] && [ "$auto_test_language" = rust ] &&
+      [ "$run_tests_stage" -eq 1 ] && [ -z "$docs_only_files" ]; } ||
     ! pg_check_scratch="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/pg-checks.XXXXXXXX" 2>/dev/null || mktemp -d -t pg-checks)"; then
     pg_check_scratch=""
     run_check "typecheck" "${PROCESS_GATE_TYPECHECK_CMD:-}"
@@ -1217,6 +1582,12 @@ else
     pg_check_scratch=""
   fi
 fi
+if [ "$pg_autodetect_complete" -eq 0 ]; then
+  case "$tests_scope" in
+    'not run'|unknown) ;;
+    *) tests_scope=partial ;;
+  esac
+fi
 # Record a project command's pass only for a full run whose inputs the lookup
 # saved and the run left unchanged; the helper recaptures and compares, and
 # retains the run's output as the verdict's execution log. A failing run drops
@@ -1237,12 +1608,6 @@ for pg_verdict_error in ${pg_verdict_errors[@]+"${pg_verdict_errors[@]}"}; do
   findings+=("tests: verdict store: ${pg_verdict_error//$'\n'/ }")
   if [ "$worst" = pass ]; then worst=warn; fi
 done
-if [ -n "$auto_missing_suites" ] && [ -z "$docs_only_files" ]; then
-  findings+=("tests: autodetection did not run $auto_missing_suites; declare PROCESS_GATE_TEST_CMD in process-gate-local/local.config.sh as a project-wide command")
-  if [ "$worst" = pass ]; then worst=warn; fi
-  if [ "$tests_scope" = full ]; then tests_scope=partial; fi
-fi
-
 # Optional: coverage. Routed through run_with_timeout at the check ceiling like
 # the declared checks above — a hung reporter must be killed, never unbounded —
 # and its status is captured: the old `|| true` swallowed a failing reporter
@@ -1288,58 +1653,6 @@ if [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z "$docs_only_files" ]; then
     fi
   fi
 fi
-
-# Net test-LOC growth ratchet (P49): nudge consolidation when net added minus
-# deleted lines across test files in base..head exceeds PROCESS_GATE_TEST_NET_BUDGET.
-pg_is_test_ratchet_path() {
-  local p="$1" base="${1##*/}"
-  case "$base" in
-    *.md|*.mdx|*.rst|*.txt) return 1 ;;
-  esac
-  case "$p" in
-    *.bats|tests/*|*/tests/*|test/*|*/test/*|__tests__/*|*/__tests__/*)
-      return 0 ;;
-  esac
-  case "$base" in
-    *.test.*|*.spec.*|*_test.*|*_spec.*|test_*|*Test.*|*Tests.*|*Spec.*) return 0 ;;
-  esac
-  return 1
-}
-
-pg_check_net_test_loc() {
-  [ "$tag_push" -eq 0 ] || return 0
-  local mode="${PROCESS_GATE_TEST_NET_BUDGET_MODE:-warn}"
-  local budget="${PROCESS_GATE_TEST_NET_BUDGET:-400}"
-  [ "$mode" != "off" ] || return 0
-  case "$budget" in
-    ''|*[!0-9]*) budget=400 ;;
-  esac
-  local rbase rhead
-  rbase="$(pg_range_base "$PROJECT_DIR" "$RANGE")" || return 0
-  rhead="$(pg_range_head "$PROJECT_DIR" "$RANGE")" || return 0
-  [ -n "$rbase" ] && [ -n "$rhead" ] && [ "$rbase" != "$rhead" ] || return 0
-  local numstat added deleted path net_loc=0
-  numstat="$(git -C "$PROJECT_DIR" diff --numstat --no-renames "$rbase..$rhead" -- 2>/dev/null)" || return 0
-  [ -n "$numstat" ] || return 0
-  while IFS=$'\t' read -r added deleted path; do
-    [ -n "$path" ] || continue
-    case "$added:$deleted" in
-      *:|:*|*[!0-9:]*) continue ;;
-    esac
-    pg_is_test_ratchet_path "$path" || continue
-    net_loc=$((net_loc + added - deleted))
-  done <<< "$numstat"
-  if [ "$net_loc" -gt "$budget" ]; then
-    findings+=("net test LOC +${net_loc} exceeds budget +${budget}; consolidate redundant cases or set PROCESS_GATE_TEST_NET_BUDGET")
-    if [ "$mode" = "block" ]; then
-      worst="fail"
-    elif [ "$worst" = "pass" ]; then
-      worst="warn"
-    fi
-  fi
-}
-
-pg_check_net_test_loc
 
 # A conservative signal, not a verdict on whether absence is a live contract.
 # The candidate may change the Bats source, but never its own exemptions.
@@ -1722,6 +2035,8 @@ if [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" ] && [ "$worst" != "fail" ] &
     if [ "$worst" = "pass" ]; then worst="warn"; fi
   fi
 fi
+
+pg_stop_deferral_guard
 
 # Reserve exact two-space protocol lines for the checker itself. A multiline
 # diagnostic never gets to create a sibling finding.

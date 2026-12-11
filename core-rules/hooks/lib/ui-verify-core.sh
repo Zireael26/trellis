@@ -42,7 +42,7 @@
 #     external visual probe. Never use bare `timeout`.
 #   - npx probe uses `--no-install` so it can never trigger a network install.
 #   - The screenshot command is env-overridable (UI_SHOT_CMD) — mirrors the
-#     CODE_REVIEWER_CMD pattern in code-review-subagent.sh — so the test layer
+#     CODE_REVIEWER_CMD pattern in code-reviewer.sh — so the test layer
 #     can exercise the pass/block branches without a real browser.
 #
 # ENV (reused names so this core drops into ui-verify.sh without a rename):

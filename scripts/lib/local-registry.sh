@@ -640,9 +640,38 @@ local_registry_require_lock() {
 #               uses, so a bound row is exactly as strict — and keeps its own
 #               4/5 exit class. An unrelated broken sibling row can no longer
 #               fail a healthy row's write.
+#
+# `local_registry_validate_proposal_read_only` shares this body with the
+# writers so a `--dry-run` preview enforces exactly the validation a real write
+# enforces, without the lock and without touching TRELLIS_HOME.
+_local_registry_validate_proposal_content() {
+  local tmp="${1:-}" mode="${2:-whole-file}" bindings="${3:-[]}"
+  local state pairs checkout worktree
+  local_registry_validate_file "$tmp" || return "$?"
+  if [ "$mode" = bound-rows ]; then
+    state="$(jq -S . "$tmp")" || return "$TRELLIS_EX_STATE"
+    # SHA-256 IDs never contain whitespace, so a two-field read is unambiguous.
+    pairs="$(printf '%s\n' "$bindings" | jq -r '.[] | (.checkout_id // "") + " " + (.worktree_id // "")')" || {
+      local_registry_err "refusing to write without a parseable bound-row list"
+      return "$TRELLIS_EX_STATE"
+    }
+    while read -r checkout worktree; do
+      [ -n "$checkout" ] || continue
+      # The unprobed body: the hash-command probe above already ran once for
+      # this write, and repeating it per binding would make an environment
+      # probe scale with the row count.
+      _local_registry_validate_bound_row_identity "$state" "$checkout" "$worktree" || return "$?"
+    done <<EOF
+$pairs
+EOF
+    return 0
+  fi
+  local_registry_validate_available_identities "$tmp"
+}
+
 _local_registry_write_locked() {
   local home="${1:-}" proposal="${2:-}" mode="${3:-}" bindings="${4:-[]}"
-  local registry dir base tmp code pairs state checkout worktree
+  local registry dir base tmp code
   trellis_home_require_jq || return "$?"
   # ENVIRONMENT before rows, on the WRITE path too. Every identity contract this
   # writer enforces is a SHA-256 comparison, so a machine with no usable hash
@@ -674,45 +703,60 @@ _local_registry_write_locked() {
     return "$TRELLIS_EX_STATE"
   fi
   chmod 600 "$tmp" 2>/dev/null || { rm -f "$tmp"; return "$TRELLIS_EX_UNAVAILABLE"; }
-  local_registry_validate_file "$tmp" || {
+  _local_registry_validate_proposal_content "$tmp" "$mode" "$bindings" || {
     code="$?"
     rm -f "$tmp"
     return "$code"
   }
-  if [ "$mode" = bound-rows ]; then
-    state="$(jq -S . "$tmp")" || { rm -f "$tmp"; return "$TRELLIS_EX_STATE"; }
-    # SHA-256 IDs never contain whitespace, so a two-field read is unambiguous.
-    pairs="$(printf '%s\n' "$bindings" | jq -r '.[] | (.checkout_id // "") + " " + (.worktree_id // "")')" || {
-      rm -f "$tmp"
-      local_registry_err "refusing to write without a parseable bound-row list"
-      return "$TRELLIS_EX_STATE"
-    }
-    while read -r checkout worktree; do
-      [ -n "$checkout" ] || continue
-      # The unprobed body: the hash-command probe above already ran once for
-      # this write, and repeating it per binding would make an environment
-      # probe scale with the row count.
-      _local_registry_validate_bound_row_identity "$state" "$checkout" "$worktree" || {
-        code="$?"
-        rm -f "$tmp"
-        return "$code"
-      }
-    done <<EOF
-$pairs
-EOF
-  else
-    local_registry_validate_available_identities "$tmp" || {
-      code="$?"
-      rm -f "$tmp"
-      return "$code"
-    }
-  fi
   mv "$tmp" "$registry" || { rm -f "$tmp"; return "$TRELLIS_EX_UNAVAILABLE"; }
   chmod 600 "$registry" 2>/dev/null || return "$TRELLIS_EX_UNAVAILABLE"
 }
 
 local_registry_write_locked() {
   _local_registry_write_locked "${1:-}" "${2:-}" whole-file
+}
+
+# Read-only twin of `_local_registry_write_locked` whole-file mode. It runs the
+# same destination-path, JSON-normalization, schema and whole-file identity
+# validation a real write runs, on a normalized copy under TMPDIR, and then
+# discards it. It deliberately does NOT require the registry lock and writes
+# nothing into TRELLIS_HOME: a `--dry-run` preview must leave the persisted home
+# byte-for-byte unchanged while still failing on anything a real run would
+# refuse at write time.
+local_registry_validate_proposal_read_only() {
+  local home="${1:-}" proposal="${2:-}"
+  local registry dir tmp code
+  trellis_home_require_jq || return "$?"
+  local_registry_require_hash_command || return "$?"
+  home="$(local_registry_home "$home")" || return "$?"
+  registry="$(local_registry_path "$home")" || return "$?"
+  if [ -L "$registry" ] || { [ -e "$registry" ] && [ ! -f "$registry" ]; }; then
+    local_registry_err "registry destination must be an ordinary file: $registry"
+    return "$TRELLIS_EX_STATE"
+  fi
+  if [ -L "$proposal" ] || [ ! -f "$proposal" ]; then
+    local_registry_err "registry proposal must be a regular file: $proposal"
+    return "$TRELLIS_EX_STATE"
+  fi
+  dir="$(dirname "$registry")"
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+    local_registry_err "registry directory is unavailable or symlinked: $dir"
+    return "$TRELLIS_EX_STATE"
+  fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/trellis.registry.preview.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
+  if ! jq -S . "$proposal" > "$tmp"; then
+    rm -f "$tmp"
+    local_registry_err "refusing to write invalid registry JSON"
+    return "$TRELLIS_EX_STATE"
+  fi
+  chmod 600 "$tmp" 2>/dev/null || { rm -f "$tmp"; return "$TRELLIS_EX_UNAVAILABLE"; }
+  _local_registry_validate_proposal_content "$tmp" whole-file || {
+    code="$?"
+    rm -f "$tmp"
+    return "$code"
+  }
+  rm -f "$tmp"
+  return 0
 }
 
 # Writers that mutate a known, bounded set of rows and must keep processing
@@ -2985,9 +3029,12 @@ local_registry_manifest_project_id() {
     def security_gate:
       type == "object" and ((keys_unsorted - ["semgrep_timeout"]) | length == 0)
       and ((has("semgrep_timeout") | not) or (.semgrep_timeout | type == "number" and floor == . and . >= 1 and . <= 600));
+    def post_edit:
+      type == "object" and ((keys_unsorted - ["format_on_save"]) | length == 0)
+      and ((has("format_on_save") | not) or (.format_on_save | type == "boolean"));
     (if length == 1 then .[0] else null end) |
     type == "object"
-    and ((keys_unsorted - ["$schema", "schema_version", "project_id", "presets", "autonomy", "package_manager", "loop_safety", "mandatory_pipeline", "gate", "security_gate", "gate_profiles"]) | length == 0)
+    and ((keys_unsorted - ["$schema", "schema_version", "project_id", "presets", "autonomy", "package_manager", "loop_safety", "mandatory_pipeline", "gate", "security_gate", "post_edit", "gate_profiles"]) | length == 0)
     and .schema_version == 1 and (.project_id | project)
     and ((has("$schema") | not) or (."$schema" | safe))
     and ((has("presets") | not) or (.presets | type == "array" and all(.[]; preset) and ((unique | length) == length)))
@@ -2997,6 +3044,7 @@ local_registry_manifest_project_id() {
     and ((has("mandatory_pipeline") | not) or (.mandatory_pipeline | pipeline))
     and ((has("gate") | not) or (.gate | gate))
     and ((has("security_gate") | not) or (.security_gate | security_gate))
+    and ((has("post_edit") | not) or (.post_edit | post_edit))
     and ((has("gate_profiles") | not) or (.gate_profiles | type == "object" and all(.[]; type == "object")))
   ' "$manifest" >/dev/null 2>&1; then
     local_registry_err "project manifest failed schema-aware validation: $manifest"

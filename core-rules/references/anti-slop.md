@@ -110,7 +110,7 @@ moves: a font, a line-height, a parent's box model, a browser default.
 Applies well beyond CSS — timeouts, retry budgets, buffer sizes, rate limits.
 If the spec says "at least N", the code says at least N.
 
-## A receipt covers the whole matrix, or names the subset
+## A green test claim covers the whole matrix, or names the subset
 
 A test command that runs part of a configured matrix and reports green is the
 same defect as a green pipeline that never executed the specs: the gate reports
@@ -120,12 +120,12 @@ Measured the same day: a project's `playwright.config.ts` defines five
 projects. Local runs had only ever exercised `chromium-desktop` and
 `webkit-desktop`. The 44px defect above was invisible locally and failed on
 `chromium-tablet` and `webkit-mobile` — two of the three that had never run —
-and the suite had already been reported green in a DoD receipt.
+and the suite had already been reported green.
 
-So: before emitting a receipt for a suite, check what the suite is *configured*
-to cover and either run all of it or state the subset and why in the receipt
-itself. "Tests pass" is not a claim about the matrix; "5/5 projects pass" is.
-A habitual subset is the most expensive kind of green, because it is trusted.
+So: before reporting a suite green, check what the suite is *configured* to
+cover and either run all of it or state the subset and why. "Tests pass" is not
+a claim about the matrix; "5/5 projects pass" is. A habitual subset is the most
+expensive kind of green, because it is trusted.
 
 Every "verified" or "proven" claim must name the artifact, quantified domain, trusted base, and every escape (`admit`, `sorry`, `external_body`).
 

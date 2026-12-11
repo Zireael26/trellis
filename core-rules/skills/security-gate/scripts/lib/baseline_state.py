@@ -19,7 +19,9 @@ A baseline written by run-baseline.sh since 1.4.2 records `profile`,
 the engine set contains every engine required by its profile plus only
 recognized opt-in engines (shellcheck); each recorded engine's status and
 exit agree with how run-baseline.sh writes them; not_applicable appears only
-where a wrapper can prove it (osv-scanner, exit 3); and `complete` is true.
+where a wrapper can prove it (osv-scanner, exit 3); no engine carries a
+`notice` key, whatever its value (run-baseline.sh writes one only for a
+waived Semgrep partial parse); and `complete` is true.
 A baseline with neither `complete` nor `engines` predates 1.4.2: its
 completeness is unknown and it keeps its old treatment.
 """
@@ -70,6 +72,8 @@ def problems(doc):
             found.append(f"{name} {status if isinstance(status, str) else 'unrecorded'}"[:80])
         elif status in ("failed", "invalid_output"):
             found.append(f"{name} {status}")
+        if isinstance(engine, dict) and "notice" in engine:
+            found.append(f"{name} partial parse waived")
     if not found and complete is not True:
         found.append("complete is not true")
     return found

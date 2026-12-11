@@ -340,19 +340,115 @@ teardown() {
 
 @test "unknown harness selector retains actionable warning through both session hooks" {
   build_attachment_fixture
-  jq --arg checkout "$CHECKOUT_ID" '
-    .projects["personal/fixture-project"].checkouts[$checkout].harnesses = ["pi", "unknown"]
+  # A nested array is not a harness: jq's array index() matches subarrays.
+  for harnesses in '["pi", "unknown"]' '[["claude", "codex"]]' '[["pi"]]'; do
+    jq --arg checkout "$CHECKOUT_ID" --argjson harnesses "$harnesses" '
+      .projects["personal/fixture-project"].checkouts[$checkout].harnesses = $harnesses
+    ' "$TRELLIS_HOME/registry.json" > "$SANDBOX/registry.next.json"
+    mv "$SANDBOX/registry.next.json" "$TRELLIS_HOME/registry.json"
+    chmod 600 "$TRELLIS_HOME/registry.json"
+    for candidate in "$HOOK" "$CODEX_HOOK"; do
+      out="$(run_session_context "$candidate" "$WT")"
+      ctx="$(extract_ctx "$out")"
+      [[ "$ctx" == *"Trellis attachment is missing in this opted-in worktree"* ]] || { echo "$harnesses $candidate: $ctx"; false; }
+      [[ "$ctx" == *"Report this finding to the operator"* ]] || { echo "$ctx"; false; }
+      [[ "$ctx" != *"trellis worktree sync"* ]] || { echo "$ctx"; false; }
+      [ ! -e "$MARKER" ]
+    done
+  done
+}
+
+# 1.6.0 attach writes these: antigravity/opencode registry harnesses and owner
+# schema 2 with its own harnesses. The diagnosis must admit what attach writes.
+session_upgrade_to_v2_layout() {
+  local harnesses="$1" owner="$TRELLIS_HOME/state/attachments/$CHECKOUT_ID/$WT_ID.json"
+  jq --arg checkout "$CHECKOUT_ID" --argjson harnesses "$harnesses" '
+    .projects["personal/fixture-project"].checkouts[$checkout].harnesses = $harnesses
   ' "$TRELLIS_HOME/registry.json" > "$SANDBOX/registry.next.json"
   mv "$SANDBOX/registry.next.json" "$TRELLIS_HOME/registry.json"
   chmod 600 "$TRELLIS_HOME/registry.json"
+  jq --argjson harnesses "$harnesses" '.schema_version = 2 | .harnesses = $harnesses' \
+    "$owner" > "$SANDBOX/owner.next.json"
+  mv "$SANDBOX/owner.next.json" "$owner"
+  chmod 600 "$owner"
+}
+
+@test "registry harnesses and owner schema written by 1.6.0 attach do not warn" {
+  build_attachment_fixture
+  session_upgrade_to_v2_layout '["antigravity","claude","codex","opencode","pi"]'
   for candidate in "$HOOK" "$CODEX_HOOK"; do
     out="$(run_session_context "$candidate" "$WT")"
     ctx="$(extract_ctx "$out")"
-    [[ "$ctx" == *"Trellis attachment is missing in this opted-in worktree"* ]] || { echo "$ctx"; false; }
-    [[ "$ctx" == *"Report this finding to the operator"* ]] || { echo "$ctx"; false; }
-    [[ "$ctx" != *"trellis worktree sync"* ]] || { echo "$ctx"; false; }
+    [[ "$ctx" == *"Branch: t14-session"* ]] || { echo "$candidate: $ctx"; false; }
+    [[ "$ctx" != *"Trellis attachment is missing"* ]] || { echo "$candidate: $ctx"; false; }
     [ ! -e "$MARKER" ]
   done
+}
+
+@test "owner schema 2 with an unknown or missing harness list still warns" {
+  build_attachment_fixture
+  owner="$TRELLIS_HOME/state/attachments/$CHECKOUT_ID/$WT_ID.json"
+  for mutation in '.schema_version = 2 | .harnesses = ["claude", "unknown"]' \
+    '.schema_version = 2 | del(.harnesses)' '.schema_version = 1 | .harnesses = ["claude"]' \
+    '.schema_version = 2 | .harnesses = [["claude"]]' '.schema_version = 2 | .harnesses = [["claude", "codex"]]'; do
+    session_upgrade_to_v2_layout '["antigravity","claude","codex","opencode","pi"]'
+    jq "$mutation" "$owner" > "$SANDBOX/owner.next.json"
+    mv "$SANDBOX/owner.next.json" "$owner"
+    chmod 600 "$owner"
+    for candidate in "$HOOK" "$CODEX_HOOK"; do
+      out="$(run_session_context "$candidate" "$WT")"
+      ctx="$(extract_ctx "$out")"
+      [[ "$ctx" == *"Trellis attachment is missing in this opted-in worktree"* ]] || { echo "$mutation $candidate: $ctx"; false; }
+      [ ! -e "$MARKER" ]
+    done
+  done
+}
+
+@test "the harness union is the executing payload's schema enum and fails closed on a bad schema" {
+  core="$HOOKS_DIR/lib/session-context-core.sh"
+  schema="$HOOKS_DIR/../../scripts/lib/trellis.registry.schema.json"
+  enum="$(jq -c '."$defs".harness.enum' "$schema")"
+  union() { bash -c '. "$1"; _se_wt_harness_union "$2"' _ "$core" "$1"; }
+  # The restated fallback for a payload without the schema must equal the schema.
+  [ "$(union "")" = "$enum" ]
+  lib="$(mktemp -d "${BATS_TEST_TMPDIR:-${TMPDIR:-/tmp}}/union-lib.XXXXXX")"
+  [ "$(union "$lib")" = "$enum" ]
+  jq -c '."$defs".harness.enum = ["claude", "zed"]' "$schema" > "$lib/trellis.registry.schema.json"
+  [ "$(union "$lib")" = '["claude","zed"]' ]
+  for bad in corrupt nested live-link dangling-link; do
+    rm -f "$lib/trellis.registry.schema.json"
+    case "$bad" in
+      corrupt) printf '{' > "$lib/trellis.registry.schema.json" ;;
+      nested) jq -c '."$defs".harness.enum = [["claude"]]' "$schema" > "$lib/trellis.registry.schema.json" ;;
+      live-link) ln -s "$schema" "$lib/trellis.registry.schema.json" ;;
+      dangling-link) ln -s "$lib/absent-schema.json" "$lib/trellis.registry.schema.json" ;;
+    esac
+    run union "$lib"
+    [ "$status" -ne 0 ] || { echo "$bad was accepted: $output"; false; }
+  done
+  # The native Pi and antigravity bundle must carry the schema it reads.
+  grep -Fq '("scripts/lib/trellis.registry.schema.json", include_bytes!(' "$HOOKS_DIR/../../native/trellis-hooks/src/pi_lifecycle.rs"
+}
+
+@test "a repointed or newline-suffixed owned symlink warns" {
+  build_attachment_fixture
+  target="$(readlink "$WT/.claude/rules/trellis.md")"
+  for variant in repointed newline; do
+    rm "$WT/.claude/rules/trellis.md"
+    case "$variant" in
+      repointed) ln -s "$RUNTIME/core-rules/AGENTS.md" "$WT/.claude/rules/trellis.md" ;;
+      newline) ln -s "$target"$'\n' "$WT/.claude/rules/trellis.md" ;;
+    esac
+    for candidate in "$HOOK" "$CODEX_HOOK"; do
+      out="$(run_session_context "$candidate" "$WT")"
+      [[ "$(extract_ctx "$out")" == *"Trellis attachment is missing in this opted-in worktree"* ]] || { echo "$variant $candidate: $out"; false; }
+      [ ! -e "$MARKER" ]
+    done
+  done
+  rm "$WT/.claude/rules/trellis.md"
+  ln -s "$target" "$WT/.claude/rules/trellis.md"
+  out="$(run_session_context "$HOOK" "$WT")"
+  [[ "$(extract_ctx "$out")" != *"Trellis attachment is missing"* ]] || { echo "$out"; false; }
 }
 
 @test "Claude and Codex SessionStart never execute project or inherited fsmonitor commands" {
@@ -669,7 +765,7 @@ tamper_manifest() {
 # The bundle sources whose shipped digests decide whether the asset is current.
 L153_INPUTS="native/trellis-hooks/src/pi_lifecycle.rs core-rules/codex/hooks/session-context.sh
   core-rules/hooks/lib/session-context-core.sh scripts/lib/release-stamp.sh scripts/lib/release-store.sh scripts/lib/release_stamp.py
-  scripts/lib/semver.sh scripts/lib/release_verify.py"
+  scripts/lib/semver.sh scripts/lib/release_verify.py scripts/lib/trellis.registry.schema.json"
 
 # Prints "ok <asset>" or "skip <cause>"; a broken asset or manifest fails.
 l153_companion_state() {

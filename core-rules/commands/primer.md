@@ -51,6 +51,7 @@ Copy the framework default template from `$TRELLIS_ROOT/core-rules/commands/temp
 
 Constraints:
 
+- Keep the `purpose:` value (the text after `purpose: `) under 200 characters; aim for ≤180. Check it before step 5: `awk '/^purpose:/ {sub(/^purpose:[[:space:]]*/, ""); print length; exit}' <primer>`.
 - Keep the primer under 150 lines. If you exceed that, you are describing details, not shape — cut.
 - Use file paths relative to the project root.
 - Reference functions by name, not by line number (line numbers drift; names rarely do).

@@ -1437,7 +1437,7 @@ PY
   T56_CONTEXT="$(attachment_contextual_render_context "$TRELLIS_HOME")"
 }
 
-@test "T56 legacy provider matches captured pre-native renders and declares only T67" {
+@test "T56 legacy provider matches captured pre-native renders and declared deltas" {
   local repo="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)" provider capture template version source context
   provider="$repo/core-rules/legacy-hooks"
   capture="$(jq -r '.capture_commit' "$provider/manifest.json")"
@@ -1445,35 +1445,73 @@ PY
   git -C "$repo" show "$capture:scripts/lib/attachment.sh" > "$BATS_TEST_TMPDIR/reference/attachment.sh"
   t56_native_render_fixture
   context="$T56_CONTEXT"
+  python3 -I - "$repo" "$provider" "$BATS_TEST_TMPDIR/reference" <<'PY'
+import hashlib,json,pathlib,subprocess,sys
+repo,base,refdir=map(pathlib.Path,sys.argv[1:]); d=json.loads((base/'declared-deltas.json').read_text())
+read=lambda ref,name:subprocess.check_output(['git','-C',str(repo),'show',ref+':core-rules/templates/'+name])
+compact=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode()
+ids=[x['id'] for x in d['deltas']]
+assert ids==['T67','162-claude-post','162-claude-stop','162-codex-post','162-codex-stop'], ids
+by_file={}
+for x in d['deltas']:
+    by_file.setdefault(x['file'],[]).append(x)
+for fname in ('claude-settings.local.json','codex-hooks.local.json','claude-user-settings.json'):
+    old=json.loads(read(d['base_commit'],fname))
+    new=json.loads((base/fname).read_bytes())
+    for x in by_file.get(fname,[]):
+        cur_old=old; cur_new=new
+        for k in x['json_path'][:-1]:
+            cur_old=cur_old[k]; cur_new=cur_new[k]
+        leaf=x['json_path'][-1]
+        a=cur_old[leaf]; b=cur_new[leaf]
+        assert hashlib.sha256(compact(a)).hexdigest()==x['before_sha256'], x['id']
+        assert hashlib.sha256(compact(b)).hexdigest()==x['after_sha256'], x['id']
+        if x['id']=='T67':
+            assert b[0]['hooks'][0]['timeout']==30 and b[0]['hooks'][0]['onFailure']=='block'
+            assert 'guard-supervise.pl' in b[0]['hooks'][0]['args'][-4]
+        cur_old[leaf]=b
+    assert old==new, f'undeclared semantic delta in {fname}'
+    (refdir/fname).write_bytes((base/fname).read_bytes())
+assert read(d['base_commit'],'claude-user-settings.json')==(base/'claude-user-settings.json').read_bytes()
+PY
   for template in claude-settings.local.json codex-hooks.local.json claude-user-settings.json; do
     source="$BATS_TEST_TMPDIR/reference/$template"
-    git -C "$repo" show "$capture:core-rules/templates/$template" > "$source"
     cmp -s "$source" "$provider/$template"
     for version in 2.1.295 2.1.294; do
       bash -c '. "$1"; version=$6; attachment_claude_code_version() { printf "%s\n" "$version"; }; attachment_contextual_template_select "$2" "$3" "$4" "$5"' \
         _ "$repo/scripts/lib/attachment.sh" "$provider/$template" "core-rules/templates/$template" "$context" "$PROJECT" "$version" > "$BATS_TEST_TMPDIR/provider-render"
-      bash -c '. "$1"; TRELLIS_LIBS_PRELOADED=1; . "$2"; version=$6; attachment_claude_code_version() { printf "%s\n" "$version"; }; attachment_contextual_template_render "$3" "$4" "$5"' \
-        _ "$repo/scripts/lib/attachment.sh" "$BATS_TEST_TMPDIR/reference/attachment.sh" "$source" "core-rules/templates/$template" "$context" "$version" > "$BATS_TEST_TMPDIR/reference-render"
+      bash -c '. "$1"; TRELLIS_LIBS_PRELOADED=1; . "$2"; provider=$7; attachment_claude_legacy_hooks() { cat "$provider/claude-shell-hooks.json"; }; version=$6; attachment_claude_code_version() { printf "%s\n" "$version"; }; attachment_contextual_template_render "$3" "$4" "$5"' \
+        _ "$repo/scripts/lib/attachment.sh" "$BATS_TEST_TMPDIR/reference/attachment.sh" "$source" "core-rules/templates/$template" "$context" "$version" "$provider" > "$BATS_TEST_TMPDIR/reference-render"
       cmp -s "$BATS_TEST_TMPDIR/reference-render" "$BATS_TEST_TMPDIR/provider-render"
     done
   done
-  python3 -I - "$repo" "$provider" <<'PY'
-import hashlib,json,pathlib,subprocess,sys
-repo,base=map(pathlib.Path,sys.argv[1:]); d=json.loads((base/'declared-deltas.json').read_text())
-read=lambda ref,name:subprocess.check_output(['git','-C',str(repo),'show',ref+':core-rules/templates/'+name])
-compact=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode()
-assert len(d['deltas'])==1 and d['deltas'][0]['id']=='T67'
-x=d['deltas'][0]; old=json.loads(read(d['base_commit'],x['file'])); new=json.loads((base/x['file']).read_bytes())
-a=old['hooks']['UserPromptExpansion']; b=new['hooks']['UserPromptExpansion']
-assert hashlib.sha256(compact(a)).hexdigest()==x['before_sha256']
-assert hashlib.sha256(compact(b)).hexdigest()==x['after_sha256']
-assert b[0]['hooks'][0]['timeout']==30 and b[0]['hooks'][0]['onFailure']=='block'
-assert 'guard-supervise.pl' in b[0]['hooks'][0]['args'][-4]
-old['hooks']['UserPromptExpansion']=b
-assert old==new, 'undeclared semantic delta from 1.4.1'
-for name in ('codex-hooks.local.json','claude-user-settings.json'):
-    assert read(d['base_commit'],name)==(base/name).read_bytes(), 'undeclared legacy byte delta'
-PY
+}
+
+@test "T56 legacy provider verifies 1.6.1 and 1.6.2 pinned manifests and refuses unpinned digests" {
+  local repo="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)" old_root tampered drifted name
+  old_root="$BATS_TEST_TMPDIR/v161"
+  tampered="$BATS_TEST_TMPDIR/tampered-manifest"
+  drifted="$BATS_TEST_TMPDIR/tampered-file"
+  mkdir -p "$old_root"
+  git -C "$repo" archive v1.6.1 core-rules/legacy-hooks | tar -x -C "$old_root"
+  for name in claude-settings.local.json codex-hooks.local.json claude-shell-hooks.json claude-user-settings.json; do
+    run attachment_legacy_template_file "$repo/core-rules/legacy-hooks" "$name"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$output" = "$repo/core-rules/legacy-hooks/$name" ]
+    run attachment_legacy_template_file "$old_root/core-rules/legacy-hooks" "$name"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$output" = "$old_root/core-rules/legacy-hooks/$name" ]
+  done
+  cp -R "$repo/core-rules/legacy-hooks" "$tampered"
+  printf '\n' >> "$tampered/manifest.json"
+  run attachment_legacy_template_file "$tampered" claude-settings.local.json
+  [ "$status" -eq 4 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'legacy provider refused: legacy provider manifest digest mismatch'* ]]
+  cp -R "$old_root/core-rules/legacy-hooks" "$drifted"
+  printf '\n' >> "$drifted/claude-settings.local.json"
+  run attachment_legacy_template_file "$drifted" claude-settings.local.json
+  [ "$status" -eq 4 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'legacy provider refused: legacy provider file digest mismatch: claude-settings.local.json'* ]]
 }
 
 @test "T56 native architecture miss selects the complete pinned legacy surface" {
@@ -1878,4 +1916,82 @@ seed_private_dir_mode() {
   # The operator's edited bytes survive somewhere beside the destination.
   grep -Rl 'USER EDITS ONLY COPY' "$ROOT" | grep -v -F -x "$destination" | grep -q . ||
     { echo "edited bytes were destroyed"; false; }
+}
+
+@test "Claude async PostToolUse formatter renders only when post_edit.format_on_save is true" {
+  [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] || skip 'Darwin candidate rendering fixture'
+  t56_native_render_fixture
+  local repo="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)" source worktree shell_cmd
+  source="$T56_PAYLOAD/core-rules/templates/claude-settings.local.json"
+  cp "$repo/core-rules/templates/claude-settings.local.json" "$source"
+
+  # 1. Unopted project: 1 PostToolUse entry under both direct=true and direct=false.
+  printf '%s\n' '{"schema_version":1,"project_id":"unopted"}' > "$PROJECT/.trellis.json"
+  attachment_claude_on_failure_supported() { return 0; }
+  run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1 and (tostring | contains("post-edit-verify.sh") | not)' >/dev/null
+
+  attachment_claude_on_failure_supported() { return 1; }
+  run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1 and (tostring | contains("post-edit-verify.sh") | not)' >/dev/null
+
+  # Symlinked .trellis.json pointing to an opted-in file must not enable the async entry.
+  printf '%s\n' '{"schema_version":1,"project_id":"opted","post_edit":{"format_on_save":true}}' > "$BATS_TEST_TMPDIR/opted.json"
+  rm -f "$PROJECT/.trellis.json"
+  ln -s "$BATS_TEST_TMPDIR/opted.json" "$PROJECT/.trellis.json"
+  attachment_claude_on_failure_supported() { return 0; }
+  run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1' >/dev/null
+
+  # 2. Opted-in project: 2 PostToolUse entries under both direct=true and direct=false,
+  #    and linked worktrees inherit opt-in from the common repository root.
+  rm -f "$PROJECT/.trellis.json"
+  cp "$BATS_TEST_TMPDIR/opted.json" "$PROJECT/.trellis.json"
+  worktree="$BATS_TEST_TMPDIR/linked-wt"
+  git -C "$PROJECT" worktree add -q -b bpev-render-wt "$worktree"
+  worktree="$(CDPATH='' cd "$worktree" && pwd -P)"
+  rm -f "$worktree/.trellis.json"
+
+  for target_root in "$PROJECT" "$worktree"; do
+    attachment_claude_on_failure_supported() { return 0; }
+    run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$target_root"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    printf '%s\n' "$output" | jq -e '
+      (.hooks.PostToolUse | length) == 2
+      and .hooks.PostToolUse[1].matcher == "Write|Edit|MultiEdit"
+      and (.hooks.PostToolUse[1].hooks[0] | .async == true and .command == "/usr/bin/env"
+        and (.args | type == "array" and (last | endswith("/post-edit-verify.sh"))))
+    ' >/dev/null
+
+    attachment_claude_on_failure_supported() { return 1; }
+    run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$target_root"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    printf '%s\n' "$output" | jq -e '
+      (.hooks.PostToolUse | length) == 2
+      and .hooks.PostToolUse[1].matcher == "Write|Edit|MultiEdit"
+      and (.hooks.PostToolUse[1].hooks[0] | .async == true and (has("args") | not)
+        and (.command | contains("$CLAUDE_PROJECT_DIR/.trellis/runtime/core-rules/hooks/post-edit-verify.sh")))
+    ' >/dev/null
+  done
+
+  # 3. The direct=false downgraded shell command actually executes and formats a file.
+  shell_cmd="$(printf '%s\n' "$output" | jq -r '.hooks.PostToolUse[1].hooks[0].command')"
+  mkdir -p "$PROJECT/.trellis" "$PROJECT/node_modules/.bin" "$PROJECT/src"
+  ln -snf "$repo" "$PROJECT/.trellis/runtime"
+  printf '{}\n' > "$PROJECT/.prettierrc"
+  cat > "$PROJECT/node_modules/.bin/prettier" <<'EOF'
+#!/bin/sh
+[ "$1" = "--write" ] || exit 1
+printf 'formatted-via-shell-downgrade\n' > "$2"
+EOF
+  chmod +x "$PROJECT/node_modules/.bin/prettier"
+  printf 'raw\n' > "$PROJECT/src/a.ts"
+  printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"src/a.ts"}}' |
+    env -i HOME="$HOME" CLAUDE_PROJECT_DIR="$PROJECT" \
+      PATH="$(dirname "$(command -v jq)"):$(dirname "$(command -v git)"):/usr/bin:/bin" \
+      /bin/sh -c "$shell_cmd"
+  [ "$(cat "$PROJECT/src/a.ts")" = "formatted-via-shell-downgrade" ]
 }

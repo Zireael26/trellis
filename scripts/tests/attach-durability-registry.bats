@@ -46,6 +46,48 @@ register_repo() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+# Snapshot every entry (directories, regular files, symlinks, other) in the
+# whole fixture home. A --dry-run must leave this tree identical; only
+# COMMAND_SCRATCH (which setup exports as TMPDIR) may bump its own mtime while
+# transient mktemp files are created and unlinked inside it, while any leftover
+# child inside COMMAND_SCRATCH is still captured.
+snapshot_home() {
+  local entry os
+  os="$(uname -s)"
+  find "$TRELLIS_HOME_FIX" | LC_ALL=C sort | while IFS= read -r entry; do
+    if [ -L "$entry" ]; then
+      printf 'l|%s|%s\n' "$entry" "$(readlink "$entry")"
+    elif [ -d "$entry" ]; then
+      if [ "$entry" = "$COMMAND_SCRATCH" ]; then
+        case "$os" in
+          Darwin) stat -f 'd|%N|%Lp|%i' "$entry" ;;
+          *) stat -c 'd|%n|%a|%i' "$entry" ;;
+        esac
+      else
+        case "$os" in
+          Darwin) stat -f 'd|%N|%Lp|%i|%Fm' "$entry" ;;
+          *) stat -c 'd|%n|%a|%i|%y' "$entry" ;;
+        esac
+      fi
+    else
+      case "$os" in
+        Darwin) stat -f 'f|%N|%Lp|%i|%z|%Fm' "$entry" ;;
+        *) stat -c 'f|%n|%a|%i|%s|%y' "$entry" ;;
+      esac
+    fi
+  done
+}
+
+assert_home_unchanged() {
+  local before="$1" after
+  after="$(snapshot_home)"
+  if [ "$after" != "$before" ]; then
+    printf 'TRELLIS_HOME changed during dry-run\n--- before ---\n%s\n--- after ---\n%s\n' \
+      "$before" "$after" >&2
+    return 1
+  fi
+}
+
 # Lazily bootstraps an installed 0.0.0 release from the CURRENT working tree
 # (release-store.bats seam) so `adopt` runs under test. Idempotent per test.
 ensure_release_launcher() {
@@ -255,6 +297,257 @@ teardown() {
   run bash "$REGISTRY" list --home "$TRELLIS_HOME_FIX" --fleet personal --json
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(printf '%s\n' "$output" | jq '.entries | length')" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "deregister --dry-run previews --project rows without writing and matches real run" {
+  checkout_a="$SANDBOX/proj-a"
+  wt_a="$SANDBOX/proj-a-wt"
+  checkout_b="$SANDBOX/proj-b"
+  keep="$SANDBOX/keep-project"
+  make_repo "$checkout_a" multi-proj
+  git -C "$checkout_a" worktree add -q -b wt-branch "$wt_a"
+  git clone -q "$checkout_a" "$checkout_b"
+  make_repo "$keep" keep-me
+  register_repo personal multi-proj "$checkout_a"
+  register_repo personal multi-proj "$wt_a"
+  register_repo personal multi-proj "$checkout_b"
+  register_repo personal keep-me "$keep"
+  rm -rf "$checkout_a" "$wt_a" "$checkout_b"
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.before"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project multi-proj --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.before" "$TRELLIS_HOME_FIX/registry.json"
+  dry_output="$output"
+  [ "$(printf '%s\n' "$dry_output" | grep -c '^would deregister: ')" -eq 3 ] || { echo "$dry_output"; false; }
+  [ "$(printf '%s\n' "$dry_output" | wc -l | tr -d ' ')" -eq 3 ] || { echo "$dry_output"; false; }
+  [[ "$dry_output" != *"keep-me"* ]] || { echo "$dry_output"; false; }
+  dry_rows="$(printf '%s\n' "$dry_output" | sed 's/^would deregister: //')"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project multi-proj
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  real_output="$output"
+  [ "$(printf '%s\n' "$real_output" | grep -c '^deregistered: ')" -eq 3 ] || { echo "$real_output"; false; }
+  real_rows="$(printf '%s\n' "$real_output" | sed 's/^deregistered: //')"
+  [ "$dry_rows" = "$real_rows" ] || { printf 'dry:\n%s\nreal:\n%s\n' "$dry_rows" "$real_rows"; false; }
+
+  run bash "$REGISTRY" list --home "$TRELLIS_HOME_FIX" --fleet personal --json
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | jq '.entries | length')" -eq 1 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | jq -r '.entries[0].project_id')" = keep-me ]
+}
+
+@test "deregister --dry-run previews --root and --worktree-root without writing and matches real run" {
+  checkout_a="$SANDBOX/scoped-a"
+  wt_a1="$SANDBOX/scoped-a-wt1"
+  wt_a2="$SANDBOX/scoped-a-wt2"
+  checkout_b="$SANDBOX/scoped-b"
+  make_repo "$checkout_a" scoped-proj
+  git -C "$checkout_a" worktree add -q -b wt-1 "$wt_a1"
+  git -C "$checkout_a" worktree add -q -b wt-2 "$wt_a2"
+  git clone -q "$checkout_a" "$checkout_b"
+  register_repo personal scoped-proj "$checkout_a"
+  register_repo personal scoped-proj "$wt_a1"
+  register_repo personal scoped-proj "$wt_a2"
+  register_repo personal scoped-proj "$checkout_b"
+
+  rm -rf "$wt_a2"
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.before-wt"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --worktree-root "$wt_a2" --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.before-wt" "$TRELLIS_HOME_FIX/registry.json"
+  [ "$output" = "would deregister: scoped-proj $wt_a2" ] || { echo "$output"; false; }
+  dry_wt_rows="$(printf '%s\n' "$output" | sed 's/^would deregister: //')"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --worktree-root "$wt_a2"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "deregistered: scoped-proj $wt_a2" ] || { echo "$output"; false; }
+  real_wt_rows="$(printf '%s\n' "$output" | sed 's/^deregistered: //')"
+  [ "$dry_wt_rows" = "$real_wt_rows" ]
+
+  rm -rf "$checkout_a" "$wt_a1"
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.before-root"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --root "$checkout_a" --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.before-root" "$TRELLIS_HOME_FIX/registry.json"
+  dry_root_output="$output"
+  [ "$(printf '%s\n' "$dry_root_output" | grep -c '^would deregister: ')" -eq 2 ] || { echo "$dry_root_output"; false; }
+  [ "$(printf '%s\n' "$dry_root_output" | wc -l | tr -d ' ')" -eq 2 ] || { echo "$dry_root_output"; false; }
+  [[ "$dry_root_output" != *"$checkout_b"* ]] || { echo "$dry_root_output"; false; }
+  dry_root_rows="$(printf '%s\n' "$dry_root_output" | sed 's/^would deregister: //')"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --root "$checkout_a"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  real_root_output="$output"
+  [ "$(printf '%s\n' "$real_root_output" | grep -c '^deregistered: ')" -eq 2 ] || { echo "$real_root_output"; false; }
+  real_root_rows="$(printf '%s\n' "$real_root_output" | sed 's/^deregistered: //')"
+  [ "$dry_root_rows" = "$real_root_rows" ] || { printf 'dry:\n%s\nreal:\n%s\n' "$dry_root_rows" "$real_root_rows"; false; }
+
+  run bash "$REGISTRY" list --home "$TRELLIS_HOME_FIX" --fleet personal --json
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | jq '.entries | length')" -eq 1 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | jq -r '.entries[0].root')" = "$checkout_b" ]
+}
+
+@test "deregister --dry-run respects live-row refusal and works with --force for every selector" {
+  checkout_a="$SANDBOX/live-a"
+  wt_a="$SANDBOX/live-a-wt"
+  checkout_b="$SANDBOX/live-b"
+  make_repo "$checkout_a" live-proj
+  git -C "$checkout_a" worktree add -q -b live-wt "$wt_a"
+  git clone -q "$checkout_a" "$checkout_b"
+  register_repo personal live-proj "$checkout_a"
+  register_repo personal live-proj "$wt_a"
+  register_repo personal live-proj "$checkout_b"
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.live0"
+
+  # Without --force, live rows are refused by --dry-run with no stdout preview.
+  stdout_file="$SANDBOX/refuse.out"
+  stderr_file="$SANDBOX/refuse.err"
+  if bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project live-proj --dry-run >"$stdout_file" 2>"$stderr_file"; then
+    false
+  else
+    [ "$?" -eq 3 ]
+  fi
+  [ ! -s "$stdout_file" ] || { cat "$stdout_file"; false; }
+  grep -q 'live-proj' "$stderr_file"
+  cmp -s "$SANDBOX/registry.live0" "$TRELLIS_HOME_FIX/registry.json"
+
+  # --worktree-root with --force --dry-run
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --worktree-root "$wt_a" --force --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.live0" "$TRELLIS_HOME_FIX/registry.json"
+  [ "$output" = "would deregister: live-proj $wt_a" ] || { echo "$output"; false; }
+  dry_wt="$(printf '%s\n' "$output" | sed 's/^would deregister: //')"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --worktree-root "$wt_a" --force
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "deregistered: live-proj $wt_a" ] || { echo "$output"; false; }
+  [ "$dry_wt" = "$(printf '%s\n' "$output" | sed 's/^deregistered: //')" ]
+
+  # --root with --force --dry-run
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.live1"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --root "$checkout_a" --force --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.live1" "$TRELLIS_HOME_FIX/registry.json"
+  [ "$output" = "would deregister: live-proj $checkout_a" ] || { echo "$output"; false; }
+  dry_root="$(printf '%s\n' "$output" | sed 's/^would deregister: //')"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --root "$checkout_a" --force
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "deregistered: live-proj $checkout_a" ] || { echo "$output"; false; }
+  [ "$dry_root" = "$(printf '%s\n' "$output" | sed 's/^deregistered: //')" ]
+
+  # --project with --force --dry-run
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.live2"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project live-proj --force --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.live2" "$TRELLIS_HOME_FIX/registry.json"
+  [ "$output" = "would deregister: live-proj $checkout_b" ] || { echo "$output"; false; }
+  dry_proj="$(printf '%s\n' "$output" | sed 's/^would deregister: //')"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project live-proj --force
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "deregistered: live-proj $checkout_b" ] || { echo "$output"; false; }
+  [ "$dry_proj" = "$(printf '%s\n' "$output" | sed 's/^deregistered: //')" ]
+
+  run bash "$REGISTRY" list --home "$TRELLIS_HOME_FIX" --fleet personal --json
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | jq '.entries | length')" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "deregister --dry-run errors on zero matches without writing" {
+  project="$SANDBOX/zero-dry-project"
+  make_repo "$project" zero-dry
+  register_repo personal zero-dry "$project"
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.before"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project no-such-project --dry-run
+  [ "$status" -eq 4 ] || { echo "$output"; false; }
+  [[ "$output" != *"would deregister:"* ]] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.before" "$TRELLIS_HOME_FIX/registry.json"
+}
+
+@test "deregister --dry-run leaves the entire TRELLIS_HOME unchanged for every selector and --force" {
+  checkout_a="$SANDBOX/snap-a"
+  wt_a="$SANDBOX/snap-a-wt"
+  checkout_b="$SANDBOX/snap-b"
+  keep="$SANDBOX/snap-keep"
+  make_repo "$checkout_a" snap-proj
+  git -C "$checkout_a" worktree add -q -b snap-wt "$wt_a"
+  git clone -q "$checkout_a" "$checkout_b"
+  make_repo "$keep" snap-keep
+  register_repo personal snap-proj "$checkout_a"
+  register_repo personal snap-proj "$wt_a"
+  register_repo personal snap-proj "$checkout_b"
+  register_repo personal snap-keep "$keep"
+
+  before="$(snapshot_home)"
+
+  # --force on live rows: each selector previews without touching the home.
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project snap-proj --force --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c '^would deregister: ')" -eq 3 ] || { echo "$output"; false; }
+  assert_home_unchanged "$before"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --root "$checkout_a" --force --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c '^would deregister: ')" -eq 2 ] || { echo "$output"; false; }
+  assert_home_unchanged "$before"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --worktree-root "$wt_a" --force --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "would deregister: snap-proj $wt_a" ] || { echo "$output"; false; }
+  assert_home_unchanged "$before"
+
+  # Dead rows: each selector previews without --force and without touching home.
+  rm -rf "$wt_a"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --worktree-root "$wt_a" --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "would deregister: snap-proj $wt_a" ] || { echo "$output"; false; }
+  assert_home_unchanged "$before"
+
+  rm -rf "$checkout_b"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --root "$checkout_b" --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "would deregister: snap-proj $checkout_b" ] || { echo "$output"; false; }
+  assert_home_unchanged "$before"
+
+  rm -rf "$checkout_a"
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project snap-proj --dry-run
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c '^would deregister: ')" -eq 3 ] || { echo "$output"; false; }
+  assert_home_unchanged "$before"
+}
+
+@test "deregister --dry-run refuses with the same validation error as a real run when an unrelated row is not a Git worktree" {
+  dead="$SANDBOX/parity-dead"
+  broken="$SANDBOX/parity-broken"
+  make_repo "$dead" parity-dead
+  make_repo "$broken" parity-broken
+  register_repo personal parity-dead "$dead"
+  register_repo personal parity-broken "$broken"
+
+  rm -rf "$dead"
+  rm -rf "$broken/.git"
+
+  cp "$TRELLIS_HOME_FIX/registry.json" "$SANDBOX/registry.before"
+  before="$(snapshot_home)"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project parity-dead --dry-run
+  dry_status="$status"
+  dry_output="$output"
+  [ "$dry_status" -eq 4 ] || { echo "$dry_output"; false; }
+  [[ "$dry_output" != *"would deregister:"* ]] || { echo "$dry_output"; false; }
+  [[ "$dry_output" == *"canonical Git worktree"* ]] || { echo "$dry_output"; false; }
+  cmp -s "$SANDBOX/registry.before" "$TRELLIS_HOME_FIX/registry.json"
+  assert_home_unchanged "$before"
+
+  run bash "$REGISTRY" deregister --home "$TRELLIS_HOME_FIX" --fleet personal --project parity-dead
+  [ "$status" -eq "$dry_status" ] || { echo "dry=$dry_status real=$status"; echo "$output"; false; }
+  [[ "$output" != *"deregistered:"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"canonical Git worktree"* ]] || { echo "$output"; false; }
+  cmp -s "$SANDBOX/registry.before" "$TRELLIS_HOME_FIX/registry.json"
 }
 
 @test "adopt names a registry row whose root is gone" {

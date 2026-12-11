@@ -5,9 +5,8 @@
 # Source: Trellis / core-rules / hooks.md (E1 reviewer ladder).
 # Plan: docs/specs/2026-06-02-trellis-process-enforcement-design.md §Phase 1.
 #
-# Both callers depend on this file being the only place the verdict is decided:
-#   - Phase-2a Stop hook   : core-rules/hooks/code-review-subagent.sh
-#   - Phase-4 execute body : core-rules/skills/execute/SKILL.md (advisory path)
+# Consumers depend on this file being the only place the review verdict is decided:
+#   - herdr-foreman / orchestrate / per-change review callers
 #
 # CONTRACT (keep accurate — Phase-2a wiring + the bats suite key off it):
 #   stdin  : a review envelope. EITHER a JSON object
@@ -41,12 +40,15 @@
 #             fixed-model or agent-file fallback. Recursion guard applies.
 #     rung 2b: outside hc, `claude` on PATH → one-turn LLM reviewer
 #             (verified invocation), unless the recursion guard is already set.
+#             review_route picks Haiku xhigh for a small diff, else Opus medium.
 #     rung 3: deterministic regex fallback (ALWAYS available) — committed-secret
 #             criticals + left-in-debugger important. Conservative by design:
 #             false criticals cause false hard-blocks downstream.
 #
 #   env vars:
 #     CODE_REVIEWER_CMD          — operator override (rung 1). PATH name or path.
+#     REVIEW_HAIKU_MAX_FILES / REVIEW_HAIKU_MAX_LINES — rung-2b Haiku ceiling
+#                                  (default 5 files / 400 changed lines).
 #     TRELLIS_REVIEW_IN_PROGRESS — fork-bomb sentinel. ==1 on entry → skip LLM
 #                                  rungs. Exported =1 before the pi/claude call
 #                                  so the child's Stop hook does not re-fire.
@@ -252,8 +254,6 @@ _det_finding() {
 # REVIEWER PROMPT — canonical embedded runtime text.
 # Quoted heredoc (<<'PROMPT_EOF') so the apostrophe in "turn's" and the JSON
 # schema's double-quotes/braces survive byte-for-byte with no expansion.
-# (propose-rules.sh avoided apostrophes via single-quotes; a verbatim prompt
-# cannot be reworded, hence the heredoc.)
 # ---------------------------------------------------------------------------
 read_reviewer_prompt() {
   cat <<'PROMPT_EOF'
@@ -295,6 +295,31 @@ extract_raw_diff() {
 }
 
 # ---------------------------------------------------------------------------
+# review_route — rung-2b model and effort for one diff (core-rules/hooks.md
+#   § Reviewer ladder). Reads a RAW unified diff on stdin and prints
+#   "<model> <effort>": `haiku xhigh` when the diff has at most
+#   REVIEW_HAIKU_MAX_FILES (5) file sections AND at most REVIEW_HAIKU_MAX_LINES
+#   (400) added+deleted lines, else `opus medium`. Files are `diff ` headers;
+#   lines are +/- rows inside hunks, so `---`/`+++` headers never count. The
+#   size is the reviewer payload's, so a small delta re-review routes to Haiku.
+#   A non-empty payload with no diff sections (e.g. a JSON envelope left
+#   unparsed without jq) cannot be sized, so it routes to Opus medium. LC_ALL=C
+#   keeps BSD awk from aborting on non-UTF-8 diff bytes.
+#   Pure: safe to source and unit-test.
+# ---------------------------------------------------------------------------
+review_route() {
+  local max_files="${REVIEW_HAIKU_MAX_FILES:-5}" max_lines="${REVIEW_HAIKU_MAX_LINES:-400}"
+  case "$max_files" in ''|*[!0-9]*) max_files=5 ;; esac
+  case "$max_lines" in ''|*[!0-9]*) max_lines=400 ;; esac
+  /usr/bin/env LC_ALL=C awk -v mf="$max_files" -v ml="$max_lines" '
+    NF { seen = 1 }
+    /^diff / { files++; hunk = 0; next }
+    /^@@/ { hunk = 1; next }
+    hunk && /^[-+]/ { lines++ }
+    END { if (!(seen && files + 0 == 0) && files + 0 <= mf + 0 && lines + 0 <= ml + 0) print "haiku xhigh"; else print "opus medium" }'
+}
+
+# ---------------------------------------------------------------------------
 # normalize_findings <text>
 #   Validate the LLM output is parseable JSON with a .findings array; if so,
 #   re-emit it compact (one line) with status=completed. If not salvageable →
@@ -331,13 +356,13 @@ normalize_findings() {
 # ---------------------------------------------------------------------------
 # llm_review <envelope>
 #   rung 2. Pipe the envelope to a one-turn `claude -p`, embedding the verbatim
-#   reviewer prompt as the trailing arg. Wrapped in the perl-alarm timeout
+#   reviewer prompt as the trailing arg, on the review_route model and effort. Wrapped in the perl-alarm timeout
 #   (55s). Returns the normalized findings JSON on success, returns 1 on any
 #   failure (so the caller falls through to rung 3). claude stderr is NOT
 #   suppressed (per the documented mistake to avoid) — only stdout is captured.
 # ---------------------------------------------------------------------------
 llm_review() {
-  local envelope="$1" prompt raw norm reviewer_status
+  local envelope="$1" prompt raw norm reviewer_status route budget
   prompt="$(read_reviewer_prompt || true)"
   if [ -z "$prompt" ]; then
     printf '%s\n' 'code-reviewer: review degraded: reviewer prompt unavailable; deterministic fallback will be used' >&2
@@ -347,6 +372,15 @@ llm_review() {
   # Fork-bomb guard: export the sentinel so the claude child's own Stop hook
   # sees TRELLIS_REVIEW_IN_PROGRESS=1 and skips re-firing the reviewer.
   export TRELLIS_REVIEW_IN_PROGRESS=1
+  # llm_review runs inside an `if`, so set -e cannot stop a failed route:
+  # anything but a known route fails safe to the larger reviewer.
+  route="$(extract_raw_diff "$envelope" | review_route || true)"
+  case "$route" in 'haiku xhigh'|'opus medium') ;; *) route='opus medium' ;; esac
+  # Opus medium on a payload near the 200000-byte cap costs about $0.45-0.65
+  # (roughly 60K diff tokens plus the claude -p context, at $4/$20 per MTok), so
+  # a $0.50 cap would end it as error_max_budget_usd and burn every retry.
+  budget=0.50
+  [ "${route% *}" = opus ] && budget=1.00
 
   # Capture stdout only. Run inside `if` so a non-zero exit (timeout 142,
   # claude error, etc.) does not trip file-top `set -e`.
@@ -364,8 +398,8 @@ llm_review() {
   # the trailing positional "$prompt" is not consumed.
   if raw="$(printf '%s' "$envelope" \
       | run_with_timeout 55 claude -p --max-turns 1 --output-format text \
-          --tools Read \
-          --max-budget-usd 0.50 "$prompt")"; then
+          --model "${route% *}" --effort "${route#* }" --tools Read \
+          --max-budget-usd "$budget" "$prompt")"; then
     :
   else
     reviewer_status=$?
@@ -937,12 +971,25 @@ PY
 
 # ---------------------------------------------------------------------------
 # reviewer_model_allowed <model>
-#   Refuse any resolver-selected model that can reach Anthropic.
+#   Refuse Anthropic and retired Pi routes even if an old policy names them.
 # ---------------------------------------------------------------------------
 reviewer_model_allowed() {
-  local model="$1" lower=""
+  local model="$1" lower="" provider=""
   [ -n "$model" ] || return 1
   lower="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
+  provider="${lower%%/*}"
+  case "$provider" in
+    agy|agy-*|google|google-*|*antigravity*)
+      printf '%s\n' 'code-reviewer: resolved model uses a retired pi route; refusing.' >&2
+      return 1
+      ;;
+  esac
+  case "${lower#*/}" in
+    *gemini*)
+      printf '%s\n' 'code-reviewer: resolved model uses a retired pi route; refusing.' >&2
+      return 1
+      ;;
+  esac
   case "$lower" in
     *claude*|*anthropic*|*opus*)
       printf 'code-reviewer: resolved model "%s" looks Anthropic; refusing.\n' "$model" >&2

@@ -249,7 +249,7 @@ _se_turn_baseline_arming() {
         art=$(jq -j --arg t "$host_target" '
           def hex: strings | select(test("^[0-9a-f]{64}$"));
           [(try ([.assets[$t].sha256 | strings] | length > 0 | if . then "1" else "0" end) catch "0"),
-           (try (first(.version | strings | select(length > 0 and (test("[\u0000-\u001f]") | not))) // "") catch ""),
+           (try (first(.version | strings | select(length > 0 and (test("[\u0000-\u001f\u007f]") | not))) // "") catch ""),
            (try (first(.assets[$t].sha256 | hex) // "") catch ""),
            (try (first(.adapter.sha256 | hex) // "") catch "")] | join("\u001f")' \
           "$runtime/core-rules/native/artifacts.json" 2>/dev/null) || art=''
@@ -1185,7 +1185,22 @@ _se_turn_range_files() {
     else
       from="$h"
     fi
-    git -C "$dir" diff --no-ext-diff --no-renames --name-only "$from" "$now" || return 1
+    ( set -o pipefail
+      git -C "$dir" diff --no-ext-diff --no-renames --name-only -z "$from" "$now" | _se_nul_lines ) || return 1
+  done
+}
+
+# _se_nul_lines — NUL-delimited Git paths on stdin, one raw path per line on
+# stdout. Git's default output C-quotes unusual names, which no consumer can
+# open; a name a line cannot hold is encoded so it reads as an unusable code
+# path, never as a doc or as an empty set.
+_se_nul_lines() {
+  local path
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      *$'\n'*|*$'\r'*|*$'\t'*) printf '.trellis-encoded-path-%s\n' "$(printf '%s' "$path" | od -An -tx1 | tr -d ' \n')" ;;
+      *) printf '%s\n' "$path" ;;
+    esac
   done
 }
 
@@ -1412,8 +1427,8 @@ _se_kill_wait() {
 # _se_stop_fast_config <dir> [uid]
 #   - prints projects.<canonical root>.stop_checks.fast from the machine config
 #     <TRELLIS_HOME|~/.trellis>/config.json: a one-line string of 1–1024
-#     printable characters naming a faster suite that replaces the Stop test
-#     step. The key is the physical path of <dir>'s main checkout, so every
+#     printable characters naming a faster suite. Stop never runs it: it is
+#     named among the suites deferred to the push gate. The key is the physical path of <dir>'s main checkout, so every
 #     linked worktree of a project shares one entry. Nothing in the checkout
 #     can set it: a repo-side value is writable by any same-user agent.
 #   - honoured only when config.json is a regular file owned by the effective
@@ -1423,7 +1438,7 @@ _se_kill_wait() {
 #   - prints nothing (status 0) when there is no config or no value for this
 #     project; status 1 when the config cannot be read or the value is
 #     malformed; status 2 when a value is set but the file fails the checks
-#     above. Callers run the detected suite on any non-zero status.
+#     above. Callers report a non-zero status.
 _se_stop_fast_config() {
   local cfg out root want
   if [ -n "${TRELLIS_HOME:-}" ]; then
@@ -1642,7 +1657,7 @@ _se_ignored_digest() (
         print $d->hexdigest, "\n";' "$top" "$releases" "${__se_hook_state_pathspec[@]}"
 )
 
-# _se_tool_closure <top> [--shell] <path>...
+# _se_tool_closure <top> <path>...
 #   - prints "<kind>\t<path>\t<real path>\t<identity>\t<interpreter>" per
 #     planned program. Reuse needs every program's code to be bound, so kind
 #     is "tree" when its physical path is inside the worktree <top> (the
@@ -1651,43 +1666,19 @@ _se_ignored_digest() (
 #     in the tree or not, is admitted only as a listed interpreter (its
 #     physical name node, nodejs, python* or perl*), whose scripts are bound
 #     in the tree; any other (cargo, go, ruff, a compiled tool) reads code
-#     or configuration the key cannot see and is kind "unlisted". With
-#     --shell, each path is the shell npm runs scripts with: native, kind
-#     "native", else "unlisted"; nothing else is asked of it.
+#     or configuration the key cannot see and is kind "unlisted".
 #     A tree script is bound only as a pnpm node_modules/.bin shim matching
 #     the templates pnpm 8 to 11 write byte for byte (shim, below), or by a
 #     #! line naming node, nodejs, python* or perl*, directly or through
 #     env with no other word, that is native (a script by that name is not). No shell script is
 #     parsed: any other #! (a shell included) or text with no #! is kind
-#     "interpreter". The #! rule holds for "pm" scripts too.
-#     An npm or pnpm #! script is "pm" when the nearest ancestor of its real
-#     path holding a package.json named for it (npm; pnpm or corepack) is
-#     found: that package root follows as a sixth field, and for corepack's
-#     pnpm shim so does the corepack home it dispatches into (COREPACK_HOME,
-#     else <XDG_CACHE_HOME|~/.cache>/node/corepack), for _se_pkg_digest to
-#     bind. npx, pnpx and yarn are never "pm". Anything else outside the
+#     "interpreter". Anything else outside the
 #     tree is "foreign": a script, text without a #! (bash runs it anyway),
 #     or a file that cannot be read. "missing" when it does not resolve. Fails only when perl
 #     cannot run.
 _se_tool_closure() {
   /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MCwd=abs_path -MJSON::PP -e '
     my ($top, @p) = @ARGV;
-    my $shell = @p && $p[0] eq "--shell" ? shift @p : "";
-    my %pm = (npm => [qw(npm)], pnpm => [qw(pnpm corepack)]);
-    sub pkgroot {
-      my ($a, $names) = @_;
-      (my $d = $a) =~ s{/[^/]*$}{};
-      while (length $d) {
-        if (-f "$d/package.json" && open(my $fh, "<", "$d/package.json")) {
-          local $/;
-          my $j = eval { decode_json(<$fh>) };
-          my $n = ref $j eq "HASH" ? $j->{name} // "" : "";
-          return ($d, $n) if grep { $_ eq $n } @$names;
-        }
-        $d =~ s{/[^/]*$}{};
-      }
-      return ();
-    }
     my $hr = eval { require Time::HiRes; 1 };
     sub id { my @s = $hr ? Time::HiRes::stat($_[0]) : stat($_[0]); return "-" unless @s;
              sprintf "%d %d %o %d %.9f %.9f", @s[0, 1, 2, 7, 9, 10] }
@@ -1767,28 +1758,11 @@ _se_tool_closure() {
       my $a = abs_path($p);
       if (!defined $a || !-f $a) { print "missing\t$p\t-\t-\t-\n"; next }
       my $kind = tree($a) ? "tree" : native($a) ? "native" : "foreign";
-      my ($interp, @roots) = ("-");
-      if ($shell) {
-        print join("\t", native($a) ? "native" : "unlisted", $p, $a, id($a), "-"), "\n";
-        next;
-      }
+      my $interp = "-";
       # A native program reads code and configuration only its maker knows:
       # only the listed interpreters, whose scripts the tree holds, pass.
       $kind = "unlisted" if native($a) && $a !~ m{/(?:node|nodejs|python[0-9.]*|perl[0-9.]*)$};
       my $m = head($a) // "";
-      my ($base) = $p =~ m{([^/]+)$};
-      if ($kind eq "foreign" && $pm{$base} && $m =~ /^#!/) {
-        my ($root, $name) = pkgroot($a, $pm{$base});
-        if (defined $root) {
-          $kind = "pm";
-          @roots = ($root);
-          if ($name eq "corepack") {
-            my $h = $ENV{COREPACK_HOME} // (($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . "/node/corepack");
-            my $hr2 = abs_path($h);
-            if (defined $hr2 && -d $hr2) { push @roots, $hr2 } else { $kind = "foreign" }
-          }
-        }
-      }
       # A script runs code its interpreter reads: only a pnpm shim (bound
       # whole, above), or a first line (whole within 4096 bytes) that is
       # #!<interpreter> or #!<path>/env <name> and nothing more, naming
@@ -1817,388 +1791,8 @@ _se_tool_closure() {
           else { $kind = "interpreter"; $interp = "unbound " . ($i // "-") }
         }
       }
-      print join("\t", $kind, $p, $a, id($a), $interp, @roots), "\n";
+      print join("\t", $kind, $p, $a, id($a), $interp), "\n";
     }' "$@"
-}
-
-# _se_pkg_digest <root>...
-#   - prints a sha256 over every entry of each package tree <root> (a package
-#     manager's installation), by the same lstat identity as the ignored
-#     digest, so any byte change in the code that runs changes it. Fails, so
-#     the caller refuses reuse, when a root has more than 20000 entries, an
-#     entry cannot be read, or a symlink dangles or resolves outside its root.
-_se_pkg_digest() {
-  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MDigest::SHA -MFcntl=:mode -MCwd=abs_path -e '
-    my $hr = eval { require Time::HiRes; 1 };
-    my $d = Digest::SHA->new(256);
-    for my $root (@ARGV) {
-      my $n = 0;
-      my @q = ($root);
-      while (defined(my $p = shift @q)) {
-        exit 3 if ++$n > 20000 || $p =~ /[\t\n]/;
-        my @s = $hr ? Time::HiRes::lstat($p) : lstat($p);
-        exit 3 unless @s;
-        if (S_ISLNK($s[2])) {
-          my $t = readlink $p;
-          my $real = abs_path($p);
-          exit 3 unless defined $t && defined $real && -e $real && index("$real/", "$root/") == 0 && $t !~ /[\t\n]/;
-          $d->add("L\t$p\t$t\t$real\n");
-        } elsif (S_ISDIR($s[2])) {
-          $d->add(sprintf "D\t%s\t%o\n", $p, $s[2]);
-          opendir(my $dh, $p) or exit 3;
-          push @q, map { "$p/$_" } sort grep { $_ ne "." && $_ ne ".." } readdir $dh;
-          closedir $dh;
-        } else {
-          $d->add(sprintf "F\t%s\t%d %d %o %d %.9f %.9f\n", $p, @s[0, 1, 2, 7, 9, 10]);
-        }
-      }
-    }
-    print $d->hexdigest, "\n";' "$@"
-}
-
-# _se_pm_progs <top> <dir> <word>...
-#   - for a check that runs npm or pnpm (<word>... is its command), prints
-#     every program the run would start, one path per line, for
-#     _se_tool_closure to classify: the package manager itself and, through
-#     the package.json scripts (pre<name>, <name>, post<name>, recursively
-#     through nested npm/pnpm runs), each command's program as npm resolves
-#     it (node_modules/.bin of the package and its ancestors, then PATH). An
-#     absolute path argument admitted as a release payload prints as
-#     "arg\t<realpath>\t<version> <release.json sha256>" for the key; one
-#     admitted as a native binary prints as a program, so its identity is
-#     bound.
-#   - admission is an allowlist grammar; anything else fails, and the
-#     caller runs the checks with no reuse:
-#       command  the planned one, or a script: simple commands joined only
-#                by && (no other operator, quote, $, backquote, backslash,
-#                brace, parenthesis, redirection, # or newline)
-#       word     ^[A-Za-z0-9_@%+=:,./-]+$ (no ~ * ? [ ]), never containing
-#                :// and never a leading VAR=value
-#       program  true, false or : (no-ops); npm/pnpm with `run <script>`,
-#                `run-script <script>` or `test`, no flag after the script
-#                name except past a literal --, four runs deep at most; the
-#                words after the name, less the first --, join the script's
-#                last command, as npm appends them, and take that program's
-#                rules (refused when that command is npm or pnpm); anything
-#                else resolves the npm way and must then pass the closure
-#                rule. Refused: npx, pnpx, bunx, dlx (as any
-#                word, not only the program), yarn,
-#                yarnpkg, corepack, bun, deno, cargo, go, rustc, rustup,
-#                gofmt, golangci-lint; the wrappers env, nice,
-#                nohup, time, xargs, command, exec, timeout, gtimeout,
-#                stdbuf, sudo, doas; the builtins cd, export, set, source,
-#                ., eval, unset.
-#       options  for node, python*, perl*, ruby and the shells (sh, bash,
-#                zsh, dash, ksh, mksh, yash, ash, fish, csh, tcsh, busybox),
-#                judged by the physical binary as well as the word (a link
-#                named runner to perl is perl; one to npm or pnpm refuses),
-#                every option before the first operand must be on a short
-#                allowlist, value-taking ones only attached (-Wignore); a
-#                flag cluster with c or e, or for python any -...[cmEI]
-#                word, refuses anywhere in the command. For every program,
-#                -c, -e, -r, -p, --eval, --print, --require, --import,
-#                --loader, --experimental-loader or --input-type anywhere
-#                refuses.
-#       paths    every word, and the value of --flag=value or -Xvalue, that
-#                holds a / is a relative path with no .. segment resolving
-#                inside the worktree (outside .git/), existing or not, or an
-#                absolute path admitted as native or a release payload; any
-#                word naming an existing entry must resolve inside the
-#                worktree too.
-_se_pm_progs() {
-  local releases
-  releases="${TRELLIS_HOME:-${HOME:-/nonexistent}/.trellis}/releases"
-  releases=$(CDPATH='' cd -P "$releases" 2>/dev/null && pwd -P) || releases=/nonexistent
-  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MJSON::PP -MCwd=abs_path -MDigest::SHA -e '
-    my ($top, $rel, $dir, @argv) = @ARGV;
-    my %noop = map { $_ => 1 } qw(true false :);
-    my %refuse = map { $_ => 1 } qw(npx pnpx bunx dlx yarn yarnpkg corepack bun deno
-      cargo go rustc rustup gofmt golangci-lint
-      env nice nohup time xargs command exec timeout gtimeout stdbuf sudo doas
-      cd export set source . eval unset);
-    # Flags each family may take before its first operand. A value-taking
-    # option is accepted only attached (python -Wignore, -Xdev), so the
-    # next word can never hide behind it.
-    my %opts = (
-      node => { map { $_ => 1 } qw(--test --no-warnings --enable-source-maps --trace-warnings --trace-uncaught) },
-      python => { map { $_ => 1 } qw(-u -B -O -s) },
-      perl => { map { $_ => 1 } qw(-w) },
-      ruby => { map { $_ => 1 } qw(-w) },
-      sh => { map { $_ => 1 } qw(-u -x) },
-    );
-    my %attached = (python => qr/^-[WX][^-].*$/);
-    my (%seen, @out);
-    sub native {
-      open(my $fh, "<", $_[0]) or return 0;
-      binmode $fh;
-      my $m = "";
-      read($fh, $m, 4);
-      return $m =~ /^(\x7fELF|\xfe\xed\xfa[\xce\xcf]|[\xce\xcf]\xfa\xed\xfe|\xca\xfe\xba[\xbe\xbf])$/;
-    }
-    sub base { (my $b = $_[0]) =~ s{.*/}{}; $b }
-    sub tree { my $a = "$_[0]/"; index($a, "$top/") == 0 && index($a, "$top/.git/") != 0 }
-    sub which { for my $d (split /:/, $ENV{PATH} // "") { return "$d/$_[0]" if length $d && -x "$d/$_[0]" && !-d _ } undef }
-    sub family {
-      my $b = shift;
-      return "node" if $b eq "node" || $b eq "nodejs";
-      return "python" if $b =~ /^python[0-9.]*$/;
-      return "sh" if $b =~ /^(sh|bash|zsh|dash|ksh|mksh|yash|ash|fish|csh|tcsh|busybox)$/;
-      return "perl" if $b =~ /^perl[0-9.]*$/;
-      return $b if $b eq "ruby";
-      return undef;
-    }
-    # The physical path of <p>, or of its nearest existing ancestor with
-    # the rest appended: what a not-yet-existing path would land on.
-    sub land {
-      my $p = shift;
-      my $rest = "";
-      until (-e $p || -l $p) {
-        $p =~ s{/([^/]*)$}{} or return undef;
-        $rest = "/$1$rest";
-        return undef unless length $p;
-      }
-      my $r = abs_path($p);
-      return defined $r ? "$r$rest" : undef;
-    }
-    sub token {
-      my ($pd, $t) = @_;
-      exit 1 if index($t, "://") >= 0;
-      if ($t =~ m{^/}) {
-        my $r = abs_path($t);
-        exit 1 unless defined $r && -e $r;
-        if (my ($v) = "$r/" =~ m{^\Q$rel\E/([^/]+)/payload/}) {
-          open(my $fh, "<", "$rel/$v/release.json") or exit 1;
-          binmode $fh;
-          push @out, "arg\t$r\t$v " . Digest::SHA->new(256)->addfile($fh)->hexdigest;
-          return;
-        }
-        exit 1 unless -f $r && native($r);
-        push @out, $r;
-        return;
-      }
-      if (index($t, "/") >= 0) {
-        exit 1 if grep { $_ eq ".." } split m{/}, $t;
-        my $r = land("$pd/$t");
-        exit 1 unless defined $r && tree($r);
-        return;
-      }
-      exit 1 if $t eq "..";
-      if (-e "$pd/$t" || -l "$pd/$t") {
-        my $r = abs_path("$pd/$t");
-        exit 1 unless defined $r && tree($r);
-      }
-    }
-    sub word {
-      my ($pd, $w) = @_;
-      exit 1 unless $w =~ m{^[A-Za-z0-9_\@%+=:,./-]+$};
-      token($pd, $w);
-      if ($w =~ /^--[^=]+=(.*)$/s) { token($pd, $1) if length $1 }
-      elsif ($w =~ /^-[A-Za-z](.+)$/s) { token($pd, $1) }
-    }
-    sub resolve {
-      my ($w, $pd) = @_;
-      return abs_path("$pd/$w") if $w =~ m{/};
-      for (my $d = $pd; length $d; $d =~ s{/[^/]*$}{}) {
-        return "$d/node_modules/.bin/$w" if -x "$d/node_modules/.bin/$w" && !-d _;
-      }
-      return which($w);
-    }
-    sub commands {
-      my $s = shift;
-      exit 1 unless $s =~ m{^[A-Za-z0-9_\@%+=:,./ &-]+$};
-      my @cmds;
-      for my $c (split /&&/, $s, -1) {
-        exit 1 if index($c, "&") >= 0;
-        my @w = grep { length } split / +/, $c;
-        exit 1 unless @w;
-        push @cmds, [@w];
-      }
-      return @cmds;
-    }
-    sub check {
-      my ($pd, $depth, @w) = @_;
-      exit 1 if $depth > 4 || !@w;
-      exit 1 if $w[0] =~ /^[A-Za-z_][A-Za-z0-9_]*=/;
-      word($pd, $_) for @w;
-      exit 1 if grep { /^(npx|pnpx|bunx|dlx)$/ } map { base($_) } @w;
-      my $b = base($w[0]);
-      exit 1 if $refuse{$b};
-      return if $noop{$w[0]};
-      if ($b eq "npm" || $b eq "pnpm") {
-        my $p = resolve($w[0], $pd);
-        exit 1 unless defined $p;
-        push @out, $p;
-        my ($script, @fwd);
-        if (@w == 2 && $w[1] eq "test") { $script = "test" }
-        elsif (@w >= 3 && ($w[1] eq "run" || $w[1] eq "run-script") && $w[2] !~ /^-/) { ($script, @fwd) = @w[2 .. $#w] }
-        else { exit 1 }
-        for my $x (@fwd) { last if $x eq "--"; exit 1 if $x =~ /^-/ }
-        # pnpm passes -- on to the script where npm consumes it: refused
-        # rather than modelled.
-        exit 1 if $b eq "pnpm" && grep { $_ eq "--" } @fwd;
-        # npm consumes the first -- and appends the rest to the script, so
-        # they reach its last command and take the rules of its program.
-        my $sep = 0;
-        @fwd = grep { $sep || $_ ne "--" || !($sep = 1) } @fwd;
-        runscript($pd, $script, $depth, @fwd);
-        return;
-      }
-      my $p = resolve($w[0], $pd);
-      exit 1 unless defined $p;
-      push @out, $p;
-      # The rules follow the binary that runs, not the word that names it: a
-      # link called runner may be perl.
-      my $rp = abs_path($p);
-      exit 1 unless defined $rp;
-      my $rb = base($rp);
-      exit 1 if $refuse{$rb} || $rb =~ /^(?:npm|pnpm|npx|pnpx|yarn|corepack)(?:-cli)?(?:\.[cm]?js)?$/;
-      # Backstop for any program, known or not: an inline-code or preload
-      # flag anywhere refuses (a legitimate tool flag of the same spelling
-      # only costs a full run).
-      exit 1 if grep { /^-[cerp]$/ || /^--(?:eval|print|require|import|loader|experimental-loader|input-type)(?:=|$)/ } @w[1 .. $#w];
-      if (my $f = family($rb) // family($b)) {
-        exit 1 if grep { /^-[A-Za-z]*[ce][A-Za-z]*$/ && !($attached{$f} && $_ =~ $attached{$f}) } @w[1 .. $#w];
-        exit 1 if $f eq "python" && grep { /^-[A-Za-z]*[cmEI]/ } @w[1 .. $#w];
-        for my $x (@w[1 .. $#w]) {
-          last unless $x =~ /^-/;
-          exit 1 unless $opts{$f}{$x} || ($attached{$f} && $x =~ $attached{$f});
-        }
-      }
-    }
-    sub runscript {
-      my ($pd, $name, $depth, @fwd) = @_;
-      return if $seen{join "\0", $pd, $name, @fwd}++;
-      open(my $fh, "<", "$pd/package.json") or exit 1;
-      my $j = eval { local $/; decode_json(<$fh>) };
-      exit 1 unless ref $j eq "HASH";
-      my $s = ref $j->{scripts} eq "HASH" ? $j->{scripts} : {};
-      exit 1 unless defined $s->{$name};
-      for my $n ("pre$name", $name, "post$name") {
-        next unless defined $s->{$n};
-        exit 1 if ref $s->{$n};
-        my @c = commands($s->{$n});
-        # Forwarded into another npm or pnpm run, they would meet a second
-        # reading of -- and flags: refused rather than modelled.
-        exit 1 if @fwd && $n eq $name && base($c[-1][0]) =~ /^p?npm$/;
-        push @{$c[-1]}, @fwd if $n eq $name;
-        check($pd, $depth + 1, @$_) for @c;
-      }
-    }
-    my $pd = abs_path($dir);
-    exit 1 unless defined $pd;
-    until (-f "$pd/package.json") {
-      exit 1 if $pd eq $top || !tree($pd);
-      $pd =~ s{/[^/]*$}{};
-    }
-    exit 1 unless tree($pd);
-    check($pd, 0, @argv);
-    print "$_\n" for @out;' "$1" "$releases" "${@:2}"
-}
-
-# _se_pm_config <dir>
-#   - prints a sha256 over every configuration file npm and pnpm read for a
-#     run in <dir>, each bound by content or as absent: .npmrc,
-#     pnpm-workspace.yaml and .pnpmfile.cjs/.mjs in <dir> and every ancestor;
-#     the user ~/.npmrc; the global npmrc <prefix>/etc/npmrc for PREFIX and
-#     the prefix of node on PATH, linked and real (a userconfig, globalconfig
-#     or prefix setting refuses, below); and pnpm's rc, auth.ini, config.yaml and global_pnpmfile.cjs under
-#     XDG_CONFIG_HOME|~/.config and ~/Library/Preferences. npm's builtin
-#     npmrc sits in its package tree, which _se_pkg_digest binds.
-#   - fails, so the caller refuses reuse, when one of them is not a regular
-#     file, when an ini file (.npmrc, npmrc, pnpm rc) or YAML file
-#     (pnpm-workspace.yaml, config.yaml) has a line outside a strict simple
-#     grammar (ini and yaml, below: no escape, quoted key, section, ? key,
-#     flow collection, anchor, alias, merge, ${ in a key or multi-line
-#     scalar), or when one of them or the environment (npm_config_* or
-#     pnpm_config_*, any case) sets a key that moves configuration or code
-#     elsewhere (pnpmfile, global-pnpmfile, globalconfig, userconfig,
-#     prefix, script-shell, shell-emulator, node-options, use-node-version,
-#     node-version, executionEnv, dir, workspace(s), include-workspace-root,
-#     recursive, filter, filter-prod, workspace-root, config-dir,
-#     npmrc-auth-file, modules-dir, (global-)virtual-store-dir, global-dir,
-#     global-bin-dir, pnpm-home-dir, node-gyp, init-module), in any
-#     spelling: those paths could not be enumerated here. In the
-#     environment every npm_config_*/pnpm_config_* refuses but loglevel,
-#     color, fund, audit, progress, yes and update-notifier; a .corepack.env
-#     in <dir> or an ancestor refuses too.
-_se_pm_config() {
-  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MDigest::SHA -MCwd=abs_path -e '
-    my ($dir) = @ARGV;
-    my $h = $ENV{HOME} // "/nonexistent";
-    sub which { for my $d (split /:/, $ENV{PATH} // "") { return "$d/$_[0]" if length $d && -x "$d/$_[0]" && !-d _ } undef }
-    sub prefix { my $p = shift; return () unless defined $p; $p =~ s{/[^/]*/[^/]*$}{}; return ($p) }
-    my @f;
-    my $d = abs_path($dir) // exit 1;
-    while (1) {
-      push @f, map { "$d/$_" } qw(.npmrc pnpm-workspace.yaml .pnpmfile.cjs .pnpmfile.mjs);
-      # Corepack loads variables from a .corepack.env: refused, not read.
-      exit 2 if -e "$d/.corepack.env" || -l "$d/.corepack.env";
-      last if $d eq "";
-      $d =~ s{/[^/]*$}{};
-    }
-    # One set of keys that move configuration or code, spelt any way.
-    my %move = map { $_ => 1 } qw(pnpmfile globalpnpmfile globalconfig userconfig prefix scriptshell
-      shellemulator nodeoptions usenodeversion nodeversion executionenv dir workspace workspaces
-      includeworkspaceroot recursive filter filterprod workspaceroot configdir npmrcauthfile modulesdir
-      virtualstoredir globalvirtualstoredir globaldir globalbindir pnpmhomedir nodegyp initmodule);
-    # In the environment, only settings that move nothing are taken.
-    my %envsafe = map { $_ => 1 } qw(loglevel color fund audit progress yes updatenotifier);
-    sub norm { (my $k = lc shift) =~ tr/-_//d; $k }
-    # Neither ini nor YAML is parsed: a file is read only when every line
-    # fits a grammar both readers agree on, else reuse is refused (exit 1).
-    # ini: blank, a # or ; comment, or key=value / key: value with a plain
-    # key at column 0 and a value with no control byte or backslash.
-    sub ini {
-      for my $l (split /\n/, $_[0], -1) {
-        next if $l =~ /^[ ]*$/ || $l =~ /^[ ]*[#;][^\x00-\x1f]*$/;
-        exit 1 unless $l =~ m{^([A-Za-z0-9_.\@/-]+)[ ]*[=:][ ]*[^\x00-\x1f\\]*$};
-        exit 2 if $move{norm($1)};
-      }
-    }
-    # YAML: blank, a # comment, "key: scalar" or a bare "key:" at column 0,
-    # and "  - scalar" items under packages: alone. A scalar is plain (no
-    # indicator, quote, #, flow or block character) or quoted with no
-    # escape. No anchor, alias, merge, ? key, flow collection, tag or
-    # multi-line scalar fits.
-    my $sc = qr{(?:[A-Za-z0-9_./\@=+~^%,-](?:[A-Za-z0-9_./\@=+~^%, -]|:(?![ ]|$))*|\x27[^\x27\x00-\x1f]*\x27|"[^"\\\x00-\x1f]*")};
-    my $cm = qr{(?:[ ]+#[^\x00-\x1f]*)?[ ]*};
-    sub yaml {
-      my $block = "";
-      for my $l (split /\n/, $_[0], -1) {
-        next if $l =~ /^[ ]*$/ || $l =~ /^[ ]*#[^\x00-\x1f]*$/;
-        if ($l =~ m{^([A-Za-z0-9_./-]+):(?:[ ]+$sc$cm|[ ]*)$}) {
-          my $k = $1;
-          exit 2 if $move{norm($k)};
-          $block = $l =~ /^[^:]+:[ ]*$/ ? $k : "";
-          next;
-        }
-        exit 1 unless $block eq "packages" && $l =~ m{^[ ]+-[ ]+$sc$cm$};
-      }
-    }
-    for my $n (keys %ENV) {
-      exit 2 if $n =~ /^p?npm_config_(.+)$/i && !$envsafe{norm($1)};
-    }
-    push @f, "$h/.npmrc";
-    my $node = which("node");
-    push @f, map { "$_/etc/npmrc" } grep { defined }
-      $ENV{PREFIX}, prefix($node), prefix(defined $node ? abs_path($node) : undef);
-    for my $c ($ENV{XDG_CONFIG_HOME} // "$h/.config", "$h/Library/Preferences") {
-      push @f, map { "$c/pnpm/$_" } qw(rc auth.ini config.yaml global_pnpmfile.cjs);
-    }
-    my $sum = Digest::SHA->new(256);
-    my %done;
-    for my $f (@f) {
-      next if $done{$f}++;
-      if (!lstat $f) { $sum->add("A\t$f\n"); next }
-      exit 1 unless -f _ && !-l $f;
-      open(my $fh, "<", $f) or exit 1;
-      my $c = do { local $/; <$fh> } // "";
-      close $fh;
-      if ($f =~ m{/(?:\.npmrc|npmrc|rc|auth\.ini)$}) { ini($c) }
-      elsif ($f =~ m{\.yaml$}) { yaml($c) }
-      $sum->add("C\t$f\t", Digest::SHA::sha256_hex($c), "\n");
-    }
-    print $sum->hexdigest, "\n";' "$@"
 }
 
 # _se_env_moves_code <top>
@@ -2228,7 +1822,8 @@ _se_pm_config() {
 #         GIT_EDITOR set to true or :, and GIT_OPTIONAL_LOCKS=0 (every hook
 #         entry exports it; it disables optional index writes, selects no code)
 #       CLASSPATH, BASH_ENV, ENV, ZDOTDIR: every one
-#     npm and pnpm settings are _se_pm_config's. Read raw (%ENV), so a name
+#     npm and pnpm settings select nothing a planned check runs (Stop plans no
+#     npm or pnpm check). Read raw (%ENV), so a name
 #     bash would not list counts too; LD_* and DYLD_* are also read from
 #     bash, which sees what a protected perl is not given.
 #   - a false alarm costs a full run, never a wrong reuse; so does a perl
@@ -2669,7 +2264,17 @@ _se_prepare_toolchain_shims() {
 
 # --- Hook-written structural verification state (P37) -------------------------
 # <git-dir>/trellis-local/last-verified.json (mode 0600 in 0700 dir) records
-# authoritative check execution by stop-verify. pre-push never reads this file.
+# authoritative check execution by stop-verify. Three shapes, all schema 1:
+#   verified    checks_run > 0, no "unverified" and no "deferred" key;
+#   no checks   checks_run 0, "unverified": "no checks configured";
+#   deferred    checks_run 0, "unverified": "deferred to the push gate",
+#               "deferred": [names, non-empty], "tree_clean": true|false,
+#               "head" equal to the fingerprint's first word.
+# Only a verified record ever matches (_se_last_verified_match). The pre-push
+# Tests gate reads a deferred record for the pushed head and refuses that push
+# until it has run what was deferred (process-gate check-tests.sh). The
+# native T30 coordinator validates a staged record with the same rules
+# (native/trellis-hooks/src/stop/verify.rs, lv_record_ok).
 _se_last_verified_file() {
   local gdir
   gdir=$(git -C "$1" rev-parse --git-dir 2>/dev/null) && [ -n "$gdir" ] || return 1
@@ -2693,19 +2298,22 @@ _se_last_verified_match() {
     my $raw = do { local $/; <$h> } // "";
     close $h;
     my $doc = eval { decode_json($raw) };
+    # An unverified record (no checks, or deferred to the push gate) is never
+    # a pass, whatever its checks_run says.
     exit 1 unless ref $doc eq "HASH"
       && ($doc->{schema_version} // 0) == 1
       && ($doc->{checks_run} // 0) > 0
+      && !exists $doc->{unverified} && !exists $doc->{deferred}
       && ($doc->{tree_fingerprint} // "") eq $fp
       && (!length($sk) || ($doc->{stop_key} // "") eq $sk);
     exit 0;
   ' "$lv_file" "$fp" "$sk" 2>/dev/null
 }
 
-_se_last_verified_write() {
-  local project="$1" fp="$2" harness="$3" checks_run="$4" defer_dir="${5:-}" stop_key="${6:-}" target dir tmp head ts payload
-  shift 6
-  [ -n "$fp" ] || return 0
+# _se_last_verified_put <project> <defer_dir> <payload> — write one record,
+# staged in <defer_dir> for the native coordinator when one is given.
+_se_last_verified_put() {
+  local project="$1" defer_dir="$2" payload="$3" target dir tmp
   if [ -n "$defer_dir" ]; then
     target="$defer_dir/last-verified.json"
   else
@@ -2717,18 +2325,48 @@ _se_last_verified_write() {
   [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
   chmod 700 "$dir" 2>/dev/null || return 0
   [ ! -L "$target" ] || return 0
-  head="${fp%% *}"
-  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
-  payload=$(printf '%s\0' "$@" | jq -Rsc --arg head "$head" --arg fp "$fp" --arg sk "$stop_key" --arg h "$harness" --arg ts "$ts" --argjson n "$checks_run" '
-    (split("\u0000") | if length > 0 and .[-1] == "" then .[:-1] else . end) as $cmds |
-    {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: $sk, checks_run: $n, commands: $cmds, harness: $h, verified_at: $ts}
-  ' 2>/dev/null) || return 0
   tmp=$(umask 077; mktemp "$dir/.lv.XXXXXX" 2>/dev/null) || return 0
   if [ ! -L "$tmp" ] && [ ! -L "$target" ] && printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
     return 0
   fi
   rm -f "$tmp"
   return 0
+}
+
+_se_last_verified_write() {
+  local project="$1" fp="$2" harness="$3" checks_run="$4" defer_dir="${5:-}" stop_key="${6:-}" head ts payload
+  shift 6
+  [ -n "$fp" ] || return 0
+  head="${fp%% *}"
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
+  payload=$({ [ "$#" -eq 0 ] || printf '%s\0' "$@"; } | jq -Rsc --arg head "$head" --arg fp "$fp" --arg sk "$stop_key" --arg h "$harness" --arg ts "$ts" --argjson n "$checks_run" '
+    (split("\u0000") | if length > 0 and .[-1] == "" then .[:-1] else . end) as $cmds |
+    {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: $sk, checks_run: $n, commands: $cmds, harness: $h, verified_at: $ts}
+    + (if $n == 0 then {unverified: "no checks configured"} else {} end)
+  ' 2>/dev/null) || return 0
+  _se_last_verified_put "$project" "$defer_dir" "$payload"
+}
+
+# _se_last_verified_write_deferred <project> <fp> <harness> <defer_dir>
+#   <tree_clean: true|false> <deferred name>... — the unverified record of a
+# Stop whose only gap was a by-design deferral. It shares the no-checks shape
+# (checks_run 0, no commands, no stop key), so no reader, old or new, can take
+# it for a pass. tree_clean says the Stop saw no uncommitted change, so the
+# record speaks for the head commit itself.
+_se_last_verified_write_deferred() {
+  local project="$1" fp="$2" harness="$3" defer_dir="${4:-}" clean="${5:-false}" head ts payload
+  shift 5
+  [ -n "$fp" ] && [ "$#" -gt 0 ] || return 0
+  case "$clean" in true|false) ;; *) return 0 ;; esac
+  head="${fp%% *}"
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
+  payload=$(printf '%s\0' "$@" | jq -Rsc --arg head "$head" --arg fp "$fp" --arg h "$harness" --arg ts "$ts" --argjson clean "$clean" '
+    (split("\u0000") | if length > 0 and .[-1] == "" then .[:-1] else . end) as $names |
+    if ($names | length) == 0 or ($names | any(. == "" or test("[\u0000-\u001f\u007f]"))) then error("bad deferred name") else . end |
+    {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: "", checks_run: 0, commands: [], harness: $h, verified_at: $ts,
+     unverified: "deferred to the push gate", deferred: $names, tree_clean: $clean}
+  ' 2>/dev/null) || return 0
+  _se_last_verified_put "$project" "$defer_dir" "$payload"
 }
 
 __se_heavy_loaded=1

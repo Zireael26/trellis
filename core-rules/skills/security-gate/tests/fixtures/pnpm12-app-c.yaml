@@ -1,0 +1,29 @@
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      '@pnpm/exe':
+        specifier: 12.25.1
+        version: 12.25.1
+      pnpm:
+        specifier: 12.25.1
+        version: 12.25.1
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  apps/web.example:
+    dependencies:
+      '@example/design-tokens':
+        specifier: workspace:*
+        version: link:../../packages/design-tokens

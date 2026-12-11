@@ -20,7 +20,7 @@ not just a turn cap).
 
 | Type | Trigger | Stop signal | Use when | Reach for |
 |---|---|---|---|---|
-| **Turn-based** | a user prompt | self-judged done + DoD receipt | exploring / deciding; one-off work | a normal turn; `stop-verify` enforces the receipt |
+| **Turn-based** | a user prompt | self-judged done + `stop-verify` passes | exploring / deciding; one-off work | a normal turn; `stop-verify` records its own verification state |
 | **Goal-based** | a manual real-time prompt | a deterministic exit criterion, or max turns | you know exactly what "done" looks like | the **verifiable-goal pattern** (`/goal` when your harness has it) |
 | **Time-based** | a clock interval | cancellation, or external completion (PR merges, queue drains) | recurring work, or interfacing with an external system | operator-owned durable scheduler · `/loop` only as a local Claude Code surface |
 | **Proactive** | an event or schedule, no human present | each task exits when its goal is met; the routine runs until cancelled | recurring streams of well-defined work (triage, migrations, drift) | private operator schedule + `orchestrate` — **+ Component-D only when it writes/opens PRs** |
@@ -34,7 +34,7 @@ Every loop below **inherits the halting contract**: declare `max_iterations`,
 restate ceilings inline — see `loop-safety.md` § "The three ceilings" and pick a
 signal from its progress-signal catalog.
 
-- **Turn-based** → just a turn. Stop = you judge it done *and* the Definition-of-Done receipt lands (`stop-verify` blocks a done-claim without one). No ceilings to declare; a turn is one iteration.
+- **Turn-based** → just a turn. Stop = you judge it done *and* `stop-verify` passes (`stop-verify` blocks a turn whose checks fail). No ceilings to declare; a turn is one iteration.
 - **Goal-based** → the verifiable-goal pattern. Give it a **deterministic** exit criterion — tests passing, a score threshold, a count reaching zero — not a qualitative one, plus a max-turn cap. Where the harness exposes `/goal`, use it (`/goal … stop after N tries`); the portable part is the criterion, not the command. The goal *is* the progress signal.
 - **Time-based** → a durable operator-owned schedule for cron work; `/loop` is a local Claude Code convenience, not something to build a durable loop on. Match the interval to how often the input actually changes — an hourly routine over a daily-changing input is wasted spend. Progress signal is usually **work-list drain** or **commit/PR**.
 - **Proactive** → the heaviest tier: a schedule that fans out through `orchestrate`. If the loop only **reads** (scheduled audits, digests), that is all it needs. If it **writes** — opens PRs, mutates repos unattended — it runs through **Component-D**, whose every write-capable step stays behind the merge bright-line (opens a PR, never merges). Either way, declare a conservative `budget_ceiling_usd` and **pilot before a large fan-out** (see `orchestrate/SKILL.md`).
@@ -70,17 +70,27 @@ default recovery.
 A loop halts on its three declared ceilings (`loop-safety.md`) — never on a sense
 that context is running short. Do not stop early, summarize early, or propose a
 new session on token-budget grounds: **save state and continue**, and let the
-fresh-window procedure above carry the rest.
+fresh-window procedure above carry the rest. A review-fix loop is capped at three
+rounds (`loop-safety.md` § Review loops).
 
 Usage readouts are for the **operator** watching the run. Surfacing a
 remaining-context countdown into a working agent's own context is what causes it
 to trim its own work — the failure this section exists to prevent.
 
+**Orchestrator context budget: about 300K tokens.** This is a design target for
+how much an orchestrator holds, matched to the auto-compact window
+(`CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`, owner 2026-12-07). Plan the run so the
+orchestrator's working set stays under it: delegate wide reads, keep the
+work-list, the progress note and git as the state, and read results back from
+files rather than holding transcripts. When a run outgrows it, commit and resume
+in a fresh window from those files. It shapes the plan; it is not a stop condition,
+and it is never surfaced to a working agent as a countdown.
+
 ## Practices Trellis already enforces (don't re-invent)
 
 The blog's operating advice maps onto machinery Trellis already ships — reference it, don't duplicate it:
 
-- **Verification** ("don't hand back partially verified work") → DoD receipts (`CLAUDE.md` § Definition of done) + `stop-verify`; prefer **quantitative** checks (tests, scores) an agent can *observe*, over qualitative ones.
+- **Verification** ("don't hand back partially verified work") → `stop-verify` + the push gate (`CLAUDE.md` § Definition of done); prefer **quantitative** checks (tests, scores) an agent can *observe*, over qualitative ones.
 - **Adversarial review** ("use a fresh second agent") → the `code-review-subagent` floor, the **skeptical evaluator** (`orchestrate` references/skeptical-evaluator.md), and cross-model review — beyond a single reviewer.
 - **Encode the fix for all future iterations** → `gotchas.md` + the `propose-rules` hook + the rule-of-three promotion; a fix that only patches one iteration is half-done.
 - **Budget / stop awareness** → the three ceilings; `budget_ceiling_usd` is dollar-native. The **operator** watches `/usage`, `/workflows`, and `/goal`'s token readout; the running agent honors the declared ceilings and does not reason about its own remaining context (see § Context budget is the operator's readout).

@@ -22,7 +22,13 @@ Scopes are optional. If the project declares a scope allowlist (e.g., monorepo p
 
 In a reviewed range, a `Merge ` subject is accepted only on a commit with at least two parents; a standard `Revert "…"` is accepted only with a `This reverts commit <sha>.` body naming an existing commit. Autosquash and `Applying ` subjects must not land in a reviewed range. The local commit-message hooks separately allow verified active Git merges, reverts and `git am`, and autosquash subjects whose target exists on the branch; the text alone is not an exemption.
 
-Violations: **fail**.
+Violations: **fail** (except commit subjects over 72 characters that otherwise conform to Conventional Commits, which **warn**).
+
+## PR title
+
+- Conventional Commits format (`<type>(<scope>): <subject>`), ≤ 72 characters.
+- Checked when `--pr-title=<title>` is passed to `check-pr.sh` or when `origin` is a GitHub remote and an open PR matches the gated range head (skipped in `push` mode via `--mode=push` or `PG_MODE=push`).
+- Violations (including titles > 72 characters): **fail**. If `gh` cannot query open PRs on a GitHub remote (missing, offline, unauthenticated, timed out, or truncated at 100 search results): **warn** (pass `--pr-title=<title>` to verify explicitly).
 
 ## PR description checklist
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 export GIT_OPTIONAL_LOCKS=0
+export DOCKER_HOST=unix:///nonexistent/docker.sock
+unset DOCKER_CONTEXT CONTAINER_HOST
 # Codex Stop context-log writer.
 set -u
 

@@ -15,7 +15,7 @@ TREES="core-rules/hooks core-rules/codex/hooks"
 # hook or library that sources deps.sh is light and must never reference a
 # moved function.
 HEAVY_USERS="stop-verify-core.sh post-edit-verify.sh turn-baseline.sh turn-baseline-core.sh ui-verify.sh save-context-log.sh
-spec-gate.sh spec-gate-core.sh decision-receipt-core.sh save-context-log-core.sh"
+spec-gate.sh spec-gate-core.sh save-context-log-core.sh"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -153,9 +153,9 @@ light_tree() {
   local tree dir hook event
   for tree in $TREES; do
     dir="$(light_tree "$tree")"
-    for hook in block-destructive pr-gate-shiftleft reread-guard track-read truncation-check slop-tripwire \
-                wiki-skill-suggest hookspath-guard session-context inject-primer-index primer-capture-nudge \
-                post-compact-context propose-rules stamp-turn code-review-subagent session-start; do
+    for hook in block-destructive pr-gate-shiftleft reread-guard track-read slop-tripwire \
+                hookspath-guard session-context \
+                post-compact-context stamp-turn session-start; do
       [ -f "$dir/$hook.sh" ] || continue
       for event in \
         '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm install"},"cwd":"@R@"}' \

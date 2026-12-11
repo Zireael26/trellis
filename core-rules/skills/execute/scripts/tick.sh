@@ -2,12 +2,9 @@
 # tick.sh — the R1 "checkbox drift" isolation point for the execute skill.
 #
 # ALL checkbox mutation goes through here; the execute loop NEVER hand-edits a
-# checkbox. This script is the load-bearing invariant carrier: no checkbox is
-# ticked without a valid Definition-of-Done receipt. Within a single execute
-# turn the Stop hook does not gate each per-task tick, so the receipt gate MUST
-# live here, not in prose.
+# checkbox.
 #
-# Usage:  tick.sh <tasks-file> <section> <locator> <receipt>
+# Usage:  tick.sh <tasks-file> <section> <locator> [--cmd <cmd>] [--exit <rc>] [--diff <diff>]
 #
 #   <section>  scopes the search to lines from the "## <section>" header up to
 #              the next "## " header. The match is EXACT, not a prefix: the
@@ -21,11 +18,13 @@
 #              resolves locator collisions (a plan repeats "Step N: Commit" 10x;
 #              a backtick path repeats across phases).
 #   <locator>  selects exactly one unchecked checkbox WITHIN the scope.
-#   <receipt>  the canonical Definition-of-Done marker (CLAUDE.md:43). The
-#              receipt is the GATE — it is VALIDATED here but is NOT written
-#              into the file. The receipt lives in the transcript /
-#              last_assistant_message (what stop-verify actually checks), not
-#              in the tasks file.
+#   --cmd <cmd>, --exit <rc>, --diff <diff>
+#              optional verification evidence fields. When any field is
+#              supplied, tick.sh logs it to stderr (and appends to
+#              $TICK_LOG_FILE when set to a regular non-symlink path) after
+#              flipping the box, and NEVER writes it into the tasks file.
+#              Newlines in any field are rejected (exit 3), and --exit, when
+#              given, must be a non-negative integer (exit 3).
 #
 # Two checkbox loci, auto-detected during the scan:
 #   LIST locus — a line matching the PREFIX-anchored unchecked pattern
@@ -39,12 +38,14 @@
 #     first "[ ]" on the row — a Task/Covers cell may legitimately hold "[ ]").
 #
 # Behavior (in order):
-#   1. Arity must be 4, else exit 2.
-#   2. Receipt gate, BEFORE any file read/scan that could mutate:
-#        (a) a receipt containing a newline is rejected -> exit 3 (kills the
-#            multi-line-receipt injection vector);
-#        (b) the receipt is validated against the canonical receipt ERE; missing
-#            / empty / malformed / multi-line -> exit 3, file BYTE-UNCHANGED.
+#   1. Parse <tasks-file> <section> <locator> plus optional --cmd/--exit/--diff
+#      flags. Wrong positional count, unknown flags, or missing flag values ->
+#      exit 2.
+#   2. Validate optional evidence fields BEFORE any file read/scan that could
+#      mutate:
+#        (a) any field containing a newline is rejected -> exit 3;
+#        (b) --exit, when provided, must be digits only -> exit 3, file
+#            BYTE-UNCHANGED.
 #   3. Within the section scope, count unchecked checkboxes matching <locator>
 #      across both loci. >1 -> exit 5 (ambiguous, file unchanged). 0 unchecked:
 #        - if an already-CHECKED box matches the locator -> exit 0 no-op
@@ -52,40 +53,28 @@
 #        - else -> exit 4 (not found, file unchanged).
 #   4. Exactly 1 unchecked -> flip that single box. The ONLY byte change is the
 #      checkbox itself ("- [ ]"->"- [x]" or the table's last cell). NO append:
-#      the receipt string is NOT written into the file. Atomic write
-#      (mktemp in the file's own dir + mv). exit 0.
+#      evidence fields are NOT written into the file. Atomic write (mktemp in
+#      the file's own dir + mv), log supplied fields, exit 0.
 #
 # Portability: bash 3.2 (no namerefs/declare -n, mapfile/readarray, associative
 # arrays); BSD awk/sed safe (no GNU-only flags; awk+mktemp+mv, never sed -i);
-# clean under "shellcheck --severity=warning". Self-contained — embeds the
-# canonical receipt ERE as a literal (does NOT source hooks/lib), so it runs on
-# hook-less harnesses.
+# clean under "shellcheck --severity=warning". Self-contained (does NOT source
+# hooks/lib), so it runs on hook-less harnesses.
 #
-# Injection safety: <section>, <locator>, <receipt> are UNTRUSTED. They are
-# never interpolated into the awk program text, never eval'd, never used as a
-# printf format string. Section and locator reach awk only via the environment
-# (ENVIRON[], which does no escape processing), never via -v. The receipt never
-# reaches awk at all (it is validated, then discarded — never written).
+# Injection safety: <section>, <locator>, and optional fields are UNTRUSTED.
+# They are never interpolated into the awk program text, never eval'd, never
+# used as a printf format string. Section and locator reach awk only via the
+# environment (ENVIRON[], which does no escape processing), never via -v. The
+# optional evidence fields never reach awk at all.
 
 set -euo pipefail
 
-# --- Canonical receipt grammar (CLAUDE.md:43) -------------------------------
-# Marker (literal): <!-- dod-receipt cmd="…" exit=<int> diff="+N/-M (K files)" -->
-# (the … is U+2026 HORIZONTAL ELLIPSIS).
-#
-# RECEIPT_ERE below is copied BYTE-FOR-BYTE from the validating extended-regex
-# in core-rules/hooks/lib/stop-verify-core.sh (the RECEIPT_RE assignment). A
-# drift-guard test (tests/dual-dialect.bats) extracts the operative literal from
-# both files and asserts byte-equality — this is the single-source
-# tripwire. Do NOT edit one without the other.
-RECEIPT_ERE='<!-- dod-receipt .*cmd=.*exit=[0-9].*diff=.*\+[0-9].*-->'
-
 usage() {
-  printf 'usage: tick.sh <tasks-file> <section> <locator> <receipt>\n' >&2
+  printf 'usage: tick.sh <tasks-file> <section> <locator> [--cmd <cmd>] [--exit <rc>] [--diff <diff>]\n' >&2
 }
 
-# --- Step 1: arg arity ------------------------------------------------------
-if [ "$#" -ne 4 ]; then
+# --- Step 1: arg parsing ----------------------------------------------------
+if [ "$#" -lt 3 ]; then
   usage
   exit 2
 fi
@@ -93,32 +82,83 @@ fi
 TASKS_FILE="$1"
 SECTION="$2"
 LOCATOR="$3"
-RECEIPT="$4"
+shift 3
 
-# --- Step 2: validate the receipt FIRST (before locating / touching file) ---
-# (a) Reject any receipt containing a newline. A multi-line receipt is the
-#     injection vector: line 1 is a valid marker, line 2+ forges a checked box.
+CMD_VAL=""
+HAVE_CMD=0
+EXIT_VAL=""
+HAVE_EXIT=0
+DIFF_VAL=""
+HAVE_DIFF=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --cmd)
+      if [ "$#" -lt 2 ]; then usage; exit 2; fi
+      CMD_VAL="$2"
+      HAVE_CMD=1
+      shift 2
+      ;;
+    --cmd=*)
+      CMD_VAL="${1#--cmd=}"
+      HAVE_CMD=1
+      shift
+      ;;
+    --exit)
+      if [ "$#" -lt 2 ]; then usage; exit 2; fi
+      EXIT_VAL="$2"
+      HAVE_EXIT=1
+      shift 2
+      ;;
+    --exit=*)
+      EXIT_VAL="${1#--exit=}"
+      HAVE_EXIT=1
+      shift
+      ;;
+    --diff)
+      if [ "$#" -lt 2 ]; then usage; exit 2; fi
+      DIFF_VAL="$2"
+      HAVE_DIFF=1
+      shift 2
+      ;;
+    --diff=*)
+      DIFF_VAL="${1#--diff=}"
+      HAVE_DIFF=1
+      shift
+      ;;
+    *)
+      usage
+      exit 2
+      ;;
+  esac
+done
+
+# --- Step 2: validate optional fields FIRST (before locating / touching file)
+# (a) Reject any field containing a newline.
 #     bash-3.2-safe: $'\n' is ANSI-C quoting (a literal LF), NOT command
 #     substitution — $(printf '\n') would strip the trailing newline and yield
-#     "" which matches every receipt.
+#     "" which matches every string.
 nl=$'\n'
-case "$RECEIPT" in
-  *"$nl"*)
-    printf 'tick.sh: multi-line dod-receipt rejected for locator %s — no tick written.\n' "$LOCATOR" >&2
-    exit 3
-    ;;
-esac
+for field_val in "$CMD_VAL" "$EXIT_VAL" "$DIFF_VAL"; do
+  case "$field_val" in
+    *"$nl"*)
+      printf 'tick.sh: multi-line field rejected for locator %s — no tick written.\n' "$LOCATOR" >&2
+      exit 3
+      ;;
+  esac
+done
 
-# (b) Validate against the canonical receipt ERE. printf '%s' (never
-#     printf "$RECEIPT") keeps the untrusted receipt as data, not a format
-#     string. grep reads it from stdin; the ERE is the embedded literal, never
-#     derived from any argument.
-if ! printf '%s' "$RECEIPT" | grep -Eq "$RECEIPT_ERE"; then
-  printf 'tick.sh: invalid or missing dod-receipt for locator %s — no tick written.\n' "$LOCATOR" >&2
-  exit 3
+# (b) When --exit is given, require a non-negative integer.
+if [ "$HAVE_EXIT" -eq 1 ]; then
+  case "$EXIT_VAL" in
+    ""|*[!0-9]*)
+      printf 'tick.sh: invalid --exit value for locator %s — no tick written.\n' "$LOCATOR" >&2
+      exit 3
+      ;;
+  esac
 fi
 
-# --- File must exist now that the receipt is known good ---------------------
+# --- File must exist now that optional fields are valid --------------------
 if [ ! -f "$TASKS_FILE" ]; then
   printf 'tick.sh: tasks file not found: %s\n' "$TASKS_FILE" >&2
   exit 4
@@ -126,8 +166,8 @@ fi
 
 # --- Step 3: classify matches within the section scope ----------------------
 # Single awk pass. SECTION and LOCATOR arrive via ENVIRON (NOT -v: -v processes
-# backslash escapes and is an injection surface; ENVIRON does neither). The
-# receipt is NOT passed — it never enters awk. The pass emits three integers:
+# backslash escapes and is an injection surface; ENVIRON does neither). Optional
+# evidence fields are NOT passed — they never enter awk. The pass emits two integers:
 #   unchecked  — boxes (LIST or TABLE) matching the locator that are UNCHECKED
 #   checked    — boxes matching the locator that are already CHECKED (idempotency)
 #
@@ -211,9 +251,9 @@ if [ "$UNCHECKED" -eq 0 ]; then
 fi
 
 # --- Step 4: exactly one unchecked match → flip it, NO append ---------------
-# Section + locator via ENVIRON; neither touches the awk program text. The
-# receipt is NOT involved here. `flipped` guards against touching any later
-# line. The ONLY byte change is the single checkbox.
+# Section + locator via ENVIRON; neither touches the awk program text. Optional
+# evidence fields are NOT involved here. `flipped` guards against touching any
+# later line. The ONLY byte change is the single checkbox.
 DIR="$(dirname "$TASKS_FILE")"
 TMP="$(mktemp "$DIR/.tick.XXXXXX")"
 # Best-effort cleanup if we die before the atomic mv.
@@ -302,4 +342,17 @@ chmod "$tasks_mode" "$TMP" 2>/dev/null || true
 
 mv "$TMP" "$TASKS_FILE"
 trap - EXIT
+
+if [ "$HAVE_CMD" -eq 1 ] || [ "$HAVE_EXIT" -eq 1 ] || [ "$HAVE_DIFF" -eq 1 ]; then
+  log_line="tick.sh: ticked locator=$LOCATOR section=$SECTION"
+  if [ "$HAVE_CMD" -eq 1 ]; then log_line="$log_line cmd=$CMD_VAL"; fi
+  if [ "$HAVE_EXIT" -eq 1 ]; then log_line="$log_line exit=$EXIT_VAL"; fi
+  if [ "$HAVE_DIFF" -eq 1 ]; then log_line="$log_line diff=$DIFF_VAL"; fi
+  printf '%s\n' "$log_line" >&2
+  if [ -n "${TICK_LOG_FILE:-}" ] && [ ! -L "$TICK_LOG_FILE" ] && { [ ! -e "$TICK_LOG_FILE" ] || [ -f "$TICK_LOG_FILE" ]; }; then
+    printf '%s\n' "$log_line" >> "$TICK_LOG_FILE" 2>/dev/null ||
+      printf 'tick.sh: warning: could not append to TICK_LOG_FILE: %s\n' "$TICK_LOG_FILE" >&2
+  fi
+fi
+
 exit 0

@@ -7,25 +7,13 @@
 # and deployed (.codex/hooks/lib/ in the manifest; pi runs the payload copies in place).
 block-destructive.sh	deps.sh
 block-destructive.sh	guard-rules.sh
-code-review-subagent.sh	autonomy.sh
-code-review-subagent.sh	code-review-subagent-core.sh
-code-review-subagent.sh	code-reviewer.sh
-code-review-subagent.sh	deps.sh
-decision-receipt.sh	decision-receipt-core.sh
-decision-receipt.sh	decision-receipt-envelope.sh
 hookspath-guard.sh	hookspath-check.sh
-inject-primer-index.sh	deps.sh
-inject-primer-index.sh	inject-primer-index-core.sh
 post-compact-context.sh	deps.sh
 post-compact-context.sh	post-compact-context-core.sh
 post-edit-verify.sh	action-normalize.sh
 post-edit-verify.sh	deps.sh
 pr-gate-shiftleft.sh	deps.sh
 pr-gate-shiftleft.sh	pr-gate-shiftleft-core.sh
-primer-capture-nudge.sh	deps.sh
-primer-capture-nudge.sh	primer-capture-nudge-core.sh
-propose-rules.sh	autonomy.sh
-propose-rules.sh	deps.sh
 reread-guard.sh	action-normalize.sh
 reread-guard.sh	deps.sh
 reread-guard.sh	reread-guard-core.sh
@@ -40,8 +28,6 @@ session-context.sh	verification-receipt.sh
 session-start.sh	deps.sh
 skill-preload-guard.sh	skill-preload.sh
 skill-preload-guard.sh	skill-size.sh
-skill-size-preflight.sh	skill-preload.sh
-skill-size-preflight.sh	skill-size.sh
 skill-slash-guard.sh	skill-preload.sh
 skill-slash-guard.sh	skill-size.sh
 slop-tripwire.sh	action-normalize.sh
@@ -56,9 +42,6 @@ track-read.sh	action-normalize.sh
 track-read.sh	deps.sh
 track-read.sh	guard-rules.sh
 track-read.sh	track-read-core.sh
-truncation-check.sh	deps.sh
 turn-baseline.sh	turn-baseline-core.sh
 ui-verify.sh	deps.sh
 ui-verify.sh	ui-verify-core.sh
-wiki-skill-suggest.sh	action-normalize.sh
-wiki-skill-suggest.sh	deps.sh

@@ -447,6 +447,13 @@ PY
   assert_blocked gitleaks Secrets
 }
 
+@test "gitleaks exit 2 with a valid report blocks Secrets on the overlapped path" {
+  commit_change
+  run_diff GITLEAKS_MODE=valid-error
+  assert_blocked gitleaks Secrets
+  [[ "$output" == *"gitleaks did not complete: scanner exit 2"* ]] || { echo "$output"; false; }
+}
+
 @test "gitleaks malformed report blocks Secrets" {
   commit_change
   run_diff GITLEAKS_MODE=malformed
@@ -1051,6 +1058,49 @@ assert_member_covered() {
   assert_member_covered pnpm
 }
 
+@test "a pnpm 12 project document covers changed workspace manifests" {
+  # Representative pnpm 12 multi-document lockfiles, each keeping the
+  # bootstrap header and one project importer shape.
+  for fixture in app-a:packages/modules/catalog-commerce \
+    app-b:libs/typescript/shared-common app-c:apps/web.example app-d:packages/types; do
+    cp "$SCRIPT_ROOT/tests/fixtures/pnpm12-${fixture%%:*}.yaml" "$PROJECT/pnpm-lock.yaml"
+    git -C "$PROJECT" add pnpm-lock.yaml
+    commit_path "${fixture#*:}/package.json"
+    run_diff
+    assert_mergeable
+  done
+}
+
+@test "a pnpm 12 bootstrap importer does not cover a missing project member" {
+  awk '/^---$/ && ++documents == 2 { print "  apps/bootstrap-only: {}"; print "" } { print }' \
+    "$SCRIPT_ROOT/tests/fixtures/pnpm12-app-d.yaml" > "$PROJECT/pnpm-lock.yaml"
+  git -C "$PROJECT" add pnpm-lock.yaml
+  commit_path apps/bootstrap-only/package.json
+  run_diff
+  assert_blocked osv-scanner Deps
+  [[ "$output" == *"ancestor lockfile does not name member: apps/bootstrap-only/package.json"* ]] || false
+}
+
+@test "two pnpm project documents cannot prove workspace membership" {
+  sed 's/^    packageManagerDependencies:/    devDependencies:/' \
+    "$SCRIPT_ROOT/tests/fixtures/pnpm12-app-d.yaml" > "$PROJECT/pnpm-lock.yaml"
+  git -C "$PROJECT" add pnpm-lock.yaml
+  commit_path packages/types/package.json
+  run_diff
+  assert_blocked osv-scanner Deps
+  [[ "$output" == *"ancestor lockfile does not name member: packages/types/package.json"* ]] || false
+}
+
+@test "duplicate root keys in a pnpm 12 document cannot prove workspace membership" {
+  cp "$SCRIPT_ROOT/tests/fixtures/pnpm12-app-d.yaml" "$PROJECT/pnpm-lock.yaml"
+  printf '\nimporters: {}\n' >> "$PROJECT/pnpm-lock.yaml"
+  git -C "$PROJECT" add pnpm-lock.yaml
+  commit_path packages/types/package.json
+  run_diff
+  assert_blocked osv-scanner Deps
+  [[ "$output" == *"ancestor lockfile does not name member: packages/types/package.json"* ]] || false
+}
+
 @test "CONTROL bun JSONC workspaces entry proves ancestor workspace membership" {
   assert_member_covered bun
 }
@@ -1447,4 +1497,40 @@ semgrep_timeout_arg() {
   commit_change
   run_diff SECURITY_GATE_SEMGREP_TIMEOUT=90
   assert_blocked semgrep SAST
+}
+
+@test "gitleaks overlaps concurrently with semgrep while keeping deterministic status order" {
+  rm -f "$BIN/semgrep" "$BIN/gitleaks"
+  cat > "$BIN/gitleaks" <<'SH'
+#!/usr/bin/env bash
+: > "$SCANNER_FIXTURES/gitleaks.started"
+report=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in --report-path) report="$2"; shift 2 ;; *) shift ;; esac
+done
+printf '[]\n' > "$report"
+SH
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+python3 -c '
+import os, sys, time
+p, out = sys.argv[1], sys.argv[2]
+t0 = time.monotonic()
+while time.monotonic() - t0 < 2.0:
+    if os.path.exists(p):
+        open(out, "w").close()
+        break
+    time.sleep(0.02)
+' "$SCANNER_FIXTURES/gitleaks.started" "$SCANNER_FIXTURES/overlapped"
+cat "$SCANNER_FIXTURES/semgrep.json"
+SH
+  chmod +x "$BIN/gitleaks" "$BIN/semgrep"
+  commit_change
+  run_diff
+  assert_mergeable
+  [ -f "$TEST_ROOT/overlapped" ] || { echo "gitleaks did not overlap with semgrep: $output"; false; }
+  local sg_ln gl_ln
+  sg_ln="$(printf '%s\n' "$output" | awk '/^semgrep: ran=1/{print NR; exit}')"
+  gl_ln="$(printf '%s\n' "$output" | awk '/^gitleaks: ran=1/{print NR; exit}')"
+  [ -n "$sg_ln" ] && [ -n "$gl_ln" ] && [ "$sg_ln" -lt "$gl_ln" ] || { echo "$output"; false; }
 }

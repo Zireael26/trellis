@@ -28,11 +28,20 @@ group_plan_build_release_repo() {
     # Keep 1.3.10 on the pre-1.5.3 schema-2 shared-manifest surface (v1.5.2,
     # where Pi runs payload hooks in place) that the historical 1.3.6 -> 1.3.9
     # -> 1.3.10 exclude-reconciliation contract tests exercise, even after
-    # HEAD's live manifest advances to schema 3 in 1.5.3+.
-    git -C "$REPO_ROOT" show v1.5.2:core-rules/inheritance-manifest.json \
-      > "$repo/core-rules/inheritance-manifest.json" || return 1
+    # HEAD's live manifest advances to schema 3 in 1.5.3+. Drop explicit link
+    # sources retired from HEAD's payload after v1.5.2.
+    rm -f "$repo/core-rules/CLAUDE.md" || return 1
     git -C "$REPO_ROOT" show v1.5.2:core-rules/CLAUDE.md \
       > "$repo/core-rules/CLAUDE.md" || return 1
+    python3 -I - "$REPO_ROOT" "$repo" <<'PY' || return 1
+import json, pathlib, subprocess, sys
+repo_root, root = sys.argv[1], pathlib.Path(sys.argv[2])
+m = json.loads(subprocess.check_output(['git', '-C', repo_root, 'show', 'v1.5.2:core-rules/inheritance-manifest.json']))
+for h in m.get('harnesses', {}).values():
+    if 'links' in h:
+        h['links'] = [l for l in h['links'] if 'source' not in l or (root / l['source']).exists()]
+(root / 'core-rules/inheritance-manifest.json').write_text(json.dumps(m, indent=2) + '\n', encoding='utf-8')
+PY
   fi
   payload_fixture_git -C "$repo" init -q || return 1
   payload_fixture_git -C "$repo" add -A || return 1

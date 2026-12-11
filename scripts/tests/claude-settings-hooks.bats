@@ -70,13 +70,13 @@ GUARD_OF='def guard_of: ((.args // []) | index("guard-supervise")) as $i | if $i
   # at most 10 s. Everything else: no higher than its reviewed ceiling.
   jq -e "$GUARD_OF"'
     def name: [.args[] | select(endswith(".sh"))] | last | capture("(?<n>[a-z-]+)\\.sh$").n;
-    {"post-edit-verify":120,"slop-tripwire":5,"track-read":5,"wiki-skill-suggest":5,
-     "hookspath-guard":10,"spec-gate":15,"decision-receipt":15,"stop-verify":300,
-     "code-review-subagent":120,"ui-verify":120,"stamp-turn":5,"turn-baseline":10,
+    {"post-edit-verify":120,"slop-tripwire":5,"track-read":5,
+     "hookspath-guard":10,"spec-gate":15,"stop-verify":300,
+     "ui-verify":120,"stamp-turn":5,"turn-baseline":10,
      "save-context-log":10} as $ceiling
     | [.hooks | to_entries[] | select(.key != "SessionStart") | .key as $event | .value[].hooks[]
        | {event:$event, guard:guard_of, name:name, timeout}]
-    | length == 18
+    | length == 15
     and all(.[]; (.timeout | type) == "number" and .timeout == (.timeout | floor) and .timeout > 0)
     and all(.[] | select(.guard != null); .timeout == 30)
     and all(.[] | select(.guard == null and .event == "PreToolUse"); .timeout <= 10)
@@ -129,7 +129,7 @@ GUARD_OF='def guard_of: ((.args // []) | index("guard-supervise")) as $i | if $i
 # sha256 of `jq -cS '.hooks | del(.SessionStart)'` over the template as it was
 # before exec form (641b7873e): the shell-form wiring a legacy client gets,
 # with skill-slash-guard started through the supervisor (spec 074 T67).
-LEGACY_HOOKS_SHA256=1ddefe65d7a1731818017280fe0d3f19ce50fe015cb304b1581dc43f39bd8b23
+LEGACY_HOOKS_SHA256=80202ca74cf25c5e76c82a9a672b9f6d560a3af41f94b215d81562b248dcc727
 
 # legacy_case <case>: a claude below the floor, unreadable, or missing.
 legacy_case() {
@@ -200,7 +200,7 @@ run_hook() {
     printf '#!/bin/sh\ncat >/dev/null\nprintf "%%s %%s\\n" %s "$TRELLIS_ROOT" >> %s\n' "$name" "$log" > "$hooks/$name.sh"
     chmod 755 "$hooks/$name.sh"
   done
-  [ "$(jq '[.hooks | to_entries[] | select(.key != "SessionStart") | .value[].hooks[]] | length' "$out")" -eq 18 ]
+  [ "$(jq '[.hooks | to_entries[] | select(.key != "SessionStart") | .value[].hooks[]] | length' "$out")" -eq 15 ]
   for path in $(jq -c 'paths(objects and has("type")) | select(.[1] != "SessionStart")' "$out"); do
     want="$(jq -r --argjson p "$path" 'getpath($p).command | [scan("/hooks/([a-z-]+)\\.sh")] | last[0]' "$out")"
     : > "$log"
@@ -282,13 +282,16 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
-@test "T34: the production template registers only native entries, onFailure block, with the event budgets" {
+@test "T34: the production template registers native entries plus the async post-edit formatter" {
   jq -e '
     [.hooks | to_entries[] | select(.key != "SessionStart") | .key as $e | .value[] | .hooks[] | {e:$e, h:.}] as $rows
-    | ($rows | length) == 6
-    and all($rows[]; .h.command == "__TRELLIS_LAUNCHER__" and .h.args == ["hook","event","claude",.e] and .h.onFailure == "block"
-        and .h.timeout == ({"Stop":310,"PostToolUse":130}[.e] // 30))
+    | ($rows | length) == 7
+    and ([ $rows[] | select(.h.command == "__TRELLIS_LAUNCHER__") ] | length == 6
+      and all(.[]; .h.args == ["hook","event","claude",.e] and .h.onFailure == "block"
+        and .h.timeout == ({"Stop":310,"PostToolUse":130}[.e] // 30)))
+    and ([ $rows[] | select(.h.command != "__TRELLIS_LAUNCHER__") ]
+      == [{e:"PostToolUse", h:{type:"command",command:"/usr/bin/env",args:["TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime","${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/post-edit-verify.sh"],async:true,timeout:120,statusMessage:"Formatting edit..."}}])
     and ([.hooks.PreToolUse[].matcher] == ["Bash|Skill|Edit|MultiEdit|Write"])
-    and ([.hooks.PostToolUse[].matcher] == ["Read|Write|Edit|MultiEdit|Bash"])
+    and ([.hooks.PostToolUse[].matcher] == ["Read|Write|Edit|MultiEdit|Bash","Write|Edit|MultiEdit"])
   ' "$NATIVE_TEMPLATE" >/dev/null
 }

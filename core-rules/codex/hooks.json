@@ -91,12 +91,6 @@
             "command": "/bin/bash \"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/post-compact-context.sh\"",
             "timeout": 10,
             "statusMessage": "Restoring context after compact..."
-          },
-          {
-            "type": "command",
-            "command": "/bin/bash \"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/inject-primer-index.sh\"",
-            "timeout": 5,
-            "statusMessage": "Loading primer index..."
           }
         ]
       }
@@ -118,21 +112,9 @@
           },
           {
             "type": "command",
-            "command": "/bin/bash \"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/decision-receipt.sh\"",
-            "timeout": 15,
-            "statusMessage": "Checking decision receipts..."
-          },
-          {
-            "type": "command",
             "command": "/bin/bash \"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/stop-verify.sh\"",
             "timeout": 300,
             "statusMessage": "Running final verification..."
-          },
-          {
-            "type": "command",
-            "command": "/bin/bash \"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/code-review-subagent.sh\"",
-            "timeout": 120,
-            "statusMessage": "Code review on diff..."
           },
           {
             "type": "command",

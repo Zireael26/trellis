@@ -45,10 +45,14 @@ row 2: hostname model thinking cwd branch session subagents tools
 
 ## Install
 
+Select Node.js 26.14.0 LTS before installing. With `nvm`, run `nvm use 26.14.0`
+after installing that version with `nvm install 26.14.0`. Then run
+`npm ci --omit=dev --legacy-peer-deps` in the copied statusline directory.
+
 The directory is auto-discovered by pi (`~/.pi/agent/extensions/*/package.json` with a `pi.extensions`
-entry). Its one runtime dependency, `@narumitw/pi-tui-kit`, lives in the local `node_modules/`
-(`npm install --omit=dev --legacy-peer-deps`). The original npm package stays installed but its
-extension is disabled in `~/.pi/agent/settings.json` with the package-filter object form
+entry). Its one runtime dependency, `@narumitw/pi-tui-kit`, lives in the local `node_modules/`.
+The original npm package stays installed but its extension is disabled in
+`~/.pi/agent/settings.json` with the package-filter object form
 (`{"source": "npm:@narumitw/pi-statusline", "extensions": []}`) so the two footers do not fight.
 
 ## Not implemented

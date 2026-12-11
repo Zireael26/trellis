@@ -345,7 +345,7 @@ for arg in remaining:
     elif arg[:2] in {"-b", "-B"} and len(arg) > 2:
         # Attached branch value (-bname): a ref name, never a path to fence.
         continue
-    elif arg in {"-f", "--force", "-q", "--quiet", "--detach", "--lock", "--checkout", "--no-checkout", "--guess-remote", "--no-guess-remote", "--orphan", "--no-track"}:
+    elif arg in {"-f", "--force", "-q", "--quiet", "--detach", "--lock", "--checkout", "--no-checkout", "--guess-remote", "--no-guess-remote", "--orphan", "--no-track", "--relative-paths", "--no-relative-paths"}:
         continue
     elif arg.startswith("-"):
         refuse("unsupported worktree option: " + arg)

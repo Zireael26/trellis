@@ -6,9 +6,9 @@ export GIT_OPTIONAL_LOCKS=0
 # Contract:
 #   - The one registered SessionStart command. Reads the event once and runs
 #     the sibling context hooks its source selects, each fed the same event:
-#     startup, resume or no source run session-context.sh then
-#     inject-primer-index.sh; compact runs post-compact-context.sh; clear and
-#     anything else run nothing. Each hook still checks the source itself.
+#     startup, resume or no source run session-context.sh; compact runs
+#     post-compact-context.sh; clear and anything else run nothing. Each hook
+#     still checks the source itself.
 #   - Project directory: $1, else CLAUDE_PROJECT_DIR, canonicalized and handed
 #     to the hooks as CLAUDE_PROJECT_DIR. When this file sits in a payload
 #     (<root>/core-rules/hooks), TRELLIS_ROOT is that root.
@@ -51,7 +51,7 @@ __ss_lib="$__ss_dir/lib/deps.sh"
 _se_require_jq "session-start"
 
 case "$(printf '%s' "$INPUT" | jq -r '.source // "startup"' 2>/dev/null)" in
-  startup|resume) __ss_hooks="session-context.sh inject-primer-index.sh" ;;
+  startup|resume) __ss_hooks="session-context.sh" ;;
   compact) __ss_hooks="post-compact-context.sh" ;;
   *) exit 0 ;;
 esac

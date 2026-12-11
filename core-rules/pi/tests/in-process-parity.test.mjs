@@ -571,7 +571,6 @@ test('session start runs the payload hook set and nothing exists under the reser
   assert.equal(existsSync(resolve(f.cwd, '.pi/hooks')), false);
   const ran = startup();
   assert.doesNotMatch(ran, /session-context\.sh: unknown/);
-  assert.doesNotMatch(ran, /inject-primer-index\.sh: unknown/);
   // The hook resolves from the runtime payload: without it there, it is unavailable.
   rmSync(resolve(f.runtime, 'core-rules/codex/hooks/session-context.sh'));
   assert.match(startup(), /session-context\.sh: unknown — hook unavailable/);

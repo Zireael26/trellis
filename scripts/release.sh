@@ -1998,6 +1998,13 @@ preflight_target() {
     [ "$pi_hooks_required" = false ]; then
     pruned="$(adoption_pi_hooks_prune_plan "$root" "$retired" "$old_owner")" || return "$?"
   fi
+  # Native-bearing adoption (either generation ships a native manifest)
+  # re-renders each explicit-json setting from the NEW release's template in
+  # adoption_snapshot_render: owned keys the new template drops are removed,
+  # added keys are rendered, and keys outside the owned set survive. A
+  # legacy-to-legacy adoption keeps the historical add-only repair there
+  # (recorded owned values are replayed, dropped template keys are reported
+  # as left in place), so rendered settings change only on detach + attach.
   if [ -f "$old_payload/core-rules/native/artifacts.json" ] || [ -f "$new_payload/core-rules/native/artifacts.json" ]; then
     migrate=true
     if jq -e 'any((.renders // [])[]; .path == ".claude/settings.local.json" or .path == ".codex/hooks.json" or .path == ".agents/hooks.json" or .path == ".gemini/hooks/trellis.json")' "$old_owner" >/dev/null; then

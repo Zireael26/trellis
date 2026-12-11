@@ -33,11 +33,10 @@ NATIVE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,119}\Z")
 SECRET = re.compile(r"(?i)(?:^(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|wrk_)|[A-Za-z0-9]{32,})")
 EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 REPLY_RESET = re.compile(r"(?i)\b(resets?\s+in\s+(?:[0-9]{1,6}\s*[dhms]\b\s*){1,4})")
-AGY_PROVIDER = "anti" + "gravity"  # Legacy dispatch and OpenUsage identity.
 QUOTA_KEYS = {
     "openai-codex": "codex", "openai": "codex", "codex": "codex",
-    "anthropic": "claude", "claude": "claude", AGY_PROVIDER: AGY_PROVIDER,
-    "google-" + AGY_PROVIDER: AGY_PROVIDER, "github-copilot": "copilot", "opencode": "opencode",
+    "anthropic": "claude", "claude": "claude", "github-copilot": "copilot",
+    "opencode": "opencode",
 }
 MAX_JSON = 2 * 1024 * 1024
 
@@ -360,13 +359,6 @@ def listing(text, harness, secrets):
             provider, split, native = parts[0].partition("/")
             if not split:
                 continue
-        elif harness == "agy":
-            native = parts[0]
-            if native.casefold().rstrip(":") in {"auto", "models", "available", "model", "id", "fetching"}:
-                continue
-            if len(parts) < 2 or not re.search(r"(?:\t| {2,})", line.strip()):
-                continue
-            provider = AGY_PROVIDER
         else:
             if parts[0] in {"-", "*", "•"}:
                 parts = parts[1:]
@@ -442,12 +434,12 @@ def verified_flags(binary, adapter):
     return output is not None and all(re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", output) for flag in flags)
 
 
-def discover_inventory(kb, adapters):
+def discover_inventory(kb, adapters, retired_route):
     auth = pi_auth()
     secrets = visible_secrets(auth)
     search_path = _augmented_path()
     listings, health, proposals = [], {}, []
-    for harness in ("pi", "claude-code", "codex", "cursor", "agy", "opencode"):
+    for harness in ("pi", "claude-code", "codex", "cursor", "opencode"):
         adapter = adapters["harnesses"].get(harness, {})
         binary = next((found for name in adapter.get("bin", []) if (found := _which(name, search_path))), None)
         if binary is None:
@@ -474,10 +466,6 @@ def discover_inventory(kb, adapters):
         elif harness == "codex":
             auth_probe = ["codex", "login", "status"]
             auth_ok = run_query([binary, *auth_probe[1:]]) is not None
-        elif harness == "agy":
-            auth_ok = run_query([binary, "--version"]) is not None
-            if auth_ok:
-                parsed = listing(run_query([binary, "models"]), harness, secrets)
         elif harness == "cursor":
             auth_probe = [Path(binary).name, "status"]
             auth_ok = run_query([binary, "status"]) is not None
@@ -489,7 +477,7 @@ def discover_inventory(kb, adapters):
         elif harness == "opencode":
             auth_ok = run_query([binary, "auth", "list"]) is not None
             parsed = listing(run_query([binary, "models"]), harness, secrets)
-        if harness in {"codex", "cursor", "opencode", "agy"}:
+        if harness in {"codex", "cursor", "opencode"}:
             flags_ok = verified_flags(binary, adapter)
         if not auth_ok:
             health[harness] = "no-credential"
@@ -498,6 +486,8 @@ def discover_inventory(kb, adapters):
         elif parsed:
             health[harness] = "listed"
         for provider, native in parsed:
+            if retired_route(harness, provider, native):
+                continue
             seats, launch_model = match_model(kb, harness, provider, native)
             row = {"harness": harness, "provider": provider, "native_model": native,
                    "seats": seats, "env_only": provider in env_only,
@@ -505,14 +495,12 @@ def discover_inventory(kb, adapters):
                    "opportunistic": harness == "opencode" and provider == "opencode" and native.endswith("-free")}
             listings.append(row)
             for seat in seats:
-                if harness == "agy" and kb["models"][kb["seats"][seat]["model"]]["family"] != "google":
-                    continue
                 if kb["seats"][seat].get("verdict_only") and harness not in {"claude-code", "cursor"}:
                     continue
                 proposals.append((seat, {**row, "native_model": launch_model}))
-        family = {"claude-code": "anthropic", "codex": "openai", "agy": "google"}.get(harness)
+        family = {"claude-code": "anthropic", "codex": "openai"}.get(harness)
         if family and auth_ok and not parsed:
-            provider = {"claude-code": "anthropic", "codex": "codex", "agy": AGY_PROVIDER}[harness]
+            provider = {"claude-code": "anthropic", "codex": "codex"}[harness]
             for seat, facts in kb["seats"].items():
                 model = facts["model"]
                 if kb["models"][model]["family"] != family:
@@ -542,22 +530,28 @@ def route_from_listing(row, fleet):
     return route
 
 
-RETIRED_SEATS = frozenset({"argon", "sol-max", "hydrogen-medium", "hydrogen-high"})
-
-
-def discovery_proposal(current, proposals, auth, fleet):
+def discovery_proposal(current, proposals, auth, fleet, retired_route):
     doc = copy.deepcopy(current) if current is not None else fresh_roster("discover", fleet)
     local_seats = {
         facts.get("seat") for facts in doc.get("local_models", {}).values()
         if isinstance(facts, dict)
     }
-    for retired in RETIRED_SEATS - local_seats:
-        doc.get("routes", {}).pop(retired, None)
+    retired_seats = {"sol-max"} - local_seats
+    for seat, routes in list(doc["routes"].items()):
+        remaining = [
+            route for route in routes
+            if not retired_route(route.get("harness"), route.get("provider"), route.get("native_model"))
+        ]
+        if remaining and seat not in retired_seats:
+            doc["routes"][seat] = remaining
+        else:
+            del doc["routes"][seat]
+            retired_seats.add(seat)
     for pool in doc.get("pools", {}).values():
         if isinstance(pool, dict):
             for member in pool.get("members", ()):
                 if isinstance(member, dict) and isinstance(member.get("seats"), list):
-                    member["seats"] = [s for s in member["seats"] if s not in (RETIRED_SEATS - local_seats)]
+                    member["seats"] = [s for s in member["seats"] if s not in retired_seats]
     go = {}
     for seat, row in proposals:
         provider = row["provider"]
@@ -611,8 +605,9 @@ def discover(args, state):
     _, kb, adapters = portable()
     fleet = state.resolver.active_fleet(args.fleet)
     current, sha = state.current(required=False)
-    proposals, listings, health, auth = discover_inventory(kb, adapters)
-    doc = discovery_proposal(current, proposals, auth, fleet)
+    retired_route = state.resolver.retired_route_reason
+    proposals, listings, health, auth = discover_inventory(kb, adapters, retired_route)
+    doc = discovery_proposal(current, proposals, auth, fleet, retired_route)
     state.prepare_state()
     # These rows are the parsed inventory. No raw output or secret-bearing argv.
     for row in listings:
@@ -707,7 +702,7 @@ def migrate(args, state):
             omitted += 1
             continue
         native = legacy_native(facts, provider)
-        if not identifier(native, NATIVE):
+        if not identifier(native, NATIVE) or state.resolver.retired_route_reason(harness, provider, native):
             omitted += 1
             continue
         go = harness == "pi" and GO_PROVIDER.fullmatch(provider)
@@ -829,9 +824,16 @@ def show(args, state):
 
 def discovery_report(state):
     state.check_state()
-    if os.path.lexists(state.discovery):
-        return state.resolver.private_json(str(state.discovery))[0]
-    return {}
+    if not os.path.lexists(state.discovery):
+        return {}
+    report = state.resolver.private_json(str(state.discovery))[0]
+    for field in ("listed", "unclassified"):
+        if field in report:
+            report[field] = [
+                row for row in report[field]
+                if not state.resolver.retired_route_reason(row.get("harness"), row.get("provider"), row.get("native_model"))
+            ]
+    return report
 
 
 def gaps(args, state):
@@ -851,7 +853,7 @@ def gaps(args, state):
             routes = doc["routes"].get(seat, [])
             health = report.get("harnesses", {})
             family = kb["models"][kb["seats"][seat]["model"]]["family"]
-            proposal_harness = {"anthropic": "claude-code", "openai": "codex", "google": "agy"}.get(family)
+            proposal_harness = {"anthropic": "claude-code", "openai": "codex"}.get(family)
             expected = [r["harness"] for r in routes or listed]
             if not expected and proposal_harness:
                 expected = [proposal_harness, "pi", "cursor", "opencode"]

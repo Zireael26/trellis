@@ -32,6 +32,46 @@ rewrite_manifest() {
   mv "$temporary" "$MANIFEST"
 }
 
+@test "state exclude policy agrees across the planner and both detach validators" {
+  run_plan
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  printf '%s\n' "$output" > "$SANDBOX/plan.json"
+
+  # A valid journal exercises patterns emitted by the planner. Read each
+  # validator's literal policy too, so extra validator-only patterns fail.
+  run python3 -I - "$REPO_ROOT/scripts/lib" "$SANDBOX/plan.json" <<'PY'
+import ast
+import json
+import sys
+from pathlib import Path
+
+
+def literal_policy(source, name):
+    [assignment] = [
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)
+    ]
+    return sorted(ast.literal_eval(assignment.value))
+
+
+lib = Path(sys.argv[1])
+planner = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))["state_excludes"]
+shell = (lib / "attachment.sh").read_text(encoding="utf-8")
+shell_validator = shell.split("\n_attachment_detach_exclude_rewrite_data_valid() {", 1)[1]
+shell_validator = shell_validator.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+native_validator = (lib / "detach_native.py").read_text(encoding="utf-8")
+
+for label, source, name in (
+    ("shell", shell_validator, "state_excludes"),
+    ("native", native_validator, "STATE_EXCLUDES"),
+):
+    validator = literal_policy(source, name)
+    assert sorted(planner) == validator, f"{label} validator: {validator!r} != planner: {planner!r}"
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "plans exactly Claude Code and Codex as leaf-owned runtime targets" {
   run_plan
   [ "$status" -eq 0 ]
@@ -56,9 +96,6 @@ rewrite_manifest() {
     ]
     and ([.artifacts[] | select(.destination == ".claude/hooks/session-context.sh" and .source == "core-rules/hooks/session-context.sh")] | length) == 1
     and ([.artifacts[] | select(.destination == ".codex/hooks/session-context.sh" and .source == "core-rules/codex/hooks/session-context.sh")] | length) == 1
-    and ([.artifacts[] | select(.kind == "symlink" and .source_scope == "payload" and .executable
-                               and .source == "core-rules/hooks/lib/code-review-subagent-core.sh") | .destination] | sort)
-      == [".claude/hooks/lib/code-review-subagent-core.sh", ".codex/hooks/lib/code-review-subagent-core.sh"]
     and ([.artifacts[] | select(.source == "core-rules/hooks/lib/stop-verify-core.sh" and .executable) | .destination] | sort)
         == [".claude/hooks/lib/stop-verify-core.sh", ".codex/hooks/lib/stop-verify-core.sh"]
     and ([.artifacts[] | select(.destination | endswith("/hooks/stop-verify.sh")) | .destination] | sort)
@@ -90,7 +127,7 @@ rewrite_manifest() {
   ' >/dev/null || { echo "$output"; false; }
 }
 
-@test "both harnesses receive the five canonical lifecycle cores and keep their hook leaves" {
+@test "both harnesses receive the four canonical lifecycle cores and keep active hook leaves only" {
   run_plan
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | jq -e '
@@ -98,13 +135,17 @@ rewrite_manifest() {
     | all(["claude", "codex"][]; . as $h |
         (if $h == "claude" then "core-rules/hooks/" else "core-rules/codex/hooks/" end) as $leaf_source
         | all(["post-compact-context", "save-context-log", "inject-primer-index",
-               "primer-capture-nudge", "pr-gate-shiftleft"][]; . as $hook |
+               "pr-gate-shiftleft"][]; . as $hook |
             ([ $a[] | select(.harness == $h and .kind == "symlink" and .executable == true
                 and .destination == ("." + $h + "/hooks/lib/" + $hook + "-core.sh")
-                and .source == ("core-rules/hooks/lib/" + $hook + "-core.sh")) ] | length) == 1
-            and ([ $a[] | select(.harness == $h and .kind == "symlink"
+                and .source == ("core-rules/hooks/lib/" + $hook + "-core.sh")) ] | length) == 1)
+        and all(["post-compact-context", "save-context-log",
+                 "pr-gate-shiftleft"][]; . as $hook |
+            ([ $a[] | select(.harness == $h and .kind == "symlink"
                 and .destination == ("." + $h + "/hooks/" + $hook + ".sh")
-                and .source == ($leaf_source + $hook + ".sh")) ] | length) == 1))
+                and .source == ($leaf_source + $hook + ".sh")) ] | length) == 1)
+        and ([ $a[] | select(.harness == $h
+            and .destination == ("." + $h + "/hooks/inject-primer-index.sh")) ] | length) == 0)
   ' >/dev/null
 }
 

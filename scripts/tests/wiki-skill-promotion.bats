@@ -1875,12 +1875,10 @@ PY
   [ "$status" -ne 0 ]
 }
 
-@test "validator and advisory executables contain no landing or network command path" {
+@test "validator executables contain no landing or network command path" {
   run python3 - \
     "$WIKI_VALIDATOR" \
-    "$PROPOSAL_VALIDATOR" \
-    "$REPO/core-rules/hooks/wiki-skill-suggest.sh" \
-    "$REPO/core-rules/codex/hooks/wiki-skill-suggest.sh" <<'PY'
+    "$PROPOSAL_VALIDATOR" <<'PY'
 import ast
 import os
 import pathlib
@@ -1933,7 +1931,7 @@ EOF_GH
   bare_ref_before="$(git --git-dir="$bare" rev-parse refs/heads/main)"
   source_before="$(file_digest "$PROJECT/gotchas.md")"
   candidate_before="$(tree_digest "$PROJECT/core-rules/skills/one-skill")"
-  release_before="$(file_digest "$WIKI_VALIDATOR"):$(file_digest "$PROPOSAL_VALIDATOR"):$(file_digest "$REPO/core-rules/hooks/wiki-skill-suggest.sh"):$(file_digest "$REPO/core-rules/codex/hooks/wiki-skill-suggest.sh")"
+  release_before="$(file_digest "$WIKI_VALIDATOR"):$(file_digest "$PROPOSAL_VALIDATOR")"
   ledger_before="$(file_digest "$PROJECT/wiki/skill-impact.md")"
   inputs_before="$(file_digest "$BENCHMARK"):$(file_digest "$RECEIPT"):$(file_digest "$PROCESS_RECEIPT"):$(file_digest "$PROPOSAL_DIFF"):$(file_digest "$QUALIFICATION")"
 
@@ -1947,20 +1945,12 @@ EOF_GH
   [ "$status" -eq 0 ]
   assert_json "j['status'] == 'EVAL-PASSED'"
   unset GIT_DIR
-  run env HOME="$home" CLAUDE_PROJECT_DIR="$PROJECT" "$REPO/core-rules/hooks/wiki-skill-suggest.sh" <<EOF_EVENT
-{"tool_input":{"file_path":"$PROJECT/gotchas.md"}}
-EOF_EVENT
-  [ "$status" -eq 0 ]
-  run env HOME="$home" CODEX_PROJECT_DIR="$PROJECT" "$REPO/core-rules/codex/hooks/wiki-skill-suggest.sh" <<EOF_EVENT
-{"tool_input":{"file_path":"$PROJECT/gotchas.md"}}
-EOF_EVENT
-  [ "$status" -eq 0 ]
 
   [ "$(git -C "$PROJECT" rev-parse refs/heads/main)" = "$ref_before" ]
   [ "$(git --git-dir="$bare" rev-parse refs/heads/main)" = "$bare_ref_before" ]
   [ "$(file_digest "$PROJECT/gotchas.md")" = "$source_before" ]
   [ "$(tree_digest "$PROJECT/core-rules/skills/one-skill")" = "$candidate_before" ]
-  [ "$(file_digest "$WIKI_VALIDATOR"):$(file_digest "$PROPOSAL_VALIDATOR"):$(file_digest "$REPO/core-rules/hooks/wiki-skill-suggest.sh"):$(file_digest "$REPO/core-rules/codex/hooks/wiki-skill-suggest.sh")" = "$release_before" ]
+  [ "$(file_digest "$WIKI_VALIDATOR"):$(file_digest "$PROPOSAL_VALIDATOR")" = "$release_before" ]
   [ "$(file_digest "$PROJECT/wiki/skill-impact.md")" = "$ledger_before" ]
   [ "$(file_digest "$BENCHMARK"):$(file_digest "$RECEIPT"):$(file_digest "$PROCESS_RECEIPT"):$(file_digest "$PROPOSAL_DIFF"):$(file_digest "$QUALIFICATION")" = "$inputs_before" ]
   [ ! -e "$home/.claude/skills" ]

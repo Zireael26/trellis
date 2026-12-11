@@ -1235,9 +1235,17 @@ PY
   git -C "$old" commit -qm 'immutable historical v1.4.0 source'
   git -C "$old" tag -a v1.4.0 -m 'historical v1.4.0 fixture'
   printf '1.5.0\n' > "$candidate/core-rules/VERSION"
-  git -C "$REPO_ROOT" show v1.5.2:core-rules/inheritance-manifest.json > "$candidate/core-rules/inheritance-manifest.json"
   rm -f "$candidate/core-rules/CLAUDE.md"
   cp "$candidate/core-rules/AGENTS.md" "$candidate/core-rules/CLAUDE.md"
+  python3 -I - "$REPO_ROOT" "$candidate" <<'PY'
+import json, pathlib, subprocess, sys
+repo_root, root = sys.argv[1], pathlib.Path(sys.argv[2])
+m = json.loads(subprocess.check_output(['git', '-C', repo_root, 'show', 'v1.5.2:core-rules/inheritance-manifest.json']))
+for h in m.get('harnesses', {}).values():
+    if 'links' in h:
+        h['links'] = [l for l in h['links'] if 'source' not in l or (root / l['source']).exists()]
+(root / 'core-rules/inheritance-manifest.json').write_text(json.dumps(m, indent=2) + '\n', encoding='utf-8')
+PY
   # Production templates remain legacy until T34. This complete isolated
   # payload has native candidate arrays but retains every old guard worker.
   for path in claude-settings.local.json codex-hooks.local.json claude-user-settings.json; do

@@ -66,54 +66,6 @@ assert_missing_tool_notice() {
   assert_missing_tool_notice skill-preload-guard jq
 }
 
-@test "missing jq degrades visibly in skill-size-preflight" {
-  run_hook_without jq "$HOOKS_DIR/skill-size-preflight.sh" '{}'
-
-  [ "$status" -eq 0 ]
-  assert_missing_tool_notice skill-size-preflight jq
-}
-
-@test "missing jq or git degrades visibly in wiki-skill-suggest" {
-  run_hook_without jq "$HOOKS_DIR/wiki-skill-suggest.sh" '{}'
-  [ "$status" -eq 0 ]
-  assert_missing_tool_notice wiki-skill-suggest jq
-
-  run_hook_without git "$HOOKS_DIR/wiki-skill-suggest.sh" '{}'
-  [ "$status" -eq 0 ]
-  assert_missing_tool_notice wiki-skill-suggest git
-}
-
-@test "missing jq or git degrades visibly in Codex wiki-skill-suggest" {
-  run_hook_without jq "$CODEX_HOOKS_DIR/wiki-skill-suggest.sh" '{}'
-  [ "$status" -eq 0 ]
-  assert_missing_tool_notice wiki-skill-suggest jq
-
-  run_hook_without git "$CODEX_HOOKS_DIR/wiki-skill-suggest.sh" '{}'
-  [ "$status" -eq 0 ]
-  assert_missing_tool_notice wiki-skill-suggest git
-}
-
-@test "missing git is advisory in primer-capture-nudge: visible in Claude, quiet in Codex" {
-  run_hook_without git "$HOOKS_DIR/primer-capture-nudge.sh" '{}'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  assert_missing_tool_notice primer-capture-nudge git
-
-  run_hook_without git "$CODEX_HOOKS_DIR/primer-capture-nudge.sh" '{}'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [ -z "$stderr" ]
-}
-
-@test "missing python3 degrades visibly in both primer-capture-nudge hooks" {
-  local hooks
-  for hooks in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do
-    run_hook_without python3 "$hooks/primer-capture-nudge.sh" '{}'
-    [ "$status" -eq 0 ]
-    assert_missing_tool_notice primer-capture-nudge python3
-  done
-}
-
 @test "missing git degrades visibly in session-context on both harnesses" {
   local hooks
   for hooks in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do

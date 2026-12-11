@@ -100,17 +100,6 @@
       ]
     },
     {
-      "matcher": "Write|Edit|MultiEdit",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "TRELLIS_ROOT=\"$CLAUDE_PROJECT_DIR/.trellis/runtime\" \"$CLAUDE_PROJECT_DIR/.trellis/runtime/core-rules/hooks/wiki-skill-suggest.sh\"",
-          "timeout": 5,
-          "statusMessage": "Suggesting wiki maintenance..."
-        }
-      ]
-    },
-    {
       "matcher": "Bash",
       "hooks": [
         {
@@ -145,21 +134,9 @@
         },
         {
           "type": "command",
-          "command": "TRELLIS_ROOT=\"$CLAUDE_PROJECT_DIR/.trellis/runtime\" \"$CLAUDE_PROJECT_DIR/.trellis/runtime/core-rules/hooks/decision-receipt.sh\"",
-          "timeout": 15,
-          "statusMessage": "Checking decision receipts..."
-        },
-        {
-          "type": "command",
           "command": "TRELLIS_ROOT=\"$CLAUDE_PROJECT_DIR/.trellis/runtime\" \"$CLAUDE_PROJECT_DIR/.trellis/runtime/core-rules/hooks/stop-verify.sh\"",
           "timeout": 300,
           "statusMessage": "Running final verification..."
-        },
-        {
-          "type": "command",
-          "command": "TRELLIS_ROOT=\"$CLAUDE_PROJECT_DIR/.trellis/runtime\" \"$CLAUDE_PROJECT_DIR/.trellis/runtime/core-rules/hooks/code-review-subagent.sh\"",
-          "timeout": 120,
-          "statusMessage": "Code review on diff..."
         },
         {
           "type": "command",

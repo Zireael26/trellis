@@ -301,6 +301,8 @@ sub gate_status {
   my $last = read_gate_record('last') // {};
   my $reason = $last->{reason} // 'none';
   $reason = 'none' unless $reason =~ /\A(?:same-repo|ordinary-full|load|memory|swap|disk|probe-unknown|stagger|config|gate-full|none)\z/;
+  my $detail = ($reason ne 'none' && defined $last->{detail} && !ref($last->{detail})
+    && $last->{detail} =~ /\A[\x20-\x7e]{1,160}\z/) ? " ($last->{detail})" : '';
   my $effective = 1;
   my $sole = $primary // $overflow;
   if ($n->{gate} == 2 && (!$overflow || (defined $overflow->{slot} && $overflow->{slot} <= $n->{heavy}))) {
@@ -311,7 +313,7 @@ sub gate_status {
       $effective = 2;
     }
   }
-  print "process_gate_slots=$n->{gate} effective_process_gate_slots=$effective last-denial=$reason\n";
+  print "process_gate_slots=$n->{gate} effective_process_gate_slots=$effective last-denial=$reason$detail\n";
   for my $row (['primary', $primary], ['overflow', $overflow]) {
     my ($kind, $r) = @$row;
     my $label = "process-gate $kind";
@@ -324,9 +326,17 @@ sub gate_status {
       my $borrow = $kind eq 'overflow' ? " borrowed=slot-$r->{slot}" : '';
       my $drain = $kind eq 'overflow' && $effective == 1 ? ' (draining)' : '';
       my $where = defined $r->{worktree} ? ' worktree=' . shell_quote($r->{worktree}) : '';
-      print "$label: held$drain$borrow", ($info ? " pid=$info->[0]" : ''), "$where\n";
+      print "$label: held$drain$borrow", ($info ? " pid=$info->[0]" : ''), $where, holder_commit($info), "\n";
     }
   }
+}
+
+# The commit a process-gate holder is testing, from the PG_TESTS_HEAD its
+# argv carries, so a waiting caller can tell whose push holds the slot.
+sub holder_commit {
+  my $info = shift;
+  return '' unless $info && $info->[3] =~ /(?:\A|\s)PG_TESTS_HEAD=([0-9a-f]{7,64})(?=\s|\z)/;
+  return " commit=$1";
 }
 
 # Bash %q-compatible quoting, so the info file's argv field round-trips through
@@ -391,7 +401,7 @@ if ($mode eq 'status') {
       }
       my $info = read_info($p, $i);
       if ($info) {
-        print "$label $i: held$retired lane=$info->[1] pid=$info->[0] since=$info->[2] argv=$info->[3]\n";
+        print "$label $i: held$retired lane=$info->[1] pid=$info->[0] since=$info->[2]", holder_commit($info), " argv=$info->[3]\n";
       } else {
         print "$label $i: held$retired unknown\n";
       }
@@ -521,14 +531,49 @@ sub _pp_knob {
   return _pp_uint($text);
 }
 
-sub _pp_mem_low {
-  my ($available, $total) = @_;
-  return $available < 8 * 1024**3 || $available < $total / 4;
+sub _pp_gib {
+  return sprintf('%.1f GiB', $_[0] / 1024**3);
 }
 
-sub _pp_swap_high {
-  my ($used, $total) = @_;
-  return $total == 0 ? $used != 0 : $used >= $total * 0.8;
+sub _pp_kib_gib {
+  return sprintf('%.1f GiB', $_[0] / 1024**2);
+}
+
+sub _pp_mem_verdict {
+  my ($available, $total, $prefix) = @_;
+  $prefix //= '';
+  my $abs = 8 * 1024**3;
+  my $pct = $total / 4;
+  return undef unless $available < $abs || $available < $pct;
+  return sprintf("memory\t%savail %s < floor %s, 25%% of %s",
+    $prefix, _pp_gib($available), _pp_gib($pct), _pp_gib($total)) if $pct > $abs;
+  return sprintf("memory\t%savail %s < floor %s",
+    $prefix, _pp_gib($available), _pp_gib($abs));
+}
+
+sub _pp_swap_verdict {
+  my ($used, $total, $prefix) = @_;
+  $prefix //= '';
+  if ($total == 0) {
+    return $used != 0
+      ? sprintf("swap\t%sused %.1f MiB > max 0 MiB", $prefix, $used / 1024**2)
+      : undef;
+  }
+  return undef unless $used >= $total * 0.8;
+  return sprintf("swap\t%sused %.1f%%, %s / %s >= max 80%%",
+    $prefix, 100 * $used / $total, _pp_gib($used), _pp_gib($total));
+}
+
+# Gate tuning supplies both floors; their defaults live only in %GATE_TUNING.
+sub _pp_disk_verdict {
+  my ($avail, $total, $floor_gib, $floor_pct) = @_;
+  my $abs = $floor_gib * 1024**2;
+  my $pct = $total * $floor_pct / 100;
+  return undef unless $avail < $abs || $avail < $pct;
+  return sprintf("disk\tfree %s < floor %s, %g%% of %s",
+    _pp_kib_gib($avail), _pp_kib_gib($pct), $floor_pct, _pp_kib_gib($total)) if $pct > $abs;
+  return sprintf("disk\tfree %s < floor %s",
+    _pp_kib_gib($avail), _pp_kib_gib($abs));
 }
 
 sub _pp_fields {
@@ -665,25 +710,31 @@ sub _pp_cgroup_mem {
   }
   for my $cap (@limits) {
     next if $cap eq 'max';
-    return 'memory' if _pp_mem_low($cap - $used, $cap < $ram ? $cap : $ram);
+    my $why = _pp_mem_verdict($cap - $used, $cap < $ram ? $cap : $ram, 'cgroup ');
+    return $why if defined $why;
   }
   return undef unless $swap;
   if ($v2) {
     my $usage = _pp_knob("$d/memory.swap.current");
     my $cap = _pp_knob("$d/memory.swap.max", 'max');
     return 'probe-unknown' unless defined $usage && defined $cap;
-    return 'swap' if $cap ne 'max' && _pp_swap_high($usage, $cap);
+    if ($cap ne 'max') {
+      my $why = _pp_swap_verdict($usage, $cap, 'cgroup ');
+      return $why if defined $why;
+    }
   } else {
     my $usage = _pp_knob("$d/memory.memsw.usage_in_bytes");
     my $cap = _pp_knob("$d/memory.memsw.limit_in_bytes");
     return 'probe-unknown' unless defined $usage && defined $cap;
     # v1 charges RAM and swap against a joint cap. The extra budget above
     # the RAM cap is all we can count on regardless of concurrent RAM usage.
-    return 'swap' if _pp_swap_high($usage, $cap);
+    my $why = _pp_swap_verdict($usage, $cap, 'cgroup ');
+    return $why if defined $why;
     if ($cap <= $ram + $swap) {
       my $stats = _pp_fields(_pp_file("$d/memory.stat", 32768), qr/\A(total_swap) ([0-9]+)\z/, 'total_swap');
       return 'probe-unknown' unless $stats;
-      return 'swap' if _pp_swap_high($stats->{total_swap}, $cap > $limit ? $cap - $limit : 0);
+      $why = _pp_swap_verdict($stats->{total_swap}, $cap > $limit ? $cap - $limit : 0, 'cgroup ');
+      return $why if defined $why;
     }
   }
   return undef;
@@ -744,15 +795,16 @@ sub _pp_linux {
   return 'probe-unknown' unless $mem && $mem->{MemTotal} > 0 && $mem->{MemAvailable} <= $mem->{MemTotal}
     && $mem->{SwapFree} <= $mem->{SwapTotal};
   my ($ram, $avail, $swap, $free) = map { $mem->{$_} * 1024 } qw(MemTotal MemAvailable SwapTotal SwapFree);
-  return 'load' if $one > 0.65 * $cpus;
-  return 'memory' if _pp_mem_low($avail, $ram);
-  return 'swap' if _pp_swap_high($swap - $free, $swap);
+  my $mem_why = _pp_mem_verdict($avail, $ram);
+  return $mem_why if defined $mem_why;
+  my $swap_why = _pp_swap_verdict($swap - $free, $swap);
+  return $swap_why if defined $swap_why;
   my ($effective, $why) = _pp_linux_cgroups($cpus, $ram, $swap);
   return $why if defined $why;
-  return 'load' if $one > 0.65 * $effective;
   my $vm = _pp_fields(_pp_file('/proc/vmstat', 65536), qr/\A(\w+) ([0-9]+)\z/, qw(pswpin pswpout));
   return 'probe-unknown' unless $vm;
-  return join(':', 'linux', $swap ? 'on' : 'off', @{$vm}{qw(pswpin pswpout)});
+  # The load verdict is the parent's: its threshold is configurable (A3).
+  return sprintf('%s/%.3f ', $one, $effective) . join(':', 'linux', $swap ? 'on' : 'off', @{$vm}{qw(pswpin pswpout)});
 }
 
 sub _pp_darwin {
@@ -761,13 +813,13 @@ sub _pp_darwin {
   return 'probe-unknown' unless defined $sys
     && $sys =~ /\A\{ ([0-9]{1,9}\.[0-9]{2}) [0-9]{1,9}\.[0-9]{2} [0-9]{1,9}\.[0-9]{2} \}\n([1-9][0-9]{0,5})\n([1-9][0-9]{0,18})\n([124])\n\z/;
   my ($load, $cpus, $ram, $pressure) = ($1, $2, $3, $4);
-  return 'load' if $load > 0.65 * $cpus;
-  return 'memory' if $pressure != 1;
+  return "memory\tvm_pressure_level $pressure != 1" if $pressure != 1;
   my $mem = _pp_exec(1024, '/usr/bin/memory_pressure', '-Q');
   return 'probe-unknown' unless defined $mem
     && $mem =~ /\AThe system has ([1-9][0-9]{0,18}) \(([1-9][0-9]{0,18}) pages with a page size of ([1-9][0-9]{0,6})\)\.\nSystem-wide memory free percentage: (100|[1-9]?[0-9])%\n\z/
     && $1 == $ram && $2 * $3 == $ram;
-  return 'memory' if _pp_mem_low($ram * $4 / 100, $ram);
+  my $mem_why = _pp_mem_verdict($ram * $4 / 100, $ram);
+  return $mem_why if defined $mem_why;
   # struct xsw_usage: native-endian u64 total/avail/used and u32 page size and
   # encryption flag. Text sysctl rounds near the 80% trip point.
   my $raw = _pp_exec(128, $sysctl, '-b', 'vm.swapusage');
@@ -775,17 +827,19 @@ sub _pp_darwin {
   my ($total, $avail, $used, $page, $encrypted) = unpack('Q3L2', $raw);
   return 'probe-unknown' unless $used <= $total && $avail == $total - $used && $encrypted <= 1
     && ($page == 4096 || $page == 16384 || ($page == 0 && $total == 0));
-  return 'swap' if _pp_swap_high($used, $total);
+  my $swap_why = _pp_swap_verdict($used, $total);
+  return $swap_why if defined $swap_why;
   my $vm = _pp_fields(_pp_exec(8192, '/usr/bin/vm_stat'), qr/\A(Swapins|Swapouts):[ \t]+([0-9]+)\.\z/,
     qw(Swapins Swapouts));
   return 'probe-unknown' unless $vm;
-  return join(':', 'darwin', $total ? 'on' : 'off', @{$vm}{qw(Swapins Swapouts)});
+  return "$load/$cpus " . join(':', 'darwin', $total ? 'on' : 'off', @{$vm}{qw(Swapins Swapouts)});
 }
 
 sub _pp_disk {
+  my ($floor_gib, $floor_pct, @paths) = @_;
   # Exact duplicate paths are removed by the caller. Probe every other path
   # even if it shares a device number: bind mounts or quotas can differ.
-  for my $path (@_) {
+  for my $path (@paths) {
     my ($total, $avail);
     if ($^O eq 'linux') {
       my $text = _pp_exec(4096, '/bin/df', '-k', '--output=size,avail', '--', $path);
@@ -800,38 +854,151 @@ sub _pp_disk {
     }
     my $negative = $avail =~ s/\A-//;
     return 'probe-unknown' unless defined _pp_uint($total) && defined _pp_uint($avail) && $total > 0;
-    return 'disk' if $negative;
+    if ($negative) {
+      my $why = _pp_disk_verdict(-$avail, $total, $floor_gib, $floor_pct);
+      return $why // sprintf("disk\tfree -0.0 GiB < floor %.1f GiB", $floor_gib);
+    }
     return 'probe-unknown' if $avail > $total;
-    return 'disk' if $avail < 30 * 1024**2 || $avail < $total / 10;
+    my $why = _pp_disk_verdict($avail, $total, $floor_gib, $floor_pct);
+    return $why if defined $why;
   }
   return undef;
 }
 
-# List context: (opaque fingerprint, undef) or (undef, denial class).
-# Compare complete fingerprints across samples; even a reset is not healthy.
+# List context: (opaque fingerprint, undef, 1-minute load, effective CPUs, undef)
+# or (undef, denial class, undef, undef, detail). Compare complete fingerprints
+# across samples; even a reset is not healthy. Load is returned, not judged:
+# observe_pressure applies the configurable threshold (Amendment A3).
 sub pressure_probe {
-  return (undef, 'probe-unknown') unless @_ && @_ <= 38 && ($^O eq 'linux' || $^O eq 'darwin');
-  return (undef, 'probe-unknown') if grep { !_pp_abspath($_) } @_;
+  my ($tuning, @raw_paths) = @_;
+  return (undef, 'probe-unknown', undef, undef, 'invalid probe arguments')
+    unless ref($tuning) eq 'HASH' && @raw_paths && @raw_paths <= 38 && ($^O eq 'linux' || $^O eq 'darwin');
+  return (undef, 'probe-unknown', undef, undef, 'non-absolute disk path')
+    if grep { !_pp_abspath($_) } @raw_paths;
   my %seen;
-  my @paths = grep { !$seen{$_}++ } @_;
-  my $out = _pp_bounded(128, sub {
+  my @paths = grep { !$seen{$_}++ } @raw_paths;
+  my ($floor_gib, $floor_pct) = @{$tuning}{qw(disk_floor_gib disk_floor_pct)};
+  return (undef, 'probe-unknown', undef, undef, 'disk floor not configured')
+    unless defined $floor_gib && defined $floor_pct;
+  my $out = _pp_bounded(256, sub {
     my $sample = $^O eq 'linux' ? _pp_linux() : _pp_darwin();
-    return $sample unless $sample =~ /:/;
-    return _pp_disk(@paths) // $sample;
+    return $sample unless $sample =~ m{\A[0-9]{1,9}\.[0-9]{2}/[0-9]};
+    return _pp_disk($floor_gib, $floor_pct, @paths) // $sample;
   });
-  return ($out, undef) if defined $out && $out =~ /\A(?:linux|darwin):(?:on|off):[0-9]+:[0-9]+\z/;
-  return (undef, $out) if defined $out && $out =~ /\A(?:load|memory|swap|disk)\z/;
-  return (undef, 'probe-unknown');
+  return ($3, undef, $1, $2, undef) if defined $out
+    && $out =~ m{\A([0-9]{1,9}\.[0-9]{2})/([0-9]{1,6}(?:\.[0-9]{1,3})?) ((?:linux|darwin):(?:on|off):[0-9]+:[0-9]+)\z}
+    && $2 > 0;
+  if (defined $out && $out =~ /\A(memory|swap|disk|probe-unknown)(?:\t([\x20-\x7e]{1,160}))?\z/) {
+    return (undef, $1, undef, undef, $2);
+  }
+  return (undef, 'probe-unknown', undef, undef, 'probe failed or timed out');
 }
 
 
 # Discover from cwd, not a caller-supplied Git route (notably pre-push's
 # GIT_DIR). Aliases and linked worktrees have the same common-dir inode.
+# Resolve standard checkouts and linked worktrees directly in Perl without
+# spawning /usr/bin/git (whose Darwin xcselect + git double-exec can exceed the
+# 2-second _pp_bounded deadline under multi-shard load, breaking both cap-1
+# primary attribution and verified_nested_fd); fall back to git rev-parse for
+# any non-standard layout, config, extension, ownership, or test git override.
+sub _git_config_standard {
+  my ($cfg) = @_;
+  return 0 unless defined $cfg && $cfg !~ /\\\r?\n/;
+  my $sec = '';
+  for my $raw (split /\r?\n/, $cfg) {
+    my $line = $raw;
+    $line =~ s/\A[ \t]+//;
+    next if $line eq '' || $line =~ /\A[#;]/;
+    if ($line =~ /\A\[([A-Za-z0-9-]+)(?:\.[A-Za-z0-9-]+|[ \t]+"(?:[^"\\]|\\.)*")?\][ \t]*(?:[#;].*)?\z/) {
+      $sec = lc($1);
+      return 0 if $sec eq 'include' || $sec eq 'includeif';
+      next;
+    }
+    return 0 if $line =~ /\A\[/;
+    if ($sec eq 'core') {
+      return 0 unless $line =~ /\A([A-Za-z][A-Za-z0-9-]*)(?:[ \t]*=(.*))?\z/;
+      my ($k, $rest) = (lc($1), $2);
+      return 0 if $k eq 'worktree';
+      return 0 if $k eq 'bare' && !(defined $rest && $rest =~ /\A[ \t]*false[ \t]*(?:[#;].*)?\z/i);
+      return 0 if $k eq 'repositoryformatversion' && !(defined $rest && $rest =~ /\A[ \t]*[01][ \t]*(?:[#;].*)?\z/);
+    } elsif ($sec eq 'extensions') {
+      return 0 unless $line =~ /\A([A-Za-z][A-Za-z0-9-]*)(?:[ \t]*=.*)?\z/;
+      return 0 unless lc($1) =~ /\A(?:noop|noop-v1|preciousobjects|partialclone|worktreeconfig|relativeworktrees|objectformat|compatobjectformat|refstorage)\z/;
+    }
+  }
+  return 1;
+}
+
+sub _git_identity_fast {
+  my $cwd = eval { Cwd::abs_path('.') };
+  return undef unless defined $cwd && $cwd =~ m{\A/[\x20-\x7e]*\z} && -d $cwd;
+  my @cwd_st = stat($cwd) or return undef;
+  my ($dev, $cur) = ($cwd_st[0], $cwd);
+  while (1) {
+    my @cur_st = stat($cur) or return undef;
+    last if $cur_st[0] != $dev;
+    my @dot_st = lstat("$cur/.git");
+    if (@dot_st) {
+      return undef if -l _;
+      my ($gitdir, $common);
+      if (-d _) {
+        $gitdir = eval { Cwd::abs_path("$cur/.git") };
+        return undef unless defined $gitdir && -d $gitdir
+          && !-e "$gitdir/commondir" && !-l "$gitdir/commondir";
+        $common = $gitdir;
+      } elsif (-f _) {
+        my $raw = _pp_file("$cur/.git", 4096);
+        return undef unless defined $raw && $raw =~ /\Agitdir:[ \t]*([^\r\n]+)\r?\n?\z/ && length $1;
+        my $gd_raw = $1;
+        $gitdir = eval { Cwd::abs_path($gd_raw =~ m{\A/} ? $gd_raw : "$cur/$gd_raw") };
+        return undef unless defined $gitdir && -d $gitdir;
+        if (-e "$gitdir/commondir" || -l "$gitdir/commondir") {
+          my $cd_raw = _pp_file("$gitdir/commondir", 4096);
+          return undef unless defined $cd_raw && $cd_raw =~ /\A([^\r\n]+)\r?\n?\z/ && length $1;
+          my $cd_rel = $1;
+          $common = eval { Cwd::abs_path($cd_rel =~ m{\A/} ? $cd_rel : "$gitdir/$cd_rel") };
+        } else {
+          $common = $gitdir;
+        }
+      } else {
+        return undef;
+      }
+      return undef unless defined $common && -d $common
+        && $cur =~ m{\A/[\x20-\x7e]+\z} && $common =~ m{\A/[\x20-\x7e]+\z};
+      for my $g ($gitdir, $common) {
+        return undef if $cwd eq $g || index($cwd, "$g/") == 0;
+      }
+      my $head = _pp_file("$gitdir/HEAD", 1024);
+      return undef unless defined $head
+        && $head =~ m{\A(?:ref:[ \t]+refs/[^\r\n]+|[0-9a-f]{40}|[0-9a-f]{64})\r?\n\z}
+        && -d "$common/objects" && -d "$common/refs";
+      my @gd_st = stat($gitdir) or return undef;
+      my @cm_st = stat($common) or return undef;
+      return undef unless $cur_st[4] == $> && $dot_st[4] == $> && $gd_st[4] == $> && $cm_st[4] == $>;
+      return undef unless _git_config_standard(_pp_file("$common/config", 1048576));
+      if (-e "$gitdir/config.worktree" || -l "$gitdir/config.worktree") {
+        return undef unless _git_config_standard(_pp_file("$gitdir/config.worktree", 1048576));
+      }
+      return "$cm_st[0]:$cm_st[1]\n$cur";
+    }
+    return undef if -e "$cur/HEAD" && -d "$cur/objects" && -d "$cur/refs";
+    last if $cur eq '/';
+    $cur =~ s{/[^/]+\z}{};
+    $cur = '/' unless length $cur;
+  }
+  return undef;
+}
+
 sub gate_identity {
-  my $identity = _pp_bounded(8192, sub {
+  my $git_override = test_knob('TRELLIS_HEAVY_TEST_GIT');
+  my $identity = (defined $git_override && length $git_override) ? undef : _git_identity_fast();
+  $identity //= _pp_bounded(8192, sub {
     $ENV{GIT_CONFIG_NOSYSTEM} = 1;
     $ENV{GIT_CONFIG_GLOBAL} = '/dev/null';
-    my $git = -x '/usr/bin/git' ? '/usr/bin/git' : '/bin/git';
+    my $git = (defined $git_override && length $git_override)
+      ? $git_override
+      : (-x '/usr/bin/git' ? '/usr/bin/git' : '/bin/git');
     my $out = _pp_exec(16384, $git, 'rev-parse', '--path-format=absolute',
       '--is-inside-work-tree', '--show-toplevel', '--git-common-dir');
     return undef unless defined $out && $out =~ m{\Atrue\n(/[\x20-\x7e]+)\n(/[\x20-\x7e]+)\n\z};
@@ -896,32 +1063,134 @@ sub gate_disk_paths {
   return defined $out ? [split /\n/, $out] : undef;
 }
 
+# Process-gate overflow tuning (spec 054 Amendment A3), re-read on every poll
+# like the slot counts. A caller variable overrides the machine config key. A
+# bad value of either, an empty caller variable, or a config this poll cannot
+# read or decode turns the overflow off (reason=config) and leaves the primary
+# gate usable, as a bad process_gate_slots does: a typo must neither loosen a
+# stricter config nor admit a second gate under the default.
+#   max_hold: once the sole gate holder has held for this many seconds, a gate
+#     from a different repository is admitted to the overflow on one healthy
+#     sample, whatever the load.
+#   load_per_cpu: otherwise the overflow is refused while the 1-minute load
+#     exceeds this many times the effective CPU count.
+#   disk_floor_gib / disk_floor_pct: overflow disk headroom floor is
+#     max(disk_floor_gib GiB, disk_floor_pct% of volume) across checked paths.
+my %GATE_TUNING = (
+  max_hold => {key => 'process_gate_max_hold_seconds', env => 'TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS',
+    default => 1800, pattern => qr/\A[1-9][0-9]{0,6}\z/, integer => 1, what => 'an integer number of seconds >= 1'},
+  load_per_cpu => {key => 'process_gate_overflow_load_per_cpu', env => 'TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU',
+    default => 6, pattern => qr/\A(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,3})?\z/, what => 'a number > 0'},
+  disk_floor_gib => {key => 'process_gate_overflow_disk_floor_gib', env => 'TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB',
+    default => 20, pattern => qr/\A(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,3})?\z/, what => 'a number > 0 and <= 9999.999'},
+  disk_floor_pct => {key => 'process_gate_overflow_disk_floor_pct', env => 'TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT',
+    default => 5, pattern => qr/\A(?:0|[1-9][0-9]?)(?:\.[0-9]{1,3})?\z/, allow_zero => 1, what => 'a number >= 0 and < 100'},
+);
+
+sub gate_tuning {
+  my ($data, %t, @warnings);
+  if (sysopen(my $fh, $config, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) {
+    my $text = -f $fh ? _pp_slurp($fh, 1048576) : undef;
+    close $fh;
+    $data = eval { JSON::PP->new->utf8->allow_bignum->decode($text) } if defined $text;
+  }
+  return {off => 1, warning => "cannot read the process-gate tuning keys from $config; refusing the overflow"}
+    unless ref $data eq 'HASH';
+  for my $name (sort keys %GATE_TUNING) {
+    my $spec = $GATE_TUNING{$name};
+    my ($raw, $source, $json);
+    if (defined $caller{$spec->{env}}) {
+      ($raw, $source) = ($caller{$spec->{env}}, $spec->{env});
+    } elsif (exists $data->{$spec->{key}}) {
+      $json = $data->{$spec->{key}};
+      $raw = JSON::PP->new->allow_nonref->allow_bignum->encode($json);
+      $source = $spec->{key};
+    }
+    if (!defined $source) {
+      $t{$name} = $spec->{default};
+    } elsif ($raw =~ $spec->{pattern} && ($spec->{allow_zero} || $raw > 0) && !($spec->{integer} && ref $json)) {
+      # A JSON integer written as 1800.0 or 1.8e3 decodes to an object: refused,
+      # as for process_gate_slots. A fractional JSON number is judged by its
+      # canonical value (6.50 is 6.5, 1e-3 is 0.001); the variable by its text.
+      $t{$name} = 0 + $raw;
+    } else {
+      push @warnings, "$source must be $spec->{what}; refusing the overflow";
+      $t{off} = 1;
+    }
+  }
+  $t{warning} = join('; ', @warnings) if @warnings;
+  return \%t;
+}
+
+sub swap_activity_detail {
+  my ($prev, $cur) = @_;
+  my ($pos, $pst, $pin, $pout) = $prev =~ /\A(linux|darwin):(on|off):([0-9]+):([0-9]+)\z/;
+  my ($cos, $cst, $cin, $cout) = $cur  =~ /\A(linux|darwin):(on|off):([0-9]+):([0-9]+)\z/;
+  if (defined $pos && defined $cos && $pos eq $cos && $pst eq $cst && $cin >= $pin && $cout >= $pout) {
+    return sprintf('swap activity +%d in / +%d out between polls, max 0', $cin - $pin, $cout - $pout);
+  }
+  return sprintf('swap counter changed %s -> %s, max 0', $prev, $cur);
+}
+
 sub observe_pressure {
-  my ($holder, $repo, $paths, $last, $poll) = @_;
-  return (undef, 'probe-unknown') unless $holder->{repo} && defined $repo;
-  return (undef, 'same-repo') if $holder->{repo} eq $repo;
-  return (undef, 'probe-unknown') unless $paths && ref($holder->{paths}) eq 'ARRAY' && @{$holder->{paths}} >= 3;
+  my ($holder, $repo, $paths, $last, $poll, $tuning) = @_;
+  return (undef, 'probe-unknown', 'repo identity unavailable') unless $holder->{repo} && defined $repo;
+  return (undef, 'same-repo', 'repo already holds a gate') if $holder->{repo} eq $repo;
+  return (undef, 'probe-unknown', 'disk paths unavailable')
+    unless $paths && ref($holder->{paths}) eq 'ARRAY' && @{$holder->{paths}} >= 3;
   my $started = monotime();
-  my ($swap, $denial);
+  my ($swap, $denial, $load, $cpus, $detail);
   my $fixture = test_knob('TRELLIS_HEAVY_TEST_PRESSURE');
   if (defined $fixture) {
+    # "healthy SWAP [load L cpus C] [disk AVAIL/TOTAL]": no load part means an
+    # idle host; optional disk AVAIL/TOTAL (KiB) is judged against the
+    # configured overflow disk floor via _pp_disk_verdict.
     if (open(my $fh, '<', $fixture)) {
       my $line = <$fh> // '';
       chomp $line;
-      if ($line =~ /\Ahealthy ([0-9]+)\z/) { $swap = $1; }
-      elsif ($line =~ /\A(load|memory|swap|disk|probe-unknown)\z/) { $denial = $1; }
+      if ($line =~ /\Ahealthy ([0-9]+)(?: load ([0-9]+(?:\.[0-9]+)?) cpus ([1-9][0-9]*))?(?: disk (-?[0-9]+)\/([1-9][0-9]*))?\z/) {
+        my ($s, $l, $c, $davail, $dtotal) = ($1, $2 // 0, $3 // 1, $4, $5);
+        if (defined $davail) {
+          my $why = _pp_disk_verdict($davail, $dtotal, $tuning->{disk_floor_gib}, $tuning->{disk_floor_pct});
+          if (defined $why) {
+            ($denial, $detail) = split /\t/, $why, 2;
+          } else {
+            ($swap, $load, $cpus) = ($s, $l, $c);
+          }
+        } else {
+          ($swap, $load, $cpus) = ($s, $l, $c);
+        }
+      }
+      elsif ($line =~ /\A(load|memory|swap|disk|probe-unknown)(?: ([\x20-\x7e]{1,160}))?\z/) {
+        ($denial, $detail) = ($1, $2);
+      }
     }
   } else {
-    ($swap, $denial) = pressure_probe(@$paths, @{$holder->{paths}});
+    ($swap, $denial, $load, $cpus, $detail) = pressure_probe($tuning, @$paths, @{$holder->{paths}});
   }
-  return (undef, $denial // 'probe-unknown') unless defined $swap;
+  return (undef, $denial // 'probe-unknown', $detail) unless defined $swap;
   my $sample = {token => $holder->{token}, swap => $swap, started => $started, at => monotime()};
-  return ($sample, 'probe-unknown') unless $last && $last->{token} eq $holder->{token}
-    && $started - $last->{started} >= $poll;
-  return ($sample, 'swap') unless $swap eq $last->{swap};
+  # Hold cap (A3): memory, swap use, disk and probe failures above still
+  # refuse, but load, swap activity and the stagger no longer can. Swap
+  # counters move every few seconds on a busy Mac, so keeping that check
+  # would leave a capped wait unbounded all the same.
+  my $held = $sample->{at} + (test_knob('TRELLIS_HEAVY_TEST_HOLD_SKEW') // 0) - $holder->{since};
+  if ($held >= $tuning->{max_hold}) {
+    $sample->{capped} = 1;
+    return ($sample, undef, undef);
+  }
+  my $max_load = $tuning->{load_per_cpu} * $cpus;
+  return (undef, 'load', sprintf('1m load %.2f > max %.2f, %gx%g CPUs', $load, $max_load, $tuning->{load_per_cpu}, $cpus))
+    if $load > $max_load;
+  return ($sample, 'probe-unknown', sprintf('sample 1/2, poll %gs', $poll))
+    unless $last && $last->{token} eq $holder->{token} && $started - $last->{started} >= $poll;
+  return ($sample, 'swap', swap_activity_detail($last->{swap}, $swap))
+    unless $swap eq $last->{swap};
   my $stagger = test_knob('TRELLIS_HEAVY_TEST_STAGGER') // 30;
-  return ($sample, 'stagger') if $sample->{at} - $holder->{since} < $stagger;
-  return ($sample, undef);
+  my $elapsed = $sample->{at} - $holder->{since};
+  return ($sample, 'stagger', sprintf('held %.0fs < stagger %gs', $elapsed < 0 ? 0 : $elapsed, $stagger))
+    if $elapsed < $stagger;
+  return ($sample, undef, undef);
 }
 
 $mode eq 'run' or fail($EX_USAGE, "unknown supervisor mode: $mode");
@@ -949,10 +1218,24 @@ for my $name (keys %SIGNUM) {
 }
 $SIG{CHLD} = sub { };
 
+# The process this run serves, when the caller names one (the pre-push
+# carrier names its git push). A killed push must not leave its gate waiting
+# for, or holding, the shared slot: once the owner is gone the run is
+# cancelled exactly as if it had been sent SIGHUP. EPERM still means alive.
+my $owner = delete $caller{TRELLIS_HEAVY_OWNER_PID};
+if (defined $owner) {
+  $owner =~ /\A[1-9][0-9]{0,9}\z/ or fail($EX_USAGE, "TRELLIS_HEAVY_OWNER_PID must be a process id: $owner");
+}
+sub check_owner {
+  return if !defined $owner || $pending || kill(0, $owner) || !$!{ESRCH};
+  print STDERR "trellis heavy: owner pid $owner exited; cancelling this run\n";
+  $pending = 'HUP';
+}
+
 my $problem = prepare_dir();
 fail($EX_CONFIG, $problem) if $problem;
 
-my ($slot, $gate_position, $admission, @extra_locks);
+my ($slot, $gate_position, $gate_capped, $admission, @extra_locks);
 my ($repo, $worktree) = $gate ? gate_identity() : ();
 my $gate_paths = $gate ? gate_disk_paths($worktree) : undef;
 sub exit_for_signal {
@@ -1020,34 +1303,46 @@ my ($lock, %child_env);
 # No git, probe, wait, or workload is run under the mutex. A holder can exit
 # concurrently; it cannot be replaced by a compatible entrant under us.
 sub gate_acquire {
-  my ($n, $sample, $denial) = @_;
+  my ($n, $sample, $denial, $denial_detail, $tuning_off) = @_;
   my ($primary, $overflow) = map { gate_live($_) } qw(primary overflow);
   my $holder = $primary // $overflow;
-  my $reason;
+  my ($reason, $detail);
   if ($primary && $overflow) {
-    $reason = 'gate-full';
+    ($reason, $detail) = ('gate-full', '2/2 gate slots held');
   } elsif ($holder) {
-    if ($n->{gate} == 1 || ($overflow && ($overflow->{slot} // 0) > $n->{heavy})) {
-      $reason = 'config';
+    # Bad A3 tuning (R3) refuses exactly as a bad process_gate_slots does:
+    # before the repository and pressure checks.
+    if ($n->{gate} == 1) {
+      ($reason, $detail) = ('config', 'process_gate_slots=1');
+    } elsif ($tuning_off) {
+      ($reason, $detail) = ('config', 'invalid overflow tuning');
+    } elsif ($overflow && ($overflow->{slot} // 0) > $n->{heavy}) {
+      ($reason, $detail) = ('config', sprintf('overflow slot-%d > heavy_slots=%d', $overflow->{slot}, $n->{heavy}));
     } elsif (!$holder->{repo} || !defined $repo) {
-      $reason = 'probe-unknown';
+      ($reason, $detail) = ('probe-unknown', 'repo identity unavailable');
     } elsif ($holder->{repo} eq $repo) {
-      $reason = 'same-repo';
+      ($reason, $detail) = ('same-repo', 'repo already holds a gate');
     } else {
-      $reason = $denial;
-      $reason //= 'probe-unknown' unless $sample && $sample->{token} eq $holder->{token}
-        && monotime() - $sample->{started} <= 5;
+      ($reason, $detail) = ($denial, $denial_detail);
+      if (!defined $reason && !($sample && $sample->{token} eq $holder->{token}
+          && monotime() - $sample->{started} <= 5)) {
+        ($reason, $detail) = ('probe-unknown', 'sample stale > 5s');
+      }
     }
   }
   if (!$reason) {
     my ($repo_lock, $repo_state) = defined $repo ? try_slot('repo', $repo) : ();
-    $reason = $repo_state eq 'held' ? 'same-repo' : 'probe-unknown' if $repo_state;
+    if ($repo_state) {
+      ($reason, $detail) = $repo_state eq 'held'
+        ? ('same-repo', 'repo already holds a gate')
+        : ('probe-unknown', 'repo permit unavailable');
+    }
     fail($EX_CONFIG, 'cannot open repository permit') if ($repo_state // '') eq 'invalid';
     if (!$reason && !$primary) {
       my $state;
       ($lock, $state) = try_slot('heavy', 0);
       fail($EX_CONFIG, 'cannot open primary permit') if ($state // '') eq 'invalid';
-      $reason = 'probe-unknown' unless $lock; # e.g. an old launcher raced
+      ($reason, $detail) = ('probe-unknown', 'primary permit raced') unless $lock; # e.g. an old launcher raced
       ($slot, $gate_position) = (0, 'primary') if $lock;
     } elsif (!$reason) {
       my ($overflow_lock, $state) = try_slot('overflow', 1);
@@ -1060,19 +1355,24 @@ sub gate_acquire {
           push @extra_locks, $overflow_lock;
           last;
         }
-        $reason = 'ordinary-full' unless $lock;
+        ($reason, $detail) = ('ordinary-full', sprintf('0/%d ordinary slots free', $n->{heavy})) unless $lock;
       } else {
-        $reason = 'probe-unknown';
+        ($reason, $detail) = ('probe-unknown', 'overflow permit raced');
       }
     }
     push @extra_locks, $repo_lock if $lock && $repo_lock;
+    $gate_capped = $lock && $holder && $sample && $sample->{capped};
   }
   # Not evidence of ownership. Status uses this only as a short-lived
   # eligibility note tied to the actual holder (or as a historic denial).
-  write_gate_record('last', {
-    reason => $reason // 'none', at => monotime(), token => $holder ? $holder->{token} : undef,
-  });
-  return $reason;
+  my %last_rec = (
+    reason => $reason // 'none',
+    at => monotime(),
+    token => $holder ? $holder->{token} : undef,
+  );
+  $last_rec{detail} = $detail if defined $reason && defined $detail && length $detail;
+  write_gate_record('last', \%last_rec);
+  return ($reason, $detail);
 }
 
 sub handed_off {
@@ -1088,16 +1388,20 @@ my $block = POSIX::SigSet->new(SIGINT, SIGTERM, SIGHUP, SIGQUIT);
 if (!$nested) {
   my $waited_since = monotime();
   my $last_heartbeat = $waited_since;
-  my ($sample, $warning, $denial);
+  my ($sample, $warning, %tuning_warned, $denial, $denial_detail);
   while (1) {
+    check_owner();
     exit_for_signal() if $pending;
     my ($n, $why) = read_slots();
     fail($EX_CONFIG, $why) unless $n;
-    my $probe_denial;
+    my ($probe_denial, $probe_detail, $tuning_off);
     if ($gate && $n->{gate} == 2) {
+      my $tuning = gate_tuning();
+      print STDERR "trellis heavy: $tuning->{warning}\n" if $tuning->{warning} && !$tuning_warned{$tuning->{warning}}++;
+      $tuning_off = $tuning->{off};
       my ($primary, $overflow) = map { gate_live($_) } qw(primary overflow);
-      if (!!$primary != !!$overflow) {
-        ($sample, $probe_denial) = observe_pressure($primary // $overflow, $repo, $gate_paths, $sample, $poll);
+      if (!$tuning_off && !!$primary != !!$overflow) {
+        ($sample, $probe_denial, $probe_detail) = observe_pressure($primary // $overflow, $repo, $gate_paths, $sample, $poll, $tuning);
       } else {
         $sample = undef;
       }
@@ -1113,10 +1417,10 @@ if (!$nested) {
       if ($admission) {
         ($n, $why) = read_slots();
         fail($EX_CONFIG, $why) unless $n;
-        $denial = gate_acquire($n, $sample, $probe_denial);
+        ($denial, $denial_detail) = gate_acquire($n, $sample, $probe_denial, $probe_detail, $tuning_off);
         undef $admission unless $lock;
       } else {
-        $denial = 'admission-busy';
+        ($denial, $denial_detail) = ('admission-busy', 'admission mutex held');
       }
     } else {
       for my $i (1 .. $n->{$pool}) {
@@ -1147,10 +1451,15 @@ if (!$nested) {
     my $now = monotime();
     if ($now - $last_heartbeat >= $heartbeat) {
       $last_heartbeat = $now;
+      my $why_gate = '';
+      if ($gate) {
+        my $d = (defined $denial_detail && length $denial_detail) ? " ($denial_detail)" : '';
+        $why_gate = "; process_gate_slots=$n->{gate} reason=$denial$d";
+      }
       printf STDERR "trellis heavy: waiting %ds for a %s slot (%s=%d); held: %s%s\n",
         $now - $waited_since, $gate ? 'process-gate' : $pool,
         $POOL{$pool}{key}, $n->{$pool}, held_summary($pool, $n->{$pool}),
-        $gate ? "; process_gate_slots=$n->{gate} reason=$denial" : '';
+        $why_gate;
     }
     Time::HiRes::sleep($poll);
   }
@@ -1218,7 +1527,9 @@ if (!$nested) {
     }
     printf STDERR "trellis heavy: admitted process-gate %s on slot-%d after %.1fs%s\n",
       $gate_position, $slot, monotime() - $waited_since,
-      $gate_position eq 'overflow' ? ' (healthy; borrowed ordinary permit)' : '';
+      $gate_position eq 'overflow'
+        ? $gate_capped ? ' (primary held past the hold cap; borrowed ordinary permit)' : ' (healthy; borrowed ordinary permit)'
+        : $gate_capped ? ' (overflow held past the hold cap)' : '';
   }
   # Test hook: a failure once both the token and the info file are published.
   fail($EX_UNAVAILABLE, 'test failure after publishing the slot token')
@@ -1337,6 +1648,7 @@ sub scan_group {
 my $leader_exited = 0;
 my $probe_warned = 0;
 while (1) {
+  check_owner();
   my $now = Time::HiRes::time();
   if (!$teardown && $pending) {
     $teardown = 'signal';

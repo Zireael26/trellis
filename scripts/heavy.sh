@@ -7,9 +7,10 @@
 #
 # Waits for one of N slots (`heavy_slots` in $TRELLIS_HOME/config.json, default
 # 2; with --light, one of `heavy_light_slots`, default 4). Heavy lane process-gate
-# uses reserved slot 0. An opt-in second gate must borrow an idle ordinary
-# slot. Runs the command in its own process group and holds the permits until
-# that group has exited.
+# uses reserved slot 0. An opt-in second gate (`process_gate_slots: 2`) must
+# borrow an idle ordinary slot and pass headroom checks (configurable load and
+# overflow disk floor in $TRELLIS_HOME/config.json). Runs the command in its own
+# process group and holds the permits until that group has exited.
 # --timeout counts from launch, not from the wait. This file validates the
 # argument shape and then execs the perl supervisor, which
 # never returns; see scripts/lib/heavy-supervisor.pl for the lock and teardown.
@@ -36,9 +37,29 @@ until every process in the command's process group has exited.
                      inside an ordinary heavy/light wrapper
   process_gate_slots machine config: 1 (default) or 2. A second process gate
                      needs a distinct Git common directory, an idle ordinary
-                     slot, and verified host headroom. For separate scratch
-                     volumes set TRELLIS_HEAVY_GATE_SCRATCH_DIRS to a JSON
-                     array of absolute directory paths (per workload).
+                     slot, and verified host headroom across two polls:
+                     - load: 1m load <= process_gate_overflow_load_per_cpu
+                       (default 6, env TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU)
+                       x effective CPUs
+                     - memory: available >= max(8 GiB, 25% of RAM) and macOS
+                       vm_pressure_level == 1 (plus Linux cgroup limits)
+                     - swap: used < 80% of swap (0 if no swap) and no swap
+                       in/out activity between two polls
+                     - disk: free >= max(process_gate_overflow_disk_floor_gib
+                       [default 20 GiB, env
+                       TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB],
+                       process_gate_overflow_disk_floor_pct% of volume
+                       [default 5, env TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT;
+                       0 disables the percentage clause]) on worktree, slot dir,
+                       TMPDIR, and any scratch/Docker volumes
+                     - stagger: sole holder held >= 30 s
+                     After process_gate_max_hold_seconds (default 1800, env
+                     TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS), a different repo is
+                     admitted on one healthy sample (load, swap activity and
+                     stagger waived; memory, swap use and disk still apply).
+                     For separate scratch volumes set
+                     TRELLIS_HEAVY_GATE_SCRATCH_DIRS to a JSON array of
+                     absolute directory paths (per workload).
                      Enable 2 only after qualifying the overlapping workloads
                      and updating all launchers and payloads sharing the home.
                      To downgrade, set 1 and wait for overflow to drain first.

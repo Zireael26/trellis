@@ -53,6 +53,13 @@ On any ceiling trip:
 - **Structured halt report** — emit which ceiling tripped, the last progress marker, the running `spent_usd / budget_ceiling_usd` cost line, and the work completed so far.
 - **Surface for unattended loops** — overnight / cron / `--run-in-background` loops surface the halt in their run report (and notification where wired) rather than dying silently.
 
+## Review loops and the three-round cap
+
+Every check-fix or review-fix cycle obeys a **three-round cap** (`max_iterations: 3` where declared as a per-loop `safety` override):
+
+- **Check-fix / debugging rounds:** after three failed rounds on the same check, stop and report what failed, which assumptions were falsified, and what remains open rather than attempting a fourth round (`core-rules/CLAUDE.md` § Debugging).
+- **Review-fix loops:** a review-fix loop (review, fix, re-review — covering only new commits on re-review) runs at most three rounds (`max_iterations: 3`). It ends early, as goal met, once a round reports no high-severity finding; remaining lower-severity findings are recorded, not chased. If round three still reports a high-severity finding, reconsider the approach, hard-stop, and send the structured halt report with the open findings to the owner for a decision. Owner direction 2026-12-07 / 2026-12-11.
+
 ## Resolution order (most specific wins)
 
 Modeled on the autonomy resolution (`core-rules/CLAUDE.md` § Autonomy, `core-rules/autonomy.md`). Each ceiling resolves independently, most specific wins:

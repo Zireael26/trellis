@@ -35,6 +35,18 @@ _SURFACE_PLAN_TEMP_FILES=()
 _SURFACE_PLAN_LAST_TMP=""
 _SURFACE_PLAN_CANONICAL_HOME=""
 
+# Session state and context-log scratch that hooks write into an attached root.
+# They are never owned artifacts; attach adds them to the managed exclude block
+# so `git status` stays clean. Exclude-file patterns, rooted at the worktree.
+SURFACE_PLAN_STATE_EXCLUDES=(
+  '/.claude/.fail-counter'
+  '/.claude/.reread-state/'
+  '/.claude/session-autonomy'
+  '/.claude/session-surgical'
+  '/.pi/.reread-state/'
+  '/context-log.md.tmp.*'
+)
+
 surface_plan_err() {
   printf 'surface-plan: %s\n' "$*" >&2
 }
@@ -1207,16 +1219,18 @@ surface_plan_json_array() {
 }
 
 surface_plan_write_json() {
-  local harnesses artifacts optional_missing plan
+  local harnesses artifacts optional_missing state_excludes plan
 
   harnesses="$(jq -cn --args '$ARGS.positional' "${_SURFACE_PLAN_HARNESSES[@]+"${_SURFACE_PLAN_HARNESSES[@]}"}")" || return "$TRELLIS_EX_STATE"
+  state_excludes="$(jq -cn --args '$ARGS.positional' "${SURFACE_PLAN_STATE_EXCLUDES[@]}")" || return "$TRELLIS_EX_STATE"
   artifacts="$(surface_plan_json_array "${_SURFACE_PLAN_RECORDS[@]+"${_SURFACE_PLAN_RECORDS[@]}"}")" || return "$TRELLIS_EX_STATE"
   optional_missing="$(surface_plan_json_array "${_SURFACE_PLAN_OPTIONAL_MISSING[@]+"${_SURFACE_PLAN_OPTIONAL_MISSING[@]}"}")" || return "$TRELLIS_EX_STATE"
   plan="$(trellis_jq -n \
     --argjson harnesses "$harnesses" \
     --argjson artifacts "$artifacts" \
     --argjson optional_missing "$optional_missing" \
-    '{schema_version: 1, harnesses: $harnesses, artifacts: ($artifacts | sort_by([.harness, .destination, .kind, .source])), optional_missing: ($optional_missing | sort_by([.harness, .destination, .kind, .source]))}')" || {
+    --argjson state_excludes "$state_excludes" \
+    '{schema_version: 1, harnesses: $harnesses, artifacts: ($artifacts | sort_by([.harness, .destination, .kind, .source])), optional_missing: ($optional_missing | sort_by([.harness, .destination, .kind, .source])), state_excludes: $state_excludes}')" || {
       surface_plan_err "could not encode inheritance plan"
       return "$TRELLIS_EX_STATE"
     }

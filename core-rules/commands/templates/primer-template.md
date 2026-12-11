@@ -1,6 +1,6 @@
 ---
 slug: <feature-slug>
-purpose: <one-line description, under 200 chars — this is what shows in INDEX.md>
+purpose: <one-line description; the value after `purpose: ` is under 200 chars, aim for ≤180 — this is what shows in INDEX.md>
 pinned_to: <git sha of the commit this primer was last validated against>
 created: <YYYY-MM-DD>
 last_refreshed: <YYYY-MM-DD>

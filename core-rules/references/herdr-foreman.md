@@ -12,7 +12,7 @@ decision. This file states the rules the apex, foreman, and workers must agree o
 |---|---|---|
 | Apex (one per project) | the active user-selected main agent, in the hc terminal that started the session | briefs, git, executed receipts, acceptance, operator-facing decisions |
 | Foreman (one per worktree, optional) | pi parent session (Sol xhigh by default) driving dynamic workflows/subagents | fan-out, worker choice, receipts it runs itself, **commits at phase boundaries** when the work order delegates that bounded Git action |
-| Workers | named pi subagents chosen per role from live quota | one bounded unit each; never commit, push, or merge |
+| Workers | named pi subagents chosen per role from live quota | one bounded work order each, which may batch several same-shape units; never commit, push, or merge |
 | Configured named routes | e.g. an Opus author, a Claude code-reviewer via the Agent tool | the roles the classifier or the operator selected for this run — a configured route, not an identity that owns the role universally |
 
 One writer per worktree. The foreman's cwd is the worktree, never the main checkout.
@@ -56,6 +56,16 @@ own cwd before it starts. A running agent keeps the tools it started with.
   abandoned (`hc kill <t>`, then `hc rm <t>`); never end terminals you did not
   start. On a review panel, end the reviewers before starting the judge: the judge
   reads their persisted reports, not live sessions.
+- Every lane names the owner order it serves (`scripts/lane-registry.py`):
+  - Label hc lanes at spawn with `--label trellis.order=<order>` and
+    `--label trellis.apex=$HC_TERMINAL_ID`. Record harness subagents and
+    workflow runs with `lane-registry.py register --kind subagent|workflow`.
+  - At each acceptance point, run `lane-registry.py reap`. It is a dry run that
+    only reports. Read the plan, then run it again with `--apply`. reap acts
+    only on your own idle or finished hc lanes, and never on another apex's.
+  - Stop a registered subagent with `TaskStop`, then run
+    `lane-registry.py end --lane <name>`. reap reports stale registry lanes but
+    never changes them.
 - A stuck agent is the apex's to handle: hc notes the parent when a child goes
   `blocked`, errors or exits. The apex reads it (`hc read <t>`), answers within its
   authority, never forces past a permission prompt, and asks the operator for the
@@ -95,15 +105,6 @@ resources are intended); never silently add `--approve`.
 
 Pi defaults to fullscreen; `hc read <t>` reads its screen and history.
 
-Gemini 3.8 Flash tool use depends on the pi-antigravity version an agent loaded at
-start. Under 0.7.0, both codemode-only and control failed with 20/20
-`MALFORMED_FUNCTION_CALL`; under 0.9.0 the same synthetic read/grep/find/ls fixture
-ran 16/16 correct with no malformed calls
-([ADR](../../docs/adr/2026-10-02-pi-1.0-adoption.md)). `~/.pi/agent/settings.json`
-shows the installed version, not what a running agent loaded: an agent started before
-0.9.0 was installed (2026-10-03, about 03:30 IST) still runs 0.7.0 and stays
-`--no-tools` until restarted. Re-probe with that fixture before relying on Gemini
-tools for other tool shapes, and after any later pi-antigravity upgrade.
 Codemode is not a default for any role; opt in per unit with `--tools …,codemode`,
 with Sol multi-file batch edits the best fit. Sol missed the pilot bar
 (≥20% fewer tokens, or lower wall time); Luna's 2.4% wall drop meets its letter,

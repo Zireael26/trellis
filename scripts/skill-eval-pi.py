@@ -423,6 +423,10 @@ def _cleanup(child: subprocess.Popen) -> bool:
             os.killpg(child.pid, sig)
         except ProcessLookupError:
             break
+        except PermissionError:
+            # Darwin/BSD killpg returns EPERM when the group still exists
+            # solely because its remaining members are unreaped zombies.
+            continue
     try:
         child.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -459,12 +463,19 @@ def _collect(argv: list[str], cwd: Path, data: bytes, timeout: int,
                 selector.register(child.stdin, selectors.EVENT_WRITE)
             else:
                 child.stdin.close()
+            # Drain only events already queued at the deadline (at most stdin,
+            # stdout, and stderr plus one data read before EOF) without waiting.
+            expired_polls = 0
             while selector.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    reasons.append('timeout')
-                    break
-                ready = selector.select(remaining)
+                    expired_polls += 1
+                    if expired_polls > 4:
+                        reasons.append('timeout')
+                        break
+                    ready = selector.select(0)
+                else:
+                    ready = selector.select(remaining)
                 if not ready:
                     reasons.append('timeout')
                     break
@@ -474,13 +485,18 @@ def _collect(argv: list[str], cwd: Path, data: bytes, timeout: int,
                         try:
                             written = os.write(pipe.fileno(), pending[:65536])
                             pending = pending[written:]
+                        except BlockingIOError:
+                            continue
                         except BrokenPipeError:
                             pending = memoryview(b'')
                         if not pending:
                             selector.unregister(pipe)
                             pipe.close()
                     else:
-                        block = os.read(pipe.fileno(), min(65536, MAX_STREAM_BYTES + 1 - counts[pipe]))
+                        try:
+                            block = os.read(pipe.fileno(), min(65536, MAX_STREAM_BYTES + 1 - counts[pipe]))
+                        except BlockingIOError:
+                            continue
                         if not block:
                             selector.unregister(pipe)
                             pipe.close()

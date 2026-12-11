@@ -250,6 +250,21 @@ function autonomyRoot(root: string): string {
   }
 }
 
+// Match `git rev-parse --show-toplevel` (the enclosing worktree root, whether `.git` is a directory or a linked-worktree file).
+function worktreeRoot(start: string): string | undefined {
+  let candidate = start;
+  for (;;) {
+    const marker = resolve(candidate, ".git");
+    const stat = lstatSync(marker, { throwIfNoEntry: false });
+    if (stat && (stat.isFile() || statSync(marker, { throwIfNoEntry: false })?.isDirectory())) {
+      return realpathSync.native(candidate);
+    }
+    const parent = resolve(candidate, "..");
+    if (parent === candidate) return undefined;
+    candidate = parent;
+  }
+}
+
 // Port of the shared autonomy resolver, using only project data and runtime presets.
 // Malformed/unreadable state refuses instead of restoring a permissive default.
 export function rereadBudget(root: string, rules: GuardRules): number {
@@ -783,51 +798,119 @@ async function gitRead(pi: ExtensionAPI, cwd: string, args: string[], ctx: Handl
   return result;
 }
 
-async function lintPostTargets(pi: ExtensionAPI, paths: string[], ctx: HandlerContext, onError: (error: unknown) => void, onWarning: (warning: string) => void): Promise<string | undefined> {
-  const errors: string[] = [];
-  let rustChecked = false;
-  const run = async (command: string, args: string[], cwd: string, label: string, localEslint = false) => {
+const PRETTIER_CONFIGS = [
+  ".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yml", ".prettierrc.yaml", ".prettierrc.toml",
+  ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs", ".prettierrc.ts", ".prettierrc.cts", ".prettierrc.mts",
+  "prettier.config.js", "prettier.config.cjs", "prettier.config.mjs", "prettier.config.ts", "prettier.config.cts", "prettier.config.mts",
+];
+
+function formatOnSaveEnabled(cwd: string): boolean {
+  let repo = cwd;
+  try { repo = autonomyRoot(cwd); } catch { /* fall back to cwd */ }
+  const seen = new Set<string>();
+  for (const name of [".trellis.json", ".trellis.config.json", "trellis.config.json"]) {
+    for (const dir of [cwd, repo]) {
+      const file = resolve(dir, name);
+      if (seen.has(file)) continue;
+      seen.add(file);
+      try {
+        const stat = lstatSync(file, { throwIfNoEntry: false });
+        if (!stat || !stat.isFile()) continue;
+        const parsed = JSON.parse(readFileSync(file, "utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+        const doc = parsed as Record<string, unknown>;
+        if (!Object.prototype.hasOwnProperty.call(doc, "post_edit")) continue;
+        const block = doc.post_edit;
+        return !!block && typeof block === "object" && !Array.isArray(block)
+          && (block as Record<string, unknown>).format_on_save === true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+function findJsFormatter(file: string, cwd: string): { kind: "biome" | "prettier"; dir: string; bin?: string } | undefined {
+  let dir = dirname(file);
+  try { dir = realpathSync.native(dir); } catch { return undefined; }
+  let root = cwd;
+  try { root = worktreeRoot(dir) ?? realpathSync.native(cwd); } catch { try { root = realpathSync.native(cwd); } catch { /* keep cwd */ } }
+  if (root !== "/" && dir !== root && !dir.startsWith(`${root}/`)) return undefined;
+  let kind: "biome" | "prettier" | undefined, configDir = dir;
+  for (;;) {
+    if (existsSync(resolve(configDir, "biome.json")) || existsSync(resolve(configDir, "biome.jsonc"))) { kind = "biome"; break; }
+    if (PRETTIER_CONFIGS.some(name => existsSync(resolve(configDir, name)))) { kind = "prettier"; break; }
+    const pkg = resolve(configDir, "package.json");
+    if (existsSync(pkg)) {
+      try {
+        const parsed = JSON.parse(readFileSync(pkg, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.prototype.hasOwnProperty.call(parsed, "prettier")) {
+          kind = "prettier"; break;
+        }
+      } catch { /* ignore unreadable package.json */ }
+    }
+    if (configDir === root || dirname(configDir) === configDir) return undefined;
+    configDir = dirname(configDir);
+  }
+  let binDir = configDir, bin: string | undefined;
+  for (;;) {
+    const candidate = resolve(binDir, "node_modules/.bin", kind);
+    try { accessSync(candidate, constants.X_OK); if (statSync(candidate).isFile()) { bin = candidate; break; } } catch { /* walk up */ }
+    if (binDir === root || dirname(binDir) === binDir) break;
+    bin = undefined;
+    binDir = dirname(binDir);
+  }
+  bin ??= executable(kind, configDir);
+  return { kind, dir: configDir, bin };
+}
+
+async function formatPostTargets(pi: ExtensionAPI, paths: string[], ctx: HandlerContext, onError: (error: unknown) => void, onWarning: (warning: string) => void): Promise<void> {
+  if (!formatOnSaveEnabled(ctx.cwd)) return;
+  const run = async (command: string, args: string[], cwd: string, label: string, path: string, checkBroken = false) => {
     const result = await pi.exec(command, args, { cwd, timeout: postTimeout(ctx), signal: ctx.signal });
-    if (result.killed) throw new Error(`${label}: linter did not complete`);
+    if (result.killed) throw new Error(`${label}: formatter did not complete`);
     if (result.code !== 0) {
-      if (localEslint && (await pi.exec(command, ["--version"], { cwd, timeout: postTimeout(ctx), signal: ctx.signal })).code !== 0) return;
-      errors.push(`${label}\n${[result.stdout, result.stderr].filter(Boolean).join("\n").trimEnd()}\n`);
+      if (checkBroken && (await pi.exec(command, ["--version"], { cwd, timeout: postTimeout(ctx), signal: ctx.signal })).code !== 0) return;
+      const out = [result.stdout, result.stderr].filter(Boolean).join("\n").trimEnd().split("\n").slice(0, 5).join("\n");
+      onWarning(`post-edit-verify: ${label} failed for ${path}${out ? `: ${out}` : ""}`);
     }
   };
   for (const path of paths) {
     try {
-    const extension = extname(path);
-    if ([".ts", ".tsx", ".js", ".jsx"].includes(extension)) {
-      if (![".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml", "eslint.config.js", "eslint.config.mjs", "eslint.config.ts"].some(file => existsSync(resolve(ctx.cwd, file)))) continue;
-      const npx = executable("npx", ctx.cwd);
-      const local = npx && executable("./node_modules/.bin/eslint", ctx.cwd);
-      if (local) await run(local, ["--quiet", path], ctx.cwd, `eslint: ${path}`, true);
-      else if (npx) {
-        // Existing canonical linter resolution only, never install a package.
-        const probe = await pi.exec(npx, ["--no-install", "eslint", "--version"], { cwd: ctx.cwd, timeout: postTimeout(ctx), signal: ctx.signal });
-        if (probe.killed) throw new Error("eslint discovery did not complete");
-        if (probe.code === 0) await run(npx, ["--no-install", "eslint", "--quiet", path], ctx.cwd, `eslint: ${path}`);
+      const extension = extname(path);
+      if ([".ts", ".tsx", ".js", ".jsx"].includes(extension)) {
+        const fmt = findJsFormatter(path, ctx.cwd);
+        if (!fmt) continue;
+        const args = fmt.kind === "biome" ? ["format", "--write", path] : ["--write", path];
+        const label = fmt.kind === "biome" ? "biome format" : "prettier";
+        if (fmt.bin) await run(fmt.bin, args, fmt.dir, label, path, true);
+        else {
+          const npx = executable("npx", fmt.dir);
+          if (npx) {
+            const probe = await pi.exec(npx, ["--no-install", fmt.kind, "--version"], { cwd: fmt.dir, timeout: postTimeout(ctx), signal: ctx.signal });
+            if (probe.killed) throw new Error(`${fmt.kind} discovery did not complete`);
+            if (probe.code === 0) await run(npx, ["--no-install", fmt.kind, ...args], fmt.dir, label, path);
+            else onWarning(fmt.kind === "biome" ? `post-edit-verify: biome not found on PATH; JS/TS format skipped for ${path}` : `post-edit-verify: prettier not found (no local install and no npx prettier on PATH); JS/TS format skipped for ${path}`);
+          } else {
+            onWarning(fmt.kind === "biome" ? `post-edit-verify: biome not found on PATH; JS/TS format skipped for ${path}` : `post-edit-verify: prettier not found (no local install and no npx prettier on PATH); JS/TS format skipped for ${path}`);
+          }
+        }
+      } else if (extension === ".py") {
+        const ruff = executable("ruff", ctx.cwd);
+        if (ruff) await run(ruff, ["format", path], ctx.cwd, "ruff format", path);
+        else onWarning(`post-edit-verify: ruff not found on PATH; Python format skipped for ${path}`);
+      } else if (extension === ".rs") {
+        const rustfmt = executable("rustfmt", ctx.cwd);
+        if (rustfmt) await run(rustfmt, [path], ctx.cwd, "rustfmt", path);
+        else onWarning(`post-edit-verify: rustfmt not found on PATH; Rust format skipped for ${path}`);
+      } else if (extension === ".go") {
+        const gofmt = executable("gofmt", ctx.cwd);
+        if (gofmt) await run(gofmt, ["-w", path], ctx.cwd, "gofmt", path);
+        else onWarning(`post-edit-verify: gofmt not found on PATH; Go format skipped for ${path}`);
       }
-    } else if (extension === ".py") {
-      const ruff = executable("ruff", ctx.cwd);
-      if (ruff) await run(ruff, ["check", path], ctx.cwd, `ruff: ${path}`);
-    } else if (extension === ".rs" && !rustChecked && existsSync(resolve(ctx.cwd, "Cargo.toml"))) {
-      const cargo = executable("cargo", ctx.cwd);
-      if (cargo) { rustChecked = true; await run(cargo, ["clippy", "--quiet", "--message-format=short", "--", "-D", "warnings"], ctx.cwd, "clippy: (project-wide)"); }
-    } else if (extension === ".go") {
-      let root = dirname(path);
-      while (!existsSync(resolve(root, "go.mod")) && dirname(root) !== root) root = dirname(root);
-      if (!existsSync(resolve(root, "go.mod"))) {
-        onWarning(`post-edit-verify: skipping Go lint for ${path}: no owning go.mod found`);
-        continue;
-      }
-      const golangci = executable("golangci-lint", ctx.cwd), go = executable("go", ctx.cwd);
-      if (golangci) await run(golangci, ["run", `./${relative(root, path)}`], root, `golangci-lint: ${path}`);
-      else if (go) await run(go, ["vet", `./${relative(root, dirname(path))}${root === dirname(path) ? "" : "/"}...`], root, `go vet: ${dirname(path)}`);
-    }
     } catch (error) { onError(error); }
   }
-  return errors.length ? `Lint failed — fix before continuing:\n${errors.join("\n").trimEnd().split("\n").slice(0, 50).join("\n")}` : undefined;
 }
 
 async function slopPostTargets(pi: ExtensionAPI, paths: string[], root: string, ctx: HandlerContext, onError: (error: unknown) => void): Promise<string | undefined> {
@@ -875,8 +958,7 @@ async function slopPostTargets(pi: ExtensionAPI, paths: string[], root: string, 
 
 // One captured ordered batch; each stage is awaited even after another fails.
 // The tracking callback is omitted when the native caller already gave credit.
-export async function localPostAction(pi: ExtensionAPI, event: NormalizedAction & { in_process_read_tracking?: boolean }, ctx: HandlerContext, trackRead?: () => void | Promise<void>,
-  onVerify?: (paths: string[], failure: string | undefined, unknown: boolean) => void): Promise<Decision> {
+export async function localPostAction(pi: ExtensionAPI, event: NormalizedAction & { in_process_read_tracking?: boolean }, ctx: HandlerContext, trackRead?: () => void | Promise<void>): Promise<Decision> {
   ctx = { ...ctx, postDeadline: Date.now() + 300_000 };
   const root = attachedRoot(ctx.cwd);
   if (!root) return deny(runtimeUnavailable);
@@ -891,40 +973,19 @@ export async function localPostAction(pi: ExtensionAPI, event: NormalizedAction 
   }))];
   const reasons: string[] = captureErrors, contexts: string[] = [];
   let capability: Decision["capability_status"] = captureErrors.length ? "unknown" : "advisory";
-  // Mandatory post-edit-verify outcome (T33): a lint finding or an unknown
-  // verifier failure latches completion; display stays advisory below.
-  const verifyFailures: string[] = [];
-  let verifyUnknown = false;
   const failure = (name: string, error: unknown) => {
     capability = "unknown";
     const text = `${name}: unknown — ${error instanceof Error ? error.message : String(error)}`;
     reasons.push(text);
-    if (name === "post-edit-verify.sh") { verifyFailures.push(text); verifyUnknown = true; }
   };
   const stage = async (name: string, work: () => Promise<void> | void) => {
     try { await work(); } catch (error) { failure(name, error); }
   };
-  await stage("post-edit-verify.sh", async () => { const reason = await lintPostTargets(pi, paths, ctx, error => failure("post-edit-verify.sh", error), warning => reasons.push(`post-edit-verify.sh stderr: ${warning}`)); if (reason) { reasons.push(`post-edit-verify.sh: ${reason}`); verifyFailures.push(`post-edit-verify.sh: ${reason}`); } });
-  onVerify?.(paths, verifyFailures.length ? verifyFailures.join("\n") : undefined, verifyUnknown);
+  await stage("post-edit-verify.sh", async () => { await formatPostTargets(pi, paths, ctx, error => failure("post-edit-verify.sh", error), warning => reasons.push(`post-edit-verify.sh stderr: ${warning}`)); });
   await stage("slop-tripwire.sh", async () => { const context = await slopPostTargets(pi, paths, root, ctx, error => failure("slop-tripwire.sh", error)); if (context) contexts.push(context); });
   if (!event.in_process_read_tracking) await stage("track-read.sh", async () => {
     if (!trackRead) throw new Error("tracking callback unavailable");
     await trackRead();
-  });
-  await stage("wiki-skill-suggest.sh", async () => {
-    if (!executable("git", ctx.cwd)) {
-      reasons.push("wiki-skill-suggest.sh stderr: wiki-skill-suggest: git not found; degrading to no-op");
-      return;
-    }
-    // Compatibility normalization carries the original input spelling and no
-    // native cwd into this advisory. Keep its bare-basename exclusion.
-    const spelling = event.action.input.path ?? event.action.input.file_path ?? event.action.input.filePath;
-    if (typeof spelling !== "string" || !spelling.includes("/")) return;
-    const canonical = autonomyRoot(ctx.cwd), gotchas = resolve(canonical, "gotchas.md");
-    if (!existsSync(gotchas)) return;
-    const identity = statSync(gotchas);
-    if (!paths.some(path => { const stat = statSync(path); return stat.dev === identity.dev && stat.ino === identity.ino; })) return;
-    if ((await gitRead(pi, ctx.cwd, ["rev-parse", "--is-inside-work-tree"], ctx)).code === 0) contexts.push("wiki-skill-suggest: project-root gotchas.md changed; consider running wiki-maintain explicitly for any qualifying procedure.");
   });
   return { schema_version: 1, capability_status: capability, decision: reasons.length ? "warn" : "allow", ...(reasons.length ? { reason: reasons.join("\n") } : {}), ...(contexts.length ? { context: contexts.join("\n\n") } : {}) };
 }
@@ -1079,34 +1140,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     allowTurnBaseline = completion.status === "accepted";
   }
 
-  // A verifier that could not run is unknown enforcement, not a lint finding;
-  // it stays unknown until a fresh completion check passes.
-  function latchPost(ctx: HandlerContext, paths: string[], failure: string | undefined, unknown = false) {
-    if (!paths.length) return;
-    const before = JSON.stringify(completion.postFailures);
-    for (const path of paths) {
-      if (failure) completion.postFailures[path] = failure;
-      else delete completion.postFailures[path];
-    }
-    if (failure) completion = { ...completion, status: "blocked", unknown: unknown || (completion.status === "blocked" && completion.unknown), reason: failure, binding: readBinding(ctx.cwd) };
-    if (JSON.stringify(completion.postFailures) !== before || failure) persistCompletion();
-  }
-
-  async function recheckPost(ctx: HandlerContext) {
-    const paths = Object.keys(completion.postFailures);
-    const errors: string[] = [];
-    const present = paths.filter(path => { try { return statSync(path).isFile(); } catch { return false; } });
-    const reason = await lintPostTargets(pi, present, { ...ctx, postDeadline: Date.now() + 300_000 },
-      error => errors.push(`post-edit-verify.sh: unknown — ${error instanceof Error ? error.message : String(error)}`), () => {});
-    const failure = errors.length ? errors.join("\n") : reason ? `post-edit-verify.sh: ${reason}` : undefined;
-    // Removed targets have nothing left to verify. The rerun decides: a
-    // verifier that ran turns the latch into a known, repairable finding.
-    for (const path of paths) if (!present.includes(path)) delete completion.postFailures[path];
-    completion = { ...completion, unknown: false };
-    if (present.length) latchPost(ctx, present, failure, errors.length > 0);
-    else persistCompletion();
-  }
-
   // Unknown enforcement denies covered actions; a known project-check failure
   // permits ordinary guarded repairs (per-call guards still run).
   function completionGate(covered: boolean): string | undefined {
@@ -1154,13 +1187,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     if (providerFailedBeforeTools) {
       allowTurnBaseline = false;
       return undefined;
-    }
-    // The unknown fence also blocks repair edits, so settling re-runs the
-    // verifier on the latched targets; only a clean rerun clears them.
-    if (completion.unknown && Object.keys(completion.postFailures).length) await recheckPost(ctx);
-    const failures = Object.entries(completion.postFailures);
-    if (failures.length) {
-      return blockSettle(event, ctx, `Unresolved mandatory post-edit failures:\n${failures.map(([path, why]) => `${path}: ${why}`).join("\n")}`, completion.unknown);
     }
     const decision = await dispatch(pi, { schema_version: 1, harness: "pi", phase: "agent_before_settle", ...session(ctx),
       turn_id: `${ctx.session_id}:${completion.turn}`, generation: completion.turn,
@@ -1260,13 +1286,12 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     if (pre && pre.binding === readBinding(ctx.cwd) && (action.family === "file_read" || action.family === "file_mutation")) {
       recordReadTargets(pre.state, action.targets, pre.cwd, failed);
     }
-    // Native Pi output is a content-block array. The legacy truncation checker
-    // deliberately ignores arrays, so Read/shell have no post work beyond the
-    // captured in-process read update. Never fork just to return that no-op.
+    // Native Pi output is a content-block array. Read/shell have no post work
+    // beyond the captured in-process read update. Never fork just to no-op.
     const root = attachedRoot(ctx.cwd);
     const decision: Decision = !root ? deny(runtimeUnavailable)
       : action.family === "file_read" || action.family === "shell" ? { schema_version: 1, capability_status: "advisory", decision: "allow" }
-      : action.family === "file_mutation" && !failed ? await localPostAction(pi, { ...envelope, in_process_read_tracking: true }, ctx, undefined, (paths, failure, unknown) => latchPost(ctx!, paths, failure, unknown))
+      : action.family === "file_mutation" && !failed ? await localPostAction(pi, { ...envelope, in_process_read_tracking: true }, ctx)
       : action.family === "file_mutation" ? { schema_version: 1 as const, capability_status: "unsupported" as const, decision: "allow" as const, reason: "post_action/file_mutation: unsupported — checks skipped due to failed result" }
       : unhandledDecision("post_action", action.family);
     if (epoch !== generation) return;

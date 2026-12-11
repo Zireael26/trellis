@@ -19,7 +19,8 @@ Usage:
   registry.sh rebuild --fleet NAME ROOT... [--apply] [--max-depth N]
                       [--progress|--no-progress] [--home PATH]
   registry.sh deregister --fleet NAME (--project ID | --root PATH |
-                         --worktree-root PATH) [--force] [--home PATH]
+                         --worktree-root PATH) [--force] [--dry-run]
+                         [--home PATH]
   registry.sh annotate --fleet NAME --project NAME --metadata-json JSON
                        [--home PATH]
 
@@ -30,8 +31,12 @@ config; create it first with `trellis fleet add NAME --discovery-root PATH`.
 deterministic preview by default, and writes only with --apply. `deregister`
 removes registered worktree rows matched by one selector and prints each
 removed row; a row whose path still exists is refused unless --force is
-given. `annotate` sets
-machine-local metadata on one already-registered project row.
+given. Pass --dry-run to preview the matched rows (`would deregister: ...`)
+without writing the registry. A clean dry-run means the change passes the same
+registry validation; a real run can still fail on home-directory checks, lock
+wait (30 s), or an unwritable registry directory, or if the registry changes in
+between. `annotate` sets machine-local metadata on one already-registered
+project row.
 
 Deregister options:
   --project ID          Remove every registered worktree row for project ID
@@ -43,6 +48,14 @@ Deregister options:
                         but need not exist; that is the point — dead rows
                         whose paths are gone are removed without --force.
   --force               Also remove rows whose worktree root still exists.
+  --dry-run             Preview the rows that would be removed
+                        (`would deregister: <project_id> <worktree_root>`)
+                        without writing the registry. A clean dry-run means the
+                        change passes the same registry validation; a real run
+                        can still fail on home-directory checks, lock wait
+                        (30 s), or an unwritable registry directory, or if the
+                        registry changes in between. Still enforces the
+                        live-row check unless --force is also given.
 
 Import options:
   --projects-root PATH  Resolve every legacy row path that is not an existing
@@ -756,9 +769,21 @@ cmd_rebuild() {
 # worktrees are pruned, as are projects left with no checkouts and no
 # unavailable-root records. Owner/attachment state files are untouched (they
 # are evidence for recover). Each removed row is printed to stdout as
-# `deregistered: <project_id> <worktree_root>`; all diagnostics go to stderr.
+# `deregistered: <project_id> <worktree_root>`; with --dry-run, writes nothing
+# and prints each matched row as `would deregister: <project_id> <worktree_root>`.
+# All diagnostics go to stderr.
+print_deregister_rows() {
+  local matched_file="$1" prefix="$2" row row_project row_worktree_root
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    row_project="$(printf '%s\n' "$row" | jq -r '.project_id')" || return "$TRELLIS_EX_STATE"
+    row_worktree_root="$(printf '%s\n' "$row" | jq -r '.worktree_root')" || return "$TRELLIS_EX_STATE"
+    printf '%s: %s %s\n' "$prefix" "$row_project" "$row_worktree_root"
+  done < "$matched_file"
+}
+
 cmd_deregister() {
-  local home_opt="" fleet="" project="" root="" worktree_root="" force=0 home state matched proposal base
+  local home_opt="" fleet="" project="" root="" worktree_root="" force=0 dry_run=0 home state matched proposal base
   local selector="" selector_value="" row row_project row_worktree_root row_checkout still="" python_helper
   local live_refused=0 row_live=0 rc=0 result_rc
   while [ "$#" -gt 0 ]; do
@@ -769,6 +794,7 @@ cmd_deregister() {
       --root) [ "$#" -ge 2 ] || usage_error "--root requires PATH"; root="$2"; shift 2 ;;
       --worktree-root) [ "$#" -ge 2 ] || usage_error "--worktree-root requires PATH"; worktree_root="$2"; shift 2 ;;
       --force) force=1; shift ;;
+      --dry-run) dry_run=1; shift ;;
       -h|--help) usage; return 0 ;;
       --*) usage_error "unknown deregister option: $1" ;;
       *) usage_error "unknown deregister argument: $1" ;;
@@ -891,24 +917,25 @@ PY
     rm -f "$state" "$matched"
     return "$TRELLIS_EX_CONFLICT"
   fi
-  trellis_home_prepare_home "$home" || { rc="$?"; rm -f "$state" "$matched"; return "$rc"; }
-  trellis_home_lock_acquire "$home" registry 30 || { rc="$?"; rm -f "$state" "$matched"; return "$rc"; }
   base="$(mktemp "${TMPDIR:-/tmp}/trellis.registry.base.XXXXXX")" || {
-    trellis_home_lock_release >/dev/null 2>&1 || true
     rm -f "$state" "$matched"
     return "$TRELLIS_EX_UNAVAILABLE"
   }
   proposal="$(mktemp "${TMPDIR:-/tmp}/trellis.registry.deregister-apply.XXXXXX")" || {
-    rm -f "$base"
-    trellis_home_lock_release >/dev/null 2>&1 || true
-    rm -f "$state" "$matched"
+    rm -f "$base" "$state" "$matched"
     return "$TRELLIS_EX_UNAVAILABLE"
   }
-  # Reload under the lock exactly like cmd_rebuild: the selection above was
-  # read without it, so the removal is re-applied to the locked base and every
-  # selected row is verified gone before the write. Only checkouts and projects
-  # touched by the selection can lose members; untouched rows (including empty
-  # checkout shells and unavailable-root records) are preserved as written.
+  # A real run takes the registry lock and re-reads under it; a dry-run
+  # re-reads read-only so it can enforce the same validation without touching
+  # TRELLIS_HOME. Either way the selection above was read leniently, so the
+  # removal is re-applied to a strictly loaded base and every selected row is
+  # verified gone before the write. Only checkouts and projects touched by the
+  # selection can lose members; untouched rows (including empty checkout shells
+  # and unavailable-root records) are preserved as written.
+  if [ "$dry_run" -eq 0 ]; then
+    trellis_home_prepare_home "$home" || { rc="$?"; rm -f "$state" "$matched" "$base" "$proposal"; return "$rc"; }
+    trellis_home_lock_acquire "$home" registry 30 || { rc="$?"; rm -f "$state" "$matched" "$base" "$proposal"; return "$rc"; }
+  fi
   local_registry_load "$home" "$base" || rc="$?"
   if [ "$rc" -eq 0 ]; then
     # NOTE (jq): a function argument after `|` is evaluated against the
@@ -970,17 +997,24 @@ PY
     rc="$TRELLIS_EX_CONFLICT"
     local_registry_err "deregister target changed before write for --$selector $selector_value in fleet $fleet; retry"
   fi
-  if [ "$rc" -eq 0 ]; then local_registry_write_locked "$home" "$proposal" || rc="$?"; fi
-  trellis_home_lock_release >/dev/null 2>&1
-  result_rc="$?"
-  rc="$(highest_exit "$rc" "$result_rc")"
   if [ "$rc" -eq 0 ]; then
-    while IFS= read -r row; do
-      [ -n "$row" ] || continue
-      row_project="$(printf '%s\n' "$row" | jq -r '.project_id')" || { rc="$TRELLIS_EX_STATE"; break; }
-      row_worktree_root="$(printf '%s\n' "$row" | jq -r '.worktree_root')" || { rc="$TRELLIS_EX_STATE"; break; }
-      printf 'deregistered: %s %s\n' "$row_project" "$row_worktree_root"
-    done < "$matched"
+    if [ "$dry_run" -eq 1 ]; then
+      local_registry_validate_proposal_read_only "$home" "$proposal" || rc="$?"
+    else
+      local_registry_write_locked "$home" "$proposal" || rc="$?"
+    fi
+  fi
+  if [ "$dry_run" -eq 0 ]; then
+    trellis_home_lock_release >/dev/null 2>&1
+    result_rc="$?"
+    rc="$(highest_exit "$rc" "$result_rc")"
+  fi
+  if [ "$rc" -eq 0 ]; then
+    if [ "$dry_run" -eq 1 ]; then
+      print_deregister_rows "$matched" "would deregister" || rc="$?"
+    else
+      print_deregister_rows "$matched" "deregistered" || rc="$?"
+    fi
   fi
   rm -f "$state" "$matched" "$proposal" "$base"
   return "$rc"

@@ -33,6 +33,46 @@ mode_of() {
   python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "$1"
 }
 
+# Schema-2 fine_ctime requires st_ctime_ns % 1_000_000 != 0 on every non-anchor
+# row. On a nanosecond/24MHz clock (APFS, ext4) an inode update can randomly
+# land on an exact whole millisecond (.XXX000000); nudge such entries in place
+# without altering mode, size, mtime, inode or link target, while leaving
+# genuinely coarse volumes (e.g. HFS+ in T39) untouched.
+nudge_fine_ctime() {
+  python3 -I - "$@" <<'PY'
+import os, stat, sys
+
+def targets(roots):
+    for root in roots:
+        if not os.path.lexists(root):
+            continue
+        yield root
+        if stat.S_ISDIR(os.lstat(root).st_mode):
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+                for name in dirnames + filenames:
+                    yield os.path.join(dirpath, name)
+
+for path in targets(sys.argv[1:]):
+    info = os.lstat(path)
+    if info.st_ctime_ns % 1_000_000 != 0:
+        continue
+    moved = False
+    for _ in range(5):
+        try:
+            os.chown(path, info.st_uid, info.st_gid, follow_symlinks=False)
+        except OSError:
+            if not stat.S_ISLNK(info.st_mode):
+                os.chmod(path, stat.S_IMODE(info.st_mode))
+        info = os.lstat(path)
+        if info.st_ctime_ns % 1_000_000 != 0:
+            moved = True
+            break
+    if not moved:
+        # Genuinely coarse filesystem (e.g. HFS+ whole-second ctimes); leave as-is.
+        break
+PY
+}
+
 # Seal $TRELLIS_HOME/releases/<version>/payload as a release the full verifies
 # accept: release.json from one git hash-object pass, everything a-w.
 seal_release() {
@@ -63,6 +103,7 @@ seal_release() {
   rm -rf "$work"
   find "$rel" -type f -exec chmod a-w {} +
   find "$rel" -type d -exec chmod a-w {} +
+  nudge_fine_ctime "$rel"
 }
 
 # VERSION and CLAUDE.md are the same size, for the swap case.
@@ -82,6 +123,7 @@ install_release() {
 # the full verify. Prints stamp-hit, or full-verify and then stamp-written when
 # the verify passed. STAMP_LIB swaps in a mutated stamp library.
 stamped_verify() {
+  local rc=0
   env HOME="$SANDBOX/user" TMPDIR="$SANDBOX/tmp" TRELLIS_HOME="$TRELLIS_HOME" bash -c '
     . "$1/release-store.sh"
     . "$2/release-stamp.sh"
@@ -89,7 +131,11 @@ stamped_verify() {
     echo full-verify
     release_store_verify_path "$4" "${4##*/}" || exit $?
     release_stamp_write "$3" "$4" && echo stamp-written
-  ' stamped-verify "$LIB" "${STAMP_LIB:-$LIB}" "$TRELLIS_HOME" "$1"
+  ' stamped-verify "$LIB" "${STAMP_LIB:-$LIB}" "$TRELLIS_HOME" "$1" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -z "${STAMP_LIB:-}" ] && [ -d "${STAMPS:-}" ]; then
+    nudge_fine_ctime "$STAMPS"
+  fi
+  return "$rc"
 }
 
 # A fresh release, stamped by its first full verify and hit by the second.
@@ -97,9 +143,9 @@ stamped_release() {
   local rel
   rel="$(install_release "${1:-1.0.0}")"
   run stamped_verify "$rel"
-  [ "$status" -eq 0 ] && [ "$output" = $'full-verify\nstamp-written' ] || { echo "first: $output"; return 1; }
+  [ "$status" -eq 0 ] && [ "$output" = $'full-verify\nstamp-written' ] || { echo "first ($status): $output" >&2; return 1; }
   run stamped_verify "$rel"
-  [ "$status" -eq 0 ] && [ "$output" = stamp-hit ] || { echo "second: $output"; return 1; }
+  [ "$status" -eq 0 ] && [ "$output" = stamp-hit ] || { echo "second ($status): $output" >&2; return 1; }
   printf '%s\n' "$rel"
 }
 
@@ -108,7 +154,7 @@ stamp_file() {
 }
 
 writable() { chmod u+w "$@"; }
-sealed() { chmod a-w "$@"; }
+sealed() { chmod a-w "$@" && nudge_fine_ctime "$@"; }
 
 # The verdict after a change: the stamp missed and the full verify refused.
 refused_by_full_verify() {
@@ -1364,6 +1410,21 @@ reseal_release() {
   tamper_keeping_size_and_mtime "$rel/payload/scripts/lib/registry_identity_batch.py"
   run dispatcher_check trellis_verify_release_executed "$rel"
   [ "$status" -ne 0 ] || { echo 'a changed registry_identity_batch.py passed the executed check'; false; }
+}
+
+# check-project-agents-md.sh is optional in older payloads (hc_project_rules
+# guards it with [ -f ]), but its bytes must be verified whenever present.
+@test "dispatcher: the executed check covers check-project-agents-md.sh only when present" {
+  rel="$(install_executed_release)"
+  [ ! -e "$rel/payload/scripts/check-project-agents-md.sh" ]
+  run dispatcher_check trellis_verify_release_executed "$rel"
+  [ "$status" -eq 0 ] || { echo "without: $output"; false; }
+  reseal_release "$rel" cp "$REPO_ROOT/scripts/check-project-agents-md.sh" scripts/check-project-agents-md.sh
+  run dispatcher_check trellis_verify_release_executed "$rel"
+  [ "$status" -eq 0 ] || { echo "with: $output"; false; }
+  tamper_keeping_size_and_mtime "$rel/payload/scripts/check-project-agents-md.sh"
+  run dispatcher_check trellis_verify_release_executed "$rel"
+  [ "$status" -ne 0 ] || { echo 'a changed check-project-agents-md.sh passed the executed check'; false; }
 }
 
 # The executed check writes no stamp (it is not a full verify). A stamp that

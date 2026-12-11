@@ -272,7 +272,7 @@ def run_hook(name, required=False):
 # release selects a native asset and its digest-pinned companion verifies the
 # way lib/deps.sh verifies it. Otherwise the sequential child-per-member route
 # below runs, labelled as the fallback; it stays the differential oracle.
-POST_MEMBERS = ('post-edit-verify', 'slop-tripwire', 'track-read', 'wiki-skill-suggest')
+POST_MEMBERS = ('post-edit-verify', 'slop-tripwire', 'track-read')
 NATIVE_TARGETS = {('Darwin', 'arm64'): 'aarch64-apple-darwin', ('Linux', 'x86_64'): 'x86_64-unknown-linux-musl',
                   ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl'}
 
@@ -352,8 +352,7 @@ def native_post_batch(companion):
 
 
 def apply_native_batch(batch):
-    # Same output vocabulary as run_hook. A post-edit-verify deny stays a deny:
-    # the native batch makes it mandatory (event-contract, never downgraded).
+    # Same output vocabulary as run_hook.
     global decision, capability
     for row in batch['members']:
         name, outcome = row['member'] + '.sh', row['result']
@@ -377,8 +376,7 @@ def apply_native_batch(batch):
 
 # T64a: Pi completion runs only through the trusted native Stop core. There is
 # no sequential fallback: an unavailable or malformed core denies completion.
-COMPLETION_MEMBERS = ('spec-gate', 'decision-receipt', 'stop-verify', 'code-review-subagent', 'ui-verify',
-                      'required-post-action', 'stamp-turn')
+COMPLETION_MEMBERS = ('spec-gate', 'stop-verify', 'ui-verify', 'stamp-turn')
 completion = None
 
 
@@ -551,13 +549,11 @@ elif phase == 'post_action' and native == 'tool_result':
             run_hook('slop-tripwire.sh')
             if not read_tracking:
                 run_hook('track-read.sh')
-            run_hook('wiki-skill-suggest.sh')
     elif family == 'file_read':
-        run_hook('truncation-check.sh')
         if status != 'failed' and not read_tracking:
             run_hook('track-read.sh')
     elif family == 'shell':
-        run_hook('truncation-check.sh')
+        pass
     else:
         capability = 'unsupported'
         unsupported('post_action/' + family, 'checks skipped due to failed result' if family == 'file_mutation' and status == 'failed' else 'no post-action handler')
@@ -584,16 +580,14 @@ elif phase == 'lifecycle' and native == 'before_agent_start':
 elif phase == 'lifecycle' and native in ('session_start', 'session_compact'):
     capability = 'advisory'
     if native == 'session_start':
-        lifecycle('session_start', lambda: (run_hook('session-context.sh'), run_hook('inject-primer-index.sh')))
-    # The primer member accepts startup/resume only. Compact must not launch
-    # a child merely to return that no-op; task-only context remains below.
+        lifecycle('session_start', lambda: run_hook('session-context.sh'))
+    # Compact runs bounded task-only context below.
     if native == 'session_compact':
         lifecycle('session_compact', append_task_context)
         unsupported('save-context-log.sh', 'Pi owns compaction context; portable post-compaction recovery is not wired')
     else:
         for name, why in (('skill-preload-guard.sh', 'Pi skill preload enforcement is not wired'),
                           ('skill-slash-guard.sh', 'Pi slash expansion enforcement is not wired'),
-                          ('skill-size-preflight.sh', 'Pi skill size preflight is not wired'),
                           ('env-echo.sh', 'Pi environment reporting is not wired')):
             unsupported(name, why)
 elif phase == 'lifecycle' and native == 'session_before_compact':
@@ -602,10 +596,9 @@ elif phase == 'lifecycle' and native == 'session_before_compact':
 elif phase == 'agent_before_settle':
     # Completion members whose errors the native policy opens to a warning
     # (event.rs members()/result_decision); every other error denies.
-    COMPLETION_OPEN_ERRORS = {'code-review-subagent': ('review_infrastructure',), 'ui-verify': ('review_infrastructure',), 'stamp-turn': 'any'}
-    # T64a: spec-gate, decision-receipt, stop-verify, review, ui-verify and
-    # required post-action failures run or deny; stamp-turn runs only after
-    # the native batch accepts the turn.
+    COMPLETION_OPEN_ERRORS = {'ui-verify': ('review_infrastructure',), 'stamp-turn': 'any'}
+    # T64a: spec-gate, stop-verify and ui-verify run or deny; stamp-turn runs
+    # only after the native batch accepts the turn.
     capability = 'enforced'
     companion, why = native_companion()
     if companion:
@@ -629,15 +622,13 @@ elif phase == 'agent_before_settle':
                     capability = 'unknown'
         decision = completion['batch']['decision']
 elif phase == 'lifecycle' and native == 'agent_settled':
-    # Diagnostics only. Final verification, review and stamp-turn belong to
+    # Diagnostics only. Final verification and stamp-turn belong to
     # agent_before_settle (T64a); settling never stamps a turn.
     capability = 'advisory'
     lifecycle('agent_settled', lambda: [run_hook(name) for name in
-              ('spec-gate.sh', 'decision-receipt.sh', 'primer-capture-nudge.sh', 'ui-verify.sh')])
+              ('spec-gate.sh', 'ui-verify.sh')])
     for name, why in (('save-context-log.sh', 'portable recovery is not wired'),
-                      ('stop-verify.sh', 'final verification runs only at agent_before_settle'),
-                      ('code-review-subagent.sh', 'review runs only at agent_before_settle'),
-                      ('propose-rules.sh', 'Pi rule proposals are not wired')):
+                      ('stop-verify.sh', 'final verification runs only at agent_before_settle')):
         unsupported(name, why)
 elif phase == 'lifecycle' and native == 'session_shutdown':
     # Known empty native plan: the binary records the event, nothing runs.

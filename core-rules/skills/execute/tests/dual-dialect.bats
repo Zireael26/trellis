@@ -10,12 +10,11 @@
 #   data cell is the ID (located by EXACT equality, T1 != T10); the LAST cell is
 #   the "[ ]" Status that gets flipped.
 #
-# THE CONTRACT: the receipt is the GATE, not file content. tick.sh validates the
-# receipt and flips the checkbox; it writes NOTHING ELSE. There is NO in-file
-# append. The receipt lives in the transcript / last_assistant_message, which is
-# what stop-verify.sh actually checks.
+# THE CONTRACT: tick.sh flips the single matching checkbox and writes NOTHING
+# ELSE into the tasks file. Optional --cmd / --exit / --diff fields are
+# validated (no newlines, integer --exit) and logged out-of-band.
 #
-# New signature:  tick.sh <tasks-file> <section> <locator> <receipt>
+# Signature:  tick.sh <tasks-file> <section> <locator> [--cmd <cmd>] [--exit <rc>] [--diff <diff>]
 #   <section> "" = whole file; otherwise scopes to the "## <section>" header up
 #   to the next "## " header — this is what resolves locator collisions. The
 #   match is EXACT (section arg and header are BOTH normalized — leading "#" +
@@ -27,13 +26,10 @@
 setup() {
   # Resolve the script from the test file location: tests/ -> skills/execute.
   SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/scripts/tick.sh"
-  # The two canonical stop-verify sources, for the drift-guard. From tests/:
-  #   .. -> skills/execute ; ../../.. -> core-rules ; then hooks/ and codex/hooks/.
-  CORE_RULES="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
-  STOP_VERIFY="$CORE_RULES/hooks/lib/stop-verify-core.sh"
   WORK="$(mktemp -d)"
-  # A well-formed receipt: filled exit + filled diff, single line.
-  RECEIPT='<!-- dod-receipt cmd="bats tests/foo.bats" exit=0 diff="+12/-3 (2 files)" -->'
+  CMD_ARG="bats tests/foo.bats"
+  EXIT_ARG="0"
+  DIFF_ARG="+12/-3 (2 files)"
 }
 
 teardown() {
@@ -47,8 +43,9 @@ teardown() {
 # ===========================================================================
 
 # --- LIST-FLAT-VALID --------------------------------------------------------
-@test "LIST-FLAT-VALID: flat box flips, exit 0, NO receipt text written" {
+@test "LIST-FLAT-VALID: flat box flips with --cmd/--exit/--diff, exit 0, fields logged, file clean" {
   f="$WORK/tasks.md"
+  logf="$WORK/tick.log"
   cat > "$f" <<'EOF'
 # Tasks for spec 042
 
@@ -61,17 +58,39 @@ teardown() {
 
 - [ ] `core-rules/skills/execute/SKILL.md` — author the skill body
 EOF
-  run "$SCRIPT" "$f" "## Phase 1 — scaffolding" '`core-rules/skills/execute/scripts/tick.sh`' "$RECEIPT"
+  TICK_LOG_FILE="$logf" run "$SCRIPT" "$f" "## Phase 1 — scaffolding" '`core-rules/skills/execute/scripts/tick.sh`' \
+    --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
+  [ "$status" -eq 0 ]
+  # Logged to stderr (captured in $output) and TICK_LOG_FILE.
+  [[ "$output" == *"cmd=$CMD_ARG"* ]]
+  [[ "$output" == *"exit=$EXIT_ARG"* ]]
+  [[ "$output" == *"diff=$DIFF_ARG"* ]]
+  [ -f "$logf" ]
+  run grep -F -- "cmd=$CMD_ARG exit=$EXIT_ARG diff=$DIFF_ARG" "$logf"
   [ "$status" -eq 0 ]
   # The line flipped to "- [x]" — and is OTHERWISE byte-identical to the
-  # original (no receipt text appended). We assert the exact expected line.
+  # original (no evidence text appended).
   run grep -F -- '- [x] `core-rules/skills/execute/scripts/tick.sh` — implement the tick contract' "$f"
   [ "$status" -eq 0 ]
-  # No receipt text anywhere in the file.
-  [ "$(grep -c -F -- 'dod-receipt' "$f")" -eq 0 ]
+  [ "$(grep -c -F -- "$CMD_ARG" "$f")" -eq 0 ]
   # Exactly one box flipped; the other two stay unchecked.
   [ "$(grep -c -F -- '- [x]' "$f")" -eq 1 ]
   [ "$(grep -c -F -- '- [ ]' "$f")" -eq 2 ]
+}
+
+# --- LIST-OPTIONAL-FIELDS ---------------------------------------------------
+@test "LIST-OPTIONAL-FIELDS: ticking with no optional flags succeeds cleanly" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/plain.ts` — plain tick
+EOF
+  run "$SCRIPT" "$f" "## Phase 1" '`src/plain.ts`'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run grep -F -- '- [x] `src/plain.ts` — plain tick' "$f"
+  [ "$status" -eq 0 ]
 }
 
 # --- LIST-COLLISION-PATH ----------------------------------------------------
@@ -88,7 +107,7 @@ EOF
 
 - [ ] `src/shared.ts` — phase 8b reference
 EOF
-  run "$SCRIPT" "$f" "## Phase 8b — final" '`src/shared.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 8b — final" '`src/shared.ts`' --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
   [ "$status" -eq 0 ]
   # Phase 8b box flipped...
   run grep -F -- '- [x] `src/shared.ts` — phase 8b reference' "$f"
@@ -111,11 +130,11 @@ EOF
 - [ ] **Step 2: Verify** run the verification command
 - [ ] **Step 3: Commit**
 EOF
-  run "$SCRIPT" "$f" "## Task 9: build the loop" 'Step 2:' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Task 9: build the loop" 'Step 2:' --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
   [ "$status" -eq 0 ]
   run grep -F -- '- [x] **Step 2: Verify** run the verification command' "$f"
   [ "$status" -eq 0 ]
-  [ "$(grep -c -F -- 'dod-receipt' "$f")" -eq 0 ]
+  [ "$(grep -c -F -- "$CMD_ARG" "$f")" -eq 0 ]
   [ "$(grep -c -F -- '- [x]' "$f")" -eq 1 ]
   [ "$(grep -c -F -- '- [ ]' "$f")" -eq 2 ]
 }
@@ -134,7 +153,7 @@ EOF
 
 - [ ] **Step 1: do beta**
 EOF
-  run "$SCRIPT" "$f" "## Task 10: beta" 'Step 1:' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Task 10: beta" 'Step 1:'
   [ "$status" -eq 0 ]
   run grep -F -- '- [x] **Step 1: do beta**' "$f"
   [ "$status" -eq 0 ]
@@ -153,15 +172,15 @@ EOF
 
 - [ ] fix the - [ ] parser bug
 EOF
-  run "$SCRIPT" "$f" "## Phase 1" 'parser bug' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" 'parser bug' --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
   [ "$status" -eq 0 ]
   # Only the LEADING box flipped; the embedded "- [ ]" token is intact.
   run grep -F -- '- [x] fix the - [ ] parser bug' "$f"
   [ "$status" -eq 0 ]
-  [ "$(grep -c -F -- 'dod-receipt' "$f")" -eq 0 ]
+  [ "$(grep -c -F -- "$CMD_ARG" "$f")" -eq 0 ]
   # Idempotency: re-run is a no-op, file byte-identical.
   cp "$f" "$f.after1"
-  run "$SCRIPT" "$f" "## Phase 1" 'parser bug' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" 'parser bug' --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
   [ "$status" -eq 0 ]
   run cmp -s "$f" "$f.after1"
   [ "$status" -eq 0 ]
@@ -172,7 +191,7 @@ EOF
 # ===========================================================================
 
 # --- TABLE-VALID ------------------------------------------------------------
-@test "TABLE-VALID: T2 row LAST cell flips, exit 0, NO receipt text written" {
+@test "TABLE-VALID: T2 row LAST cell flips, exit 0, NO evidence text written into file" {
   f="$WORK/tasks.md"
   cat > "$f" <<'EOF'
 # Tasks
@@ -185,13 +204,14 @@ EOF
 | T2 | implement the tick | ~2h | T1 | c2 | [ ] |
 | T3 | wire enforcement | ~1h | T1 | c3 | [ ] |
 EOF
-  run "$SCRIPT" "$f" "" "T2" "$RECEIPT"
+  run "$SCRIPT" "$f" "" "T2" --cmd="$CMD_ARG" --exit="$EXIT_ARG" --diff="$DIFF_ARG"
   [ "$status" -eq 0 ]
+  [[ "$output" == *"cmd=$CMD_ARG"* ]]
   # The T2 row's Status cell flipped to [x].
   run grep -F -- '| T2 | implement the tick | ~2h | T1 | c2 | [x] |' "$f"
   [ "$status" -eq 0 ]
-  # No receipt text written; exactly one Status cell flipped.
-  [ "$(grep -c -F -- 'dod-receipt' "$f")" -eq 0 ]
+  # No evidence text written; exactly one Status cell flipped.
+  [ "$(grep -c -F -- "$CMD_ARG" "$f")" -eq 0 ]
   [ "$(grep -c -F -- '| [x] |' "$f")" -eq 1 ]
 }
 
@@ -206,7 +226,7 @@ EOF
 | T1 | first | ~2h | — | c1 | [ ] |
 | T10 | tenth | ~1h | — | c10 | [ ] |
 EOF
-  run "$SCRIPT" "$f" "" "T1" "$RECEIPT"
+  run "$SCRIPT" "$f" "" "T1"
   [ "$status" -eq 0 ]
   run grep -F -- '| T1 | first | ~2h | — | c1 | [x] |' "$f"
   [ "$status" -eq 0 ]
@@ -226,20 +246,24 @@ EOF
 |----|------|------|---------|--------|--------|
 | T5 | handle the [ ] empty token in the parser | ~2h | — | c5 | [ ] |
 EOF
-  run "$SCRIPT" "$f" "" "T5" "$RECEIPT"
+  run "$SCRIPT" "$f" "" "T5" --cmd "$CMD_ARG"
   [ "$status" -eq 0 ]
+  # Only the supplied field is logged; omitted fields are never invented.
+  [[ "$output" == *"cmd=$CMD_ARG"* ]]
+  [[ "$output" != *"exit="* ]]
+  [[ "$output" != *"diff="* ]]
   # The description's "[ ]" survived; only the trailing Status cell flipped.
   run grep -F -- '| T5 | handle the [ ] empty token in the parser | ~2h | — | c5 | [x] |' "$f"
   [ "$status" -eq 0 ]
-  [ "$(grep -c -F -- 'dod-receipt' "$f")" -eq 0 ]
+  [ "$(grep -c -F -- "$CMD_ARG" "$f")" -eq 0 ]
 }
 
 # ===========================================================================
 # GATE / refusal  (both loci)
 # ===========================================================================
 
-# --- MULTILINE-INJECT (THE critical regression) -----------------------------
-@test "MULTILINE-INJECT: multi-line receipt with a forged 2nd line → exit 3, file BYTE-UNCHANGED" {
+# --- MULTILINE-INJECT -------------------------------------------------------
+@test "MULTILINE-INJECT: multi-line --cmd field with a forged 2nd line → exit 3, file BYTE-UNCHANGED" {
   f="$WORK/tasks.md"
   cat > "$f" <<'EOF'
 # Tasks
@@ -249,18 +273,16 @@ EOF
 - [ ] `core-rules/skills/execute/scripts/tick.sh` — implement
 EOF
   cp "$f" "$f.orig"
-  # Line 1 is a perfectly valid receipt; line 2 forges a checked box.
-  multi="$(printf '%s\n%s' "$RECEIPT" '- [x] `evil` INJECTED')"
-  run "$SCRIPT" "$f" "## Phase 1" '`core-rules/skills/execute/scripts/tick.sh`' "$multi"
+  multi="$(printf '%s\n%s' "$CMD_ARG" '- [x] `evil` INJECTED')"
+  run "$SCRIPT" "$f" "## Phase 1" '`core-rules/skills/execute/scripts/tick.sh`' --cmd "$multi"
   [ "$status" -eq 3 ]
   run cmp -s "$f" "$f.orig"
   [ "$status" -eq 0 ]
-  # Belt and suspenders: the forged token never reached the file.
   [ "$(grep -c -F -- 'INJECTED' "$f")" -eq 0 ]
 }
 
-# --- NORECEIPT-LIST ---------------------------------------------------------
-@test "NORECEIPT-LIST: empty receipt (list) → exit 3, unchanged" {
+# --- MULTILINE-INJECT-DIFF --------------------------------------------------
+@test "MULTILINE-INJECT-DIFF: multi-line --diff field → exit 3, file BYTE-UNCHANGED" {
   f="$WORK/tasks.md"
   cat > "$f" <<'EOF'
 ## Phase 1
@@ -268,29 +290,16 @@ EOF
 - [ ] `src/x.ts` — do x
 EOF
   cp "$f" "$f.orig"
-  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' ''
+  multi="$(printf '%s\n%s' "$DIFF_ARG" '- [x] `evil` INJECTED')"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --diff "$multi"
   [ "$status" -eq 3 ]
   run cmp -s "$f" "$f.orig"
   [ "$status" -eq 0 ]
+  [ "$(grep -c -F -- 'INJECTED' "$f")" -eq 0 ]
 }
 
-# --- NORECEIPT-TABLE --------------------------------------------------------
-@test "NORECEIPT-TABLE: empty receipt (table) → exit 3, unchanged" {
-  f="$WORK/tasks.md"
-  cat > "$f" <<'EOF'
-| ID | Task | Status |
-|----|------|--------|
-| T1 | do x | [ ] |
-EOF
-  cp "$f" "$f.orig"
-  run "$SCRIPT" "$f" "" "T1" ''
-  [ "$status" -eq 3 ]
-  run cmp -s "$f" "$f.orig"
-  [ "$status" -eq 0 ]
-}
-
-# --- MALFORMED-LIST ---------------------------------------------------------
-@test "MALFORMED-LIST: receipt missing exit= (list) → exit 3, unchanged" {
+# --- MULTILINE-INJECT-EXIT --------------------------------------------------
+@test "MULTILINE-INJECT-EXIT: multi-line --exit field → exit 3, file BYTE-UNCHANGED" {
   f="$WORK/tasks.md"
   cat > "$f" <<'EOF'
 ## Phase 1
@@ -298,15 +307,85 @@ EOF
 - [ ] `src/x.ts` — do x
 EOF
   cp "$f" "$f.orig"
-  bad='<!-- dod-receipt cmd="bats tests/foo.bats" diff="+12/-3 (2 files)" -->'
-  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' "$bad"
+  multi="$(printf '%s\n%s' "$EXIT_ARG" '0')"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --exit "$multi"
   [ "$status" -eq 3 ]
   run cmp -s "$f" "$f.orig"
   [ "$status" -eq 0 ]
 }
 
-# --- MALFORMED-TABLE --------------------------------------------------------
-@test "MALFORMED-TABLE: receipt missing exit= (table) → exit 3, unchanged" {
+# --- TICK_LOG_FILE-DIR ------------------------------------------------------
+@test "TICK_LOG_FILE-DIR: TICK_LOG_FILE naming a directory does not fail an already-ticked box" {
+  f="$WORK/tasks.md"
+  logdir="$WORK/logdir"
+  mkdir "$logdir"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  TICK_LOG_FILE="$logdir" run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --cmd "$CMD_ARG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cmd=$CMD_ARG"* ]]
+  run grep -F -- '- [x] `src/x.ts` — do x' "$f"
+  [ "$status" -eq 0 ]
+}
+
+# --- TICK_LOG_FILE-MISSING-PARENT -------------------------------------------
+@test "TICK_LOG_FILE-MISSING-PARENT: unwritable TICK_LOG_FILE path warns but tick still exits 0" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  TICK_LOG_FILE="$WORK/nope/tick.log" run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --cmd "$CMD_ARG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cmd=$CMD_ARG"* ]]
+  [[ "$output" == *"warning: could not append to TICK_LOG_FILE"* ]]
+  run grep -F -- '- [x] `src/x.ts` — do x' "$f"
+  [ "$status" -eq 0 ]
+}
+
+# --- TICK_LOG_FILE-SYMLINK ------------------------------------------------
+@test "TICK_LOG_FILE-SYMLINK: TICK_LOG_FILE naming a symlink is not written to" {
+  f="$WORK/tasks.md"
+  target="$WORK/real.log"
+  link="$WORK/link.log"
+  printf 'sentinel\n' > "$target"
+  ln -s "$target" "$link"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  TICK_LOG_FILE="$link" run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --cmd "$CMD_ARG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cmd=$CMD_ARG"* ]]
+  run grep -F -- '- [x] `src/x.ts` — do x' "$f"
+  [ "$status" -eq 0 ]
+  # The symlink target was NOT appended to.
+  [ "$(cat "$target")" = "sentinel" ]
+  [ "$(grep -c -F -- "cmd=$CMD_ARG" "$target")" -eq 0 ]
+}
+
+# --- INVALID-EXIT-LIST ------------------------------------------------------
+@test "INVALID-EXIT-LIST: non-integer --exit (list) → exit 3, unchanged" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  cp "$f" "$f.orig"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --exit "bad"
+  [ "$status" -eq 3 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+}
+
+# --- INVALID-EXIT-TABLE -----------------------------------------------------
+@test "INVALID-EXIT-TABLE: empty --exit (table) → exit 3, unchanged" {
   f="$WORK/tasks.md"
   cat > "$f" <<'EOF'
 | ID | Task | Status |
@@ -314,9 +393,111 @@ EOF
 | T1 | do x | [ ] |
 EOF
   cp "$f" "$f.orig"
-  bad='<!-- dod-receipt cmd="bats tests/foo.bats" diff="+12/-3 (2 files)" -->'
-  run "$SCRIPT" "$f" "" "T1" "$bad"
+  run "$SCRIPT" "$f" "" "T1" --exit ""
   [ "$status" -eq 3 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+}
+
+# --- INVALID-EXIT-NEGATIVE ------------------------------------------------
+@test "INVALID-EXIT-NEGATIVE: --exit -1 → exit 3, unchanged" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  cp "$f" "$f.orig"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --exit -1
+  [ "$status" -eq 3 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+}
+
+# --- INVALID-EXIT-EQUALS-EMPTY ----------------------------------------------
+@test "INVALID-EXIT-EQUALS-EMPTY: --exit= (empty equals form) → exit 3, unchanged" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  cp "$f" "$f.orig"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --exit=
+  [ "$status" -eq 3 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+}
+
+# --- MISSING-VALUE-EXIT-DIFF ------------------------------------------------
+@test "MISSING-VALUE-EXIT-DIFF: --exit/--diff without a value → exit 2, unchanged" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  cp "$f" "$f.orig"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --exit
+  [ "$status" -eq 2 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --diff
+  [ "$status" -eq 2 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+}
+
+# --- PARTIAL-FLAGS-EXIT-ONLY ------------------------------------------------
+@test "PARTIAL-FLAGS-EXIT-ONLY: --exit alone logs only exit=, no invented cmd=/diff=" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --exit "$EXIT_ARG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"exit=$EXIT_ARG"* ]]
+  [[ "$output" != *"cmd="* ]]
+  [[ "$output" != *"diff="* ]]
+  run grep -F -- '- [x] `src/x.ts` — do x' "$f"
+  [ "$status" -eq 0 ]
+}
+
+# --- PARTIAL-FLAGS-DIFF-ONLY ------------------------------------------------
+@test "PARTIAL-FLAGS-DIFF-ONLY: --diff alone logs only diff=, no invented cmd=/exit=" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --diff "$DIFF_ARG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"diff=$DIFF_ARG"* ]]
+  [[ "$output" != *"cmd="* ]]
+  [[ "$output" != *"exit="* ]]
+  run grep -F -- '- [x] `src/x.ts` — do x' "$f"
+  [ "$status" -eq 0 ]
+}
+
+# --- UNKNOWN-ARG ------------------------------------------------------------
+@test "UNKNOWN-ARG: unknown flag or trailing positional arg → exit 2, unchanged" {
+  f="$WORK/tasks.md"
+  cat > "$f" <<'EOF'
+## Phase 1
+
+- [ ] `src/x.ts` — do x
+EOF
+  cp "$f" "$f.orig"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' 'unexpected-fourth-positional'
+  [ "$status" -eq 2 ]
+  run cmp -s "$f" "$f.orig"
+  [ "$status" -eq 0 ]
+
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' --cmd
+  [ "$status" -eq 2 ]
   run cmp -s "$f" "$f.orig"
   [ "$status" -eq 0 ]
 }
@@ -331,7 +512,7 @@ EOF
 - [ ] `src/shared.ts` — second reference
 EOF
   cp "$f" "$f.orig"
-  run "$SCRIPT" "$f" "## Phase 1" '`src/shared.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/shared.ts`' --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
   [ "$status" -eq 5 ]
   run cmp -s "$f" "$f.orig"
   [ "$status" -eq 0 ]
@@ -345,15 +526,15 @@ EOF
 
 - [ ] `src/x.ts` — do x
 EOF
-  run "$SCRIPT" "$f" "## Phase 1" '`does/not/exist.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" '`does/not/exist.ts`' --cmd "$CMD_ARG" --exit "$EXIT_ARG" --diff "$DIFF_ARG"
   [ "$status" -eq 4 ]
 }
 
 # --- ARITY ------------------------------------------------------------------
-@test "ARITY: wrong number of args → exit 2" {
+@test "ARITY: fewer than 3 positional args → exit 2" {
   f="$WORK/tasks.md"
   echo '- [ ] `x` — y' > "$f"
-  run "$SCRIPT" "$f" "## Phase 1" '`x`'
+  run "$SCRIPT" "$f" "## Phase 1"
   [ "$status" -eq 2 ]
 }
 
@@ -376,7 +557,7 @@ EOF
 
 - [ ] `src/dup.ts` — shared reference
 EOF
-  run "$SCRIPT" "$f" "## Phase 1" '`src/dup.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/dup.ts`'
   [ "$status" -eq 0 ]
   # The Phase-1 box flipped...
   run grep -F -- '- [x] `src/dup.ts` — shared reference' "$f"
@@ -402,7 +583,7 @@ EOF
 - [ ] `src/dup.ts` — shared reference
 EOF
   cp "$f" "$f.orig"
-  run "$SCRIPT" "$f" "## Phase 1" '`src/dup.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/dup.ts`'
   [ "$status" -eq 0 ]
   # Byte-unchanged: the no-op did NOT leak past the boundary into Phase 10.
   run cmp -s "$f" "$f.orig"
@@ -427,7 +608,7 @@ EOF
 
 - [ ] `src/dup.ts` — shared reference
 EOF
-  run "$SCRIPT" "$f" "## Phase 1 — first" '`src/dup.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1 — first" '`src/dup.ts`'
   [ "$status" -eq 0 ]
   # Exactly the Phase-1 box flipped; Phase 10 did NOT reopen.
   [ "$(grep -c -F -- '- [x]' "$f")" -eq 1 ]
@@ -473,14 +654,14 @@ EOF
 EOF
   cp "$f" "$f.orig"
   # Bare "Phase 1" equals no full header → exit 4, NOTHING flips, byte-unchanged.
-  run "$SCRIPT" "$f" "Phase 1" '`src/dup.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "Phase 1" '`src/dup.ts`'
   [ "$status" -eq 4 ]
   run cmp -s "$f" "$f.orig"
   [ "$status" -eq 0 ]
   [ "$(grep -c -F -- '- [x]' "$f")" -eq 0 ]
   [ "$(grep -c -F -- '- [ ]' "$f")" -eq 6 ]
   # The FULL header "Phase 1 — x" flips exactly its one box; siblings untouched.
-  run "$SCRIPT" "$f" "Phase 1 — x" '`src/dup.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "Phase 1 — x" '`src/dup.ts`'
   [ "$status" -eq 0 ]
   [ "$(grep -c -F -- '- [x]' "$f")" -eq 1 ]
   [ "$(grep -c -F -- '- [ ]' "$f")" -eq 5 ]
@@ -499,7 +680,7 @@ EOF
   printf '## Phase 1\n\n- [ ] `src/x.ts` — do x' > "$f"
   # Sanity: the fixture really has no trailing newline.
   [ "$(tail -c1 "$f" | wc -l | tr -d ' ')" -eq 0 ]
-  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`' "$RECEIPT"
+  run "$SCRIPT" "$f" "## Phase 1" '`src/x.ts`'
   [ "$status" -eq 0 ]
   # The box flipped...
   run grep -F -- '- [x] `src/x.ts` — do x' "$f"
@@ -509,33 +690,14 @@ EOF
 }
 
 # ===========================================================================
-# DRIFT-GUARD — extract the operative ERE from each policy owner.
-# ===========================================================================
-@test "DRIFT-GUARD: receipt ERE is byte-identical in tick.sh and the shared Stop core" {
-  local a b
-  a="$(grep -o "'<!-- dod-receipt[^']*'" "$SCRIPT" | head -1)"
-  b="$(grep -o "'<!-- dod-receipt[^']*'" "$STOP_VERIFY" | head -1)"
-  [ -n "$a" ]
-  [ "$a" = "$b" ]
-}
-
-# ===========================================================================
 # SCOPE-EXPR DRIFT-GUARD — the section-scope header-DETECTION + normalization +
-# equality test appears TWICE in tick.sh (scan pass ~L154/L166/L171/L172, flip
-# pass ~L244/L256/L261/L262). Extract those operative lines from EACH pass and
-# assert byte-identity after stripping leading whitespace (the two awk programs
-# are indented differently) so the two copies can never silently diverge — on
-# what counts as a header OR on how it is scoped — mirrors the receipt-ERE guard.
+# equality test appears TWICE in tick.sh (scan pass and flip pass). Extract
+# those operative lines from EACH pass and assert byte-identity after stripping
+# leading whitespace (the two awk programs are indented differently) so the two
+# copies can never silently diverge.
 # ===========================================================================
 @test "SCOPE-EXPR-DRIFT-GUARD: the section-scope expression is byte-identical in the scan pass and the flip pass" {
   [ -f "$SCRIPT" ]
-  # The four operative source lines (in document order they alternate between
-  # the two passes). After stripping leading indentation each appears EXACTLY
-  # twice — once per pass. Strip the indentation, sort, and confirm every line
-  # is duplicated; then build the per-pass concatenation and compare. The set
-  # covers BOTH the header-DETECTION line ("have_section && /^## /" — what
-  # counts as a section header) AND the normalization + scope-equality lines, so
-  # the two passes cannot silently diverge on either question.
   norm="$(grep -nE 'function hdrnorm|have_section && /\^## / \{|hnorm = hdrnorm\(\$0\)|in_scope = \(hnorm == snorm\)' "$SCRIPT")"
   # Four distinct logical lines, each present in BOTH passes → 8 hits total.
   [ "$(printf '%s\n' "$norm" | grep -c .)" -eq 8 ]
@@ -545,9 +707,7 @@ EOF
   hd="$(printf '%s\n' "$bare" | grep -F 'function hdrnorm' | sort -u)"
   [ "$(printf '%s\n' "$hd" | grep -c .)" -eq 1 ]
   [ -n "$hd" ]
-  # header-DETECTION expression: identical in both passes (what counts as a
-  # "## " section header must match byte-for-byte across the scan and flip
-  # passes, else the passes could split a scope differently).
+  # header-DETECTION expression: identical in both passes.
   hh="$(printf '%s\n' "$bare" | grep -F 'have_section && /^## / {' | sort -u)"
   [ "$(printf '%s\n' "$hh" | grep -c .)" -eq 1 ]
   [ -n "$hh" ]

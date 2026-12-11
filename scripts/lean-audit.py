@@ -14,6 +14,8 @@ import posixpath
 import re
 import shutil
 import subprocess
+import time
+import warnings
 
 
 JS = (".ts", ".tsx", ".js", ".mjs")
@@ -24,18 +26,20 @@ CEREMONY_MARKER = re.compile(
 )
 APP_ENTRIES = {
     "page", "layout", "loading", "error", "not-found", "route", "template",
-    "default", "middleware", "proxy", "instrumentation", "opengraph-image",
+    "default", "opengraph-image",
 }
 SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt",
     ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".turbo", "coverage",
-    "target", "dist", "build",
+    "target", "dist", "build", ".svelte-kit", ".open-next", ".astro", ".vercel",
+    ".wrangler", ".output", "out",
 }
 CONFIG_DIRS = {".claude", ".agents", ".pi", ".opencode"}
 MIGRATION_DIRS = {"migrations", "migration", "drizzle", "prisma"}
 TEST_DIRS = {"test", "tests", "__tests__"}
 HELPER_DIRS = {"helpers", "__helpers__", "fixtures", "__fixtures__", "support"}
 MAX_BYTES = 2 * 1024 * 1024
+EXIT_TRUNCATED, EXIT_FAILED = 3, 4
 STACKS = {
     "javascript": ("package.json",), "python": ("pyproject.toml", "requirements.txt"),
     "rust": ("Cargo.toml",), "go": ("go.mod",),
@@ -62,30 +66,116 @@ PATH_WORD = re.compile(r"(?:\$\{?[A-Za-z_]\w*\}?/)?[\w.@/-]+(?:/\*)*")
 SCRIPT_VAR = re.compile(r"^\$(?:\{(?:SCRIPT_DIR|HERE|PWD)\}|(?:SCRIPT_DIR|HERE|PWD))/")
 
 
-def project_files(root, stats):
+class Unmeasured(Exception):
+    """The audit ended without a measurement; never report it as a clean zero."""
+    status, code = "failed", EXIT_FAILED
+
+
+class Truncated(Unmeasured):
+    """A --max-files or --timeout guard stopped the audit before it measured anything."""
+    status, code = "truncated", EXIT_TRUNCATED
+
+
+class Budget:
+    def __init__(self, max_files=None, timeout=None):
+        self.max_files, self.timeout = max_files, timeout
+        self.deadline = None if timeout is None else time.monotonic() + timeout
+
+    def remaining(self):
+        return None if self.deadline is None else max(0.0, self.deadline - time.monotonic())
+
+    def check(self, phase, files=0):
+        if self.max_files is not None and files > self.max_files:
+            raise Truncated(f"--max-files {self.max_files} exceeded while {phase}")
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise Truncated(f"--timeout {self.timeout:g}s reached while {phase}")
+
+
+def safe_env():
+    safe_keys = ("PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "USER", "SYSTEMROOT")
+    return {k: os.environ[k] for k in safe_keys if k in os.environ}
+
+
+def in_git_checkout(root):
+    return any((directory / ".git").exists() for directory in (root, *root.parents))
+
+
+def git_files(root, budget):
+    """Tracked plus untracked, unignored paths, or None and the reason git gave none."""
+    git = which("git")
+    if git is None:
+        return None, "git is not installed"
+    budget.check("listing git files")
+    try:
+        proc = subprocess.run(
+            [git, "--no-optional-locks", "-c", "core.fsmonitor=false",
+             "ls-files", "-co", "--exclude-standard", "-z"],
+            cwd=root, capture_output=True, timeout=budget.remaining(), check=False,
+            env=safe_env(), stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        budget.check("listing git files")
+        raise
+    except OSError as error:
+        return None, f"git could not run: {error.strerror or type(error).__name__}"
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        return None, f"git ls-files exit {proc.returncode}" + (f": {detail[0]}" if detail else "")
+    listed = {Path(os.fsdecode(raw)) for raw in proc.stdout.split(b"\0") if raw}
+    return (listed, None) if listed else (None, "git listed no files (root ignored or empty)")
+
+
+def skipped_dir(name):
+    return name in SKIP_DIRS or name.startswith((".env", "dist-"))
+
+
+def scannable(root, path):
+    return (not any(part == ".git" or part.startswith(".env") for part in path.parts)
+            and path.suffix not in {".pem", ".key"}
+            and not (root / path).is_symlink() and (root / path).is_file())
+
+
+def walk_files(root, stats, budget):
     def walk_error(_error):
         stats["unreadable"] += 1
 
+    found = []
     for directory, dirs, files in os.walk(root, onerror=walk_error, followlinks=False):
-        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS
-                         and not name.startswith(".env") and not (Path(directory) / name).is_symlink())
-        for name in sorted(files):
-            path = Path(directory) / name
-            if (name == ".git" or name.startswith(".env") or path.suffix in {".pem", ".key"}
-                    or path.is_symlink() or not path.is_file()):
-                continue
-            yield path.relative_to(root)
+        budget.check("walking the tree", len(found))
+        dirs[:] = sorted(name for name in dirs if not skipped_dir(name)
+                         and not (Path(directory) / name).is_symlink())
+        base = Path(directory).relative_to(root)
+        found.extend(path for path in (base / name for name in files) if scannable(root, path))
+    return found
 
 
-def read_text(root, path, stats):
+def project_files(root, stats, budget):
+    """Git's view of a checkout; a tree walk outside git, or visibly when git gives nothing."""
+    listed, reason = git_files(root, budget) if in_git_checkout(root) else (None, None)
+    if listed is None:
+        paths, source = walk_files(root, stats, budget), "walk" if reason is None else "walk-fallback"
+    else:
+        paths, source = [], "git"
+        for path in listed:
+            if (root / path).is_dir() and not (root / path).is_symlink():
+                stats["nested_repos"] += 1  # submodule or nested repository
+            elif not any(skipped_dir(part) for part in path.parts[:-1]) and scannable(root, path):
+                paths.append(path)
+    paths.sort()
+    budget.check("enumerating files", len(paths))
+    return paths, source, reason
+
+
+def read_text(root, path, stats, oversized):
     try:
         with (root / path).open("rb") as handle:
             data = handle.read(MAX_BYTES + 1)
+            size = os.fstat(handle.fileno()).st_size
     except OSError:
         stats["unreadable"] += 1
         return None
     if len(data) > MAX_BYTES:
         stats["oversized"] += 1
+        oversized.append({"path": path.as_posix(), "bytes": size})
         return None
     if b"\0" in data:
         stats["binary_or_non_utf8"] += 1
@@ -98,7 +188,7 @@ def read_text(root, path, stats):
 
 
 def is_test(path):
-    return bool(re.search(r"(?:^test_|_test$|\.(?:test|spec)$)", path.stem)) or (
+    return bool(re.search(r"(?:^test_|_test$|\.(?:test|spec|e2e)$)", path.stem)) or (
         path.suffix in JS and path.name.startswith("test-"))
 
 
@@ -106,14 +196,33 @@ def test_context(path):
     return is_test(path) or bool(TEST_DIRS.intersection(path.parts[:-1]))
 
 
-def convention_entry(path):
+def next_project_file(path, present):
+    """Next.js reads middleware, proxy and instrumentation beside package.json or in its src/."""
+    base = path.parent.parent if path.parent.name == "src" else path.parent
+    return base == Path() or base / "package.json" in present
+
+
+def alembic_version(path, present):
+    versions = next((parent for parent in path.parents if parent.name == "versions"), None)
+    return versions is not None and (versions.parent.name == "alembic" or any(
+        versions.parent / name in present for name in ("alembic.ini", "env.py")))
+
+
+def convention_entry(path, present):
     dirs = set(path.parts[:-1])
     return (bool(dirs & (CONFIG_DIRS | MIGRATION_DIRS | TEST_DIRS)) or is_test(path)
-            or ".config." in path.name
+            or ".config." in path.name or ".stories." in path.name
+            or path.name.endswith(".d.ts")  # type declarations load via tsconfig, not imports
             or path.name in {"conftest.py", "__init__.py", "__main__.py", "manage.py"}
+            or alembic_version(path, present)
+            or ("routes" in dirs and path.name.startswith("+")
+                and path.suffix in {".svelte", ".ts", ".js"})  # SvelteKit route files
             or (path.suffix in JS and (
                 "pages" in dirs or ("app" in dirs and path.stem in APP_ENTRIES)
-                or path.stem in {"middleware", "proxy", "instrumentation"})))
+                or (path.stem in {"middleware", "proxy", "instrumentation"}
+                    and next_project_file(path, present))
+                or (path.parent.name == "src"
+                    and path.stem in {"hooks", "hooks.server", "hooks.client"}))))
 
 
 class References:
@@ -217,7 +326,10 @@ def package_entries(text, base, refs):
 
 def python_refs(text, source, refs):
     static, literals = set(), set()
-    for node in ast.walk(ast.parse(text)):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(text)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 static.update(refs.path(alias.name.replace(".", "/"), Path()))
@@ -307,21 +419,24 @@ def reachable(roots, edges):
     return visited
 
 
-def builtin(root):
+def builtin(root, budget):
     stats = Counter({key: 0 for key in ("scanned_text", "unreadable", "oversized",
-                                       "binary_or_non_utf8", "parse_errors")})
+                                       "binary_or_non_utf8", "parse_errors", "nested_repos")})
     # Materialize once before walking references; imports can point forward.
-    paths = list(project_files(root, stats))
+    paths, file_source, file_source_reason = project_files(root, stats, budget)
+    present = set(paths)
+    oversized = []
     sources = {path for path in paths if path.suffix in SOURCE}
     refs = References(sources)
-    roots = {path for path in sources if convention_entry(path)}
+    roots = {path for path in sources if convention_entry(path, present)}
     edges, imported, helpers = {}, {}, defaultdict(dict)
     textual, dynamic, unscanned, incomplete_helpers = set(), set(), set(), set()
     source_loc, test_loc, test_sizes, ceremony = 0, 0, [], []
     for path in paths:
         helper = next((parent for parent in path.parents
                        if parent.name in HELPER_DIRS and test_context(parent)), None)
-        text = read_text(root, path, stats)
+        budget.check("scanning files")
+        text = read_text(root, path, stats, oversized)
         if text is None:
             unscanned.add(path)
             if helper:
@@ -414,18 +529,23 @@ def builtin(root):
             for m, n, p in sorted(ceremony, key=lambda x: (-x[0], x[2]))[:10]
         ],
     }
-    return findings, {**stats, "source_files": len(sources), "entry_points": len(roots)}, paths, test_diet
+    summary = {**stats, "oversized_files": oversized, "source_files": len(sources),
+               "entry_points": len(roots), "file_source": file_source,
+               "file_source_reason": file_source_reason}
+    return findings, summary, paths, test_diet
 
 
-def analyzer(root, argv, accepted_codes, parse_knip=False):
-    safe_keys = ("PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "USER", "SYSTEMROOT")
-    env = {k: os.environ[k] for k in safe_keys if k in os.environ}
+def analyzer(root, argv, accepted_codes, budget, parse_knip=False):
+    env = safe_env()
     env.update(NO_COLOR="1", CARGO_NET_OFFLINE="true")
+    remaining = budget.remaining()
+    budget.check("running optional analyzers")
     try:
-        proc = subprocess.run(argv, cwd=root, capture_output=True, text=True,
-                              errors="replace", timeout=90, check=False, env=env,
-                              stdin=subprocess.DEVNULL)
+        proc = subprocess.run(argv, cwd=root, capture_output=True, text=True, errors="replace",
+                              timeout=90 if remaining is None else min(90, remaining),
+                              check=False, env=env, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
+        budget.check("running optional analyzers")
         return {"analyzer_status": "error", "reason": "Analyzer timed out (90 seconds)"}
     except OSError as error:
         return {"analyzer_status": "error", "reason": error.strerror or type(error).__name__}
@@ -454,7 +574,7 @@ def which(name):
     return os.path.abspath(path) if path else None
 
 
-def optional_analyzers(root, stacks, paths):
+def optional_analyzers(root, stacks, paths, budget):
     results = {}
 
     def run(name, stack, command, codes, *, parse_knip=False):
@@ -463,7 +583,7 @@ def optional_analyzers(root, stacks, paths):
         elif command is None:
             results[name] = {"analyzer_status": "unavailable", "reason": "Not installed"}
         else:
-            results[name] = analyzer(root, command, codes, parse_knip=parse_knip)
+            results[name] = analyzer(root, command, codes, budget, parse_knip=parse_knip)
 
     local_knip = root / "node_modules/.bin/knip"
     knip = (str(local_knip) if local_knip.is_file() and os.access(local_knip, os.X_OK)
@@ -487,13 +607,16 @@ def optional_analyzers(root, stacks, paths):
     return results
 
 
-def audit(root):
-    findings, stats, paths, test_diet = builtin(root)
+def audit(root, budget):
+    findings, stats, paths, test_diet = builtin(root, budget)
+    if not stats["scanned_text"]:
+        raise Unmeasured(f"no text files were scanned (file_source {stats['file_source']}"
+                         + (f": {stats['file_source_reason']})" if stats["file_source_reason"] else ")"))
     present = set(paths)
     stacks = [stack for stack, manifests in STACKS.items()
               if any(Path(name) in present for name in manifests)]
     counts = Counter(item["confidence"] for item in findings)
-    return {"schema_version": 1, "analyzers": optional_analyzers(root, stacks, paths),
+    return {"schema_version": 1, "analyzers": optional_analyzers(root, stacks, paths, budget),
             "summary": {"stacks": stacks, "counts": {key: counts[key] for key in
                         ("HIGH", "MEDIUM", "LOW")}, **stats},
             "test_diet": test_diet, "findings": findings}
@@ -505,14 +628,19 @@ def markdown(report):
     ratio_str = "n/a" if diet["test_to_source_ratio"] is None else f"{diet['test_to_source_ratio']:.2f}"
     lines = ["# Lean Audit", "", "Report only. Candidates are not deletion proof.", "",
              f"Stacks: {', '.join(summary['stacks']) or 'none detected'}",
+             f"Files: {summary['file_source']}"
+             + (f" ({summary['file_source_reason']})" if summary["file_source_reason"] else ""),
              f"Scanned {summary['scanned_text']} text files; {summary['source_files']} source files; "
              f"{summary['entry_points']} protected entry points.",
              f"Skipped: {summary['oversized']} oversized, {summary['unreadable']} unreadable, "
-             f"{summary['binary_or_non_utf8']} binary/non-UTF-8; {summary['parse_errors']} parse errors.",
+             f"{summary['binary_or_non_utf8']} binary/non-UTF-8, {summary['nested_repos']} nested repos; "
+             f"{summary['parse_errors']} parse errors.",
              f"test-diet: source_loc={diet['source_loc']} test_loc={diet['test_loc']} "
              f"ratio={ratio_str} "
              f"high_ceremony={len(diet['high_ceremony_tests'])}",
-             "Built-in checks exclude symlinks, dependency and build trees, and common secret file types.",
+             "Built-in checks exclude symlinks, dependency and build trees, "
+             + ("common secret file types, and gitignored files." if summary["file_source"] == "git"
+                else "and common secret file types."),
              "", "## Analyzers", ""]
     for name, result in report["analyzers"].items():
         status = result["analyzer_status"]
@@ -536,12 +664,29 @@ def main():
         description="Report unused-file candidates. Only audit trusted checkouts: installed "
                     "analyzers can load project configuration. Never run in pre-push.")
     parser.add_argument("--json", action="store_true", help="Emit a schema-versioned JSON report")
+    parser.add_argument("--max-files", type=int, metavar="N",
+                        help=f"Stop with status truncated (exit {EXIT_TRUNCATED}) past N files")
+    parser.add_argument("--timeout", type=float, metavar="SECONDS",
+                        help=f"Stop with status truncated (exit {EXIT_TRUNCATED}) after SECONDS")
+    parser.epilog = f"Exit {EXIT_FAILED} with status failed when no text file could be scanned."
     parser.add_argument("project_root", metavar="PROJECT_ROOT", nargs="?", type=Path, default=Path.cwd())
     args = parser.parse_args()
     root = args.project_root.resolve()
     if not root.is_dir():
         parser.error(f"not a project directory: {args.project_root}")
-    report = audit(root)
+    if args.max_files is not None and args.max_files < 1:
+        parser.error("--max-files must be at least 1")
+    if args.timeout is not None and not args.timeout > 0:
+        parser.error("--timeout must be positive")
+    try:
+        report = audit(root, Budget(args.max_files, args.timeout))
+    except Unmeasured as error:
+        # Nothing partial is reported: a cut-short or empty count would read as a real one.
+        report = {"schema_version": 1, "status": error.status, "reason": str(error)}
+        print(json.dumps(report, indent=2) if args.json else
+              f"# Lean Audit\n\n{error.status.capitalize()}: {error}. "
+              "Nothing was measured; this is not a clean result.")
+        return error.code
     print(json.dumps(report, indent=2) if args.json else markdown(report))
     return 0
 

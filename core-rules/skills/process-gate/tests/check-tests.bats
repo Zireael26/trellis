@@ -41,7 +41,7 @@ setup() {
   unset PROCESS_GATE_COVERAGE_CMD PROCESS_GATE_COVERAGE_FLOOR
   unset PROCESS_GATE_MUTATION_SPOTCHECK PROCESS_GATE_MUTATION_TIMEOUT
   unset PROCESS_GATE_TEST_TIMEOUT PROCESS_GATE_CHECK_TIMEOUT PROCESS_GATE_SERIAL_CHECKS
-  unset PROCESS_GATE_TEST_SELECTION PROCESS_GATE_TEST_NET_BUDGET PROCESS_GATE_TEST_NET_BUDGET_MODE
+  unset PROCESS_GATE_TEST_SELECTION
   unset MUTATION_BEHAVIOR MUTATION_LOG
   # Keep the heavy-slot preflight off the operator's real launcher and
   # ~/.trellis: use a genuinely unmanaged home unless a test sets up a gate.
@@ -368,16 +368,396 @@ seed_autodetect_javascript() {
 
 @test "a declared project-wide test command remains authoritative for mixed projects" {
   seed_autodetect_javascript
-  printf '[tool.pytest.ini_options]\n' > "$PROJECT_DIR/pyproject.toml"
-  printf 'module example.invalid/fixture\n' > "$PROJECT_DIR/go.mod"
+  mkdir -p "$PROJECT_DIR/python" "$PROJECT_DIR/rust" "$PROJECT_DIR/go" "$PROJECT_DIR/web"
+  printf '[tool.pytest.ini_options]\n' > "$PROJECT_DIR/python/pyproject.toml"
+  printf '[package]\nname = "crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/rust/Cargo.toml"
+  printf 'module example.invalid/fixture\n' > "$PROJECT_DIR/go/go.mod"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/web/package.json"
   mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
   printf 'PROCESS_GATE_TYPECHECK_CMD=true\nPROCESS_GATE_LINT_CMD=true\nPROCESS_GATE_TEST_CMD=true\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
-  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local/local.config.sh
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local/local.config.sh python rust go web
   git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm config
   git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid commit --allow-empty -qm head
   PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *'Tests: full'* && "$output" != *'Tests: partial'* ]] || { echo "$output"; false; }
+}
+
+# Stop defers every suite to this gate. Each handoff below runs with inert
+# runners that only log their argv: a suite the gate runs is in the log, a
+# suite it cannot run is named, and only a run of every detected suite is full.
+# seed_handoff_runners <tool>... — logging stubs; `<tool>.fail` makes the
+# version probe fail.
+seed_handoff_runners() {
+  local tool
+  mkdir -p "$BATS_TEST_TMPDIR/handoff-bin"
+  export HANDOFF_LOG="$BATS_TEST_TMPDIR/handoff.log"
+  : > "$HANDOFF_LOG"
+  # The verdict store creates the machine home on a cargo or pytest run; give
+  # it the config an attached host has, so the heavy preflight reads cap 1.
+  mkdir -p "$HOME/.trellis"
+  chmod 700 "$HOME/.trellis"
+  printf '{}\n' > "$HOME/.trellis/config.json"
+  chmod 600 "$HOME/.trellis/config.json"
+  for tool in "$@"; do
+    printf '#!/usr/bin/env bash\ncase " $* " in *" --version "*) [ ! -e "%s.fail" ] || exit 1; exit 0 ;; esac\nprintf "%s %%s\\n" "$*" >> "$HANDOFF_LOG"\n' \
+      "$BATS_TEST_TMPDIR/handoff-bin/$tool" "$tool" > "$BATS_TEST_TMPDIR/handoff-bin/$tool"
+    chmod +x "$BATS_TEST_TMPDIR/handoff-bin/$tool"
+  done
+}
+
+commit_fixture() {
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm fixture
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --allow-empty -qm head
+}
+
+@test "handoff full: a tracked Cargo crate or workspace runs cargo test and clippy across the workspace" {
+  local manifest
+  seed_handoff_runners cargo
+  for manifest in '[package]\nname = "crate"\nversion = "0.1.0"\n' '[workspace]\nmembers = ["member"]\n'; do
+    : > "$HANDOFF_LOG"
+    printf "$manifest" > "$PROJECT_DIR/Cargo.toml"
+    printf '# lock\n' > "$PROJECT_DIR/Cargo.lock"
+    commit_fixture
+    PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+    # No typecheck is detected beside them: a warning, never a failure.
+    [ "$status" -eq 2 ] || { echo "$output"; cat "$HANDOFF_LOG"; false; }
+    [[ "$output" == *'Tests: full'* && "$output" != *'did not run'* ]] || { echo "$output"; false; }
+    grep -qx 'cargo test --workspace --locked' "$HANDOFF_LOG" || { cat "$HANDOFF_LOG"; false; }
+    grep -qx 'cargo clippy --workspace --locked -- -D warnings' "$HANDOFF_LOG" || { cat "$HANDOFF_LOG"; false; }
+  done
+}
+
+@test "handoff full: pytest runs for the layouts Stop defers, a packaging-only pyproject does not" {
+  local layout
+  seed_handoff_runners python
+  for layout in pytest.ini .pytest.ini tox.ini setup.cfg pyproject.toml tests/test_unit.py tests/unit_test.py conftest.py packaging; do
+    rm -rf "$PROJECT_DIR/tests" "$PROJECT_DIR"/*.ini "$PROJECT_DIR"/*.cfg "$PROJECT_DIR"/*.py "$PROJECT_DIR/pyproject.toml"
+    rm -f "$PROJECT_DIR/.pytest.ini"
+    : > "$HANDOFF_LOG"
+    case "$layout" in
+      pytest.ini|.pytest.ini) printf '[pytest]\n' > "$PROJECT_DIR/$layout" ;;
+      tox.ini) printf '[pytest]\n' > "$PROJECT_DIR/tox.ini" ;;
+      setup.cfg) printf '[tool:pytest]\n' > "$PROJECT_DIR/setup.cfg" ;;
+      pyproject.toml) printf '  [tool.pytest.ini_options]\npython_files = ["spec_*.py"]\n' > "$PROJECT_DIR/pyproject.toml" ;;
+      tests/*) mkdir -p "$PROJECT_DIR/tests"; printf 'def test_x():\n    pass\n' > "$PROJECT_DIR/$layout" ;;
+      conftest.py) : > "$PROJECT_DIR/conftest.py" ;;
+      packaging) printf '[project]\nname = "fixture"\n' > "$PROJECT_DIR/pyproject.toml" ;;
+    esac
+    commit_fixture
+    PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+    if [ "$layout" = packaging ]; then
+      [[ "$output" == *'Tests: not run'* ]] || { echo "$layout: $output"; false; }
+      ! grep -q 'pytest' "$HANDOFF_LOG" || { echo "$layout"; cat "$HANDOFF_LOG"; false; }
+      [[ "$output" != *'Python (pytest)'* ]] || { echo "$layout: $output"; false; }
+    else
+      [ "$status" -eq 2 ] || { echo "$layout: $output"; false; }
+      [[ "$output" == *'Tests: full'* && "$output" != *'did not run'* ]] || { echo "$layout: $output"; false; }
+      grep -qx 'python -m pytest' "$HANDOFF_LOG" || { echo "$layout"; cat "$HANDOFF_LOG"; false; }
+    fi
+  done
+}
+
+@test "handoff partial: a JavaScript battery with a Cargo crate is partial and names the Rust suite" {
+  seed_autodetect_javascript
+  seed_handoff_runners cargo
+  printf '[package]\nname = "crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '# lock\n' > "$PROJECT_DIR/Cargo.lock"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: partial'* && "$output" != *'Tests: full'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'autodetection did not run Rust (cargo test --workspace --locked)'* ]] || { echo "$output"; false; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+  ! grep -q '^cargo test' "$HANDOFF_LOG" || { cat "$HANDOFF_LOG"; false; }
+}
+
+@test "handoff partial: a JavaScript battery cannot cover an independent nested Cargo crate" {
+  seed_autodetect_javascript
+  seed_handoff_runners cargo
+  mkdir -p "$PROJECT_DIR/services/crate"
+  printf '[package]\nname = "crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/services/crate/Cargo.toml"
+  printf '# lock\n' > "$PROJECT_DIR/services/crate/Cargo.lock"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'Rust (cargo test --workspace --locked at services/crate)'* ]] || { echo "$output"; return 1; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+  [ ! -s "$HANDOFF_LOG" ]
+}
+
+@test "handoff partial: a JavaScript battery cannot cover a nested pytest suite with custom names" {
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/services/api"
+  printf '  [tool.pytest.ini_options]\npython_files = ["spec_*.py"]\n' > "$PROJECT_DIR/services/api/pyproject.toml"
+  printf 'def test_x():\n    pass\n' > "$PROJECT_DIR/services/api/spec_unit.py"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'Python (pytest at services/api)'* ]] || { echo "$output"; return 1; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+}
+
+@test "handoff partial: JavaScript leaves nested Go modules and workspaces uncovered" {
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/tools/helper" "$PROJECT_DIR/tools/workspace"
+  printf 'module example.invalid/helper\n' > "$PROJECT_DIR/tools/helper/go.mod"
+  printf 'go 1.21\nuse ../helper\n' > "$PROJECT_DIR/tools/workspace/go.work"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'Go (go test at tools/helper)'* &&
+    "$output" == *'Go workspace (go test at tools/workspace)'* ]] || { echo "$output"; return 1; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+}
+
+@test "handoff partial: a root Go run leaves a nested Go module uncovered" {
+  seed_handoff_runners go golangci-lint
+  printf 'module example.invalid/root\n' > "$PROJECT_DIR/go.mod"
+  mkdir -p "$PROJECT_DIR/tools/helper"
+  printf 'module example.invalid/helper\n' > "$PROJECT_DIR/tools/helper/go.mod"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'Go (go test at tools/helper)'* ]] || { echo "$output"; return 1; }
+  grep -qx 'go test ./...' "$HANDOFF_LOG"
+}
+
+@test "handoff partial: pytest leaves a nested JavaScript test suite uncovered" {
+  seed_handoff_runners python
+  printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
+  printf '[mypy]\n' > "$PROJECT_DIR/mypy.ini"
+  : > "$PROJECT_DIR/ruff.toml"
+  mkdir -p "$PROJECT_DIR/frontend"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/frontend/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'JavaScript (package.json test at frontend)'* ]] || { echo "$output"; return 1; }
+  grep -qx 'python -m pytest' "$HANDOFF_LOG"
+}
+
+@test "handoff full: tracked node_modules and packages without real tests do not count as suites" {
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/node_modules/dep" "$PROJECT_DIR/frontend/node_modules/dep" "$PROJECT_DIR/template"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/node_modules/dep/package.json"
+  printf 'module example.invalid/vendored\n' > "$PROJECT_DIR/frontend/node_modules/dep/go.mod"
+  printf 'go 1.21\nuse .\n' > "$PROJECT_DIR/frontend/node_modules/dep/go.work"
+  printf '%s\n' '{"devDependencies":{"test":"^1.0.0"}}' > "$PROJECT_DIR/frontend/package.json"
+  printf '%s\n' '{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}' > "$PROJECT_DIR/template/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; return 1; }
+}
+
+@test "handoff partial: unreadable nested JavaScript suite inventory cannot qualify as full" {
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/frontend"
+  printf '%s\n' '{"scripts":' > "$PROJECT_DIR/frontend/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'tracked suite inventory unavailable'* ]] || { echo "$output"; return 1; }
+}
+
+@test "handoff: a root Cargo run covers only the workspace members" {
+  seed_handoff_runners cargo
+  cat > "$BATS_TEST_TMPDIR/handoff-bin/cargo" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  metadata)
+    [ "$*" = 'metadata --format-version 1 --no-deps --locked --offline' ] || exit 3
+    printf '{"workspace_members":["member"],"packages":[{"id":"member","manifest_path":"%s/member/Cargo.toml"}]}\n' "$(pwd -P)"
+    ;;
+  clippy) exit 0 ;;
+  test) printf 'cargo %s\n' "$*" >> "$HANDOFF_LOG" ;;
+esac
+SH
+  mkdir -p "$PROJECT_DIR/member"
+  printf '[workspace]\nmembers = ["member"]\nexclude = ["independent"]\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '# lock\n' > "$PROJECT_DIR/Cargo.lock"
+  printf '[package]\nname = "member"\nversion = "0.1.0"\n' > "$PROJECT_DIR/member/Cargo.toml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; return 1; }
+  mkdir "$PROJECT_DIR/independent"
+  printf '[package]\nname = "independent"\nversion = "0.1.0"\n' > "$PROJECT_DIR/independent/Cargo.toml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'Rust (cargo test --workspace --locked at independent)'* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *'cargo test --workspace --locked at member'* ]] || { echo "$output"; return 1; }
+  grep -qx 'cargo test --workspace --locked' "$HANDOFF_LOG"
+}
+
+@test "handoff: a large tracked pytest listing is consumed before deciding coverage" {
+  local blob
+  seed_autodetect_javascript
+  commit_fixture
+  blob="$(printf 'def test_x():\n    pass\n' | git -C "$PROJECT_DIR" hash-object -w --stdin)"
+  # Populate the fixture index without creating thousands of worktree files.
+  awk -v blob="$blob" 'BEGIN {
+    for (i=0; i<5000; ++i)
+      printf "100644 %s\ttest_%05d_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.py\n", blob, i
+  }' | git -C "$PROJECT_DIR" update-index --index-info
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'Python (pytest)'* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *'tracked suite inventory unavailable'* ]] || { echo "$output"; return 1; }
+}
+
+@test "handoff: a failed tracked pytest listing leaves coverage unknown and forbids verdict reuse" {
+  mock_handoff_verdict_store
+  printf 'full\n' > "$HANDOFF_VERDICT"
+  seed_autodetect_javascript
+  commit_fixture
+  export HANDOFF_GIT="$(command -v git)"
+  cat > "$BATS_TEST_TMPDIR/poly-bin/git" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = ls-files ] && [[ " $* " = *' :(glob)**/test_*.py '* ]]; then
+  # A failed listing must not be trusted even when it already wrote one row.
+  if [ "$2" = -z ]; then printf 'test_present.py\0'; else printf 'test_present.py\n'; fi
+  exit 1
+fi
+exec "$HANDOFF_GIT" "$@"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/poly-bin/git"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'tracked suite inventory unavailable'* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *'reused verdict'* ]] || { echo "$output"; return 1; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+}
+
+mock_handoff_verdict_store() {
+  local gate="$BATS_TEST_TMPDIR/verdict/core-rules/skills/process-gate/scripts"
+  local helper="$BATS_TEST_TMPDIR/verdict/scripts/lib"
+  mkdir -p "$gate" "$helper"
+  cp "$SCRIPT" "$gate/check-tests.sh"
+  ln -s "$(dirname "$SCRIPT")/lib" "$gate/lib"
+  SCRIPT="$gate/check-tests.sh"
+  export HANDOFF_VERDICT="$BATS_TEST_TMPDIR/command-verdict"
+  cat > "$helper/gate_verdict.py" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+verdict = Path(os.environ["HANDOFF_VERDICT"])
+if sys.argv[1] == "lookup":
+    if verdict.exists() and "--no-reuse" not in sys.argv:
+        print("tests: reused verdict fixture")
+        sys.exit(0)
+    for arg in sys.argv:
+        if arg.startswith("--save="):
+            Path(arg[7:]).write_text("intent\n")
+    sys.exit(1)
+if sys.argv[1] == "record":
+    sys.stdin.read()
+    verdict.write_text("full\n")
+if sys.argv[1] == "forget":
+    verdict.unlink(missing_ok=True)
+PY
+}
+
+seed_handoff_verdict() {
+  mock_handoff_verdict_store
+  seed_autodetect_javascript
+  printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
+  commit_fixture
+}
+
+@test "handoff partial: a passing but incomplete command cannot publish a full verdict" {
+  seed_handoff_verdict
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* ]] || { echo "$output"; return 1; }
+  [ ! -e "$HANDOFF_VERDICT" ]
+}
+
+@test "handoff partial: an incomplete command runs even when a verdict could be reused" {
+  seed_handoff_verdict
+  printf 'full\n' > "$HANDOFF_VERDICT"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" != *'reused verdict'* ]] || { echo "$output"; return 1; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+}
+
+@test "handoff partial: a root JavaScript run with a nested suite neither records nor reuses a full verdict" {
+  mock_handoff_verdict_store
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/frontend"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/frontend/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'JavaScript (package.json test at frontend)'* ]] || { echo "$output"; return 1; }
+  [ ! -e "$HANDOFF_VERDICT" ]
+
+  : > "$POLY_TEST_LOG"
+  printf 'full\n' > "$HANDOFF_VERDICT"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" != *'reused verdict'* ]] || { echo "$output"; return 1; }
+  grep -qx 'run test' "$POLY_TEST_LOG"
+}
+
+@test "handoff partial: a failing incomplete command invalidates its earlier verdict" {
+  seed_handoff_verdict
+  printf 'full\n' > "$HANDOFF_VERDICT"
+  printf '[ "$*" != "run test" ]\n' >> "$BATS_TEST_TMPDIR/poly-bin/pnpm"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'pnpm run test` exited 1'* ]] || { echo "$output"; return 1; }
+  [ ! -e "$HANDOFF_VERDICT" ]
+}
+
+@test "handoff: autodetected Cargo Clippy finishes before Cargo tests start" {
+  seed_handoff_runners cargo
+  printf '#!/bin/sh\nprintf "4\\n"\n' > "$BATS_TEST_TMPDIR/handoff-bin/getconf"
+  chmod +x "$BATS_TEST_TMPDIR/handoff-bin/getconf"
+  cat > "$BATS_TEST_TMPDIR/handoff-bin/cargo" <<'SH'
+#!/usr/bin/env bash
+case "$1:${2:-}" in
+  clippy:--version) exit 0 ;;
+  clippy:*)
+    printf 'clippy start\n' >> "$HANDOFF_LOG"
+    sleep 1
+    printf 'clippy done\n' >> "$HANDOFF_LOG"
+    ;;
+  test:*) printf 'tests start\n' >> "$HANDOFF_LOG" ;;
+esac
+SH
+  printf '[package]\nname = "crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '# lock\n' > "$PROJECT_DIR/Cargo.lock"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [ "$(<"$HANDOFF_LOG")" = $'clippy start\nclippy done\ntests start' ] || { cat "$HANDOFF_LOG"; return 1; }
+}
+
+@test "handoff missing: a suite the gate cannot run is named and the scope is not run" {
+  seed_handoff_runners cargo python
+  # A crate without a tracked lockfile: the gate never resolves dependencies.
+  printf '[package]\nname = "crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: not run'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'autodetection did not run Rust (cargo test --workspace --locked)'* ]] || { echo "$output"; false; }
+  [ ! -s "$HANDOFF_LOG" ] || { cat "$HANDOFF_LOG"; false; }
+  # A pytest suite whose runner is not installed.
+  git -C "$PROJECT_DIR" rm -q Cargo.toml
+  printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
+  touch "$BATS_TEST_TMPDIR/handoff-bin/python.fail"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/handoff-bin:$PATH" run_gate
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: not run'* && "$output" == *'autodetection did not run Python (pytest)'* ]] || { echo "$output"; false; }
+  [ ! -s "$HANDOFF_LOG" ] || { cat "$HANDOFF_LOG"; false; }
 }
 
 # --- Case 1: package.json with scripts {build} but NO typecheck/lint/test ---
@@ -487,6 +867,26 @@ seed_autodetect_javascript() {
   [ -n "$shim" ] && [ -d "$shim" ] && rm -rf "$shim"
   [ "$status" -ne 1 ]
   [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
+}
+
+# Stop defers mypy to this gate when mypy's config names its own files; the
+# gate must then run mypy on that list, also for a mypy.ini-only project.
+@test "configured mypy files reach the gate without a positional target" {
+  local shim="$BATS_TEST_TMPDIR/shim" log="$BATS_TEST_TMPDIR/python.log" config
+  mkdir -p "$shim"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$log" > "$shim/python"
+  chmod +x "$shim/python"
+  for config in 'files = src' 'strict = True'; do
+    : > "$log"
+    printf '[mypy]\n%s\n' "$config" > "$PROJECT_DIR/mypy.ini"
+    run bash -c "cd '$PROJECT_DIR' && PATH='$shim:$PATH' '$SCRIPT' --range=HEAD~1..HEAD"
+    if [ "$config" = 'files = src' ]; then
+      grep -qx -- '-m mypy' "$log" || { cat "$log"; echo "$output"; false; }
+      ! grep -q -- '-m mypy \.' "$log"
+    else
+      grep -qx -- '-m mypy \.' "$log" || { cat "$log"; echo "$output"; false; }
+    fi
+  done
 }
 
 # --- Case 7 (DL-P7-08): grep-fallback scoped to .scripts ---
@@ -1530,7 +1930,6 @@ SH
 
 # ---------------------------------------------------------------------------
 # P45: Fast JS/TS binary auto-detection + concurrent typecheck/lint/tests
-# P49: Net test-LOC growth ratchet (+400 default budget)
 
 @test "P45: fast JS/TS binary fallback prioritizes tsrs -> tsgo -> tsc and oxlint -> biome -> eslint" {
   local log="$PROJECT_DIR/invocations.log"
@@ -1642,32 +2041,459 @@ BATS
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
-@test "P49: net test-LOC growth ratchet warns over +400, honors block/off modes, and ignores non-test files" {
-  mkdir -p "$PROJECT_DIR/src" "$PROJECT_DIR/tests"
+@test "large +9000 test diff passes without any budget finding and ignores legacy budget config and env" {
+  mkdir -p "$PROJECT_DIR/tests"
   local attachment="$PROJECT_DIR/.claude/skills/process-gate-local"
   mkdir -p "$attachment"
-  printf '%s\n' PROCESS_GATE_TYPECHECK_CMD=: PROCESS_GATE_LINT_CMD=: PROCESS_GATE_TEST_CMD=: > "$attachment/local.config.sh"
+  printf '%s\n' \
+    PROCESS_GATE_TYPECHECK_CMD=: \
+    PROCESS_GATE_LINT_CMD=: \
+    PROCESS_GATE_TEST_CMD=: \
+    PROCESS_GATE_TEST_NET_BUDGET=10 \
+    PROCESS_GATE_TEST_NET_BUDGET_MODE=block \
+    > "$attachment/local.config.sh"
   fixture_commit
-  # 500 lines in non-test src file must NOT trigger the test ratchet.
-  perl -e 'print "const x$_ = $_;\n" for 1..500' > "$PROJECT_DIR/src/app.ts"
+
+  perl -e 'print "it(\"case $_\", () => {});\n" for 1..9000' > "$PROJECT_DIR/tests/big.test.ts"
   fixture_commit
+
   run_gate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" != *"net test LOC"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"exceeds budget"* && "$output" != *"BUDGET"* ]] || { echo "$output"; false; }
 
-  # +405 net lines in tests/big.test.ts exceeds default +400 budget -> WARN (exit 2).
-  perl -e 'print "it(\"case $_\", () => {});\n" for 1..405' > "$PROJECT_DIR/tests/big.test.ts"
-  fixture_commit
+  PROCESS_GATE_TEST_NET_BUDGET=5 PROCESS_GATE_TEST_NET_BUDGET_MODE=block run_gate
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *"exceeds budget"* && "$output" != *"BUDGET"* ]] || { echo "$output"; false; }
+}
+
+# =========================================================================
+# Stop deferral guard (option A, 2026-12-08): a Stop that deferred checks to
+# the push gate records an unverified last-verified.json; the gate refuses
+# the head it speaks for until it has run and passed what was deferred.
+# =========================================================================
+
+# seed_stop_deferral <tree_clean> <head> <name>... — write the record
+# stop-verify writes (core-rules/hooks/lib/deps-heavy.sh).
+seed_stop_deferral() {
+  local clean="$1" head="$2" dir="$PROJECT_DIR/.git/trellis-local"
+  shift 2
+  mkdir -p "$dir" && chmod 700 "$dir"
+  printf '%s\0' "$@" | jq -Rsc --arg head "$head" --argjson clean "$clean" '
+    (split("\u0000") | .[:-1]) as $names |
+    {schema_version: 1, head: $head, tree_fingerprint: ($head + " " + ("0" * 64)), stop_key: "", checks_run: 0,
+     commands: [], harness: "claude", verified_at: "", unverified: "deferred to the push gate", deferred: $names, tree_clean: $clean}' \
+    > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+}
+
+@test "stop deferral guard: a deferred receipt on the pushed head refuses a gate that did not run its tests, and admits one that ran and passed them" {
+  seed_stop_deferral true "$(git -C "$PROJECT_DIR" rev-parse HEAD)" 'package test script'
+  # Nothing declared or detected: the gate would warn and admit the push.
   run_gate
-  [ "$status" -eq 2 ] || { echo "$output"; false; }
-  [[ "$output" == *"net test LOC +405 exceeds budget +400; consolidate redundant cases or set PROCESS_GATE_TEST_NET_BUDGET"* ]] || { echo "$output"; false; }
-
-  # PROCESS_GATE_TEST_NET_BUDGET_MODE=block turns over-budget into FAIL (exit 1).
-  PROCESS_GATE_TEST_NET_BUDGET_MODE=block run_gate
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"net test LOC +405 exceeds budget +400"* ]] || { echo "$output"; false; }
-
-  # PROCESS_GATE_TEST_NET_BUDGET_MODE=off disables the ratchet -> PASS (exit 0).
-  PROCESS_GATE_TEST_NET_BUDGET_MODE=off run_gate
+  [[ "$output" == *'stop deferral: the last Stop on'*'deferred package test script to the push gate'*'did not run and pass tests'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "duplicate stop deferral finding: $output"; false; }
+  # The gate runs the suite and it passes: admitted.
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  # A failing suite still fails, as the gate's own failure.
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=false run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'did not run and pass tests'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "duplicate stop deferral finding: $output"; false; }
+}
+
+@test "stop deferral guard: binds only a clean-tree record for the pushed head" {
+  local head base
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)" base="$(git -C "$PROJECT_DIR" rev-parse HEAD~1)"
+  # No record: an undeclared suite warns as before.
+  run_gate
+  [ "$status" -eq 2 ] && [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  # A record for another head does not speak for this push.
+  seed_stop_deferral true "$base" 'package test script'
+  run_gate
+  [ "$status" -eq 2 ] && [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  # A Stop that saw uncommitted changes deferred checks for them, not for the
+  # head commit itself.
+  seed_stop_deferral false "$head" 'package test script'
+  run_gate
+  [ "$status" -eq 2 ] && [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  # A verified or no-checks record never binds.
+  jq -c '{schema_version: 1, head: .head, tree_fingerprint: .tree_fingerprint, stop_key: "", checks_run: 0, commands: [], harness: "claude", verified_at: "", unverified: "no checks configured"}' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" > "$BATS_TEST_TMPDIR/lv.json"
+  cat "$BATS_TEST_TMPDIR/lv.json" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  run_gate
+  [ "$status" -eq 2 ] && [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+}
+
+@test "stop deferral guard: a deferred typecheck or lint needs that stage to run, and a malformed record binds as a generic deferral" {
+  local head
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  seed_stop_deferral true "$head" 'typecheck (tsc)' 'lint (eslint)'
+  PROCESS_GATE_TEST_CMD=true run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'did not run and pass typecheck, lint for that head'* ]] || { echo "$output"; false; }
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # Claims a deferral for this head but names nothing: tests are owed.
+  jq -c '.deferred = []' "$PROJECT_DIR/.git/trellis-local/last-verified.json" > "$BATS_TEST_TMPDIR/lv.json"
+  cat "$BATS_TEST_TMPDIR/lv.json" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'deferred checks (malformed deferred record) to the push gate'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "duplicate stop deferral finding: $output"; false; }
+}
+
+@test "stop deferral guard: incomplete autodetection refuses both plain partial and narrowed-receipt runs" {
+  printf '{"name":"multi","scripts":{"test":"exit 0"}}\n' > "$PROJECT_DIR/package.json"
+  printf '{"lockfileVersion":3}\n' > "$PROJECT_DIR/package-lock.json"
+  printf '[package]\nname = "fx"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '{"gate":{"verdict_reuse":false}}\n' > "$PROJECT_DIR/.trellis.json"
+  git -C "$PROJECT_DIR" add package.json package-lock.json Cargo.toml .trellis.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm multi-base
+  printf 'x = 1\n' > "$PROJECT_DIR/app.js"
+  git -C "$PROJECT_DIR" add app.js
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm multi-head
+  local shim="$BATS_TEST_TMPDIR/npm-shim"
+  mkdir -p "$shim"
+  cat > "$shim/npm" <<'SH'
+#!/bin/sh
+if [ "${EMIT_NARROWED:-0}" = 1 ] && [ -n "${PG_TESTS_RECEIPT_FILE:-}" ]; then
+  printf 'PG_TESTS_RECEIPT narrowed 1\n' > "$PG_TESTS_RECEIPT_FILE"
+fi
+exit 0
+SH
+  chmod +x "$shim/npm"
+  seed_stop_deferral true "$(git -C "$PROJECT_DIR" rev-parse HEAD)" 'package test script' 'cargo test'
+  # Narrowed receipt from an incomplete autodetected run must downgrade to partial and refuse.
+  PATH="$shim:$PATH" EMIT_NARROWED=1 run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: partial'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'*'did not run and pass tests'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+  # Plain partial scope from incomplete autodetection must also refuse.
+  PATH="$shim:$PATH" EMIT_NARROWED=0 run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: partial'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'*'did not run and pass tests'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+  # Pin the guard-side pg_autodetect_complete check independently of the scope
+  # downgrade so reverting either half of the fix fails this test.
+  run bash -c '
+    set -euo pipefail
+    eval "$(awk "/^pg_stop_deferred_names\\(\\)/,/^}/; /^pg_stop_deferral_guard\\(\\)/,/^}/" "$1")"
+    PROJECT_DIR="$2"
+    docs_head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    pg_tests_passed=1; pg_typecheck_passed=0; pg_lint_passed=0
+    docs_only_files=""; release_metadata_class=""; static_checks_in_battery=""; PG_REUSED_VERDICT=""
+    pg_autodetect_complete=0; tests_scope="narrowed: 1 selected"; findings=(); worst=pass
+    pg_stop_deferral_guard
+    [ "$worst" = fail ] || { echo "guard admitted incomplete autodetect: worst=$worst finding=$pg_deferral_finding"; exit 1; }
+    [[ "$pg_deferral_finding" == *"did not run and pass tests"* ]] || { echo "unexpected finding: $pg_deferral_finding"; exit 1; }
+    pg_autodetect_complete=1; tests_scope="narrowed: 1 selected"; findings=(); worst=pass
+    pg_stop_deferral_guard
+    [ "$worst" = pass ] && [ -z "$pg_deferral_finding" ] || { echo "control refused: worst=$worst finding=$pg_deferral_finding"; exit 1; }
+  ' _ "$SCRIPT" "$PROJECT_DIR"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "stop deferral guard: deferred Go vet and golangci-lint require typecheck and lint stages" {
+  local head
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  seed_stop_deferral true "$head" 'Go vet and golangci-lint'
+  PROCESS_GATE_TEST_CMD=true run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'did not run and pass typecheck, lint for that head'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+
+  seed_stop_deferral true "$head" 'Go vet and tests'
+  PROCESS_GATE_TEST_CMD=true run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'did not run and pass typecheck for that head'* ]] || { echo "$output"; false; }
+  PROCESS_GATE_TYPECHECK_CMD=true run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'did not run and pass tests for that head'* ]] || { echo "$output"; false; }
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+}
+
+@test "stop deferral guard: Go multi-package and manifest deferrals admit push without golangci-lint and require lint when installed" {
+  local core_root trellis_root tb shim_go shim_lint stop_claude stop_codex baseline_claude baseline_codex cmd src head h hook sid
+  core_root="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd -P)"
+  trellis_root="$(cd "$core_root/.." && pwd -P)"
+  stop_claude="$core_root/hooks/stop-verify.sh"
+  stop_codex="$core_root/codex/hooks/stop-verify.sh"
+  baseline_claude="$core_root/hooks/turn-baseline.sh"
+  baseline_codex="$core_root/codex/hooks/turn-baseline.sh"
+  tb="$BATS_TEST_TMPDIR/go-tb"
+  shim_go="$BATS_TEST_TMPDIR/go-shim"
+  shim_lint="$BATS_TEST_TMPDIR/golangci-shim"
+  mkdir -p "$tb" "$shim_go" "$shim_lint" "$BATS_TEST_TMPDIR/th"
+  chmod 700 "$BATS_TEST_TMPDIR/th"
+  for cmd in bash sh test [ echo printf grep sed awk cat head tail mktemp date git basename dirname readlink realpath pwd id stat rm rmdir mv cp mkdir chmod ls tr cut sort uniq wc env jq perl od cksum shasum sha256sum openssl find uname ps kill sleep true false touch ln comm diff xargs; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    case "$src" in /*) ln -s "$src" "$tb/$cmd" ;; esac
+  done
+  if [ -x /opt/homebrew/bin/python3 ]; then
+    ln -s /opt/homebrew/bin/python3 "$tb/python3"
+  else
+    src="$(command -v python3 2>/dev/null || true)"
+    case "$src" in /*) ln -s "$src" "$tb/python3" ;; esac
+  fi
+  printf '#!/bin/sh\nexit 0\n' > "$shim_go/go"
+  printf '#!/bin/sh\nexit 0\n' > "$shim_lint/golangci-lint"
+  chmod +x "$shim_go/go" "$shim_lint/golangci-lint"
+  ! PATH="$shim_go:$tb" command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint leaked"; false; }
+
+  mkdir -p "$PROJECT_DIR/pkg/a" "$PROJECT_DIR/pkg/b" "$PROJECT_DIR/.claude" "$PROJECT_DIR/.codex"
+  printf '[]\n' > "$PROJECT_DIR/.claude/todos.json"
+  printf '[]\n' > "$PROJECT_DIR/.codex/todos.json"
+  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$PROJECT_DIR/.claude/settings.local.json"
+  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$PROJECT_DIR/.codex/hooks.json"
+  printf '/.claude/\n/.codex/\n' >> "$PROJECT_DIR/.git/info/exclude"
+  printf 'module example.invalid/fx\n\ngo 1.22\n' > "$PROJECT_DIR/go.mod"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a.go"
+  printf 'package b\n' > "$PROJECT_DIR/pkg/b/b.go"
+  printf '{"gate":{"verdict_reuse":false}}\n' > "$PROJECT_DIR/.trellis.json"
+  git -C "$PROJECT_DIR" add go.mod pkg .trellis.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm go-base
+
+  # 1) Multi-package Go edit committed cleanly in a turn.
+  # Publish one baseline per Stop run (each Stop consumes its session's baseline).
+  for sid in s-multi-claude-absent s-multi-claude-present; do
+    run env PATH="$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+      bash "$baseline_claude" <<<"$(jq -nc --arg sid "$sid" --arg cwd "$PROJECT_DIR" '{session_id:$sid,cwd:$cwd,hook_event_name:"UserPromptSubmit",prompt:"go"}')"
+    [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "baseline $sid: status=$status output=$output"; false; }
+  done
+  run env PATH="$shim_go:$tb" TRELLIS_ROOT="$trellis_root" CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+    bash "$baseline_codex" <<<"$(jq -nc --arg cwd "$PROJECT_DIR" '{session_id:"s-multi-codex-absent",cwd:$cwd,hook_event_name:"UserPromptSubmit",prompt:"go"}')"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "baseline codex: status=$status output=$output"; false; }
+  printf '\nconst A = 1\n' >> "$PROJECT_DIR/pkg/a/a.go"
+  printf '\nconst B = 2\n' >> "$PROJECT_DIR/pkg/b/b.go"
+  git -C "$PROJECT_DIR" add pkg
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm go-multi
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # With golangci-lint ABSENT: Stop records typecheck (go vet) (both adapters) and push gate admits when vet + tests pass.
+  for h in claude codex; do
+    rm -rf "$PROJECT_DIR/.git/trellis-local"
+    if [ "$h" = claude ]; then hook="$stop_claude"; sid="s-multi-claude-absent"; else hook="$stop_codex"; sid="s-multi-codex-absent"; fi
+    run env PATH="$shim_go:$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
+      TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$hook" <<<"$(jq -nc --arg sid "$sid" '{session_id:$sid}')"
+    [ "$status" -eq 0 ] || { echo "$h absent multi: $output"; false; }
+    jq -e --arg head "$head" '.unverified == "deferred to the push gate" and .tree_clean == true and .head == $head and .deferred == ["typecheck (go vet)","go test"]' \
+      "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+      || { echo "$h absent multi output=$output lv=$(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json" 2>&1)"; false; }
+  done
+  PATH="$shim_go:$tb" run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 2 ] || { echo "absent multi push gate refused: status=$status output=$output"; false; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'lint: not declared/detected — skipped'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  # And typecheck (go vet) still enforces typecheck when vet does not run.
+  PATH="$tb" PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'did not run and pass typecheck for that head'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'typecheck, lint'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+
+  # With golangci-lint PRESENT: Stop records Go vet and golangci-lint; lint is still required at push.
+  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  run env PATH="$shim_lint:$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+    bash "$stop_claude" <<<'{"session_id":"s-multi-claude-present"}'
+  [ "$status" -eq 0 ] || { echo "present multi: $output"; false; }
+  jq -e --arg head "$head" '.unverified == "deferred to the push gate" and .tree_clean == true and .head == $head and .deferred == ["Go vet and golangci-lint","go test"]' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "present multi output=$output lv=$(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json" 2>&1)"; false; }
+  # Push without lint running must be refused for lint.
+  PATH="$shim_go:$tb" run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "present multi push without lint admitted: status=$status output=$output"; false; }
+  [[ "$output" == *'did not run and pass lint for that head'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+  # Push with vet + golangci-lint + tests all passing is admitted.
+  PATH="$shim_lint:$shim_go:$tb" run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "present multi push with lint refused: status=$status output=$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+
+  # 2) go.mod manifest edit committed cleanly in a turn (pins the GO_MANIFEST branch).
+  for sid in s-mod-absent s-mod-present; do
+    run env PATH="$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+      bash "$baseline_claude" <<<"$(jq -nc --arg sid "$sid" --arg cwd "$PROJECT_DIR" '{session_id:$sid,cwd:$cwd,hook_event_name:"UserPromptSubmit",prompt:"go.mod"}')"
+    [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "baseline $sid: status=$status output=$output"; false; }
+  done
+  printf 'module example.invalid/fx\n\ngo 1.23\n' > "$PROJECT_DIR/go.mod"
+  git -C "$PROJECT_DIR" add go.mod
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm go-mod
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  run env PATH="$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+    bash "$stop_claude" <<<'{"session_id":"s-mod-absent"}'
+  [ "$status" -eq 0 ] || { echo "absent mod: $output"; false; }
+  jq -e --arg head "$head" '.unverified == "deferred to the push gate" and .tree_clean == true and .head == $head and .deferred == ["typecheck (go vet)","go test"]' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "absent mod output=$output lv=$(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json" 2>&1)"; false; }
+  PATH="$shim_go:$tb" run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 2 ] || { echo "absent mod push gate refused: status=$status output=$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+
+  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  run env PATH="$shim_lint:$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+    bash "$stop_claude" <<<'{"session_id":"s-mod-present"}'
+  [ "$status" -eq 0 ] || { echo "present mod: $output"; false; }
+  jq -e --arg head "$head" '.unverified == "deferred to the push gate" and .tree_clean == true and .head == $head and .deferred == ["Go vet and golangci-lint","go test"]' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "present mod output=$output lv=$(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json" 2>&1)"; false; }
+  PATH="$shim_go:$tb" run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 1 ] || { echo "present mod push without lint admitted: status=$status output=$output"; false; }
+  [[ "$output" == *'did not run and pass lint for that head'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "stop deferral guard: missing or failing python3 falls back to jq and fails closed if neither can read last-verified.json" {
+  local head no_py="$BATS_TEST_TMPDIR/no-py" no_both="$BATS_TEST_TMPDIR/no-py-jq"
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$no_py" "$no_both"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  printf '#!/bin/sh\nexit 127\n' > "$no_both/python3"
+  printf '#!/bin/sh\nexit 127\n' > "$no_both/jq"
+  chmod +x "$no_py/python3" "$no_both/python3" "$no_both/jq"
+
+  seed_stop_deferral true "$head" 'package test script'
+  # python3 fails, jq succeeds: binds with the exact deferred suite name.
+  PATH="$no_py:$PATH" run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'deferred package test script to the push gate'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+
+  # Missing-PM early exit with failing python3 still refuses via jq fallback.
+  printf '{"name":"fx","packageManager":"nonexistent-pm-xyz@1.0.0","scripts":{"test":"exit 0"}}\n' > "$PROJECT_DIR/package.json"
+  PATH="$no_py:$PATH" run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'deferred package test script to the push gate'* ]] || { echo "$output"; false; }
+  rm -f "$PROJECT_DIR/package.json"
+
+  # Both python3 and jq fail while last-verified.json exists: fails closed.
+  PATH="$no_both:$PATH" run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'deferred checks (unreadable deferred record) to the push gate'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
+
+  # Non-deferred (no checks configured) record with failing python3 does not false-positive.
+  jq -c '{schema_version: 1, head: .head, tree_fingerprint: .tree_fingerprint, stop_key: "", checks_run: 0, commands: [], harness: "claude", verified_at: "", unverified: "no checks configured"}' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" > "$BATS_TEST_TMPDIR/lv.json"
+  cat "$BATS_TEST_TMPDIR/lv.json" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  PATH="$no_py:$PATH" run_gate
+  [ "$status" -eq 2 ] && [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+
+  # Corrupt JSON in last-verified.json fails closed even when python3 works.
+  printf '{not valid json\n' > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'deferred checks (unreadable deferred record) to the push gate'* ]] || { echo "$output"; false; }
+}
+
+@test "stop deferral guard: docs-only refusal, missing-PM early exit, static_checks_in_battery, and reused verdict" {
+  # Missing-PM early exit with working python3 refuses.
+  printf '{"name":"fx","packageManager":"nonexistent-pm-xyz@1.0.0","scripts":{"test":"exit 0"}}\n' > "$PROJECT_DIR/package.json"
+  seed_stop_deferral true "$(git -C "$PROJECT_DIR" rev-parse HEAD)" 'package test script'
+  run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'* ]] || { echo "$output"; false; }
+  rm -f "$PROJECT_DIR/package.json"
+
+  # static_checks_in_battery satisfies deferred typecheck and lint once tests pass.
+  mkdir -p "$HOME/.trellis" && chmod 700 "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local pybin="$BATS_TEST_TMPDIR/pytest-shim" pyruns="$BATS_TEST_TMPDIR/pytest.runs"
+  mkdir -p "$pybin" "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$pybin/pytest" <<SH
+#!/bin/sh
+if [ "\${1:-}" = "--version" ]; then echo "pytest 8.0.0"; exit 0; fi
+printf 'run\\n' >> '$pyruns'
+exit 0
+SH
+  chmod +x "$pybin/pytest"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'SH'
+PROCESS_GATE_TYPECHECK_CMD='true'
+PROCESS_GATE_LINT_CMD='true'
+PROCESS_GATE_TEST_CMD='pytest'
+PROCESS_GATE_TEST_COVERS_STATIC=('pytest' 'true' 'true')
+SH
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/docs-only-tests.policy" <<'EOF'
+allow ^docs/[A-Za-z0-9._-]+\.md$
+EOF
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm base-cfg
+  printf 'code\n' > "$PROJECT_DIR/app.js"
+  git -C "$PROJECT_DIR" add app.js
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm code-change
+  local code_head
+  code_head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  # Isolate the verdict-reuse runs from outer test-runner seams (run-tests.sh
+  # exports TRELLIS_TEST_* and AGGREGATE_SCRIPT, which gate_verdict.py refuses
+  # by design) and strip any outer bats-core libexec entry from PATH, mirroring
+  # test_gate_verdict.py's AMBIENT_KEPT environment.
+  local clean_path="" path_part
+  local -a path_parts=() clean_env=()
+  IFS=: read -r -a path_parts <<< "$PATH"
+  for path_part in "${path_parts[@]}"; do
+    [ -n "$path_part" ] || continue
+    if [ -n "${BATS_LIBEXEC:-}" ] && [ "$path_part" = "$BATS_LIBEXEC" ]; then continue; fi
+    if [ "$(basename "$path_part")" = "bats-core" ] && [ -e "$path_part/bats-exec-suite" ]; then continue; fi
+    clean_path="${clean_path:+$clean_path:}$path_part"
+  done
+  clean_env=(
+    "PATH=$pybin:$clean_path"
+    "HOME=$HOME"
+    "TMPDIR=${TMPDIR:-/tmp}"
+    "CLAUDE_PROJECT_DIR=$PROJECT_DIR"
+    "PROCESS_GATE_HEAVY_LAUNCHER=$PROCESS_GATE_HEAVY_LAUNCHER"
+    "TRELLIS_GATE_STATE_DIR=$TRELLIS_GATE_STATE_DIR"
+    "PYTHONDONTWRITEBYTECODE=1"
+  )
+  local var
+  for var in USER LOGNAME SHELL TERM LANG LC_ALL LC_CTYPE GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM DOCKER_HOST; do
+    [ -z "${!var+x}" ] || clean_env+=("$var=${!var}")
+  done
+  seed_stop_deferral true "$code_head" 'typecheck (tsc)' 'lint (eslint)' 'Go vet and golangci-lint' 'package test script'
+  run env -i "${clean_env[@]}" bash -c 'cd "$1" && shift && bash "$@"' _ "$PROJECT_DIR" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'typecheck and lint: included in full test battery'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  [ "$(wc -l < "$pyruns")" -eq 1 ] || { echo "expected 1 pytest run: $(cat "$pyruns" 2>&1)"; false; }
+
+  # Reused verdict (PG_REUSED_VERDICT) for the same head satisfies a deferred test suite.
+  seed_stop_deferral true "$code_head" 'package test script'
+  run env -i "${clean_env[@]}" bash -c 'cd "$1" && shift && bash "$@"' _ "$PROJECT_DIR" "$SCRIPT" --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: reused: configured command'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'heavy-gate-unavailable'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  [ "$(wc -l < "$pyruns")" -eq 1 ] || { echo "expected reused verdict without re-running pytest: $(cat "$pyruns" 2>&1)"; false; }
+
+  # Docs-only range on a head carrying a clean-tree deferred receipt still refuses.
+  mkdir -p "$PROJECT_DIR/docs"
+  printf '# notes\n' > "$PROJECT_DIR/docs/guide.md"
+  git -C "$PROJECT_DIR" add docs/guide.md
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm docs-only
+  seed_stop_deferral true "$(git -C "$PROJECT_DIR" rev-parse HEAD)" 'package test script'
+  run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: narrowed (docs-only:'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
 }

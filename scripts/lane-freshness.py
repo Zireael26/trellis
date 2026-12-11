@@ -17,17 +17,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
-import time
 import tempfile
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import urlopen
-from urllib.error import URLError
 
 DEFAULT_URL = "http://127.0.0.1:6736/v1/limits"
 DEFAULT_TIMEOUT = 10.0
 STALE_AFTER_SECONDS = 90 * 60
+RETIRED_PROVIDER = "antigravity"
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
@@ -68,6 +66,28 @@ def _fetch(url: str, timeout: float) -> dict | None:
     except Exception:
         return None
 
+def _retired_provider(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    provider = key.casefold().partition("@")[0].removeprefix("google-")
+    return provider == RETIRED_PROVIDER
+
+def _active_providers(providers: object) -> dict:
+    if not isinstance(providers, dict):
+        return {}
+    return {
+        key: value for key, value in providers.items()
+        if not _retired_provider(key)
+    }
+
+def _active_errors(errors: object) -> list:
+    if not isinstance(errors, list):
+        return []
+    return [
+        error for error in errors
+        if not isinstance(error, dict) or not _retired_provider(error.get("providerId"))
+    ]
+
 def _normalize(payload: dict, fetched_at: datetime) -> dict:
     """Normalize OpenUsage payload into lane-availability snapshot.
 
@@ -76,15 +96,14 @@ def _normalize(payload: dict, fetched_at: datetime) -> dict:
     time-elapsed if resetsAt is available, else raw remainingFraction if present,
     else None.
     """
-    errors = payload.get("errors", []) if isinstance(payload.get("errors"), list) else []
-    providers = payload.get("providers", {}) if isinstance(payload.get("providers"), dict) else {}
+    errors = _active_errors(payload.get("errors"))
+    providers = _active_providers(payload.get("providers"))
     lanes: dict[str, dict] = {}
     fetched_iso = fetched_at.isoformat().replace("+00:00", "Z")
     for provider_key, provider in providers.items():
         if not isinstance(provider, dict):
             continue
-        # provider name mapping: keep raw key as lane key (codex, antigravity, copilot, etc.)
-        # Use same mapping as usage_openusage.PROVIDER_NAMES but keep raw for availability.
+        # Keep the current OpenUsage provider key as the lane key.
         resources = provider.get("resources") if isinstance(provider.get("resources"), dict) else {}
         remaining = None
         resets_at = None
@@ -141,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # private perms
     try:
-        os.chmod(state_home, 0o700)
+        # 0o700 is owner-only, stricter than the rule's suggested 0o644.
+        os.chmod(state_home, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     except Exception:
         pass
     out_path = state_home / "lane-availability.json"
@@ -151,8 +171,10 @@ def main(argv: list[str] | None = None) -> int:
         # fail-open: keep old snapshot if present, else write minimal stale marker
         existing = _load_existing(out_path)
         if existing is not None:
-            # mark stale but preserve
+            # Keep the previous measurements for lanes that still exist.
             existing = dict(existing)
+            existing["lanes"] = _active_providers(existing.get("lanes"))
+            existing["errors"] = _active_errors(existing.get("errors"))
             existing["stale"] = True
             existing["lastErrorAt"] = fetched_at.isoformat().replace("+00:00", "Z")
             # still write atomically to bump staleness flag

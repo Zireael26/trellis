@@ -622,3 +622,90 @@ SH
   [ "$output" = "$REAL_PYTHON" ] || { echo "resolved: $output"; false; }
   [ ! -e "$TEST_ROOT/deep-python-ran" ] || { echo "the deep project python3 ran"; false; }
 }
+
+@test "sg_vet_helpers and sg_path_sanitize run in-process preserving PWD/OLDPWD and builtin magic checks" {
+  local alias_cwd="$TEST_ROOT/cwd-alias" rl_wrap="$TEST_ROOT/rl-wrap" probe_dir="$TEST_ROOT/magic-probes"
+  mkdir -p "$TEST_ROOT/real-cwd" "$PROJECT/.tools" "$probe_dir"
+  ln -s "$TEST_ROOT/real-cwd" "$alias_cwd"
+  ln -s /bin/ls "$BIN/symhelper"
+  cat > "$rl_wrap" <<'SH'
+#!/bin/sh
+printf '%s\n' "$PPID" > "$RL_PPID_FILE"
+exec /usr/bin/readlink "$@"
+SH
+  chmod +x "$rl_wrap"
+  printf '\xcf\xfa\xed\xfe\x0c\x01\x02\x03' > "$probe_dir/thin-macho"
+  printf '\xca\xfe\xba\xbe\x00\x00\x00\x02' > "$probe_dir/fat-macho"
+  printf '\x7fELF\x02\x01\x01\x00' > "$probe_dir/elf64"
+  printf 'echo not-native\n' > "$probe_dir/plain-text"
+  chmod +x "$probe_dir"/*
+
+  run env PATH="$PROJECT/.tools:$BIN:$PATH" LC_ALL=en_US.UTF-8 RL_PPID_FILE="$TEST_ROOT/rl.ppid" \
+    bash -c '
+      cd /tmp && cd "$1"
+      source "$2/engine.sh"
+      SG_READLINK="$3"
+      sg_path_sanitize "$4"
+      [ "$PWD" = "$1" ] && [ "$OLDPWD" = "/tmp" ] && [ "$LC_ALL" = "en_US.UTF-8" ] || exit 11
+      [[ ":$PATH:" != *":$4/.tools:"* ]] || exit 12
+      sg_vet_helpers "$4" symhelper || exit 13
+      [ "$(cat "$RL_PPID_FILE")" = "$$" ] || exit 14
+      for ok in thin-macho fat-macho elf64; do
+        sg_checked_program "$5/$ok" "$4" >/dev/null || exit 15
+      done
+      if sg_checked_program "$5/plain-text" "$4" >/dev/null 2>&1; then exit 16; fi
+    ' _ "$alias_cwd" "$LIB" "$rl_wrap" "$PROJECT" "$probe_dir"
+  [ "$status" -eq 0 ] || { echo "rc=$status; $output"; false; }
+}
+
+@test "sg_vet_helpers preserves git and cat hash pins when vetting an env-shebang helper" {
+  cat > "$BIN/envhelper" <<'SH'
+#!/usr/bin/env sh
+exit 0
+SH
+  chmod +x "$BIN/envhelper"
+
+  run env PATH="$BIN:$PATH" bash -c '
+    source "$1/engine.sh"
+    sg_path_sanitize "$2" || exit 11
+    sg_vet_helpers "$2" git cat || exit 12
+    git_pin="$(builtin hash -t git)" || exit 13
+    cat_pin="$(builtin hash -t cat)" || exit 14
+    sg_vet_helpers "$2" envhelper || exit 15
+    [ "$(builtin hash -t git)" = "$git_pin" ] || exit 16
+    [ "$(builtin hash -t cat)" = "$cat_pin" ] || exit 17
+    [ "$(builtin hash -t envhelper)" = "$3/envhelper" ] || exit 18
+    builtin hash -r
+    sg_vet_helpers "$2" git cat envhelper || exit 19
+    builtin hash -t git >/dev/null || exit 20
+    builtin hash -t cat >/dev/null || exit 21
+    builtin hash -t envhelper >/dev/null || exit 22
+  ' _ "$LIB" "$PROJECT" "$BIN"
+  [ "$status" -eq 0 ] || { echo "rc=$status; $output"; false; }
+}
+
+@test "sg_path_sanitize ignores CDPATH on relative roots and unreadable binaries leak no read stderr" {
+  local cdtrap="$TEST_ROOT/cdtrap" here="$TEST_ROOT/here" unread="$TEST_ROOT/unreadable-exe"
+  mkdir -p "$cdtrap/relproj/.tools" "$here/relproj/.tools"
+  printf '\xcf\xfa\xed\xfe\x0c\x01\x02\x03' > "$unread"
+  chmod 111 "$unread"
+
+  run env PATH="$here/relproj/.tools:$BIN:$PATH" bash -c '
+    cd "$1" || exit 11
+    source "$2/engine.sh"
+    CDPATH="$3"
+    out="$(
+      sg_path_sanitize relproj || exit 12
+      [[ ":$PATH:" != *":$1/relproj/.tools:"* ]] || exit 13
+    )" || exit $?
+    [ -z "$out" ] || exit 14
+    if [ ! -r "$4" ]; then
+      rc=0
+      err="$(sg_checked_program "$4" "$5" 2>&1)" || rc=$?
+      [ "$rc" -eq 3 ] || exit 15
+      [ -z "$err" ] || exit 16
+    fi
+  ' _ "$here" "$LIB" "$cdtrap" "$unread" "$PROJECT"
+  chmod 600 "$unread"
+  [ "$status" -eq 0 ] || { echo "rc=$status; $output"; false; }
+}

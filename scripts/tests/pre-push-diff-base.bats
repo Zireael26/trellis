@@ -421,3 +421,49 @@ SH
     [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --range=$M0..$b" ] || { echo "policy $pol"; cat "$PROCESS_GATE_CAPTURE"; return 1; }
   done
 }
+
+# Audit 2026-12-02 T4: the carrier names the git push it serves, through a
+# husky-style shell too, so trellis heavy can cancel a gate whose push died.
+@test "audit-1202 the carrier exports the nearest git ancestor as the heavy run's owner" {
+  stack || return 1
+  local fakegit="$BATS_TEST_TMPDIR/fakebin/git" via
+  mkdir -p "${fakegit%/*}" || return 1
+  cp "$(command -v bash)" "$fakegit" || return 1
+  printf '#!/bin/bash\nprintf "%%s %%s\\n" "${TRELLIS_HEAVY_OWNER_PID-unset}" "$(ps -o comm= -p "${TRELLIS_HEAVY_OWNER_PID:-0}" 2>/dev/null)" > "$PROCESS_GATE_CAPTURE"\nprintf "## process-gate verdict\\n\\nOverall: MERGEABLE\\n"\n' > "$SCRIPTS/run-all.sh" || return 1
+  printf '%s\n' "refs/heads/feature/b $BTIP refs/heads/feature/b $ZERO" > "$BATS_TEST_TMPDIR/refs" || return 1
+  for via in direct husky; do
+    rm -f "$PROCESS_GATE_CAPTURE"
+    # The trailing exit keeps bash from exec'ing the hook in place of "git".
+    if [ "$via" = direct ]; then
+      run env TRELLIS_HEAVY_OWNER_PID=999999 "$fakegit" -c 'sh "$1" origin https://example.invalid/repo.git < "$2"; rc=$?; echo "git=$$"; exit $rc' git "$CARRIER" "$BATS_TEST_TMPDIR/refs"
+    else
+      run env TRELLIS_HEAVY_OWNER_PID=999999 "$fakegit" -c 'sh -c "sh \"\$1\" origin https://example.invalid/repo.git < \"\$2\"; exit \$?" husky "$1" "$2"; rc=$?; echo "git=$$"; exit $rc' git "$CARRIER" "$BATS_TEST_TMPDIR/refs"
+    fi
+    [ "$status" -eq 0 ] || { echo "$via: $output"; return 1; }
+    local owner comm
+    read -r owner comm < "$PROCESS_GATE_CAPTURE" || return 1
+    [[ "$output" == *"git=$owner"* ]] || { echo "$via: owner=$owner comm=$comm"; echo "$output"; return 1; }
+    [ "${comm##*/}" = git ] || { echo "$via: comm=$comm"; return 1; }
+  done
+}
+
+@test "audit-1202 a stale owner is scrubbed when the carrier has no git ancestor" {
+  stack || return 1
+  printf '#!/bin/bash\nprintf "%%s\\n" "${TRELLIS_HEAVY_OWNER_PID-unset}" > "$PROCESS_GATE_CAPTURE.tmp"\nmv "$PROCESS_GATE_CAPTURE.tmp" "$PROCESS_GATE_CAPTURE"\nprintf "## process-gate verdict\\n\\nOverall: MERGEABLE\\n"\n' > "$SCRIPTS/run-all.sh" || return 1
+  printf '%s\n' "refs/heads/feature/b $BTIP refs/heads/feature/b $ZERO" > "$BATS_TEST_TMPDIR/refs" || return 1
+  rm -f "$PROCESS_GATE_CAPTURE"
+  # Orphan the carrier first, so no git process (not even one running this
+  # suite from a pre-push gate) is among its ancestors.
+  perl -e '
+    defined(my $pid = fork) or die "fork: $!";
+    exit 0 if $pid;
+    my $parent = getppid(); my $tries = 0;
+    select(undef, undef, undef, 0.05) while getppid() == $parent && $tries++ < 100;
+    exec @ARGV or die "exec: $!";
+  ' env TRELLIS_HEAVY_OWNER_PID=999999 sh "$CARRIER" origin https://example.invalid/repo.git \
+    < "$BATS_TEST_TMPDIR/refs" > "$BATS_TEST_TMPDIR/orphan.out" 2>&1 3>&- || return 1
+  local tries=0
+  while [ ! -s "$PROCESS_GATE_CAPTURE" ] && [ "$tries" -lt 200 ]; do sleep 0.05; tries=$((tries + 1)); done
+  [ -s "$PROCESS_GATE_CAPTURE" ] || { cat "$BATS_TEST_TMPDIR/orphan.out"; return 1; }
+  [ "$(< "$PROCESS_GATE_CAPTURE")" = unset ] || { echo "owner=$(< "$PROCESS_GATE_CAPTURE")"; return 1; }
+}

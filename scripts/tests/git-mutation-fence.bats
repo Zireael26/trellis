@@ -634,6 +634,11 @@ guarded("worktree", "add", "-battached-branch", str(inside / "attached-tree"), "
 assert (inside / "attached-tree" / "file").read_text() == "sentinel\n"
 guarded("worktree", "add", "-Battached-outside", str(outside / "attached-out"), "HEAD", expected=97)
 assert not (outside / "attached-out").exists()
+# Git 2.48+ path-style flags take no value; the destination is still fenced.
+guarded("worktree", "add", "-q", "--detach", "--relative-paths", str(inside / "relative-tree"))
+assert (inside / "relative-tree" / "file").read_text() == "sentinel\n"
+guarded("worktree", "add", "--detach", "--relative-paths", str(outside / "relative-out"), expected=97)
+assert not (outside / "relative-out").exists()
 guarded("worktree", "add", "--unknown-option", str(inside / "bad"), expected=97)
 guarded("worktree", "add", "--", str(outside / "new"), expected=97)
 assert not (outside / "new").exists()

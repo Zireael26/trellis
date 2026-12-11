@@ -972,7 +972,7 @@ migrate_prepare() (
         else portable_string
         end;
       type == "object"
-      and ((keys_unsorted - ["$schema","schema_version","project_id","presets","autonomy","package_manager","loop_safety","mandatory_pipeline","gate_profiles","gptx"]) | length == 0)
+      and ((keys_unsorted - ["$schema","schema_version","project_id","presets","autonomy","package_manager","loop_safety","mandatory_pipeline","post_edit","gate_profiles","gptx"]) | length == 0)
       and ((has("gptx") | not) or (.gptx | type == "object"))
       and (del(.gptx) | portable)
       and ((has("schema_version") | not) or .schema_version == 1)

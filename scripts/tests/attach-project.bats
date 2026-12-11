@@ -236,10 +236,8 @@ make_contextual_release() {
   for hook in \
     core-rules/hooks/session-context.sh \
     core-rules/hooks/post-compact-context.sh \
-    core-rules/hooks/inject-primer-index.sh \
     core-rules/codex/hooks/session-context.sh \
-    core-rules/codex/hooks/post-compact-context.sh \
-    core-rules/codex/hooks/inject-primer-index.sh; do
+    core-rules/codex/hooks/post-compact-context.sh; do
     cat > "$repo/$hook" <<SH
 #!/bin/bash
 printf '%s:%s:%s:%s\n' "\${CLAUDE_PROJECT_DIR:+claude}\${CODEX_PROJECT_DIR:+codex}" "\${CLAUDE_PROJECT_DIR:-\${CODEX_PROJECT_DIR:-}}" "\${HOME:-}" "\${TRELLIS_HOME:-}" >> "$CONTEXT_PAYLOAD_LOG"
@@ -329,11 +327,9 @@ poison_context_runtime() {
     core-rules/hooks/session-start.sh \
     core-rules/hooks/session-context.sh \
     core-rules/hooks/post-compact-context.sh \
-    core-rules/hooks/inject-primer-index.sh \
     core-rules/codex/hooks/session-start.sh \
     core-rules/codex/hooks/session-context.sh \
-    core-rules/codex/hooks/post-compact-context.sh \
-    core-rules/codex/hooks/inject-primer-index.sh; do
+    core-rules/codex/hooks/post-compact-context.sh; do
     cat > "$CONTEXT_PROJECT/.trellis/runtime/$hook" <<SH
 #!/bin/bash
 : > "$CONTEXT_ATTACKER_MARKER"
@@ -570,11 +566,9 @@ SH
   printf ': > "%s"\n' "$CONTEXT_ATTACKER_MARKER" > "$CONTEXT_BASH_ENV"
   printf ': > "%s"\n' "$CONTEXT_ATTACKER_MARKER" > "$CONTEXT_ENV"
   printf '{"source":"startup"}\n' > "$CONTEXT_HOOK_INPUT"
-  # session-start runs session-context then inject-primer-index on startup.
+  # session-start runs session-context only on startup (primers are on demand).
   expected="$(
     printf 'claude:%s:%s:%s\n' "$CONTEXT_PROJECT" "$CONTEXT_OS_HOME" "$TRELLIS_HOME"
-    printf 'claude:%s:%s:%s\n' "$CONTEXT_PROJECT" "$CONTEXT_OS_HOME" "$TRELLIS_HOME"
-    printf 'codex:%s:%s:%s\n' "$CONTEXT_PROJECT" "$CONTEXT_OS_HOME" "$TRELLIS_HOME"
     printf 'codex:%s:%s:%s\n' "$CONTEXT_PROJECT" "$CONTEXT_OS_HOME" "$TRELLIS_HOME"
   )"
 
@@ -728,6 +722,24 @@ for top in ("/var", "/private/var", "/usr", "/opt", "/run"):
   alias="$SANDBOX/render-machine-alias"
   run attach_contextual_render_context "$alias"
   [ "$status" -eq 4 ]
+}
+
+# Hooks write session state and context-log scratch into the attached root
+# after attach returns; none of it may surface as untracked. A project file
+# beside that state still must, or the block would be hiding real work.
+@test "fresh attach keeps hook session state and context-log scratch out of git status" {
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  mkdir -p "$PROJECT/.pi/.reread-state" "$PROJECT/.claude/.reread-state" "$PROJECT/context-log.md.tmp.Ab12Cd"
+  : > "$PROJECT/.pi/.reread-state/turn"
+  : > "$PROJECT/.claude/.reread-state/turn"
+  printf '1\n' > "$PROJECT/.claude/.fail-counter"
+  printf '4\n' > "$PROJECT/.claude/session-autonomy"
+  printf 'surgical\n' > "$PROJECT/.claude/session-surgical"
+  : > "$PROJECT/context-log.md.tmp.Ab12Cd/context-log.tmp"
+  : > "$PROJECT/.claude/project-note.md"
+  status_out="$(git -C "$PROJECT" status --porcelain --untracked-files=all)"
+  [ "$status_out" = '?? .claude/project-note.md' ] || { printf '%s\n' "$status_out"; false; }
 }
 
 @test "second attach is byte-idempotent and retains exact project exclude bytes outside the block" {
@@ -1122,15 +1134,18 @@ for line in (sandbox / "new-parents.tsv").read_text().splitlines():
     root, directory = line.split("\t")
     new_parents.setdefault(root, []).append({"kind": "parent", "path": directory})
 block = base64.b64decode(owners[0]["exclude"]["managed_block_base64"], validate=True)
-native_lines = b"/.codex/hooks/native-added.md\n"
-runtime_line = b"/.trellis/runtime\n"
-if native_lines in block or block.count(runtime_line) != 1 or live.count(block) != 1:
+native_line = b"/.codex/hooks/native-added.md"
+runtime_line = b"/.trellis/runtime"
+block_lines = block.splitlines()
+if (len(block_lines) < 3 or native_line in block_lines
+        or block_lines.count(runtime_line) != 1 or live.count(block) != 1):
     sys.exit("prior exclude must contain one runtime line/block and no new native leaf")
 for owner in owners:
     if (base64.b64decode(owner["exclude"]["managed_block_base64"], validate=True) != block
             or base64.b64decode(owner["exclude"]["after_base64"], validate=True) != live):
         sys.exit("prior owners must agree with the shared live exclude bytes")
-new_block = block.replace(runtime_line, native_lines + runtime_line, 1)
+sorted_body = sorted([*block_lines[1:-1], native_line])
+new_block = b"\n".join([block_lines[0], *sorted_body, block_lines[-1]]) + b"\n"
 candidate = live.replace(block, new_block, 1)
 b64 = lambda data: base64.b64encode(data).decode()
 sha = lambda data: hashlib.sha256(data).hexdigest()
@@ -2442,6 +2457,57 @@ deferral_owner() {
     and all(.[]; .exclude.managed_block_sha256 == $hash and .exclude.managed_block_base64 == $block)
   ' "$TRELLIS_HOME"/state/attachments/*/*.json
   [ -z "$(git -C "$WORKTREE" status --porcelain)" ]
+}
+
+@test "shared exclude reuse accepts the fixed state patterns and keeps literal artifact matching" {
+  local repo="$SANDBOX/reuse compatible" expected="$SANDBOX/expected.block" existing="$SANDBOX/existing.block"
+  git init -q "$repo"
+  printf '# tracked\n' > "$repo/AGENTS.md"
+  git -C "$repo" add AGENTS.md
+  # block <file> <entry>...: a managed block with the planner's state patterns.
+  block() {
+    local file="$1"
+    shift
+    {
+      printf '%s\n' '# --- Trellis local attachment exclude block ---'
+      printf '%s\n' "$@" | sort -u
+      printf '%s\n' '# --- end Trellis local attachment exclude block ---'
+    } > "$file"
+  }
+  compatible() {
+    bash -c '. "$1" >/dev/null || exit 90; attach_exclude_reuse_compatible "$2" "$3" "$4"' \
+      _ "$ATTACH" "$expected" "$existing" "$repo"
+  }
+  local -a state=()
+  local entry
+  # A read loop, not mapfile: Bats also runs on macOS /bin/bash 3.2.
+  while IFS= read -r entry; do
+    state+=("$entry")
+  done < <(bash -c '. "$1" >/dev/null || exit 90; printf "%s\n" "${SURFACE_PLAN_STATE_EXCLUDES[@]}"' _ "$ATTACH")
+  [[ " ${state[*]} " == *'/.claude/.reread-state/ '* ]] || { printf '%s\n' "${state[@]}"; false; }
+
+  # A linked worktree that defers the tracked AGENTS.md reuses the shared block.
+  block "$expected" /.trellis/runtime "${state[@]}"
+  block "$existing" /.trellis/runtime /AGENTS.md "${state[@]}"
+  run compatible
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # An omitted entry must still be an exact tracked path.
+  git -C "$repo" rm -q --cached AGENTS.md
+  run compatible
+  [ "$status" -ne 0 ]
+  git -C "$repo" add AGENTS.md
+
+  # Only the planner's own patterns may end in "/".
+  block "$existing" /.trellis/runtime /AGENTS.md /vendor/ "${state[@]}"
+  run compatible
+  [ "$status" -ne 0 ]
+
+  # A block from a planner older than the state patterns lacks entries this
+  # attach needs, so it is not reused.
+  block "$existing" /.trellis/runtime /AGENTS.md
+  run compatible
+  [ "$status" -ne 0 ]
 }
 
 @test "untracked deferred AGENTS.md does not account for an omitted shared exclude entry" {

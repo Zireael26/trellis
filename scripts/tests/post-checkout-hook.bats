@@ -566,7 +566,7 @@ dispatcher_scripts() {
     case "$seen" in *" $file "*) continue ;; esac
     seen="$seen$file "
     case "$file" in
-      scripts/lib/release_verify.py|scripts/lib/registry_identity_batch.py)
+      scripts/lib/release_verify.py|scripts/lib/registry_identity_batch.py|scripts/check-project-agents-md.sh)
         # These helpers postdate some supported releases. Each is checked
         # whenever present, but an older release may legitimately lack it.
         grep -qF "paths+=($file)" "$REPO_ROOT/scripts/lib/attachment.sh" ||

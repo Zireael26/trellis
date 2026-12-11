@@ -7,7 +7,7 @@ argument-hint: <subsystem-or-test-path> [--goal]
 
 You are running a targeted **test-diet audit and consolidation pass** on `$ARGUMENTS` (`P51`, adapted from Vincent Koc's OpenClaw subsystem-by-subsystem test cleanup for local Mac Studio and connected Linux laptop execution).
 
-Agent-generated test suites steadily accumulate duplicate micro-tests, mock-wiring assertions, and repeated full-checkout setup ceremony. Left unchecked, net test LOC outgrows production code while missing real behavioral regressions. This command shrinks runtime and net test LOC **without** sacrificing behavioral coverage.
+Agent-generated test suites steadily accumulate duplicate micro-tests, mock-wiring assertions, and repeated full-checkout setup ceremony. Left unchecked, test LOC outgrows production code while missing real behavioral regressions. This command shrinks runtime and test LOC **without** sacrificing behavioral coverage.
 
 ## Scope & Loop Safety
 
@@ -45,7 +45,7 @@ Deletion heuristics:
 - **Trellis repository invariants (non-negotiable when running inside Trellis):**
   - `scripts/tests/suite-coverage.bats`: every `scripts/tests/*.bats`, `core-rules/hooks/tests/*.bats`, `core-rules/skills/*/tests/*.bats`, `core-rules/pi/tests/*.test.mjs`, and `native/trellis-hooks/tests/*.rs` file is inventoried automatically. Prefer consolidating `@test` blocks *inside* an existing suite; if retiring an entire `.bats` file, verify nothing references it (`scripts/lib/test-suites.sh`, `scripts/lib/push-test-map.py`, `scripts/tests/stage-weights.tsv`) and run `bats scripts/tests/suite-coverage.bats`.
   - `scripts/tests/bats-conditionals-lint.bats`: never write a bare `[[ ... ]]` statement inside Bats `@test` or helper functions on Bash 3.2 — guard with `|| false`.
-  - Respect the `+400` net test-LOC ratchet (`PROCESS_GATE_TEST_NET_BUDGET` in `core-rules/skills/process-gate/scripts/check-tests.sh`); a cleanup pass should produce a **negative** net test-LOC diff.
+  - A cleanup pass should produce a **negative** test-LOC diff.
 
 ### 4. Prove discriminating power (invert-to-verify)
 
@@ -68,4 +68,4 @@ Emit a concise summary table:
 ## What this command does NOT do
 
 - It does not delete security, containment, or regression tests merely because they are slow — optimize their fixture setup instead, or convert combinatorial permutations to property/differential tests (`P38`).
-- It does not lower coverage floors (`PROCESS_GATE_COVERAGE_FLOOR`) or disable `PROCESS_GATE_TEST_NET_BUDGET` to force a green gate.
+- It does not lower coverage floors (`PROCESS_GATE_COVERAGE_FLOOR`) to force a green gate.

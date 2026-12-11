@@ -40,7 +40,7 @@ Web stacks default to `pnpm` if `pnpm-lock.yaml` is present, `bun` if `bun.lock`
 
 When `typecheck`, `lint`, and `tests` are independent (and `PROCESS_GATE_TEST_COVERS_STATIC` has not folded static checks into the full battery), `check-tests.sh` executes them concurrently bounded by local host CPU cores and collects findings in deterministic order (`typecheck` → `lint` → `tests`). Set `PROCESS_GATE_SERIAL_CHECKS=1` to force sequential execution. Static read-only rows in `run-all.sh` likewise execute concurrently before `Tests & coverage`.
 
-For stateless JS/TS unit suites (`P50`), prefer Vitest `isolate: false` (or Node's native `--test` runner on Node 26 with built-in TypeScript stripping) and narrow in-memory fixtures over per-file VM re-initialization and full-project disk clones.
+For stateless JS/TS unit suites (`P50`), prefer Vitest `isolate: false` (or the fleet's pinned Node LTS and its native `--test` runner with built-in TypeScript stripping) and narrow in-memory fixtures over per-file VM re-initialization and full-project disk clones.
 
 Python projects auto-detect in this order: `uv.lock` → `uv run`, `pdm.lock` → `pdm run`, otherwise `pyproject.toml` alone → `python -m` (from the project's active venv). Default commands once a runner is selected:
 
@@ -84,9 +84,7 @@ PROCESS_GATE_COVERAGE_FLOOR=70  # warn below this
 
 Falling below floor: **warn** (don't block, but visible in verdict).
 
-## Net test-LOC growth ratchet (`P49`)
-
-On non-tag ranges where `base..head` resolves, `check-tests.sh` sums `git diff --numstat` added minus deleted lines across test paths (`*.bats`, `tests/**`, `__tests__/**`, `*test*`, `*spec*`). By default (`PROCESS_GATE_TEST_NET_BUDGET=400`, `PROCESS_GATE_TEST_NET_BUDGET_MODE=warn`), ranges adding more than `+400` net test lines emit a warning nudging table-driven consolidation (or `/test-cleanup`). Set `PROCESS_GATE_TEST_NET_BUDGET_MODE=block` in `local.config.sh` to enforce as a hard failure, or `off` to disable.
+## Tombstone test check
 
 On non-tag ranges, touched Bats blocks that only assert the absence of matches in tracked-source greps warn, never block. For a live security or compatibility contract, list the exact repo-relative suite path (one per line) in `tombstone-tests.denylist` beside `local.config.sh` under `.claude/skills/process-gate-local/` or `.agents/skills/process-gate-local/`. Only the range-base copies count.
 
@@ -626,6 +624,22 @@ The path is chosen before the battery runs, so a failing battery is never re-run
 `PROCESS_GATE_HEAVY_LAUNCHER` names the launcher (default: `trellis` on `PATH`). Typecheck, lint,
 coverage and the mutation spot-check are not gated. The battery always uses the heavy pool, never
 `--light`.
+
+### Process-gate overflow headroom (`process_gate_slots: 2`)
+
+With `process_gate_slots: 2` in `$TRELLIS_HOME/config.json` (default `1`), the primary gate uses reserved heavy slot `0` and a concurrent gate from a **different** physical Git repository may borrow one idle ordinary slot (`1..heavy_slots`) when host headroom passes two consecutive polls (5 s apart). `trellis heavy --check` validates only config and lock-directory setup; headroom is evaluated live during overflow waits, and both `trellis heavy --status` (`last-denial=...`) and waiting heartbeat lines (`reason=...`) print the denial class with the measured value and threshold.
+
+| Check | Denial class | Rule / default threshold | Config key / env override |
+|---|---|---|---|
+| 1-minute load | `load` | `1m load <= load_per_cpu × effective CPUs` (default `6`, e.g. `84.0` on 14 CPUs; Linux uses lower cgroup CPU quota) | `process_gate_overflow_load_per_cpu` / `TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU` |
+| Memory | `memory` | Available RAM `>= max(8 GiB, 25% of total RAM)`; on macOS also `kern.memorystatus_vm_pressure_level == 1`; on Linux also cgroup `memory.max`/`memory.high` | fixed (not configurable) |
+| Swap use | `swap` | Swap used `< 80%` of total swap (`0` when swap total is `0`) | fixed (not configurable) |
+| Swap activity | `swap` | Unchanged swap-in/swap-out counters across two polls (`max 0`) | waived after hold cap |
+| Free disk | `disk` | `df -Pk` (macOS) / `df -k` (Linux) available `>= max(disk_floor_gib, disk_floor_pct% of volume)` (defaults `20 GiB` and `5%`, e.g. `23.0 GiB` on a 460.4 GiB SSD; `0` disables percentage) on caller + holder worktree, slot dir, `TMPDIR`, local `unix://` `DOCKER_HOST` backing dir, and `TRELLIS_HEAVY_GATE_SCRATCH_DIRS` | `process_gate_overflow_disk_floor_gib` / `TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB`, `process_gate_overflow_disk_floor_pct` / `TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT` (`TRELLIS_HEAVY_GATE_SCRATCH_DIRS` adds paths) |
+| Stagger | `stagger` | Sole gate holder held `>= 30 s` | waived after hold cap |
+| Hold cap | — | Once sole holder has held `>= max_hold` s (default `1800`), a different repo is admitted on one fresh sample; waives `load`, swap activity and `stagger` (memory, swap use, disk, same-repo and `ordinary-full` still apply) | `process_gate_max_hold_seconds` / `TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS` |
+
+An invalid or empty override or unreadable config refuses the overflow with `config` while leaving the primary gate usable. Remote `DOCKER_HOST` (`tcp://`, `ssh://`) fails closed with `probe-unknown` unless `TRELLIS_HEAVY_GATE_SCRATCH_DIRS` names the backing directories.
 
 ## CI vs gate
 
