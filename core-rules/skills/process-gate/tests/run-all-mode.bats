@@ -125,6 +125,28 @@ teardown() {
   [ "$(grep -Fxc "$notice" <<< "$output")" -eq 1 ]
 }
 
+@test "render: Semgrep base comparison notices stay visible on pass and failure" {
+  local n1='semgrep: 2 finding(s) also present at base, not counted'
+  local n2='semgrep: parse error also present at base (pre-existing parser gap): 1 target(s)'
+  local n3='semgrep: base comparison unavailable; pre-existing findings not filtered'
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q %q %q\nexit "${STUB_RC_6:-0}"\n' "$n1" "$n2" "$n3" \
+    > "$STUB/scripts/check-security-diff.sh"
+  run_all merge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [ "$(grep -Fxc "$n1" <<< "$output")" -eq 1 ]
+  [ "$(grep -Fxc "$n2" <<< "$output")" -eq 1 ]
+  [ "$(grep -Fxc "$n3" <<< "$output")" -eq 1 ]
+
+  export STUB_RC_6=1
+  run_all merge
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+  [ "$(grep -Fxc "$n1" <<< "$output")" -eq 1 ]
+  [ "$(grep -Fxc "$n2" <<< "$output")" -eq 1 ]
+  [ "$(grep -Fxc "$n3" <<< "$output")" -eq 1 ]
+}
+
 @test "render: metadata selection and exact-input reuse receipts stay visible" {
   local receipt
   for receipt in 'Tests: narrowed (release-metadata: 3 files)' \
@@ -807,7 +829,9 @@ EOF
   git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
   git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 
-  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: change under split off"
+  printf 'code\n' > "$PROJECT_DIR/code.txt"
+  git -C "$PROJECT_DIR" add code.txt
+  git -C "$PROJECT_DIR" commit -qm "feat: change under split off"
   h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
 
   # Even if caller exports PROCESS_GATE_SPLIT=1 in env or sets it on the PR branch, base=0 wins!
@@ -1165,7 +1189,7 @@ EOF
   [[ "$output" == *'tests: stop escape:'*'unreadable last-verified.json'* ]] || { echo "$output"; false; }
 }
 
-@test "W15 M3: affected (fast-push) scope never satisfies merge, checks, or Stop-deferral consumers" {
+@test "W15 M3: affected (fast-push) satisfies Stop-deferral on a passing fast push, never on no-tests, merge, checks, or non-fast push" {
   cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
   local bare_remote="$BATS_TEST_TMPDIR/m3-origin.git"
   git init -q --bare -b main "$bare_remote"
@@ -1191,14 +1215,14 @@ EOF
   git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: m3 head"
   h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
 
-  # 1. Stop-deferral record for tests on head: affected (fast-push) does NOT satisfy pg_stop_deferral_guard -> blocks!
+  # 1. Stop-deferral record for tests on head: passing affected (fast-push) satisfies pg_stop_deferral_guard (merge/checks runs full).
   printf '{"schema_version":1,"head":"%s","tree_fingerprint":"%s tree","stop_key":"","checks_run":0,"commands":[],"harness":"claude","verified_at":"","unverified":"deferred to the push gate","deferred":["package test script"],"tree_clean":true}\n' \
     "$h" "$h" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
   chmod 600 "$PROJECT_DIR/.git/trellis-local/last-verified.json"
 
   run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
-  [ "$status" -eq 1 ] || { echo "affected (fast-push) satisfied stop deferral: $output"; false; }
-  [[ "$output" == *'tests: stop deferral:'* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "passing affected (fast-push) did not satisfy stop deferral: $output"; false; }
+  [[ "$output" != *'tests: stop deferral:'* ]] || { echo "$output"; false; }
   [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; false; }
   rm -f "$PROJECT_DIR/.git/trellis-local/last-verified.json"
 
@@ -1207,6 +1231,73 @@ EOF
   for strict_mode in merge checks push; do
     run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=$strict_mode --range='$b..$h'"
     [ "$status" -eq 1 ] || { echo "$strict_mode accepted affected (fast-push) without fast-push active: $output"; false; }
+  done
+}
+
+@test "push: gate-config-only range skips broken BASE battery with warn and runs cheap rows; extra file, twin drift, and merge mode run battery" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bat_mark="$BATS_TEST_TMPDIR/cfg-only-bat"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local" "$PROJECT_DIR/.agents/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$bat_mark' && exit 1"
+EOF
+  cp "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" \
+    "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" add .claude .agents
+  git -C "$PROJECT_DIR" commit -qm "chore: broken base config"
+  local b h
+  b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # Positive case: identical twins of local.config.sh updated -> push warns and skips battery; banner and cheap rows run.
+  git -C "$PROJECT_DIR" switch -qc fix/gate-timeout "$b"
+  printf 'PROCESS_GATE_TEST_TIMEOUT=7200\n' >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  cp "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" \
+    "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -qam "chore: raise timeout in both twins"
+  h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  rm -f "$bat_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --range='$b..$h'"
+  [ "$status" -eq 2 ] || { echo "expected NEEDS CHANGES (2), got $status: $output"; false; }
+  [ ! -f "$bat_mark" ] || { echo "battery ran on gate-config-only push: $output"; false; }
+  [[ "$output" == *"gate config changed in range: gated with BASE config; merge requires gate-config-approved: $h"* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: deferred: gate-config-only push (merge runs the suite)'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: NEEDS CHANGES'* ]] || { echo "$output"; false; }
+
+  # Cheap always-hard failure (e.g. Secrets) still blocks a gate-config-only push.
+  STUB_RC_1=1 run bash -c "cd '$PROJECT_DIR' && STUB_RC_1=1 TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --range='$b..$h'"
+  [ "$status" -eq 1 ] && [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "secrets failure did not block: $output"; false; }
+
+  # Twins that differ at head run the BASE test battery and fail.
+  git -C "$PROJECT_DIR" switch -qc fix/twin-drift "$b"
+  printf 'PROCESS_GATE_TEST_TIMEOUT=7200\n' >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -qam "chore: drift one twin"
+  rm -f "$bat_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --range='$b..HEAD'"
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "twin drift did not run battery: $output"; false; }
+
+  # One extra file alongside identical twins runs the BASE test battery and fails.
+  git -C "$PROJECT_DIR" switch -qc fix/extra-file "$h"
+  printf 'x\n' > "$PROJECT_DIR/extra.txt"
+  git -C "$PROJECT_DIR" add extra.txt
+  git -C "$PROJECT_DIR" commit -qm "chore: add extra file"
+  rm -f "$bat_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --range='$b..HEAD'"
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "extra file did not run battery: $output"; false; }
+
+  # Checks mode (and merge mode once approved, or tag-push / target=main) runs the suite or blocks.
+  rm -f "$bat_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=checks --range='$b..$h'"
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "checks mode did not run battery: $output"; false; }
+
+  # Forged gate-config-only scope in merge, checks, tag-push, or target=main fails closed in run-all.sh.
+  printf '#!/usr/bin/env bash\necho "warn Tests & coverage"\necho "  Tests: deferred: gate-config-only push (merge runs the suite)"\nexit 2\n' > "$STUB/scripts/check-tests.sh"
+  for bad_args in "--mode=checks" "--mode=push --tag-push"; do
+    run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' $bad_args --range='$b..$h'"
+    [ "$status" -eq 1 ] || { echo "$bad_args accepted forged gate-config-only scope: $output"; false; }
   done
 }
 

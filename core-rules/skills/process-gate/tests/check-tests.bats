@@ -2652,3 +2652,195 @@ EOF
   [[ "$output" == *'tests: stop deferral:'* ]] || { echo "$output"; false; }
   [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
 }
+
+@test "stop deferral guard: affected (fast-push) satisfies deferred tests only when pg_fast_push=1 and pg_tests_passed=1; no-tests still refuses" {
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'SH'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD='exit 9'
+PROCESS_GATE_FAST_TEST_CMD='true'
+SH
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local/local.config.sh
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm split-base
+  local split_base head
+  split_base="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'x = 1\n' > "$PROJECT_DIR/app.js"
+  git -C "$PROJECT_DIR" add app.js
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm split-head
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # Passing fast-push test command satisfies a deferred test record on head.
+  seed_stop_deferral true "$head" 'package test script'
+  run_gate "--range=$split_base..$head" --mode=push --fast-push "--split-base=$split_base"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+
+  # A fast-push command that reports no-tests docs-only still refuses a deferred test record.
+  printf 'printf "PG_TESTS_RECEIPT no-tests docs-only\\n" > "$PG_TESTS_RECEIPT_FILE"\n' > "$PROJECT_DIR/fast-notests.sh"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'SH'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD='exit 9'
+PROCESS_GATE_FAST_TEST_CMD='bash fast-notests.sh'
+SH
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local/local.config.sh fast-notests.sh
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm split-base-notests
+  split_base="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'x = 2\n' > "$PROJECT_DIR/app.js"
+  git -C "$PROJECT_DIR" add app.js
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm split-head-notests
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  seed_stop_deferral true "$head" 'package test script'
+  run_gate "--range=$split_base..$head" --mode=push --fast-push "--split-base=$split_base"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: no-tests: docs-only'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'* ]] || { echo "$output"; false; }
+
+  # Unit-pin pg_stop_deferral_guard directly: pg_fast_push=0 or pg_tests_passed=0 must refuse.
+  run bash -c '
+    set -euo pipefail
+    eval "$(awk "/^pg_stop_deferred_names\\(\\)/,/^}/; /^pg_stop_deferral_guard\\(\\)/,/^}/" "$1")"
+    PROJECT_DIR="$2"
+    docs_head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    pg_typecheck_passed=1; pg_lint_passed=1; gate_config_only_push=0; pg_push_mode=1
+    docs_only_files=""; release_metadata_class=""; static_checks_in_battery=""; PG_REUSED_VERDICT=""
+    pg_autodetect_complete=1; tests_scope="affected (fast-push)"
+
+    pg_fast_push=0; pg_tests_passed=1; findings=(); worst=pass
+    pg_stop_deferral_guard
+    [ "$worst" = fail ] || { echo "admitted with pg_fast_push=0: $pg_deferral_finding"; exit 1; }
+
+    pg_fast_push=1; pg_tests_passed=0; findings=(); worst=pass
+    pg_stop_deferral_guard
+    [ "$worst" = fail ] || { echo "admitted with pg_tests_passed=0: $pg_deferral_finding"; exit 1; }
+
+    pg_fast_push=1; pg_tests_passed=1; findings=(); worst=pass
+    pg_stop_deferral_guard
+    [ "$worst" = pass ] && [ -z "$pg_deferral_finding" ] || { echo "refused valid fast-push: $pg_deferral_finding"; exit 1; }
+  ' _ "$SCRIPT" "$PROJECT_DIR"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "gate-config-only push: skips battery and warns on identical twins, runs typecheck/lint, satisfies stop deferral, and runs full on extra files, twin drift, or non-push modes" {
+  local bat_mark="$BATS_TEST_TMPDIR/battery-ran" tc_mark="$BATS_TEST_TMPDIR/tc-ran" lint_mark="$BATS_TEST_TMPDIR/lint-ran"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local" "$PROJECT_DIR/.agents/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<SH
+PROCESS_GATE_TYPECHECK_CMD="touch '$tc_mark'"
+PROCESS_GATE_LINT_CMD="touch '$lint_mark'"
+PROCESS_GATE_TEST_CMD="touch '$bat_mark' && exit 1"
+PROCESS_GATE_TEST_COVERS_STATIC=("touch '$bat_mark' && exit 1" "touch '$tc_mark'" "touch '$lint_mark'")
+PROCESS_GATE_TEST_TIMEOUT=1
+SH
+  cp "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" \
+    "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  printf 'src\n' > "$PROJECT_DIR/src.txt"
+  git -C "$PROJECT_DIR" add .claude .agents src.txt
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm broken-base
+  local base head
+  base="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # 1. Positive case: both twins of local.config.sh and quarantine.tsv updated identically; Stop deferral present.
+  git -C "$PROJECT_DIR" checkout -qb fix/cfg "$base"
+  sed 's/PROCESS_GATE_TEST_TIMEOUT=1/PROCESS_GATE_TEST_TIMEOUT=7200/' \
+    "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" > "$BATS_TEST_TMPDIR/cfg.new"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  printf 'tests/a.bats::flaky\treason\t2026-12-10\t2026-12-20\n' \
+    > "$PROJECT_DIR/.claude/skills/process-gate-local/quarantine.tsv"
+  cp "$PROJECT_DIR/.claude/skills/process-gate-local/quarantine.tsv" \
+    "$PROJECT_DIR/.agents/skills/process-gate-local/quarantine.tsv"
+  git -C "$PROJECT_DIR" add .claude .agents
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "chore: raise gate test timeout"
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  seed_stop_deferral true "$head" 'package test script'
+
+  rm -f "$bat_mark" "$tc_mark" "$lint_mark"
+  # Even if an attacker sets an env var claiming gate_config_only_push, only git objects decide.
+  run_gate "--range=$base..$head" --mode=push
+  [ "$status" -eq 2 ] || { echo "expected warn (2), got $status: $output"; false; }
+  [ ! -f "$bat_mark" ] || { echo "battery ran on gate-config-only push: $output"; false; }
+  [ -f "$tc_mark" ] && [ -f "$lint_mark" ] || { echo "typecheck/lint skipped despite covers_static: $output"; false; }
+  [[ "$output" == *'Tests: deferred: gate-config-only push (merge runs the suite)'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+  rm -f "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+
+  # 2. Merge, checks, tag-push, and --target=main all still run the test suite.
+  for args in "--mode=merge" "--mode=checks" "--mode=push --tag-push" "--mode=push --target=main"; do
+    rm -f "$bat_mark" "$tc_mark" "$lint_mark"
+    # shellcheck disable=SC2086
+    run_gate "--range=$base..$head" $args
+    [ "$status" -eq 1 ] || { echo "expected suite failure for $args, got $status: $output"; false; }
+    [ -f "$bat_mark" ] || { echo "battery did not run for $args: $output"; false; }
+    [[ "$output" != *'gate-config-only push'* ]] || { echo "$output"; false; }
+  done
+
+  # 3. Twins that differ at head (only .claude edited while .agents still exists at head) run the full battery.
+  git -C "$PROJECT_DIR" checkout -qb fix/twin-drift "$base"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local/local.config.sh
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "chore: update one twin only"
+  rm -f "$bat_mark"
+  run_gate "--range=$base..HEAD" --mode=push
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "twin drift did not run battery: $output"; false; }
+
+  # 3b. A one-sided add (quarantine.tsv in .claude only) while both twin dirs exist runs the full battery.
+  git -C "$PROJECT_DIR" checkout -qb fix/one-sided "$base"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  printf 'tests/a.bats::flaky\treason\t2026-12-10\t2026-12-20\n' \
+    > "$PROJECT_DIR/.claude/skills/process-gate-local/quarantine.tsv"
+  git -C "$PROJECT_DIR" add .claude .agents
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "chore: quarantine in one twin only"
+  rm -f "$bat_mark"
+  run_gate "--range=$base..HEAD" --mode=push
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "one-sided twin add did not run battery: $output"; false; }
+
+  # 4. One extra file (including a file changed and reverted earlier in the range) runs the full battery.
+  git -C "$PROJECT_DIR" checkout -qb fix/extra "$base"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  cp "$BATS_TEST_TMPDIR/cfg.new" "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  printf 'extra\n' > "$PROJECT_DIR/extra.txt"
+  git -C "$PROJECT_DIR" add .claude .agents extra.txt
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "chore: config plus extra file"
+  rm -f "$bat_mark"
+  run_gate "--range=$base..HEAD" --mode=push
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "extra file did not run battery: $output"; false; }
+
+  git -C "$PROJECT_DIR" rm -q extra.txt
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "chore: revert extra file"
+  rm -f "$bat_mark"
+  run_gate "--range=$base..HEAD" --mode=push
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "reverted extra file in history did not run battery: $output"; false; }
+
+  # 5. Merge commit inside range and empty range run the full battery.
+  git -C "$PROJECT_DIR" checkout -qb fix/side "$base"
+  printf '# comment\n' >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  cp "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" \
+    "$PROJECT_DIR/.agents/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -qam "chore: side config"
+  git -C "$PROJECT_DIR" checkout -q fix/cfg
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false merge -q --no-ff -X ours --no-edit fix/side
+  rm -f "$bat_mark"
+  run_gate "--range=$base..HEAD" --mode=push
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "merge commit range did not run battery: $output"; false; }
+
+  rm -f "$bat_mark"
+  gate_config_only_push=1 run_gate "--range=$base..$base" --mode=push
+  [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "empty range or env var skipped battery: $output"; false; }
+}

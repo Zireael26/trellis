@@ -218,6 +218,7 @@ auto_missing_suites=""
 auto_inventory_unavailable=0
 auto_cargo_clippy=0
 pg_deferral_finding=""
+gate_config_only_push=0
 
 # Stop deferral guard (option A, 2026-12-08). A Stop whose only gap was a
 # by-design deferral passes with an unverified record in
@@ -339,9 +340,15 @@ pg_stop_deferral_guard() {
   done <<< "$names"
   # A docs-only or release-metadata range ran no project suite, whatever the
   # targeted command reported. Partial, unknown or not-run scopes miss suites.
+  # Under PROCESS_GATE_SPLIT=1, a passing fast-push test command satisfies the
+  # push leg (merge/checks requires Tests: full); a gate-config-only push
+  # changed no project code from the base.
   if [ -z "${docs_only_files:-}" ] && [ -z "${release_metadata_class:-}" ] && [ "${pg_autodetect_complete:-1}" -eq 1 ]; then
     case "$scope" in
       full|'narrowed: '*) [ "${pg_tests_passed:-0}" -eq 1 ] && tests_ok=1 ;;
+      'affected (fast-push)') [ "${pg_fast_push:-0}" -eq 1 ] && [ "${pg_tests_passed:-0}" -eq 1 ] && tests_ok=1 ;;
+      'deferred: gate-config-only push (merge runs the suite)')
+        [ "${gate_config_only_push:-0}" -eq 1 ] && [ "${pg_push_mode:-0}" -eq 1 ] && tests_ok=1 ;;
       'reused: configured command') { [ "${pg_tests_passed:-0}" -eq 1 ] || [ -n "${PG_REUSED_VERDICT:-}" ]; } && tests_ok=1 ;;
     esac
   fi
@@ -1042,11 +1049,186 @@ if [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
   fi
 fi
 
+# Gate-config-only push path. When an unprotected, non-tag push range changes
+# only process-gate data files (local.config.sh and/or quarantine.tsv in the
+# two harness twins) over a linear ancestor history and any file name present
+# at head in both twins has the same blob ID, skip the test battery at push and
+# warn: the base config itself may be what the PR fixes, the code at head is
+# the base code, and merge/checks runs the full suite. Doubt runs full.
+pg_gate_config_only_eval() {
+  local base="$docs_base" head="$docs_head"
+  [ "$pg_push_mode" -eq 1 ] && [ "$tag_push" -eq 0 ] && [ "$protected_push" -eq 0 ] &&
+    [ "$pg_push_scope" != full ] && [ -z "$docs_only_files" ] &&
+    [ -n "$base" ] && [ -n "$head" ] && [ "$base" = "${PG_CONFIG_BASE:-}" ] &&
+    [ "$base" != "$head" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -I -B -c '
+import os, re, subprocess, sys, unicodedata
+from pathlib import Path
+
+OID = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+ALLOWED = {
+    b".claude/skills/process-gate-local/local.config.sh",
+    b".agents/skills/process-gate-local/local.config.sh",
+    b".claude/skills/process-gate-local/quarantine.tsv",
+    b".agents/skills/process-gate-local/quarantine.tsv",
+}
+NAMES = ("local.config.sh", "quarantine.tsv")
+
+def refuse():
+    sys.exit(1)
+
+def git(*args, cwd=None):
+    res = subprocess.run(
+        ("git", "--no-replace-objects", "--literal-pathspecs", *args),
+        cwd=cwd, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if res.returncode or res.stderr:
+        refuse()
+    return res.stdout
+
+def records(data):
+    if not data:
+        return []
+    parts = data.split(b"\0")
+    if parts.pop() or not all(parts):
+        refuse()
+    return parts
+
+def text_blob(oid):
+    try:
+        text = git("cat-file", "blob", oid).decode("utf-8")
+    except UnicodeError:
+        refuse()
+    if any(unicodedata.category(c) == "Cc" and c not in "\t\r\n" for c in text):
+        refuse()
+    if text.lstrip("\ufeff").startswith(("version https://git-lfs", "version https://hawser.github.com/spec/")):
+        refuse()
+
+def changed_paths(parent, commit, checked):
+    entries = records(git("diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames",
+                          "--no-commit-id", "--no-ext-diff", "--ignore-submodules=none",
+                          parent, commit, "--"))
+    if len(entries) % 2:
+        refuse()
+    paths = set()
+    for meta, path in zip(entries[::2], entries[1::2]):
+        if path not in ALLOWED or path in paths:
+            refuse()
+        paths.add(path)
+        src, dst, old, new, status = meta.split(b" ")
+        if status == b"A":
+            if src != b":000000" or dst not in (b"100644", b"100755"):
+                refuse()
+        elif status == b"M":
+            if src not in (b":100644", b":100755") or dst not in (b"100644", b"100755"):
+                refuse()
+        elif status == b"D":
+            if src not in (b":100644", b":100755") or dst != b"000000":
+                refuse()
+        else:
+            refuse()
+        for mode, oid in ((src, old), (dst, new)):
+            if not OID.fullmatch(oid) or len(oid) != len(commit) or (not oid.strip(b"0")) != mode.endswith(b"000000"):
+                refuse()
+            if oid.strip(b"0") and oid not in checked:
+                text_blob(oid)
+                checked.add(oid)
+    return paths
+
+def twin_blobs_at_head(head, twin):
+    current_oid = head
+    for step in (twin, "skills", "process-gate-local"):
+        found_oid = None
+        for entry in records(git("ls-tree", "-z", current_oid)):
+            meta, sep, name_b = entry.partition(b"\t")
+            if not sep:
+                refuse()
+            name = name_b.decode("utf-8", errors="surrogateescape")
+            if name.casefold() == step.casefold():
+                if name != step:
+                    refuse()
+                mode, kind, oid = meta.split(b" ")
+                if (mode, kind) != (b"040000", b"tree") or not OID.fullmatch(oid):
+                    refuse()
+                found_oid = oid
+        if found_oid is None:
+            return None
+        current_oid = found_oid
+    blobs = {}
+    wanted = {n.casefold(): n for n in NAMES}
+    for entry in records(git("ls-tree", "-z", current_oid)):
+        meta, sep, name_b = entry.partition(b"\t")
+        if not sep:
+            refuse()
+        name = name_b.decode("utf-8", errors="surrogateescape")
+        canonical = wanted.get(name.casefold())
+        if canonical is not None:
+            if name != canonical:
+                refuse()
+            mode, kind, oid = meta.split(b" ")
+            if kind != b"blob" or mode not in (b"100644", b"100755") or not OID.fullmatch(oid):
+                refuse()
+            blobs[canonical] = oid
+    return blobs
+
+try:
+    base = sys.argv[1].encode("ascii")
+    head = sys.argv[2].encode("ascii")
+    if not OID.fullmatch(base) or not OID.fullmatch(head) or len(base) != len(head) or base == head:
+        refuse()
+    root = Path.cwd()
+    top = git("rev-parse", "--show-toplevel", cwd=root).removesuffix(b"\n")
+    if Path(os.fsdecode(top)).resolve(strict=True) != root:
+        refuse()
+    if git("for-each-ref", "--format=%(refname)", "refs/replace/"):
+        refuse()
+    grafts = Path(os.fsdecode(git("rev-parse", "--git-path", "info/grafts").removesuffix(b"\n")))
+    if os.path.lexists(grafts) and grafts.read_bytes():
+        refuse()
+
+    commits = [head]
+    current = head
+    touched, checked = set(), set()
+    while current != base:
+        header, sep, _body = git("cat-file", "commit", current).partition(b"\n\n")
+        parents = [line[7:] for line in header.split(b"\n") if line.startswith(b"parent ")]
+        if not sep or len(parents) != 1 or not OID.fullmatch(parents[0]) or len(parents[0]) != len(head):
+            refuse()
+        parent = parents[0]
+        if parent in commits:
+            refuse()
+        touched.update(changed_paths(parent, current, checked))
+        commits.append(parent)
+        current = parent
+    net = changed_paths(base, head, checked)
+    if not net or not net <= touched:
+        refuse()
+
+    claude_blobs = twin_blobs_at_head(head, ".claude")
+    agents_blobs = twin_blobs_at_head(head, ".agents")
+    # Where both twin dirs exist at head, they must hold the same files with
+    # the same blobs: a one-sided add or delete is drift, not config.
+    if claude_blobs is not None and agents_blobs is not None and claude_blobs != agents_blobs:
+        refuse()
+except Exception:
+    refuse()
+' "$base" "$head" >/dev/null 2>&1
+}
+
+if pg_gate_config_only_eval; then
+  gate_config_only_push=1
+  tests_scope='deferred: gate-config-only push (merge runs the suite)'
+  findings+=("tests: gate-config-only push — test battery deferred to merge")
+  [ "$worst" != pass ] || worst=warn
+fi
+
 # Optional selector is trusted BASE code, used only for explicit branch pushes.
 # Its diagnostic header is not a receipt: the command reports through the
 # gate-range interface. An absent or undecidable map leaves the command full.
 diff_tests_count=0
-if [ -z "$docs_only_files" ] && [ -n "$_pg_tests_base" ] &&
+if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ] && [ -n "$_pg_tests_base" ] &&
    [ "$pg_push_scope" = branch ] && [ -n "${PROCESS_GATE_TEST_MAP:-}" ]; then
   if [ "$(git rev-parse HEAD)" != "$_pg_tests_head" ]; then
     printf 'process-gate: full tests — HEAD differs from pushed range head\n' >&2
@@ -1071,7 +1253,7 @@ fi
 # checkout, a different gated HEAD, a tag push or `.trellis.json`
 # gate.verdict_reuse=false misses and runs the command.
 pg_autodetect_complete=1
-if [ -z "$docs_only_files" ]; then
+if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ]; then
   if [ "$auto_inventory_unavailable" -eq 1 ]; then
     pg_autodetect_complete=0
     findings+=("tests: tracked suite inventory unavailable; autodetection could not determine project-wide coverage")
@@ -1103,13 +1285,13 @@ fi
 # intent so a failure invalidates passes for the same tree and command.
 # Tag pushes keep their own verified path.
 pg_verdict_reuse=0
-if [ "$pg_push_scope" != full ] && [ "$pg_autodetect_complete" -eq 1 ] && [ "$pg_fast_push" -eq 0 ]; then
+if [ "$pg_push_scope" != full ] && [ "$pg_autodetect_complete" -eq 1 ] && [ "$pg_fast_push" -eq 0 ] && [ "$gate_config_only_push" -eq 0 ]; then
   pg_verdict_reuse=1
 fi
 pg_verdict_errors=()
 pg_verdict_untracked=""
 if [ "$pg_fast_push" -eq 0 ] && [ "$tag_push" -eq 0 ] && [ "$diff_tests_count" -eq 0 ] && [ -z "$docs_only_files" ] &&
-  [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
+  [ "$gate_config_only_push" -eq 0 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
   # shellcheck source=lib/diff-base.sh
   . "$SKILL_DIR/scripts/lib/diff-base.sh"
   if db_resolve --range="$RANGE" >/dev/null 2>&1 && [ -n "$DB_HEAD_SHA" ]; then
@@ -1313,7 +1495,7 @@ pg_heavy_preflight() {
 # A narrowed range's tests command or the fast push profile is light: it never
 # waits for a heavy slot.
 if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ] && [ -z "$docs_only_files" ] &&
-  [ -z "$PG_REUSED_VERDICT" ] && [ -z "$PG_TAG_VERDICT" ]; then
+  [ "$gate_config_only_push" -eq 0 ] && [ -z "$PG_REUSED_VERDICT" ] && [ -z "$PG_TAG_VERDICT" ]; then
   pg_heavy_preflight
 fi
 
@@ -1741,12 +1923,12 @@ pg_collect_check_stage() {
 # policy can even name the same command, but a narrowed run keeps local checks.
 static_checks_in_battery=""
 run_tests_stage=0
-if [ -z "$pg_verdict_untracked" ] && [ -z "$PG_REUSED_VERDICT" ] &&
+if [ "$gate_config_only_push" -eq 0 ] && [ -z "$pg_verdict_untracked" ] && [ -z "$PG_REUSED_VERDICT" ] &&
   { [ -z "$docs_only_files" ] || [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; }; then
   run_tests_stage=1
 fi
 
-if [ -z "$docs_only_files" ] && [ "${#PROCESS_GATE_TEST_COVERS_STATIC[@]}" -eq 3 ] &&
+if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ] && [ "${#PROCESS_GATE_TEST_COVERS_STATIC[@]}" -eq 3 ] &&
   [ -n "${PROCESS_GATE_TEST_CMD:-}" ] &&
   [ "$PROCESS_GATE_TEST_CMD" = "${PROCESS_GATE_TEST_COVERS_STATIC[0]}" ] &&
   [ "${PROCESS_GATE_TYPECHECK_CMD:-}" = "${PROCESS_GATE_TEST_COVERS_STATIC[1]}" ] &&
@@ -1868,7 +2050,7 @@ done
 # the once-only unbounded warn when no runner exists), so a hung reporter is
 # killed at the ceiling exactly like a hung declared check. A narrowed range
 # skips it with the battery it reports on.
-if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z "$docs_only_files" ]; then
+if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ]; then
   set +e
   if [ -n "$PG_TIMEOUT_RUNNER" ]; then
     cov_out="$(run_with_timeout "$PROCESS_GATE_CHECK_TIMEOUT" bash -c "$PROCESS_GATE_COVERAGE_CMD" 2>&1)"; cov_rc=$?
@@ -1938,7 +2120,7 @@ pg_check_tombstone_tests
 # checkout is never edited. Unsupported/inconclusive/surviving probes WARN; they
 # never turn a passing baseline into a hard failure.
 mutation_result=""
-if [ "$pg_fast_push" -eq 0 ] && [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" ] && [ "$worst" != "fail" ] && [ -z "$docs_only_files" ]; then
+if [ "$pg_fast_push" -eq 0 ] && [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" ] && [ "$worst" != "fail" ] && [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ]; then
   mutation_timeout="${PROCESS_GATE_MUTATION_TIMEOUT:-30}"
   mutation_skip=""
   mutation_target=""

@@ -91,6 +91,8 @@ PROCESS_GATE_STACK_PROFILE="web-next"
 
 If `local.config.sh` is missing the canonical scripts use sensible defaults and warn that no stack profile is declared.
 
+**Push test range and receipt interface.** On an explicit `--mode=push` range (when verdict reuse is not tracking the run, including `PROCESS_GATE_FAST_TEST_CMD` under `PROCESS_GATE_SPLIT=1`), `check-tests.sh` exports `PG_TESTS_BASE` and `PG_TESTS_HEAD` (full commit SHAs of the resolved range endpoints; `a...b` uses `merge-base(a, b)`) and `PG_TESTS_RECEIPT_FILE` (a private temp path) to the test command only, clearing any caller-supplied values. The command may optionally write one newline-terminated line (`<= 128` bytes) to `PG_TESTS_RECEIPT_FILE`: `PG_TESTS_RECEIPT full`, `PG_TESTS_RECEIPT narrowed <N>` (`N >= 1`), or `PG_TESTS_RECEIPT no-tests docs-only`; malformed or multi-line receipts fail the row, and omitting a receipt keeps the default scope (`affected (fast-push)` for `PROCESS_GATE_FAST_TEST_CMD`, `full` otherwise; details in [`references/tests.md`](references/tests.md)).
+
 ### Gate config is read from the range base, as data
 
 Gate config is read from the BASE of the gated range — `a` in `a..b`, the

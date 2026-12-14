@@ -1163,7 +1163,7 @@ pg_tests_scope_records() {
   local line kind n expected='' docs_count=0 child_count=0 bad=0 report=''
   local oid='([0-9a-f]{40}|[0-9a-f]{64})'
   local context_re="^  (tests: docs-policy v1 base=$oid head=$oid policy=$oid paths=([1-9][0-9]*) battery=(not-required|targeted))$"
-  local scope_re='^  Tests: (full|partial|not run|unknown|affected \(fast-push\)|deferred \(push-cap\)|reused: configured command|narrowed: [1-9][0-9]* selected|no-tests: docs-only|narrowed \((docs-only|release-metadata): [1-9][0-9]* files\))$'
+  local scope_re='^  Tests: (full|partial|not run|unknown|affected \(fast-push\)|deferred \(push-cap\)|deferred: gate-config-only push \(merge runs the suite\)|reused: configured command|narrowed: [1-9][0-9]* selected|no-tests: docs-only|narrowed \((docs-only|release-metadata): [1-9][0-9]* files\))$'
   docs_policy_record=''
   tests_scope=unknown
   while IFS= read -r line; do
@@ -1188,6 +1188,8 @@ pg_tests_scope_records() {
   case "$tests_scope" in
     'affected (fast-push)'|'deferred (push-cap)')
       [ "$PG_FAST_PUSH" = true ] || bad=1 ;;
+    'deferred: gate-config-only push (merge runs the suite)')
+      { [ "$PG_MODE" = push ] && [ "$PG_TARGET_MAIN" = false ] && [ "${#_pg_tag_args[@]}" -eq 0 ]; } || bad=1 ;;
     'no-tests: docs-only')
       # The existing child receipt has its own provenance, never a docs policy.
       if [ "$child_count" -eq 1 ] && [ "$docs_count" -eq 0 ] && [ "$PG_MODE" = push ]; then
@@ -1292,10 +1294,10 @@ if [ "${RESULTS[2]}" = pass ]; then
   bypass_coverage="$(printf '%s\n' "${FINDINGS[2]}" | grep -E '^  (Bypass|Husky) coverage:' || true)"
   [ -z "$bypass_coverage" ] || printf '%s\n\n' "$bypass_coverage"
 fi
-# A passing security row would otherwise hide the diff's parse coverage note.
+# A passing security row would otherwise hide the diff's parse and base-compare notes.
 if [ "${RESULTS[6]}" = pass ]; then
-  bundle_notice="$(printf '%s\n' "${FINDINGS[6]}" | grep -E '^semgrep: PartialParsing skipped \(minified/generated bundle\): [1-9][0-9]* target\(s\)$' || true)"
-  [ -z "$bundle_notice" ] || printf '%s\n\n' "$bundle_notice"
+  semgrep_notice="$(printf '%s\n' "${FINDINGS[6]}" | grep -E '^semgrep: (PartialParsing skipped \(minified/generated bundle\): [1-9][0-9]* target\(s\)|[1-9][0-9]* finding\(s\) also present at base, not counted|parse error also present at base \(pre-existing parser gap\): [1-9][0-9]* target\(s\)|base comparison unavailable; pre-existing findings not filtered)$' || true)"
+  [ -z "$semgrep_notice" ] || printf '%s\n\n' "$semgrep_notice"
 fi
 # Cache identity and the tag rerun supplement the canonical scope; neither is
 # parsed as a second Tests scope or allowed to override its result.

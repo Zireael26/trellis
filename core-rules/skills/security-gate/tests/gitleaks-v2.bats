@@ -23,18 +23,30 @@ fi
 
 report=""
 source_dir=""
+config_path=""
 no_git=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --report-path) report="$2"; shift 2 ;;
     --source) source_dir="$2"; shift 2 ;;
+    --config) config_path="$2"; shift 2 ;;
     --no-git) no_git=1; shift ;;
     *) shift ;;
   esac
 done
 
 if [ "$no_git" -eq 1 ]; then
+  if [ -n "${GITLEAKS_NO_GIT_INVOCATION_LOG:-}" ]; then
+    printf 'source=%s\npwd=%s\nconfig=%s\n' "$source_dir" "$PWD" "$config_path" > "$GITLEAKS_NO_GIT_INVOCATION_LOG"
+  fi
+  if [ -n "${GITLEAKS_NO_GIT_EFFECTIVE_CONFIG:-}" ] && [ -n "$config_path" ] && [ -f "$config_path" ]; then
+    cp "$config_path" "$GITLEAKS_NO_GIT_EFFECTIVE_CONFIG"
+  fi
   case "${GITLEAKS_MODE:-normal}" in
+    relative-file)
+      printf '%s\n' '[{"RuleID":"generic-api-key","Description":"relative secret","File":"docs/REVIEW.md","StartLine":5,"Commit":"","Fingerprint":"docs/REVIEW.md:generic-api-key:5"}]' > "$report"
+      exit 1
+      ;;
     error-current)
       printf '%s\n' 'current scanner diagnostic sentinel' >&2
       printf '%s\n' '[]' > "$report"
@@ -345,4 +357,154 @@ assert doc["llm"]["provider"] == "openai", doc["llm"]
 assert doc["llm"]["model"] == "openai-sentinel", doc["llm"]
 ' "$baseline"
   [ "$status" -eq 0 ]
+}
+
+@test "current-tree scan runs inside CURRENT_SOURCE with --source . and normalizes relative File paths" {
+  out="$TEST_ROOT/gitleaks.jsonl"
+  inv_log="$TEST_ROOT/no-git-invocation.log"
+  printf '[allowlist]\ndescription = "custom"\n' > "$PROJECT/.gitleaks.toml"
+
+  run env PATH="$BIN:$PATH" GITLEAKS_NO_GIT_INVOCATION_LOG="$inv_log" \
+    bash "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$PROJECT" "$out"
+  [ "$status" -eq 0 ]
+
+  run python3 - "$inv_log" "$PROJECT" <<'PY'
+import os, sys
+kv = dict(line.rstrip("\n").split("=", 1) for line in open(sys.argv[1]))
+project = os.path.realpath(sys.argv[2])
+assert kv["source"] == ".", kv
+assert os.path.realpath(kv["pwd"]) != project, kv
+assert os.path.basename(kv["pwd"]) == "current-tree", kv
+assert kv["config"].startswith("/"), kv
+assert os.path.realpath(kv["config"]) != os.path.realpath(os.path.join(project, ".gitleaks.toml")), kv
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # Non-git directory invoked from a nested subdirectory: relative File from
+  # `--source .` must resolve against CURRENT_SOURCE, never the caller's cwd.
+  nongit="$TEST_ROOT/nongit"
+  mkdir -p "$nongit/subdir" "$nongit/docs"
+  printf 'x\n' > "$nongit/docs/REVIEW.md"
+  out_nongit="$TEST_ROOT/nongit.jsonl"
+  run env PATH="$BIN:$PATH" GITLEAKS_MODE=relative-file \
+    bash -c 'cd "$1" && exec bash "$2" "$3" "$4"' _ \
+    "$nongit/subdir" "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$nongit" "$out_nongit"
+  [ "$status" -eq 0 ]
+  run python3 -c '
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+current = [r for r in rows if r["bucket"] == "findings"]
+assert len(current) == 1 and current[0]["file"] == "docs/REVIEW.md", current
+' "$out_nongit"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "gitleaks.sh injects the Trellis generic-api-key prose allowlist only when defaults are extended" {
+  out="$TEST_ROOT/gitleaks.jsonl"
+  eff="$TEST_ROOT/effective.toml"
+
+  # 1. No project .gitleaks.toml -> extends defaults + Trellis allowlist.
+  run env PATH="$BIN:$PATH" GITLEAKS_NO_GIT_EFFECTIVE_CONFIG="$eff" \
+    bash "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$PROJECT" "$out"
+  [ "$status" -eq 0 ]
+  [ -f "$eff" ]
+  run python3 - "$eff" <<'PY'
+import sys, tomllib
+data = tomllib.load(open(sys.argv[1], "rb"))
+assert data.get("extend", {}).get("useDefault") is True, data
+allowlists = data.get("allowlists", [])
+assert len(allowlists) == 1, data
+al = allowlists[0]
+assert "trellis" in al.get("description", "").lower(), al
+assert al.get("targetRules") == ["generic-api-key"], al
+assert al.get("regexTarget") == "secret", al
+assert al.get("regexes") == ["^[a-z]+(?:/[a-z]+)+$"], al
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # 2. Case-insensitive [Extend] UseDefault = true (no trailing newline) -> preserves project entry + appends Trellis allowlist.
+  printf '[Extend]\nUseDefault = true\n\n[[allowlists]]\ndescription = "project rule"\npaths = ["^docs/ok\\\\.md$"]' \
+    > "$PROJECT/.gitleaks.toml"
+  cp "$PROJECT/.gitleaks.toml" "$TEST_ROOT/orig.toml"
+  rm -f "$eff"
+  run env PATH="$BIN:$PATH" GITLEAKS_NO_GIT_EFFECTIVE_CONFIG="$eff" \
+    bash "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$PROJECT" "$out"
+  [ "$status" -eq 0 ]
+  cmp -s "$TEST_ROOT/orig.toml" "$PROJECT/.gitleaks.toml"
+  run python3 - "$eff" <<'PY'
+import sys, tomllib
+data = tomllib.load(open(sys.argv[1], "rb"))
+allowlists = data.get("allowlists", [])
+assert len(allowlists) == 2, data
+assert allowlists[0]["description"] == "project rule", allowlists
+assert "trellis" in allowlists[1].get("description", "").lower(), allowlists
+assert allowlists[1].get("targetRules") == ["generic-api-key"], allowlists
+assert allowlists[1].get("regexTarget") == "secret", allowlists
+assert allowlists[1].get("regexes") == ["^[a-z]+(?:/[a-z]+)+$"], allowlists
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # 3. Project config without useDefault = true -> untouched, no Trellis allowlist injected.
+  printf '[extend]\nuseDefault = false\n' > "$PROJECT/.gitleaks.toml"
+  rm -f "$eff"
+  run env PATH="$BIN:$PATH" GITLEAKS_NO_GIT_EFFECTIVE_CONFIG="$eff" \
+    bash "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$PROJECT" "$out"
+  [ "$status" -eq 0 ]
+  run python3 - "$eff" <<'PY'
+import sys, tomllib
+data = tomllib.load(open(sys.argv[1], "rb"))
+assert "allowlists" not in data, data
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "real gitleaks: --no-git matches anchored allowlist paths and ignores slash prose while catching real keys" {
+  rm -f "$BIN/gitleaks"
+  real="$(PATH="$PATH" command -v gitleaks)" || skip "gitleaks not installed"
+  ln -s "$real" "$BIN/gitleaks"
+
+  repo="$TEST_ROOT/real-repo"
+  mkdir -p "$repo/docs" "$repo/services"
+  api_key="$(printf '%s' Xk9fP2 qLm8Rt 4Vw7Zb 3Nc6Hd)"
+  printf '%s\n' '- Canonical JSON rejects duplicate keys, floats/inexact decimals and NaN.' > "$repo/docs/REVIEW.md"
+  printf 'package x\nconst api_key = "%s"\n' "$api_key" > "$repo/services/x.go"
+  printf 'package x\nconst api_key = "%s"\n' "$api_key" > "$repo/services/real.go"
+  cat > "$repo/.gitleaks.toml" <<'TOML'
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "anchored Go fixture"
+paths = ['''^services/x\.go$''']
+TOML
+  git -C "$repo" init -q
+  git -C "$repo" config user.email security-gate@trellis.test
+  git -C "$repo" config user.name 'trellis test'
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm seed
+
+  out="$TEST_ROOT/real-gitleaks.jsonl"
+  run env PATH="$BIN:$PATH" bash "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$repo" "$out"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 - "$out" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+current = [r for r in rows if r["bucket"] == "findings"]
+assert [(r["file"], r["rule"]) for r in current] == [("services/real.go", "generic-api-key")], rows
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # Without a project .gitleaks.toml, slash prose is still ignored and real keys are reported.
+  git -C "$repo" rm -q .gitleaks.toml
+  git -C "$repo" commit -qm "drop config"
+  out_default="$TEST_ROOT/real-default.jsonl"
+  run env PATH="$BIN:$PATH" bash "$SCRIPT_ROOT/scripts/lib/gitleaks.sh" "$repo" "$out_default"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 - "$out_default" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+current = sorted((r["file"], r["rule"]) for r in rows if r["bucket"] == "findings")
+assert current == [("services/real.go", "generic-api-key"), ("services/x.go", "generic-api-key")], rows
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
 }

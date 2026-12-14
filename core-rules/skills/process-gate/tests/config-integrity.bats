@@ -38,13 +38,23 @@ setup() {
   [[ "$output" == *"merge requires gate-config-approved: $head from the repo owner on the PR"* ]] || { echo "$output"; false; }
 }
 
-@test "a range setting PROCESS_GATE_TEST_CMD=true is gated with the base test command" {
+@test "a range setting PROCESS_GATE_TEST_CMD=true alongside code is gated with the base test command; a pure config push defers battery to merge" {
   use_real check-tests.sh
   put "$CFG" $'PROCESS_GATE_TYPECHECK_CMD="true"\nPROCESS_GATE_LINT_CMD="true"\nPROCESS_GATE_TEST_CMD="false"\n'
   commit_all 'base config' || return 1
   feature
   put "$CFG" $'PROCESS_GATE_TYPECHECK_CMD="true"\nPROCESS_GATE_LINT_CMD="true"\nPROCESS_GATE_TEST_CMD=true\n'
-  commit_all 'weaken the test command' || return 1
+  commit_all 'fix the test command alone' || return 1
+  local pure_head
+  pure_head="$(head_sha)"
+
+  run_gate push
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"Tests: deferred: gate-config-only push (merge runs the suite)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"gate config changed in range: gated with BASE config; merge requires gate-config-approved: $pure_head"* ]] || { echo "$output"; false; }
+
+  put app.txt $'code change\n'
+  commit_all 'weaken the test command for a code change' || return 1
   local head
   head="$(head_sha)"
 

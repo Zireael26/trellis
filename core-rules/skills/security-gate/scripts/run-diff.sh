@@ -115,7 +115,7 @@ sg_vet_helpers "$PROJECT_DIR" bash git basename mktemp mkdir rm cat head awk cut
   || config_refuse "unsafe helper; refusing to run it"
 SG_BASH="$(sg_checked_program "$BASH" "$PROJECT_DIR")" \
   || config_refuse "unsafe bash at $BASH; refusing to run it"
-builtin unset BASH_ENV ENV PYTHONPATH PYTHONHOME
+builtin unset BASH_ENV ENV PYTHONPATH PYTHONHOME CDPATH
 # The project key names the REPOSITORY, not the directory the run happened in.
 # `basename $PROJECT_DIR` is the worktree name inside a linked worktree, so a
 # worktree could never match its own repo's baseline and every diff scan there
@@ -176,6 +176,7 @@ fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+WORK="$(builtin cd -- "$WORK" && builtin pwd)" || config_refuse "could not resolve the scratch directory"
 
 # --- range base and head --------------------------------------------------
 # Security config is read from the range BASE, so the base must be one commit.
@@ -374,31 +375,77 @@ if base_has .gitleaks.toml; then
   # gitleaks reads its config through Viper, which case-folds keys, so the
   # match is case-insensitive over a real TOML parse (quoted and dotted keys
   # included). Without tomllib the config cannot be verified and BLOCKS.
+  # When `[extend] useDefault = true`, append the narrow Trellis prose
+  # allowlist for `generic-api-key` (`floats/inexact` in Markdown prose).
   "$PYTHON3_BIN" -I - "$GL_CONFIG_FILE" <<'PY'
 import sys
 try:
     import tomllib
 except ImportError:
     sys.exit(3)
+
+PROSE_ALLOWLIST = b"""
+[[allowlists]]
+description = "Trellis: ignore lowercase slash-joined prose words in generic-api-key"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^[a-z]+(?:/[a-z]+)+$''']
+"""
+
 try:
     with open(sys.argv[1], "rb") as fh:
-        data = tomllib.load(fh)
+        raw = fh.read()
+    data = tomllib.loads(raw.decode("utf-8"))
 except (OSError, ValueError):
     sys.exit(2)
+
+use_defaults = []
+has_singular_allowlist = False
 for key, value in data.items():
-    if key.lower() == "extend" and isinstance(value, dict) and any(k.lower() == "path" for k in value):
-        sys.exit(1)
+    low = key.lower()
+    if low == "allowlist":
+        has_singular_allowlist = True
+    elif low == "extend" and isinstance(value, dict):
+        if any(k.lower() == "path" for k in value):
+            sys.exit(1)
+        for k, v in value.items():
+            if k.lower() == "usedefault":
+                use_defaults.append(v)
+
+# Gitleaks rejects mixing deprecated [allowlist] with [[allowlists]]; skip
+# injection rather than break a valid base config, failing closed on prose.
+if use_defaults and all(v is True for v in use_defaults) and not has_singular_allowlist:
+    updated = raw + (b"" if raw.endswith(b"\n") else b"\n") + PROSE_ALLOWLIST
+    try:
+        tomllib.loads(updated.decode("utf-8"))
+    except ValueError:
+        sys.exit(0)
+    try:
+        with open(sys.argv[1], "wb") as fh:
+            fh.write(updated)
+    except OSError:
+        sys.exit(4)
 sys.exit(0)
 PY
   case "$?" in
     0) ;;
     1) config_refuse "base .gitleaks.toml uses [extend] path; diff mode does not load external gitleaks config" ;;
     3) config_refuse "cannot verify base .gitleaks.toml: python3 has no tomllib" ;;
+    4) config_refuse "could not write working gitleaks config" ;;
     *) config_refuse "base .gitleaks.toml is not valid TOML" ;;
   esac
 else
   note_worktree_only .gitleaks.toml
-  printf '[extend]\nuseDefault = true\n' > "$GL_CONFIG_FILE"
+  cat > "$GL_CONFIG_FILE" <<'TOML'
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Trellis: ignore lowercase slash-joined prose words in generic-api-key"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^[a-z]+(?:/[a-z]+)+$''']
+TOML
 fi
 if base_has .gitleaksignore; then
   base_copy .gitleaksignore "$GL_IGNORE_DIR/.gitleaksignore"
@@ -928,6 +975,7 @@ esac
 # Semgrep — scoped to changed files (filter to existing files; skip deletions).
 :>"$SEMGREP_OUT"
 SCOPE_FILES=()
+SCOPE_REL_FILES=()
 SHELL_SCOPE_FILES=()
 while IFS= read -r -d '' f; do
   [ -z "$f" ] && continue
@@ -953,6 +1001,7 @@ while IFS= read -r -d '' f; do
     *) shebang_is_shell "$PROJECT_DIR/$f" || continue; is_shell=true ;;
   esac
   SCOPE_FILES+=("$PROJECT_DIR/$f")
+  SCOPE_REL_FILES+=("$f")
   # ShellCheck refuses anything that is not sh/bash/dash/ksh and reports the
   # refusal as a high-severity finding, so it gets its own narrower list.
   #
@@ -1041,10 +1090,81 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
   # the two modes disagreeing about scope.
   EXCLUDES=(--exclude=node_modules --exclude=.next --exclude=dist --exclude=build --exclude=.turbo --exclude=test-results --exclude=coverage --exclude=audits --exclude=playwright-report)
   RAW="$WORK/semgrep.raw.json"
+  BASE_TREE="$WORK/base-tree"
+  BASE_RAW="$WORK/semgrep.base.raw.json"
+  BASE_SCOPE_FILE="$WORK/semgrep.base-scope"
+  : > "$BASE_SCOPE_FILE"
+  BASE_STATE="empty"
+  BASE_RC="not-run"
+  SG_BASE_PID=""
+  if [ "$RAN" -eq 1 ]; then
+    # Stage regular blobs (100644/100755) from RANGE_BASE so pre-existing findings
+    # and parser gaps on touched files can be compared without following symlinks.
+    mkdir -p "$BASE_TREE" || BASE_STATE="unavailable"
+    BASE_TARGETS=()
+    if [ "$BASE_STATE" != unavailable ] \
+       && git -C "$PROJECT_DIR" --literal-pathspecs ls-tree -z "$RANGE_BASE" -- "${SCOPE_REL_FILES[@]}" >"$WORK/semgrep.base.ls" 2>/dev/null; then
+      while IFS= builtin read -r -d '' _sg_entry; do
+        [ -n "$_sg_entry" ] || continue
+        _sg_meta="${_sg_entry%%$'\t'*}"
+        _sg_rel="${_sg_entry#*$'\t'}"
+        if [ "$_sg_meta" = "$_sg_entry" ] || [ -z "$_sg_rel" ]; then
+          BASE_STATE="unavailable"; break
+        fi
+        case "/$_sg_rel/" in
+          //|*/../*|*/./*|*//*) BASE_STATE="unavailable"; break ;;
+        esac
+        case "$_sg_meta" in
+          '100644 blob '*|'100755 blob '*) ;;
+          *) continue ;;
+        esac
+        if ! git -C "$PROJECT_DIR" cat-file -e "$RANGE_BASE:$_sg_rel" 2>/dev/null; then
+          BASE_STATE="unavailable"; break
+        fi
+        case "$_sg_rel" in
+          */*)
+            if ! mkdir -p "$BASE_TREE/${_sg_rel%/*}"; then
+              BASE_STATE="unavailable"; break
+            fi ;;
+        esac
+        if [ -e "$BASE_TREE/$_sg_rel" ] || [ -L "$BASE_TREE/$_sg_rel" ]; then
+          BASE_STATE="unavailable"; break
+        fi
+        if ! git -C "$PROJECT_DIR" show "$RANGE_BASE:$_sg_rel" >"$BASE_TREE/$_sg_rel" 2>/dev/null; then
+          BASE_STATE="unavailable"; break
+        fi
+        printf '%s\0' "$_sg_rel" >> "$BASE_SCOPE_FILE"
+        case "$_sg_rel" in
+          -*) BASE_TARGETS+=("./$_sg_rel") ;;
+          *)  BASE_TARGETS+=("$_sg_rel") ;;
+        esac
+      done < "$WORK/semgrep.base.ls"
+      builtin unset _sg_entry _sg_meta _sg_rel
+    else
+      BASE_STATE="unavailable"
+    fi
+    if [ "$BASE_STATE" != unavailable ] && [ "${#BASE_TARGETS[@]}" -gt 0 ]; then
+      BASE_STATE="scanned"
+      (
+        builtin cd "$BASE_TREE" || exit 2
+        "$SEMGREP_BIN" scan --json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT" \
+          "${CONFIGS[@]}" "${EXCLUDES[@]}" "${BASE_TARGETS[@]}" >"$BASE_RAW" 2>/dev/null
+        printf '%s\n' "$?" >"$WORK/semgrep.base.rc"
+      ) &
+      SG_BASE_PID=$!
+      trap '[ -z "$SC_PID" ] || kill "$SC_PID" 2>/dev/null; [ -z "$GL_PID" ] || kill "$GL_PID" 2>/dev/null; [ -z "$SG_BASE_PID" ] || kill "$SG_BASE_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+    fi
+  fi
   # Without --error, semgrep scan returns 0 even with findings (see
   # lib/semgrep.sh). Exit 1 is findings only WITH --error, not in this mode.
   "$SEMGREP_BIN" scan --json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT" "${CONFIGS[@]}" "${EXCLUDES[@]}" "${SCOPE_FILES[@]}" >"$RAW" 2>/dev/null
   RC=$?
+  if [ -n "$SG_BASE_PID" ]; then
+    wait "$SG_BASE_PID"
+    SG_BASE_PID=""
+    BASE_RC=missing
+    [ ! -f "$WORK/semgrep.base.rc" ] || IFS= read -r BASE_RC < "$WORK/semgrep.base.rc" || BASE_RC=missing
+  fi
   [ "$RC" -eq 0 ] || REASON="scanner exit $RC"
   [ "$RAN" -eq 1 ] || REASON="binary not installed"
   # Every gate-owned parser runs isolated (-I: no cwd, no PYTHON* env) and
@@ -1066,7 +1186,10 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
     done
   fi
   SG_SHELL_SCOPE="$WORK/semgrep.shell-scope" SG_PARSE_NOTICE="$WORK/semgrep.parse-notice" \
+    SG_BASE_STATE="$BASE_STATE" SG_BASE_RC="$BASE_RC" SG_BASE_RAW="$BASE_RAW" \
+    SG_BASE_TREE="$BASE_TREE" SG_BASE_SCOPE="$BASE_SCOPE_FILE" \
     SG_PARSE_DONE="$WORK/semgrep.done" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$WORK/semgrep.scanned" "$COVERED_EXTENSIONS" "$WORK/semgrep.reason" "${SCOPE_FILES[@]}" >"$SEMGREP_OUT" 2>/dev/null <<'PY'
+from collections import Counter
 import json, sys, os
 raw, root = sys.argv[1], os.path.abspath(sys.argv[2])
 sev_map = {"ERROR": "high", "WARNING": "medium", "INFO": "low"}
@@ -1088,6 +1211,178 @@ scanned = {os.path.abspath(os.path.join(root, path)) for path in paths["scanned"
 missing = [os.path.relpath(path, root) for path in sys.argv[6:]
            if path.endswith(tuple(covered)) and os.path.abspath(path) not in scanned]
 targets = {os.path.abspath(path) for path in sys.argv[6:]}
+parse_types = {"Syntax error", "PartialParsing", "Lexical error"}
+
+def is_line_int(val):
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 1
+
+def read_lines(file_path, cache):
+    if file_path not in cache:
+        try:
+            with open(file_path, "rb") as fh:
+                raw_bytes = fh.read()
+        except OSError:
+            cache[file_path] = None
+        else:
+            if not raw_bytes:
+                cache[file_path] = []
+            else:
+                parts = raw_bytes.split(b"\n")
+                if parts[-1] == b"":
+                    parts.pop()
+                cache[file_path] = [p[:-1] if p.endswith(b"\r") else p for p in parts]
+    return cache[file_path]
+
+def regular_file_under(root_dir, rel):
+    cur = root_dir
+    for part in rel.split(os.sep):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return None
+    return cur if os.path.isfile(cur) else None
+
+def resolve_rel_in(root_dir, raw_path, allowed_rels):
+    if not isinstance(raw_path, str) or not raw_path or "\0" in raw_path:
+        return None
+    rel = os.path.relpath(os.path.abspath(os.path.join(root_dir, raw_path)), root_dir)
+    return rel if rel in allowed_rels else None
+
+def finding_span_key(root_dir, result, allowed_rels, line_cache):
+    check_id = result.get("check_id")
+    if not isinstance(check_id, str) or not check_id:
+        return None, None, False
+    rel = resolve_rel_in(root_dir, result.get("path"), allowed_rels)
+    if rel is None:
+        return None, None, False
+    start_obj = result.get("start")
+    start_ln = start_obj.get("line") if isinstance(start_obj, dict) else None
+    if not is_line_int(start_ln):
+        return None, None, False
+    end_obj = result.get("end")
+    if end_obj is None:
+        end_ln = start_ln
+    elif isinstance(end_obj, dict):
+        end_ln = start_ln if "line" not in end_obj else end_obj.get("line")
+        if not is_line_int(end_ln) or end_ln < start_ln:
+            return None, None, False
+    else:
+        return None, None, False
+    full = regular_file_under(root_dir, rel)
+    if full is None:
+        return None, None, False
+    lines = read_lines(full, line_cache)
+    if lines is None or end_ln > len(lines):
+        return None, None, False
+    norm = b" ".join(b" ".join(lines[start_ln - 1:end_ln]).split())
+    if not norm:
+        return None, start_ln, True
+    return (check_id, rel, norm), start_ln, True
+
+def scoped_parse_error(root_dir, error, allowed_rels, scanned_abs):
+    if not isinstance(error, dict):
+        return None, None
+    raw_kind = error.get("type")
+    raw_path = error.get("path")
+    if isinstance(raw_kind, str):
+        kind = " ".join(raw_kind.split())
+        if kind not in parse_types:
+            return None, None
+        span_paths = []
+    elif isinstance(raw_kind, list):
+        if (len(raw_kind) != 2 or raw_kind[0] != "PartialParsing"
+                or not isinstance(raw_kind[1], list)):
+            return None, None
+        kind = "PartialParsing"
+        span_paths = []
+        for span in raw_kind[1]:
+            sp = span.get("path") if isinstance(span, dict) else None
+            if not isinstance(sp, str) or not sp or "\0" in sp:
+                return None, None
+            span_paths.append(sp)
+    else:
+        return None, None
+    if raw_path is None or raw_path == "":
+        candidates = span_paths
+    elif isinstance(raw_path, str) and "\0" not in raw_path:
+        candidates = [raw_path] + span_paths
+    else:
+        return None, None
+    if not candidates:
+        return None, None
+    abs_set = {os.path.abspath(os.path.join(root_dir, c)) for c in candidates}
+    if len(abs_set) != 1:
+        return None, None
+    target = next(iter(abs_set))
+    if target not in scanned_abs:
+        return None, None
+    rel = os.path.relpath(target, root_dir)
+    if rel not in allowed_rels or regular_file_under(root_dir, rel) is None:
+        return None, None
+    return kind, rel
+
+# Compare touched files against their RANGE_BASE regular blobs. Any failure in
+# staging or parsing the base scan fails closed: nothing is suppressed.
+base_state = os.environ.get("SG_BASE_STATE", "unavailable")
+base_unavailable = False
+base_rel_set = set()
+base_counts = Counter()
+base_line_counts = Counter()
+base_parse_errors = set()
+if base_state == "scanned":
+    base_root = os.path.abspath(os.environ.get("SG_BASE_TREE", ""))
+    try:
+        with open(os.environ["SG_BASE_SCOPE"], "rb") as fh:
+            base_rel_set = {os.fsdecode(p) for p in fh.read().split(b"\0") if p}
+    except OSError:
+        base_unavailable = True
+    if not base_rel_set or os.environ.get("SG_BASE_RC") != "0":
+        base_unavailable = True
+    base_data = None
+    if not base_unavailable:
+        try:
+            with open(os.environ["SG_BASE_RAW"]) as fh:
+                base_data = json.load(fh)
+        except (OSError, ValueError):
+            base_unavailable = True
+    if not base_unavailable:
+        base_paths = base_data.get("paths", {}) if isinstance(base_data, dict) else None
+        if (not isinstance(base_data, dict)
+                or not isinstance(base_data.get("results"), list)
+                or not all(isinstance(r, dict) for r in base_data["results"])
+                or not isinstance(base_data.get("errors", []), list)
+                or not all(isinstance(e, dict) for e in base_data.get("errors", []))
+                or not isinstance(base_paths, dict)
+                or not isinstance(base_paths.get("scanned"), list)
+                or not all(isinstance(p, str) for p in base_paths["scanned"])):
+            base_unavailable = True
+        else:
+            base_scanned = {os.path.abspath(os.path.join(base_root, p)) for p in base_paths["scanned"]}
+            if any(rel.endswith(tuple(covered)) and os.path.abspath(os.path.join(base_root, rel)) not in base_scanned
+                   for rel in base_rel_set):
+                base_unavailable = True
+            if not base_unavailable:
+                for err in base_data.get("errors", []):
+                    b_kind, b_rel = scoped_parse_error(base_root, err, base_rel_set, base_scanned)
+                    if b_kind is None:
+                        base_unavailable = True
+                        break
+                    base_parse_errors.add((b_rel, b_kind))
+            if not base_unavailable:
+                base_line_cache = {}
+                for r in base_data["results"]:
+                    key, start_ln, ok = finding_span_key(base_root, r, base_rel_set, base_line_cache)
+                    if not ok:
+                        base_unavailable = True
+                        break
+                    if key is not None:
+                        base_counts[key] += 1
+                        base_line_counts[(key, start_ln)] += 1
+    if base_unavailable:
+        base_counts.clear()
+        base_line_counts.clear()
+        base_parse_errors.clear()
+elif base_state != "empty":
+    base_unavailable = True
 
 # Keep scanning these targets: partial results may still yield findings. Only
 # waive the known parser diagnostic, not a missing scan receipt or other error.
@@ -1104,12 +1399,33 @@ for target in targets & scanned:
         for spelling in (target, rel, "./" + rel):
             bundle_paths[spelling] = target
 
-for i, r in enumerate(data["results"], 1):
+suppressed_findings = 0
+suppressed_idx = set()
+if not base_unavailable and base_counts:
+    head_line_cache = {}
+    head_keys = [finding_span_key(root, r, base_rel_set, head_line_cache) for r in data["results"]]
+    for idx, (key, start_ln, _) in enumerate(head_keys):
+        if key is not None and base_counts[key] > 0 and base_line_counts[(key, start_ln)] > 0:
+            base_counts[key] -= 1
+            base_line_counts[(key, start_ln)] -= 1
+            suppressed_idx.add(idx)
+            suppressed_findings += 1
+    for idx, (key, _, _) in enumerate(head_keys):
+        if idx not in suppressed_idx and key is not None and base_counts[key] > 0:
+            base_counts[key] -= 1
+            suppressed_idx.add(idx)
+            suppressed_findings += 1
+
+emitted = 0
+for idx, r in enumerate(data["results"]):
+    if idx in suppressed_idx:
+        continue
+    emitted += 1
     sev = sev_map.get((r.get("extra", {}).get("severity") or "").upper(), "low")
     path = r.get("path") or ""
     if path.startswith(root + os.sep): path = path[len(root) + 1:]
     print(json.dumps({
-        "id": f"semgrep-diff-{i:04d}",
+        "id": f"semgrep-diff-{emitted:04d}",
         "tool": "semgrep",
         "rule": r.get("check_id", "unknown"),
         "severity": sev,
@@ -1121,9 +1437,9 @@ reasons = []
 with open(os.environ["SG_SHELL_SCOPE"], "rb") as fh:
     shell_scope = {os.path.abspath(os.fsdecode(path))
                    for path in fh.read().split(b'\0') if path}
-parse_types = {"Syntax error", "PartialParsing", "Lexical error"}
 shell_parse_errors = 0
 bundle_parse_paths = set()
+base_parse_paths = set()
 types = set()
 def error_in_shell_scope(err_path, raw_kind):
     if not shell_scope:
@@ -1167,14 +1483,27 @@ for error in data.get("errors", []):
     kind = " ".join(kind.split()) if isinstance(kind, str) else "unknown"
     if kind in parse_types and error_in_shell_scope(path, raw_kind):
         shell_parse_errors += 1
-    else:
-        types.add(kind[:64] or "unknown")
-if shell_parse_errors or bundle_parse_paths:
+        continue
+    if not base_unavailable and base_parse_errors:
+        err_kind, err_rel = scoped_parse_error(root, error, base_rel_set, scanned)
+        if err_kind is not None and (err_rel, err_kind) in base_parse_errors:
+            base_parse_paths.add(err_rel)
+            continue
+    types.add(kind[:64] or "unknown")
+notices = []
+if base_unavailable:
+    notices.append("semgrep: base comparison unavailable; pre-existing findings not filtered\n")
+if suppressed_findings:
+    notices.append(f"semgrep: {suppressed_findings} finding(s) also present at base, not counted\n")
+if base_parse_paths:
+    notices.append(f"semgrep: parse error also present at base (pre-existing parser gap): {len(base_parse_paths)} target(s)\n")
+if shell_parse_errors:
+    notices.append(f"semgrep: {shell_parse_errors} shell parse errors not counted (shellcheck is the shell SAST)\n")
+if bundle_parse_paths:
+    notices.append(f"semgrep: PartialParsing skipped (minified/generated bundle): {len(bundle_parse_paths)} target(s)\n")
+if notices:
     with open(os.environ["SG_PARSE_NOTICE"], "w") as fh:
-        if shell_parse_errors:
-            fh.write(f"semgrep: {shell_parse_errors} shell parse errors not counted (shellcheck is the shell SAST)\n")
-        if bundle_parse_paths:
-            fh.write(f"semgrep: PartialParsing skipped (minified/generated bundle): {len(bundle_parse_paths)} target(s)\n")
+        fh.writelines(notices)
 if types:
     reasons.append("JSON errors non-empty (" + ", ".join(sorted(types)) + ")")
 for path in missing:

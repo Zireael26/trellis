@@ -10,6 +10,7 @@ setup() {
   unset CODEX_PROJECT_DIR CLAUDE_PROJECT_DIR SECURITY_GATE_SHELLCHECK
   unset SECURITY_GATE_SHELLCHECK_EXCLUDE_GLOBS SECURITY_GATE_SKIP
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+  unset SEMGREP_BASE_MODE
   export SEMGREP_MODE=clean GITLEAKS_MODE=clean OSV_MODE=clean SHELLCHECK_MODE=clean
   export SCANNER_FIXTURES="$TEST_ROOT"
 
@@ -37,10 +38,17 @@ engine="$(basename "$0")"
 # The baseline OSV helper checks osv-scanner's major version first.
 [ "$engine:${1:-}" != osv-scanner:--version ] || { echo "osv-scanner version: 2.6.0"; exit 0; }
 case "$engine" in
-  semgrep) mode="$SEMGREP_MODE" ;;
-  gitleaks) mode="$GITLEAKS_MODE" ;;
-  osv-scanner) mode="$OSV_MODE" ;;
-  shellcheck) mode="$SHELLCHECK_MODE" ;;
+  semgrep)
+    mode="$SEMGREP_MODE"
+    fixture="$SCANNER_FIXTURES/semgrep.json"
+    if [ "${PWD##*/}" = base-tree ]; then
+      printf '%s\n' "$@" > "$SCANNER_FIXTURES/semgrep.base.args"
+      mode="${SEMGREP_BASE_MODE:-$SEMGREP_MODE}"
+      [ ! -f "$SCANNER_FIXTURES/semgrep.base.json" ] || fixture="$SCANNER_FIXTURES/semgrep.base.json"
+    fi ;;
+  gitleaks) mode="$GITLEAKS_MODE"; fixture="$SCANNER_FIXTURES/$engine.json" ;;
+  osv-scanner) mode="$OSV_MODE"; fixture="$SCANNER_FIXTURES/$engine.json" ;;
+  shellcheck) mode="$SHELLCHECK_MODE"; fixture="$SCANNER_FIXTURES/$engine.json" ;;
 esac
 case "$mode" in
   crash) exit 2 ;;
@@ -94,7 +102,7 @@ fi
 if [ "$mode" = malformed ]; then
   printf '%s\n' '{not-json'
 else
-  cat "$SCANNER_FIXTURES/$engine.json"
+  cat "$fixture"
 fi
 case "$mode" in findings|local-findings) exit 1 ;; esac
 [ "$mode" != valid-error ] || exit 2
@@ -1533,4 +1541,261 @@ SH
   sg_ln="$(printf '%s\n' "$output" | awk '/^semgrep: ran=1/{print NR; exit}')"
   gl_ln="$(printf '%s\n' "$output" | awk '/^gitleaks: ran=1/{print NR; exit}')"
   [ -n "$sg_ln" ] && [ -n "$gl_ln" ] && [ "$sg_ln" -lt "$gl_ln" ] || { echo "$output"; false; }
+}
+
+# Round 9: Semgrep diff compares findings and parse gaps against RANGE_BASE.
+
+@test "semgrep suppresses a pre-existing finding on a touched file and prints a notice" {
+  mkdir -p "$PROJECT/src"
+  printf 'def helper():\n    curve = ec.SECP256R1()\n' > "$PROJECT/src/app.py"
+  git -C "$PROJECT" add src/app.py
+  git -C "$PROJECT" commit -qm "seed pre-existing finding"
+
+  # Line shifts and whitespace changes; normalized source of start..end matches.
+  printf 'import os\n\n\ndef helper():\n    curve =   ec.SECP256R1()  \n    return curve\n' > "$PROJECT/src/app.py"
+  git -C "$PROJECT" add src/app.py
+  git -C "$PROJECT" commit -qm "touch unrelated lines"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"src/app.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["src/app.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  python3 - "$PROJECT/src/app.py" "$TEST_ROOT/semgrep.json" <<'PY'
+import json, sys
+p, out = sys.argv[1:]
+with open(out, "w") as fh:
+    json.dump({"results": [{"check_id": "crypto.weak-curve", "path": p,
+                            "start": {"line": 5}, "end": {"line": 5},
+                            "extra": {"severity": "ERROR", "message": "weak curve"}}],
+               "errors": [], "paths": {"scanned": [p]}}, fh)
+PY
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ -f "$TEST_ROOT/semgrep.base.args" ] || { echo "base scan did not run in base-tree"; false; }
+  grep -Fxq 'src/app.py' "$TEST_ROOT/semgrep.base.args" || { cat "$TEST_ROOT/semgrep.base.args"; false; }
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"semgrep/crypto.weak-curve"* ]] || { echo "$output"; false; }
+}
+
+@test "semgrep keeps a new or altered finding on a touched or renamed file" {
+  printf 'def f(a):\n    curve = ec.SECP256R1()\n    return eval(a)\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "seed base file"
+
+  # Pre-existing line 2 stays, line 3 expression changes (eval(a) -> eval(b)),
+  # and a brand-new rule fires on line 4.
+  printf 'def f(a, b):\n    curve = ec.SECP256R1()\n    x = eval(b)\n    os.system(b)\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "touch with new and altered findings"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}},{"check_id":"python.eval","path":"app.py","start":{"line":3},"end":{"line":3},"extra":{"severity":"ERROR","message":"eval"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}},{"check_id":"python.eval","path":"app.py","start":{"line":3},"end":{"line":3},"extra":{"severity":"ERROR","message":"eval"}},{"check_id":"python.system","path":"app.py","start":{"line":4},"end":{"line":4},"extra":{"severity":"ERROR","message":"system"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"semgrep/crypto.weak-curve"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep/python.eval"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep/python.system"* ]] || { echo "$output"; false; }
+
+  # Renamed files get no suppression even when the line is unchanged.
+  rm -f "$TEST_ROOT/semgrep.base.args" "$TEST_ROOT/semgrep.base.json"
+  git -C "$PROJECT" mv app.py renamed.py
+  printf '# touched\n' >> "$PROJECT/renamed.py"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "rename file"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"renamed.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["renamed.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [ ! -f "$TEST_ROOT/semgrep.base.args" ] || { echo "renamed-only diff should have no base blob"; false; }
+  [[ "$output" == *"semgrep/crypto.weak-curve"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"also present at base, not counted"* ]] || { echo "$output"; false; }
+
+  # A symlink at RANGE_BASE (mode 120000) replaced by a regular file gets no base suppression.
+  ln -s 'curve = ec.SECP256R1()' "$PROJECT/sym.py"
+  git -C "$PROJECT" add sym.py
+  git -C "$PROJECT" commit -qm "seed symlink at base"
+  rm "$PROJECT/sym.py"
+  printf 'curve = ec.SECP256R1()\n' > "$PROJECT/sym.py"
+  git -C "$PROJECT" add sym.py
+  git -C "$PROJECT" commit -qm "replace symlink with regular file"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"sym.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["sym.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [ ! -f "$TEST_ROOT/semgrep.base.args" ] || { echo "symlink at base must not be staged"; false; }
+  [[ "$output" == *"semgrep/crypto.weak-curve"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"also present at base, not counted"* ]] || { echo "$output"; false; }
+}
+
+@test "semgrep base multiset suppresses one and keeps one when a touched file duplicates a finding" {
+  printf '# placeholder\ndef f():\n    return ec.SECP256R1()\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "seed one finding at line 3"
+
+  # Duplicate added at line 1 while the original line 3 shifts to line 4.
+  printf '    return ec.SECP256R1()\n# extra\ndef f():\n    return ec.SECP256R1()\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "duplicate finding with empty baseline"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":3},"end":{"line":3},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak curve"}},{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":4},"end":{"line":4},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'semgrep/crypto.weak-curve')" -eq 1 ] || { echo "$output"; false; }
+
+  # When the original line is also in baseline.json at line 4, exact-line matching
+  # consumes line 4 against base so the new line 1 is never double-deduped away.
+  printf '%s\n' '{"schema":"security-gate.baseline.v2","findings":[{"tool":"semgrep","rule":"crypto.weak-curve","file":"app.py","line":4,"severity":"high"}],"historical_findings":[]}' \
+    > "$PROJECT/audits/2026-01-01-baseline-project.json"
+  printf '# placeholder\n# extra\ndef f():\n    return ec.SECP256R1()\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py audits/2026-01-01-baseline-project.json
+  git -C "$PROJECT" commit -qm "seed baselined finding at line 4"
+
+  printf '    return ec.SECP256R1()\n# extra\ndef f():\n    return ec.SECP256R1()\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "duplicate finding above baselined line 4"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":4},"end":{"line":4},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak curve"}},{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":4},"end":{"line":4},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+  [[ "$output" == *'`semgrep/crypto.weak-curve` @ `app.py:1`'* ]] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c 'semgrep/crypto.weak-curve')" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "semgrep waives a parse error also present at base with the same kind" {
+  printf 'package core\nfunc f[T int | string](v T) T { return v }\n' > "$PROJECT/posting.go"
+  git -C "$PROJECT" add posting.go
+  git -C "$PROJECT" commit -qm "seed base file with parser gap"
+  printf '// comment\n' >> "$PROJECT/posting.go"
+  git -C "$PROJECT" add posting.go
+  git -C "$PROJECT" commit -qm "touch unrelated line"
+
+  local kind
+  for kind in 'Syntax error' PartialParsing 'Lexical error'; do
+    python3 - "$kind" "$TEST_ROOT/semgrep.base.json" "$TEST_ROOT/semgrep.json" "$PROJECT/posting.go" <<'PY'
+import json, sys
+kind, base_out, head_out, head_p = sys.argv[1:]
+base_k = ["PartialParsing", [{"path": "posting.go"}]] if kind == "PartialParsing" else kind
+head_k = ["PartialParsing", [{"path": head_p}]] if kind == "PartialParsing" else kind
+with open(base_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": base_k, "path": "posting.go"}],
+               "paths": {"scanned": ["posting.go"]}}, fh)
+with open(head_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": head_k, "path": head_p}],
+               "paths": {"scanned": [head_p]}}, fh)
+PY
+    run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+    assert_mergeable
+    [[ "$output" == *"semgrep: parse error also present at base (pre-existing parser gap): 1 target(s)"* ]] \
+      || { echo "$kind: $output"; false; }
+  done
+
+  # Clean at base -> head parse error still fails.
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["posting.go"]}}' > "$TEST_ROOT/semgrep.base.json"
+  stub_semgrep_error "$PROJECT/posting.go" 'Syntax error'
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (Syntax error)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "$output"; false; }
+
+  # Different parse error kind at base vs head -> head parse error still fails.
+  printf '%s\n' '{"results":[],"errors":[{"type":["PartialParsing",[]],"path":"posting.go"}],"paths":{"scanned":["posting.go"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  stub_semgrep_error "$PROJECT/posting.go" 'Syntax error'
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (Syntax error)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "$output"; false; }
+}
+
+@test "semgrep parse error on a new file still blocks SAST alongside a clean base file" {
+  printf 'x = 1\n' > "$PROJECT/existing.py"
+  git -C "$PROJECT" add existing.py
+  git -C "$PROJECT" commit -qm "seed clean base file"
+
+  printf 'x = 2\n' > "$PROJECT/existing.py"
+  printf 'type Alias = int\n' > "$PROJECT/new_types.py"
+  git -C "$PROJECT" add existing.py new_types.py
+  git -C "$PROJECT" commit -qm "touch existing and add new file with parse error"
+
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["existing.py"]}}' > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[],"errors":[{"type":["PartialParsing",[]],"path":"new_types.py"}],"paths":{"scanned":["existing.py","new_types.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [ -f "$TEST_ROOT/semgrep.base.args" ] || { echo "base scan did not run on existing.py"; false; }
+  [[ "$output" == *"JSON errors non-empty (PartialParsing)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "$output"; false; }
+}
+
+@test "semgrep base scan failure suppresses nothing and reports base comparison unavailable" {
+  printf 'curve = ec.SECP256R1()\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "seed base file"
+  printf 'curve = ec.SECP256R1()\n# touched\n' > "$PROJECT/app.py"
+  git -C "$PROJECT" add app.py
+  git -C "$PROJECT" commit -qm "touch file"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["app.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  cp "$TEST_ROOT/semgrep.base.json" "$TEST_ROOT/semgrep.json"
+
+  local bmode
+  for bmode in crash missing malformed; do
+    run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling SEMGREP_BASE_MODE="$bmode"
+    [ "$status" -eq 1 ] || { echo "$bmode: rc=$status; $output"; false; }
+    [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$bmode: $output"; false; }
+    [[ "$output" == *"semgrep/crypto.weak-curve"* ]] || { echo "$bmode: $output"; false; }
+    [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
+      || { echo "$bmode: $output"; false; }
+    [[ "$output" != *"also present at base, not counted"* ]] || { echo "$bmode: $output"; false; }
+  done
+
+  # Non-parse error or missing target receipt in base JSON also fails closed.
+  local bad_base
+  for bad_base in \
+    '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[{"type":"Timeout","path":"app.py"}],"paths":{"scanned":["app.py"]}}' \
+    '{"results":[{"check_id":"crypto.weak-curve","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":[]}}'; do
+    printf '%s\n' "$bad_base" > "$TEST_ROOT/semgrep.base.json"
+    run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+    [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+    [[ "$output" == *"semgrep/crypto.weak-curve"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
+      || { echo "$output"; false; }
+    [[ "$output" != *"also present at base, not counted"* ]] || { echo "$output"; false; }
+  done
+
+  # Pre-existing parse error is not waived either when base scan fails.
+  stub_semgrep_error "$PROJECT/app.py" PartialParsing
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling SEMGREP_BASE_MODE=crash
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (PartialParsing)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
+    || { echo "$output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "$output"; false; }
+
+  # Clean head result still stands when base comparison is unavailable.
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$TEST_ROOT/semgrep.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling SEMGREP_BASE_MODE=crash
+  assert_mergeable
+  [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
+    || { echo "$output"; false; }
 }

@@ -2463,6 +2463,10 @@ session_pair() {
     { printf 'status=%s\nstderr:\n' "$rc"; cat "$SANDBOX/pair-err"; } >> "$SANDBOX/pair-out"
     if [ "$launcher" = "$LAUNCHER" ]; then mv "$SANDBOX/pair-out" "$SANDBOX/native-out"; fi
   done
+  # Free disk is read live by each route; while other work writes to the
+  # disk it can move between the two calls, so mask the figure.
+  sed -E -i.bak 's/disk_free=[0-9]+(\.[0-9]+)?GB/disk_free=<masked>GB/' "$SANDBOX/native-out" "$SANDBOX/pair-out"
+  rm -f "$SANDBOX/native-out.bak" "$SANDBOX/pair-out.bak"
   cmp -s "$SANDBOX/native-out" "$SANDBOX/pair-out" || {
     echo "native:"; cat "$SANDBOX/native-out"; echo "shell:"; cat "$SANDBOX/pair-out"; false
   }

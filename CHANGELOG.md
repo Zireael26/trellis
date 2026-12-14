@@ -6,6 +6,17 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-14
+
+1.7.2 fixes five process-gate and security-gate false blocks that a fleet project hit on 1.7.0. Hooks, rules and commands are unchanged; the fixes are in gate scripts, so a project picks them up when it adopts 1.7.2. Projects on 1.7.0 or 1.7.1 keep working when a machine moves to 1.7.2.
+
+### Fixed
+
+- **Process-gate fast-push stop deferral and gate-config-only push deadlock (`process-gate/scripts/check-tests.sh`, `run-all.sh`, `SKILL.md`):** `pg_stop_deferral_guard` now accepts `Tests: affected (fast-push)` when a `PROCESS_GATE_SPLIT=1` fast push passes its test command, and unprotected branch pushes whose linear range changes only `process-gate-local/{local.config.sh,quarantine.tsv}` with byte-identical twins at head now warn and defer the test battery to merge while running static checks and cheap rows unchanged.
+- **Semgrep diff base comparison (`core-rules/skills/security-gate/scripts/run-diff.sh`, `core-rules/skills/process-gate/scripts/run-all.sh`):** diff mode now scans the range-base blobs of touched files alongside the head tree, suppressing pre-existing findings by normalized span multiset and waiving pre-existing same-kind parse errors with visible notices while failing closed whenever the base scan is unavailable.
+- **Security-gate Gitleaks prose false positive and `--no-git` anchored paths (`core-rules/skills/security-gate/scripts/lib/gitleaks.sh`, `core-rules/skills/security-gate/scripts/run-diff.sh`):** current-tree `--no-git` scans now run from inside the materialized source directory with `--source .` so anchored `.gitleaks.toml` allowlist path regexes match repo-relative paths, and working configs extending Gitleaks defaults append a narrow `generic-api-key` secret allowlist for lowercase slash-joined prose words (`^[a-z]+(?:/[a-z]+)+$`).
+- **Native companions rebuilt for 1.7.2:** `core-rules/VERSION` is a sealed input, so both targets are rebuilt with no source change.
+
 ## [1.7.1] - 2026-12-13
 
 1.7.1 is a publication fix. The 1.7.0 payload failed the public mirror lint, so 1.7.0 was installed and adopted on the fleet but never reached the mirror. No hook, skill, rule or command changes; projects on 1.7.0 keep working when a machine moves to 1.7.1, so adopting it is optional.
