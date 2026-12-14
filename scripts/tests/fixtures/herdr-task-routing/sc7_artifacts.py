@@ -143,101 +143,101 @@ def cases(cfg, policy_bytes, scope, terminal, nonce):
 
     # The portable roster leaves two refuter families after the producer and
     # reviewer are excluded. A short panel can still have independent seats.
-    healthy_seats = ["deepseek", "opus"]
+    ember_refuters = ["deepseek", "opus"]
+    non_meta_refuters = ["deepseek", "muse"]
     out = []
 
     def add(case, expect, implementer, why, artifact, resolver=True):
         out.append((case, expect, resolver, implementer, why, artifact))
 
-    add("a", "accept", "haiku",
-        "merge reviewer sol-xhigh shares the security reviewer sol-xhigh's "
-        "family (openai)",
-        art("haiku", "muse", "sol-xhigh", "sol-xhigh", ["deepseek", "sol"]))
-    add("b", "accept", "sol-xhigh",
-        "refuter seat opus shares the security and merge family (anthropic); "
-        "Muse reviews and the two remaining families form a short panel",
-        art("sol-xhigh", "muse", "opus", "opus", healthy_seats))
-    add("c", "reject", "haiku",
-        "security reviewer sol-xhigh shares the reviewer sol's family",
-        art("haiku", "sol", "sol-xhigh", "sol-xhigh",
-            ["deepseek", "muse"]))
-    add("d-reviewer", "reject", "sol-xhigh",
-        "reviewer sol shares the producer sol-xhigh's family",
-        art("sol-xhigh", "sol", "opus", "opus", healthy_seats))
-    add("d-merge", "reject", "sol-xhigh",
-        "merge reviewer sol-xhigh shares the producer sol-xhigh's family",
-        art("sol-xhigh", "muse", "opus", "sol-xhigh", healthy_seats))
-    add("d-refuter", "reject", "sol-xhigh",
-        "refuter seat sol shares the producer sol-xhigh's family",
-        art("sol-xhigh", "muse", "opus", "opus", ["opus", "sol"]))
-    add("e", "reject", "sol-xhigh",
-        "refuter seat muse-2 shares the reviewer muse's family (meta)",
-        art("sol-xhigh", "muse", "opus", "opus", ["opus", "muse-2"]))
-    add("f", "reject", "sol-xhigh",
+    add("a", "accept", "ember",
+        "merge reviewer opus shares the security reviewer opus's family (anthropic)",
+        art("ember", "ultra-neon-high", "opus", "opus", ember_refuters))
+    add("b", "accept", "haiku",
+        "merge reviewer ultra-neon-high shares the reviewer's family (google); "
+        "security stays None and the two remaining families form a short panel",
+        art("haiku", "ultra-neon-high", None, "ultra-neon-high", non_meta_refuters))
+    add("c", "accept", "ember",
+        "security reviewer ultra-neon-high shares the reviewer ultra-neon-medium's family (google); "
+        "portable security differs from the producer only",
+        art("ember", "ultra-neon-medium", "ultra-neon-high", "opus", ember_refuters))
+    add("d-reviewer", "reject", "ultra-carbon-medium",
+        "reviewer ultra-neon-high shares the producer ultra-carbon-medium's family",
+        art("ultra-carbon-medium", "ultra-neon-high", "opus", "opus", non_meta_refuters))
+    add("d-merge", "reject", "ultra-carbon-medium",
+        "merge reviewer ultra-neon-high shares the producer ultra-carbon-medium's family",
+        art("ultra-carbon-medium", "opus", None, "ultra-neon-high", non_meta_refuters))
+    add("d-refuter", "reject", "ultra-carbon-medium",
+        "refuter seat ultra-neon-high shares the producer ultra-carbon-medium's family",
+        art("ultra-carbon-medium", "opus", None, "opus", ["deepseek", "ultra-neon-high"]))
+    add("e", "reject", "ember",
+        "refuter seat ultra-neon-high shares the reviewer ultra-neon-medium's family (google)",
+        art("ember", "ultra-neon-medium", "opus", "opus", ["deepseek", "ultra-neon-high"]))
+    add("f", "reject", "ultra-carbon-medium",
         "refuter seats muse and muse-2 are both family meta",
-        art("sol-xhigh", None, "opus", "opus", ["muse", "muse-2", "opus"]))
+        art("ultra-carbon-medium", None, "opus", "opus", ["muse", "muse-2", "opus"]))
     # 1.3.4 layout: every verdict family distinct from every other, so the
-    # merge reviewer had no candidate and, with the three families then left,
+    # merge reviewer had no candidate and, with the families then left,
     # the refuter none either. No launcher field, as in an artifact written before
     # spec 052.
     old_refusals = {
         "merge_reviewer": [
+            ("ultra-neon-high", "verdict-family-in-use"),
             ("opus", "verdict-family-in-use"),
-            ("sol-xhigh", "same-family"),
         ],
         "refuter": [
-            ("muse", "verdict-family-in-use"),
-            ("muse-2", "verdict-family-in-use"),
-            ("sol", "same-family"),
+            ("muse", "same-family"),
+            ("muse-2", "same-family"),
+            ("ultra-neon-high", "verdict-family-in-use"),
             ("opus", "verdict-family-in-use"),
         ],
     }
-    old = art("sol-xhigh", "muse", "opus", None, [],
+    old = art("ember", "ultra-neon-high", "opus", None, [],
               launcher=False, refusals=old_refusals)
     assert old["degraded_roles"] == ["merge_reviewer", "refuter"]
-    add("g", "accept", "sol-xhigh",
+    add("g", "accept", "ember",
         "1.3.4 layout: independence holds; merge and refuter stay DEGRADED",
         old)
     # Launcher binding (SC4): optional, but when present it is the catalog
     # harness's value and a chosen row agrees with its trail.
-    forged = art("sol-xhigh", "muse", "opus", "opus", healthy_seats)
+    forged = art("ember", "ultra-neon-high", "opus", "opus", ember_refuters)
     forged["roles"]["merge_reviewer"]["chosen"]["launcher"] = "pi"
     forged["roles"]["merge_reviewer"]["trail"][0]["launcher"] = "pi"
-    add("h-launcher-forged", "reject", "sol-xhigh",
+    add("h-launcher-forged", "reject", "ember",
         "the opus merge row claims launcher pi; its catalog harness is "
         "claude-code", forged)
-    split = art("sol-xhigh", "muse", "opus", "opus", healthy_seats)
+    split = art("ember", "ultra-neon-high", "opus", "opus", ember_refuters)
     del split["roles"]["merge_reviewer"]["trail"][0]["launcher"]
-    add("h-launcher-split", "reject", "sol-xhigh",
+    add("h-launcher-split", "reject", "ember",
         "the opus merge chosen row says apex but its trail entry has no "
         "launcher", split)
     # Every eligible verdict fallback obeys the rules, not only the chosen row.
-    add("i-fallbacks-ok", "accept", "sol-xhigh",
-        "eligible fallbacks in allowed families: reviewer DeepSeek behind Muse",
-        art("sol-xhigh", ["muse", "deepseek"], ["opus"], ["opus"], ["opus"]))
-    add("i-reviewer-trail", "reject", "sol-xhigh",
-        "reviewer muse is chosen but sol, the producer's family, is an "
+    add("i-fallbacks-ok", "accept", "ember",
+        "eligible fallbacks in allowed families: reviewer Opus behind Neon",
+        art("ember", ["ultra-neon-high", "opus"], ["opus"], ["opus"], ember_refuters))
+    add("i-reviewer-trail", "reject", "haiku",
+        "reviewer ultra-neon-high is chosen but opus, the producer's family, is an "
         "eligible fallback",
-        art("sol-xhigh", ["muse", "sol"], "opus", "opus", healthy_seats))
+        art("haiku", ["ultra-neon-high", "opus"], None, "ultra-neon-high", non_meta_refuters))
     # Exercise rule 1 on security_reviewer's eligible fallback trail.
-    add("i-security-trail", "reject", "sol-xhigh",
-        "security reviewer's eligible fallback sol-xhigh shares the "
+    add("i-security-trail", "reject", "ultra-carbon-medium",
+        "security reviewer's eligible fallback ultra-neon-high shares the "
         "producer's family",
-        art("sol-xhigh", "muse", ["opus", "sol-xhigh"], "opus", healthy_seats))
-    add("i-merge-trail", "reject", "sol-xhigh",
-        "merge reviewer's eligible fallback sol-xhigh shares the producer's "
+        art("ultra-carbon-medium", None, ["opus", "ultra-neon-high"], "opus", non_meta_refuters))
+    add("i-merge-trail", "reject", "ultra-carbon-medium",
+        "merge reviewer's eligible fallback ultra-neon-high shares the producer's "
         "family",
-        art("sol-xhigh", "muse", "opus", ["opus", "sol-xhigh"], healthy_seats))
-    add("e-late", "reject", "sol-xhigh",
+        art("ultra-carbon-medium", "opus", None, ["opus", "ultra-neon-high"], non_meta_refuters))
+    add("e-late", "reject", "ember",
         "valid refuter seats followed by an eligible entry in the reviewer's "
         "family",
-        art("sol-xhigh", "muse", "opus", "opus",
-            healthy_seats + ["muse-2"], healthy_seats))
+        art("ember", "ultra-neon-medium", "opus", "opus",
+            ember_refuters + ["ultra-neon-high"], ember_refuters))
     unbound = json.loads(json.dumps(old))
     unbound["roles_policy"]["roles_sha256"] = hashlib.sha256(
         policy_bytes + b"\n"
     ).hexdigest()
-    add("g-policy-sha", "reject", "sol-xhigh",
+    add("g-policy-sha", "reject", "ember",
         "1.3.4 layout bound to another policy's bytes", unbound,
         resolver=False)
     undegraded = json.loads(json.dumps(old))
@@ -245,7 +245,7 @@ def cases(cfg, policy_bytes, scope, terminal, nonce):
     undegraded["degraded_verdict_roles"] = []
     undegraded["approval_ready"] = True
     undegraded["resolution_scope"]["verdict_families_distinct"] = True
-    add("g-missing-seats", "reject", "sol-xhigh",
+    add("g-missing-seats", "reject", "ember",
         "1.3.4 layout claiming its missing seats are not DEGRADED", undegraded,
         resolver=False)
     return out

@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { deliveredFixture } from './delivered-fixture.mjs';
 
-export const MEMBERS = ['spec-gate', 'stop-verify', 'ui-verify', 'stamp-turn'];
-export const MANDATORY = ['spec-gate', 'stop-verify'];
+export const MEMBERS = ['stop-verify', 'ui-verify', 'stamp-turn'];
+export const MANDATORY = ['stop-verify'];
 const TARGETS = { 'darwin:arm64': 'aarch64-apple-darwin', 'linux:x64': 'x86_64-unknown-linux-musl', 'linux:arm64': 'aarch64-unknown-linux-musl' };
 const noop = { status: 'no_op', exit_code: 0, context: '', reason: '', error_class: null };
 
@@ -61,7 +61,7 @@ test('T64b: the settle request is one native call over the exact frozen completi
   assert.deepEqual(f.calls(), [`event pi agent_before_settle ${f.cwd}`]);
   const request = JSON.parse(readFileSync(resolve(f.log, 'stdin'), 'utf8'));
   assert.deepEqual(Object.keys(request).sort(), ['can_continue', 'cwd', 'generation', 'harness', 'last_assistant_message', 'phase', 'schema_version', 'session_id', 'stop_hook_active', 'turn_id']);
-  assert.match(request.turn_id, /^trellis-baseline-untrusted:/, 'an unobserved prompt cannot authorize a carry');
+  assert.equal(request.turn_id, `${request.session_id}:${request.generation}`, 'the turn is named by its session and generation alone');
   assert.equal(request.last_assistant_message, 'done');
   assert.equal(request.can_continue, true);
   assert.equal(f.state().status, 'accepted');
@@ -98,6 +98,16 @@ test('T64b: advisory-open review/spec errors warn but accept', async t => {
   f.respond({ 'ui-verify': { status: 'error', exit_code: 5, context: '', reason: 'review infra', error_class: 'review_infrastructure' } }, { decision: 'warn', boundary: {} });
   assert.equal(await f.settle(), undefined);
   assert.equal(f.state().status, 'accepted');
+});
+
+test('B-ESC: an escaped stop-verify is accepted and its unverified advisory is shown', async t => {
+  const f = await gateFixture(t); if (!f) return;
+  const advice = 'receipts: dependencies not installed\nstop-verify: escaped after 2 blocks on the same files. This Stop is allowed, but the change is unverified';
+  f.respond({ 'stop-verify': { status: 'advice', exit_code: 0, context: advice, reason: '', error_class: null } }, { decision: 'warn', boundary: {} });
+  assert.equal(await f.settle(), undefined, 'an escape accepts the completion');
+  assert.equal(f.state().status, 'accepted');
+  assert.ok(f.notifications.some(([text, level]) => level === 'warning' && text.includes('escaped after 2 blocks')),
+    `escape advisory not shown: ${JSON.stringify(f.notifications)}`);
 });
 
 test('T33: needs_check is persisted before the fallible native call, and acceptance after it', async t => {

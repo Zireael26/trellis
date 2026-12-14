@@ -1,6 +1,6 @@
 # model-routing — which model gets which unit
 
-*Whether* to delegate is decided in `core-rules/AGENTS.md` § Context management.
+*Whether* to delegate is decided in `core-rules/references/root-detail.md` § Context management.
 *How* a delegated unit reaches a lane is in `core-rules/references/model-lanes.md`.
 This file explains the properties supplied to task classification or an explicit
 operator selection; it is not a second model selector. Concrete automatic
@@ -103,24 +103,37 @@ the two identical.
 - **Precedence.** An explicit operator selection wins. The pi role chains above
   (`roles`) stay the route for non-Anthropic quota and cross-family review.
 
-**Standing temporary override through `2026-12-05` (owner directive 2026-11-27):**
-Two GPT rate-limit resets are held ahead of the `2026-12-05` plan downgrade.
-Until `2026-12-05`, `roles.json` routes implementation, scouting, redundant
-attempts, and reviews of non-OpenAI output to `sol-xhigh`
-(`openai-codex/gpt-6.2-sol:xhigh`) first — Sol only, no Terra. Reviews of
-GPT-produced output remain strictly cross-family. When a GPT rate limit is hit,
-tell the owner so they can apply a reset. After `2026-12-05` the `until` entries
-in `roles.json` expire automatically.
+## Google routes and post-completion roster
+
+Trellis operates two Google routes side by side:
+
+- **`agy` CLI** — standalone CLI route dispatched directly by the apex, outside roster discovery and quota routing.
+- **`pi` `google-ai-ultra`** — official `pi` provider with its own quota lane, serving roster seats `gemini-4-neon` (reviews, foreman, hard work), `gemini-4-carbon` (builds, capped at `medium` effort — never above `medium`), `gemini-4-hydrogen` (`low` scouts), and `gemini-3.5-flash-lite` (`medium` scouts). `resolve-roles.py` allows `google-ai-ultra` on `pi` while continuing to refuse `antigravity`, `google-gemini-cli`, and other `google-*` OAuth routes (`retired-pi-route`).
+
+Alongside the two Google routes, Muse Ember (`meta/muse-ember-1.1:max`, free through `2026-12-15`) handles mechanical implementation, deep work, and scouts during its free window and never holds a deciding review seat; Claude Opus owns the apex and final review. Reviewer and merge-reviewer fallback resolves `pi` `google-ai-ultra` Neon first, then Claude, reporting explicit `DEGRADED` when Claude would review Claude-produced work.
 
 ## Independent and cross-family review
 
-Review must come from a context that did not author the work. Where an eligible
-second family exists, a reviewer, security reviewer, or refuter MUST use it.
-A fresh context remains necessary: a different family handed the author's
-reasoning merely inherits the same assumptions.
+Review must come from a context that did not author the work. A fresh context
+is necessary in every case: a different family handed the author's reasoning
+merely inherits the same assumptions.
+
+How much review a change needs follows its tier, which the merge gate computes
+from the changed paths alone (`process-gate/references/review-tiers.md`):
+
+- **High** (auth, billing, schema and migrations, credentials and secrets, the
+  gate-config namespace, Trellis hooks, native code, release and publication,
+  the merge path): a cross-family reviewer, security reviewer, or refuter is
+  required, plus the owner's approval, both for the exact head.
+- **Ordinary** (everything else): one fresh-context review from any family and
+  a green gate.
+
+Reviewers post `review: <tier> <family>/<model> <APPROVE|CHANGES|DEGRADED> <head sha>`
+as a PR comment or review, never in the PR body. A new push lapses every verdict.
 
 If no eligible second family exists, a fresh-context same-family review can
-still add evidence, but it is **DEGRADED**, not cross-family review. Disclose
+still add evidence, but it is **DEGRADED**, not cross-family review: it counts
+as the fresh-context review on ordinary tier and never on high tier. Disclose
 the author and reviewer family, the missing guard, and the limiting condition:
 quota, availability, authentication/policy, or an approved cost boundary.
 Never silently downgrade assurance or self-certify. Deterministic gates are

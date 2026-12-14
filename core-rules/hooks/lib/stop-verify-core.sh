@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Canonical Stop verification policy. Source from a Stop adapter, not directly.
-# The adapter supplies INPUT, _sv_protocol/_sv_arming_target, __se_harness,
+# The adapter supplies INPUT, _sv_protocol, __se_harness,
 # paths under __sv_dir, and callbacks for blocks and advisories. It owns
 # exit codes/wire format; this core owns gate ordering and what can pass.
 # Based on github.com/iamfakeguru/claude-md (MIT).
@@ -157,7 +157,7 @@ _sv_project_dir() {
         common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null && printf '.') &&
         actual_common=$(git -C "$actual" rev-parse --path-format=absolute --git-common-dir 2>/dev/null && printf '.') &&
         [ "$common" != $'\n.' ] && [ "$common" = "$actual_common" ]; then
-        [ -z "${TRELLIS_NATIVE_STOP_ARMING:-}" ] || return 1
+        [ -z "${TRELLIS_NATIVE_STOP_TMP_ROOT:-}" ] || return 1
         root="$actual"
       else
         # With no checkout or an unrelated enclosure, the registered
@@ -167,7 +167,7 @@ _sv_project_dir() {
       fi
     fi
   fi
-  # Shell arming and fingerprint helpers still capture line-oriented paths.
+  # Shell fingerprint helpers still capture line-oriented paths.
   case "$root" in *$'\n') return 3 ;; esac
   printf '%s' "$root"
 }
@@ -179,9 +179,6 @@ if printf '%s' "$INPUT" | jq -se --arg protocol "$_sv_protocol" '
     else .stop_hook_active == true end
   end
 ' >/dev/null; then
-  if PROJECT_DIR=$(_sv_project_dir "$INPUT"); then
-    _se_turn_discard_reentrant "$PROJECT_DIR" "$__se_harness" "$INPUT" || true
-  fi
   exit 0
 fi
 
@@ -202,18 +199,6 @@ export CODEX_PROJECT_DIR="$PROJECT_DIR" CLAUDE_PROJECT_DIR="$PROJECT_DIR"
 # unreachable. The legacy and native launchers pin it before dispatch.
 export DOCKER_HOST=unix:///nonexistent/docker.sock
 unset DOCKER_CONTEXT CONTAINER_HOST
-# Inspect once: unknown native wiring is an error, not legacy unarmed.
-__se_arming=$(_se_turn_baseline_arming "$PROJECT_DIR" "$_sv_arming_target") || __se_arming=unknown
-case "$__se_arming" in unarmed|legacy|native|unknown) ;; *) __se_arming=unknown ;; esac
-# The native proof-bound bridge supplies its independent arming result. This
-# comparison can only turn a disagreement into unknown; an inherited value
-# can never make an unsafe or unknown shell inspection look armed or unarmed.
-if [ -n "${TRELLIS_NATIVE_STOP_ARMING:-}" ] && [ "$TRELLIS_NATIVE_STOP_ARMING" != "$__se_arming" ]; then
-  __se_arming=unknown
-fi
-# This per-call hint is not part of the environment of project checks or any
-# nested hook/session they launch.
-unset TRELLIS_NATIVE_STOP_ARMING
 # The bridge may give this wrapper an owned scratch root; project checks must
 # still inherit the adapter's unset TMPDIR and never see the bridge-only path.
 __se_tmp_root="${TRELLIS_NATIVE_STOP_TMP_ROOT:-${TMPDIR:-/tmp}}"
@@ -223,16 +208,7 @@ unset TRELLIS_NATIVE_STOP_TMP_ROOT
 # by this wrapper; the aggregate coordinator decides whether to commit it.
 # An inherited hint can only suppress publication, not authorize a pass.
 __se_defer_token="${TRELLIS_NATIVE_STOP_DEFER:-}"
-__se_force_reverify="${TRELLIS_NATIVE_STOP_FORCE_REVERIFY:-0}"
-# This Pi-only hint can only invalidate a baseline, never authorize a skip.
-# It covers a prompt whose publication failed before an older carry could be
-# invalidated. Do not leak bridge-only state into project checks.
-__se_pi_baseline_untrusted=0
-if [ "$_sv_protocol" = codex ]; then
-  __se_pi_baseline_untrusted="${TRELLIS_PI_BASELINE_UNTRUSTED:-0}"
-  unset TRELLIS_PI_BASELINE_UNTRUSTED
-fi
-unset TRELLIS_NATIVE_STOP_DEFER TRELLIS_NATIVE_STOP_FORCE_REVERIFY
+unset TRELLIS_NATIVE_STOP_DEFER
 __se_defer_dir=""
 if [ -n "$__se_defer_token" ]; then
   case "$__se_defer_token" in *[!0-9a-f]*) _sv_infrastructure_block "invalid deferred Stop token" ;; esac
@@ -250,35 +226,22 @@ case "$__se_harness" in
 esac
 STATE_FILE="${STATE_DIR}/.fail-counter"
 
-# --- Turn-entry baseline (C01). Consumed here, before anything else runs, and
-# replaced on exit by a carry of the end state (see below).
-# TURN_STATE: same | changed | unknown. Only "same" waives the receipt (inside
-# _se_receipt_gate). In an armed project (turn-baseline.sh registered) unknown
-# counts as changed on every path, including a clean tree after a commit.
-# TURN_RANGE_FILES carries the paths a committing turn changed, or a non-doc
-# sentinel when that range is unknown.
-# Baselines are named <harness>.<KEY>, as turn-baseline.sh writes them.
-TURN_STATE=unknown
+# --- Change since the last recorded Stop decision (N-TB). last-verified.json
+# is the only state. When its tree fingerprint equals the tree now, nothing
+# changed since that decision: a verified record is reused through the pass
+# receipt below, and a record that stamped the tree unverified (no checks,
+# deferred, escaped) passes again with its advisory at Guard 2
+# (TURN_STATE=same). Otherwise TURN_RANGE_FILES holds the paths committed
+# since the record's HEAD. With no record, or a HEAD that
+# is not an ancestor of HEAD now, that range is a non-doc sentinel, so checks
+# run even on a clean tree after a commit. Only a repository with no commit and
+# no record (__se_lv_missing, settled at Guard 2) has an empty range.
+TURN_STATE=changed
 TURN_RANGE_FILES=""
-__se_blocked=0
-# The old 1.5.0 native companion forwards this closed-envelope field to the
-# proven wrapper. The prefix can only force re-verification; it never grants a
-# pass or weakens the normal nonce/arming checks.
-if [ "$__se_harness" = pi ] && printf '%s' "$INPUT" | jq -e '
-  if (.turn_id | type) == "string" then (.turn_id | startswith("trellis-baseline-untrusted:")) else false end
-' >/dev/null 2>&1; then
-  __se_pi_baseline_untrusted=1
-fi
-__se_sdir=""
+__se_lv_missing=0
 __se_now=""
-__se_skip_fp=""
-__se_key=""
-__se_carry=0
-__se_consumed=0
-__se_baseline=""
-__se_nonces=""
-__se_generation=none
-__se_degraded=0
+__se_lv_unverified=""
+__se_lv_block=""
 # Reuse only index visibility candidates within this Stop. A private cache is
 # optional; an unavailable temp directory falls back to uncached scans.
 __se_flag_cache=$(umask 077; mktemp -d "$__se_tmp_root/trellis-stop-flags.XXXXXX") || __se_flag_cache=""
@@ -286,100 +249,46 @@ __se_cache_epoch=$(date +%s 2>/dev/null) || __se_cache_epoch=""
 case "$(/usr/bin/uname -s 2>/dev/null)" in Darwin) __se_stat_style=bsd ;; Linux) __se_stat_style=gnu ;; *) __se_stat_style=auto ;; esac
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 _se_stop_exit() {
-  local rc="$1"
-  if [ "$rc" -eq 0 ] && [ "$__se_blocked" = 0 ] && [ "$__se_carry" = 1 ]; then
-    if [ -n "$__se_defer_dir" ]; then
-      _se_turn_carry_write "$__se_defer_dir" "$__se_harness.$__se_key" "$PROJECT_DIR" stage "$__se_skip_fp"
-    else
-      _se_turn_carry_write "$__se_sdir" "$__se_harness.$__se_key" "$PROJECT_DIR" "" "$__se_skip_fp"
-    fi
-  fi
-  [ -z "$__se_defer_dir" ] || rm -f "$__se_defer_dir/fp-cache" 2>/dev/null
   [ -z "$__se_flag_cache" ] || rm -rf "${__se_flag_cache:?}" 2>/dev/null
 }
-trap '_se_stop_exit "$?"' EXIT
-if [ "$__se_arming" != unknown ] && command -v git >/dev/null 2>&1; then
-  if [ "$__se_harness" = pi ]; then
-    # Validate before command substitution strips trailing newlines or NULs.
-    # An ambiguous identity must never consume another session's baseline.
-    if ! __se_sid=$(printf '%s' "$INPUT" | jq -ser '
-      if length != 1 then empty
-      else .[0] | if type != "object" then empty
-        elif (.session_id | type) != "string" then empty
-        elif (.session_id | length) == 0 then empty
-        elif (.session_id | explode | any(. == 0 or . == 10 or . == 13)) then empty
-        else .session_id end
-      end' 2>/dev/null); then
-      __se_sid=""
-      __se_pi_baseline_untrusted=1
-    fi
-  else
-    __se_sid=$(printf '%s' "$INPUT" | jq -r --arg protocol "$_sv_protocol" '
-      .session_id // (if $protocol == "codex" then .conversationId else null end) // empty
-    ' 2>/dev/null) || __se_sid=""
-  fi
-  __se_key=""
-  [ -z "$__se_sid" ] || __se_key=$(_se_state_key "" "$__se_sid") || __se_key=""
-  __se_consumed=0
-  if [ -n "$__se_key" ] && __se_sdir=$(_se_turn_state_dir "$PROJECT_DIR"); then
-    __se_mismatch="$__se_sdir/mismatch.$__se_harness.$__se_key"
-    if [ "$_sv_protocol" = codex ] && { [ -e "$__se_mismatch" ] || [ -L "$__se_mismatch" ]; }; then
-      _sv_block 'project directory: a prompt used a different Codex worktree; correct the project environment and retry'
-    fi
-    if [ "$__se_arming" != unarmed ] || [ -f "$__se_sdir/$__se_harness.$__se_key" ]; then
-      if ! _se_turn_consume "$__se_sdir" "$__se_harness.$__se_key"; then
-        __se_degraded=1; __se_generation=degraded
-        printf 'stop-verify: nonce state degraded; re-verification required; armed unknown turn requires a receipt; lock %s/.nonces.lock\n' "$__se_sdir" >&2
-      fi
-    elif [ -d "$__se_sdir" ] && ! _se_turn_observe_unarmed "$__se_sdir" "$__se_harness.$__se_key"; then
-      __se_degraded=1; __se_generation=degraded
-      printf 'stop-verify: nonce state degraded; re-verification required; armed unknown turn requires a receipt; lock %s/.nonces.lock\n' "$__se_sdir" >&2
-    fi
-    if [ "$__se_consumed" = 1 ] && [ "$__se_degraded" = 0 ]; then
-      if __se_now=$(_se_tree_fingerprint "$PROJECT_DIR" "$__se_sdir/fp-cache"); then
-        TURN_STATE=$(_se_turn_baseline_state "$__se_baseline" "$__se_now" "$__se_nonces")
-      fi
-      if [ "$TURN_STATE" = "changed" ]; then
-        if ! TURN_RANGE_FILES=$(_se_turn_range_files "$PROJECT_DIR" "${__se_now%% *}" "$__se_baseline"); then
-          # Unreadable committed range: count it as a code change, never as docs.
-          TURN_RANGE_FILES=".trellis-turn-range-unreadable"
-        fi
-      fi
-    fi
-    # Carry: when this evaluation passes (exit 0 with no block, advisory
-    # included), the end state becomes the next turn's baseline, so a turn
-    # that starts with no prompt compares against it. Never after a block: the
-    # next Stop then finds no baseline and reads unknown, so a re-Stop with no
-    # change still owes the receipt. Only where the mechanism is live, so an
-    # unattached project gets no state written.
-    if [ "$__se_degraded" = 0 ] && { [ "$__se_consumed" = "1" ] || [ "$__se_arming" != unarmed ]; }; then
-      __se_carry=1
-    fi
-  fi
-  if [ "$__se_harness" = pi ] && [ "$__se_pi_baseline_untrusted" = 1 ]; then
-    # Consume any old nonce as usual, but it cannot stand in for the current
-    # prompt. In particular a failed prompt must not revive a previous carry.
-    # Pi-only attachments can be unarmed for Codex. Unknown still requires
-    # checks and a receipt there, including after a clean commit.
-    TURN_STATE=changed
-    TURN_RANGE_FILES=".trellis-turn-range-unknown"
-    __se_carry=0
-  fi
-  if [ "$TURN_STATE" = "unknown" ] && [ "$__se_arming" != unarmed ]; then
-    # Missing, unreadable or uncomputable baseline: whatever the turn did,
-    # including commits that left the tree clean, is unknown, never docs.
-    TURN_STATE=changed
-    TURN_RANGE_FILES=".trellis-turn-range-unknown"
-  fi
+trap _se_stop_exit EXIT
+# The fingerprint content cache lives outside the worktree it measures; without
+# it every fingerprint rereads the changed content.
+__se_sdir=""
+if __se_sdir=$(_se_stop_state_dir "$PROJECT_DIR") && ( umask 077 && mkdir -p "$__se_sdir" ) 2>/dev/null; then
+  :
+else
+  __se_sdir=""
 fi
-
-# Preserve the exact nonce list the wrapper consumed, including the empty
-# armed/missing-baseline case. These files stay inside the private workspace.
-if [ -n "$__se_defer_dir" ]; then
-  if ! ( umask 077 && printf '%s\n%s\n%s\n%s\n%s\n' "$__se_defer_token" "$__se_harness" "$__se_key" "$__se_consumed" "$__se_generation" > "$__se_defer_dir/binding" \
-         && printf '%s' "$__se_nonces" > "$__se_defer_dir/consumed" ); then
-    __se_blocked=1
-    _sv_infrastructure_block "cannot record deferred Stop binding"
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  TURN_RANGE_FILES=".trellis-turn-range-unknown"
+  if ! __se_now=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}"); then
+    __se_now=""
+  elif __se_lv=$(_se_last_verified_read "$PROJECT_DIR"); __se_lv_rc=$?; [ "$__se_lv_rc" != 0 ]; then
+    # Only a record that does not exist is missing; a corrupt, symlinked or
+    # otherwise untrusted one leaves the committed range unknown.
+    [ "$__se_lv_rc" != 2 ] || __se_lv_missing=1
+  else
+    __se_lv_fp=${__se_lv%%$'\n'*}
+    __se_lv=${__se_lv#*$'\n'}
+    __se_lv_why=${__se_lv%%$'\n'*}
+    __se_lv=${__se_lv#*$'\n'}
+    if [ "$__se_lv_fp" = "$__se_now" ]; then
+      # Nothing committed since. A verified record goes on to today's reuse
+      # path (a pass receipt bound to the same tree, tools and environment);
+      # an unverified one is the decision already taken for this tree.
+      TURN_RANGE_FILES=""
+      if [ -n "$__se_lv_why" ]; then
+        TURN_STATE=same
+        __se_lv_unverified="$__se_lv_why"
+        __se_lv_block=${__se_lv%%$'\n'*}
+      fi
+    elif TURN_RANGE_FILES=$(_se_lv_range_files "$PROJECT_DIR" "${__se_now%% *}" "${__se_lv_fp%% *}"); then
+      :
+    else
+      # Not an ancestor, or unreadable: count it as a code change, never docs.
+      TURN_RANGE_FILES=".trellis-turn-range-unknown"
+    fi
   fi
 fi
 
@@ -420,7 +329,11 @@ emit_block() {
   # emit_block fires before or after the subtree cd. cksum is POSIX-portable
   # (macOS has no sha256sum); we key off the set of changed paths, not contents.
   # GIT-DERIVED ONLY — never the (NullableString) payload/transcript.
-  local fileset fileset_hash prevhash prevcount count
+  # The third field counts only the blocks that may escape (B-ESC below), so
+  # a TodoWrite or attachment block never brings a first verification failure
+  # to the escape.
+  local fileset fileset_hash prevhash prevcount count prevvcount vcount escapable=1
+  case "$step" in attachment-checks|TodoWrite) escapable=0 ;; esac
   if fileset=$(_se_changed_files); then
     fileset_hash=$(printf '%s' "$fileset" | cksum | awk '{print $1}')
   else
@@ -430,20 +343,21 @@ emit_block() {
   fi
   prevhash=""
   prevcount=0
+  prevvcount=0
   if [ -f "$STATE_FILE" ]; then
-    read -r prevhash prevcount < "$STATE_FILE"
+    read -r prevhash prevcount prevvcount < "$STATE_FILE"
   fi
-  prevcount=${prevcount:-0}
+  case "${prevcount:-}" in ''|*[!0-9]*) prevcount=0 ;; esac
+  case "${prevvcount:-}" in ''|*[!0-9]*) prevvcount=0 ;; esac
   if [ "$prevhash" = "$fileset_hash" ]; then
     count=$((prevcount + 1))
+    vcount=$((prevvcount + escapable))
   else
     count=1
+    vcount=$escapable
   fi
   mkdir -p "$STATE_DIR" 2>/dev/null || true
-  printf '%s %s\n' "$fileset_hash" "$count" > "$STATE_FILE" 2>/dev/null || true
-
-  # A blocked Stop never carries its end state forward (C01).
-  __se_blocked=1
+  printf '%s %s %s\n' "$fileset_hash" "$count" "$vcount" > "$STATE_FILE" 2>/dev/null || true
 
   local reason="${step}: ${output}"
   if [ -n "${VERIFICATION_UNAVAILABLE:-}" ]; then
@@ -454,18 +368,29 @@ ${VERIFICATION_UNAVAILABLE}"
     reason="${reason}
 ${VERIFICATION_DEFERRED}"
   fi
+  # B-ESC: the second verification block on the same file set lets the Stop
+  # through, stamped unverified. last-verified.json records the escape and the
+  # block reason; it never matches as a pass, and the pre-push Tests gate
+  # refuses a head it speaks for. Attachment and TodoWrite refusals never
+  # escape, and neither does a Stop that cannot record it (unreadable change
+  # set, no fingerprint, write failure). The counter stays, so a later Stop
+  # on the same set escapes again.
+  if [ "$escapable" = 1 ] && [ "$vcount" -ge 2 ] && [ "$fileset_hash" != git-unreadable ]; then
+    local esc_fp esc_clean=false
+    [ -n "$fileset" ] || esc_clean=true
+    if esc_fp=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}" 2>/dev/null) && [ -n "$esc_fp" ] &&
+       _se_last_verified_write_escaped "$PROJECT_DIR" "$esc_fp" "$__se_harness" "$__se_defer_dir" "$esc_clean" "$reason"; then
+      _sv_advisory "${reason}
+stop-verify: escaped after ${vcount} blocks on the same files. This Stop is allowed, but the change is unverified and last-verified.json records it so; the push gate refuses this head until a Stop verifies it. Tell the user the work is unverified and why."
+      exit 0
+    fi
+  fi
   if [ "$count" -ge 2 ]; then
     reason="${reason}
 STOP: re-read top-down, state the wrong assumption before retrying (same files failed ${count} times)."
   fi
   _sv_block "$reason"
 }
-
-# Never reuse a receipt or publish carry when native wiring could not be
-# established, even when a prior baseline happened to match.
-if [ "$__se_arming" = unknown ]; then
-  emit_block "turn-baseline" "native registration could not be verified"
-fi
 
 # _se_find_subtree — echo the deepest subtree (relative to PROJECT_DIR) that
 # contains every changed code path and carries its own manifest. A slash is
@@ -550,8 +475,8 @@ _se_defer_check() {
 
 # _se_deferral_substantive — succeed when the deferral names something the
 # push gate must run: a check ran and passed here, or a deferral other than
-# the committed-paths placeholder. With nothing else, an uninspected turn
-# range is the no-checks case: those commits may have removed a check.
+# the committed-paths placeholder. With nothing else, an uninspected
+# committed range is the no-checks case: those commits may have removed a check.
 _se_deferral_substantive() {
   local name
   case "${CHECKS_RUN-unplanned}" in ''|unplanned|*[!0-9]*) ;; *) [ "$CHECKS_RUN" -eq 0 ] || return 0 ;; esac
@@ -561,9 +486,10 @@ _se_deferral_substantive() {
   return 1
 }
 
-# _se_checks_config_touched — succeed when this turn changed a file that
-# configures stop-verify's checks: a tracked one in the working tree (a new
-# manifest cannot have removed a check), or any one committed this turn.
+# _se_checks_config_touched — succeed when a file that configures
+# stop-verify's checks changed: a tracked one in the working tree (a new
+# manifest cannot have removed a check), or any one committed since the last
+# recorded Stop.
 _se_checks_config_touched() {
   local re='(^|/)(package\.json|uv\.lock|go\.mod|pyproject\.toml|Cargo\.toml|\.?mypy\.ini|tsconfig[^/]*\.json|oxlint\.config\.[^/]+|\.oxlintrc\.json|biome\.jsonc?|\.eslintrc[^/]*|eslint\.config\.[^/]+|\.?ruff\.toml|pytest\.ini|setup\.cfg|\.trellis\.json)$' p
   printf '%s\n' "$TURN_RANGE_FILES" | grep -qE "$re" && return 0
@@ -574,30 +500,27 @@ _se_checks_config_touched() {
   return 1
 }
 
-# _se_turn_range_uninspected — succeed when this turn's committed paths are a
-# sentinel (no trusted baseline, or an unreadable range), not a real list.
+# _se_turn_range_uninspected — succeed when the paths committed since the last
+# recorded Stop are a sentinel (no trusted record), not a real list.
 _se_turn_range_uninspected() {
   case "$TURN_RANGE_FILES" in
-    *.trellis-turn-range-unknown*|*.trellis-turn-range-unreadable*) return 0 ;;
+    *.trellis-turn-range-unknown*) return 0 ;;
   esac
   return 1
 }
 
 # _se_receipt_gate — Step 5, the receipts gate (structural done-detection).
-# Called at Step 5 on a dirty tree, and from Guard 2 for a turn that committed
-# and left the tree clean (C01). Returns only when no receipt is owed; every
-# other path exits (pass, advisory or emit_block).
+# Called at Step 5 on a dirty tree, and from Guard 2 for commits since the last
+# recorded Stop that left the tree clean. Returns only when no receipt is owed;
+# every other path exits (pass, advisory or emit_block).
 # P37, every harness: the receipt is what this hook recorded, never chat text.
 # Checks it ran and passed on this Stop, or <git-dir>/trellis-local/
-# last-verified.json matching this tree, satisfy it. dod-receipt and
-# follow-ups markers are inert. A code change with no checks configured passes
-# with an unverified receipt; checks that could not run still block. A change
+# last-verified.json matching this tree, satisfy it. A code change with
+# no checks configured passes with an unverified receipt; checks that
+# could not run still block. A change
 # whose only gap is a by-design deferral (every check that ran passed) passes
 # with an unverified receipt naming what was deferred to the push gate.
 _se_receipt_gate() {
-  # C01: a turn that matched its entry baseline mutated nothing → no receipt.
-  # "unknown" (no, unreadable or uncomputable baseline) keeps the demand.
-  [ "$TURN_STATE" = "same" ] && return 0
   if [ "${PROCESS_GATE_NO_RECEIPTS:-0}" != "1" ]; then
     if [ "${__se_verified_by_hook:-0}" = "1" ]; then
       # Passing checks are the receipt only while the changed files can still
@@ -615,9 +538,6 @@ _se_receipt_gate() {
     if [ -n "$__se_lv_check_fp" ] && [ -z "${TOOL_MISSING_NOTE:-}" ] && [ -z "${VERIFICATION_UNAVAILABLE:-}" ] \
        && [ -z "${VERIFICATION_DEFERRED:-}" ] \
        && _se_last_verified_match "$PROJECT_DIR" "$__se_lv_check_fp" "${STOP_KEY:-}"; then
-      # Carry only the tree the record matched: an edit after the match leaves
-      # no carry at exit, as on the verified path.
-      __se_skip_fp="${__se_skip_fp:-$__se_lv_check_fp}"
       rm -f "$STATE_FILE"
       _se_verification_advisory ''
       exit 0
@@ -629,7 +549,7 @@ _se_receipt_gate() {
     if ! CHANGED_FILES=$(_se_changed_files); then
       emit_block "git changed files" "could not inspect staged, unstaged and untracked changes"
     fi
-    # The set includes paths this turn committed (TURN_RANGE_FILES, C01).
+    # The set includes paths committed since the last recorded Stop (TURN_RANGE_FILES).
     NONDOC_COUNT=0
     while IFS= read -r __se_path; do
       [ -n "$__se_path" ] || continue
@@ -653,10 +573,9 @@ $TURN_RANGE_FILES"
           *) [ "$CHECKS_RUN" -eq 0 ] || [ -z "${STOP_FP2:-}" ] || __se_def_fp="$STOP_FP2" ;;
         esac
         [ -n "${CHANGED_FILES:-}" ] || __se_def_clean=true
-        if [ "$__se_degraded" = 0 ] && [ -n "$__se_def_fp" ]; then
+        if [ -n "$__se_def_fp" ]; then
           _se_last_verified_write_deferred "$PROJECT_DIR" "$__se_def_fp" "$__se_harness" "$__se_defer_dir" "$__se_def_clean" \
             "${STOP_DEFERRED_NAMES[@]}"
-          __se_skip_fp="${__se_skip_fp:-$__se_def_fp}"
           __se_deferred_recorded="receipt recorded as unverified (deferred to the push gate)"
         fi
         rm -f "$STATE_FILE"
@@ -668,17 +587,16 @@ $TURN_RANGE_FILES"
       # advisory; checks that exist but could not run still block.
       # Not when the change could be what removed the checks: a subtree run
       # (root checks skipped), a tracked check configuration edited, or
-      # commits this turn that could not be inspected (unknown or unreadable
-      # range: one of them may have deleted a check configuration).
+      # commits since a recorded Stop that could not be inspected (one of them
+      # may have deleted a check configuration). With no record at all there
+      # is no earlier configuration to have lost.
       if [ "${CHECKS_RUN-unplanned}" = 0 ] && [ -z "${TOOL_MISSING_NOTE:-}" ] && [ -z "${VERIFICATION_UNAVAILABLE:-}" ] \
-         && [ -z "${VERIFICATION_DEFERRED:-}" ] \
-         && [ -z "${SUBTREE:-}" ] && ! _se_turn_range_uninspected && ! _se_checks_config_touched; then
-        # A degraded Stop records no success state, unverified included, as on
-        # the verified path (native PendingStop refuses a staged one).
+         && { [ -z "${VERIFICATION_DEFERRED:-}" ] || { [ "$__se_lv_missing" = 1 ] && ! _se_deferral_substantive; }; } \
+         && [ -z "${SUBTREE:-}" ] && { [ "$__se_lv_missing" = 1 ] || ! _se_turn_range_uninspected; } \
+         && ! _se_checks_config_touched; then
         local __se_recorded="no receipt recorded"
-        if [ "$__se_degraded" = 0 ] && [ -n "$__se_lv_check_fp" ]; then
+        if [ -n "$__se_lv_check_fp" ]; then
           _se_last_verified_write "$PROJECT_DIR" "$__se_lv_check_fp" "$__se_harness" 0 "$__se_defer_dir" ""
-          __se_skip_fp="${__se_skip_fp:-$__se_lv_check_fp}"
           __se_recorded="receipt recorded as unverified"
         fi
         rm -f "$STATE_FILE"
@@ -691,7 +609,7 @@ $TURN_RANGE_FILES"
         why="no checks ran for this change"
         [ -z "${SUBTREE:-}" ] || why="$why: the subtree ${SUBTREE} has no checks configured and the repository's checks were not run"
         if _se_turn_range_uninspected; then
-          why="$why: this turn's commits could not be inspected, so they may have removed a check configuration"
+          why="$why: the commits since the last recorded Stop could not be inspected, so they may have removed a check configuration"
         elif _se_checks_config_touched; then
           why="$why: this turn changed a check configuration file"
         fi
@@ -767,35 +685,23 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
   # Porcelain output is empty iff worktree matches HEAD (no staged, unstaged, or untracked changes).
   # NOTE: earlier versions used `grep -c '^' || echo 0` here — that doubles output to "0\n0"
   # when empty (grep -c prints 0 AND exits non-zero), breaking the numeric test.
-  if ! WORKTREE_STATUS=$(git status --porcelain --untracked-files=all 2>&1); then
+  # Hook state is left out, as in the fingerprint and the changed-file set.
+  if ! WORKTREE_STATUS=$(_se_hook_state_git status --porcelain --untracked-files=all 2>&1); then
     emit_block "git status" "could not inspect worktree changes:
 ${WORKTREE_STATUS}"
   fi
   if [ "$TURN_STATE" = "same" ]; then
-    # A shared checkout can change after the first fingerprint. Pi confirms
-    # the snapshot after status, and binds the carry to that exact snapshot;
-    # an edit racing the later carry write must not be silently certified.
-    if [ "$__se_harness" = pi ]; then
-      if __se_confirm=$(_se_tree_fingerprint "$PROJECT_DIR" "$__se_sdir/fp-cache") && [ "$__se_confirm" = "$__se_now" ]; then
-        __se_skip_fp="$__se_confirm"
-      else
-        # The tree moved since __se_now was taken: never reuse it below.
-        TURN_STATE=changed __se_now=""
-        TURN_RANGE_FILES=".trellis-turn-range-unknown"
-      fi
+    # Nothing changed since the last recorded Stop decision: no receipt is
+    # owed. A record that stamped this tree unverified says so again; the push
+    # gate still refuses its head until a Stop verifies it.
+    if [ -n "$__se_lv_unverified" ]; then
+      __se_lv_gate=""
+      case "$__se_lv_unverified" in
+        'deferred to the push gate'|'escaped after 2 blocks') __se_lv_gate=" The push gate refuses this head until a Stop verifies it." ;;
+      esac
+      _sv_advisory "stop-verify: nothing changed since the last Stop, which recorded this tree as unverified (${__se_lv_unverified}${__se_lv_block:+: $__se_lv_block}).${__se_lv_gate} Tell the user the work is unverified and why."
     fi
-    if [ "$TURN_STATE" = "same" ]; then
-      _se_receipt_gate
-      if [ "$__se_harness" != pi ]; then exit 0; fi
-      # The receipt gate itself is another scheduling window. Recheck once
-      # more before returning; a mismatch or failure must run full checks.
-      if __se_after_receipt=$(_se_tree_fingerprint "$PROJECT_DIR" "$__se_sdir/fp-cache") && [ "$__se_after_receipt" = "$__se_skip_fp" ]; then
-        exit 0
-      fi
-      __se_skip_fp=""
-      TURN_STATE=changed __se_now=""
-      TURN_RANGE_FILES=".trellis-turn-range-unknown"
-    fi
+    exit 0
   fi
   # Git's ordinary status intentionally hides flagged tracked files. Include
   # their actual content changes before applying the clean/doc-only shortcuts.
@@ -805,6 +711,13 @@ ${WORKTREE_STATUS}"
   if [ -n "$FLAGGED_CHANGED" ]; then
     WORKTREE_STATUS="${WORKTREE_STATUS}${WORKTREE_STATUS:+$'\n'}$(printf '%s\n' "$FLAGGED_CHANGED" | awk '{print " M " $0}')"
   fi
+  # No record and no commit yet: nothing was committed, so only the
+  # uncommitted changes count. With any commit and no record the committed
+  # range stays unknown: checks run on the changes and the committed paths
+  # are deferred to the push gate.
+  if [ "$__se_lv_missing" = 1 ] && [ "${__se_now%% *}" = unborn ]; then
+    TURN_RANGE_FILES=""
+  fi
   if [ -z "$WORKTREE_STATUS" ] && [ -z "$TURN_RANGE_FILES" ]; then
     # Preserve the clean-tree fallback only when no committed range is known.
     if [ "$TURN_STATE" = "changed" ]; then
@@ -813,13 +726,12 @@ ${WORKTREE_STATUS}"
     exit 0
   fi
 
-  # bug #6: a dirty tree whose every path is a doc, on a turn whose baseline is
-  # known, changed no code. Skip the heavy typecheck/lint/test; only the receipt
-  # gate runs (it owes no receipt for docs). A code path, a rename, a quoted or
-  # directory entry, a committed code path (TURN_RANGE_FILES) or an unknown
-  # baseline keeps the full run.
-  if [ "$TURN_STATE" != "unknown" ] \
-     && { printf '%s\n' "$WORKTREE_STATUS" | cut -c4-; printf '%s\n' "$TURN_RANGE_FILES"; } \
+  # bug #6: a dirty tree whose every path is a doc, with commits since the last
+  # recorded Stop that are docs too, changed no code. Skip the heavy
+  # typecheck/lint/test; only the receipt gate runs (it owes no receipt for
+  # docs). A code path, a rename, a quoted or directory entry, a committed code
+  # path (TURN_RANGE_FILES) or an unknown committed range keeps the full run.
+  if { printf '%s\n' "$WORKTREE_STATUS" | cut -c4-; printf '%s\n' "$TURN_RANGE_FILES"; } \
         | _se_all_doc_paths; then
     _se_receipt_gate
     exit 0
@@ -861,7 +773,7 @@ if ! STOP_CHANGED_FILES=$(_se_changed_files); then
   emit_block "git changed files" "could not inspect staged, unstaged and untracked changes"
 fi
 case "$TURN_RANGE_FILES" in
-  .trellis-turn-range-*) _se_defer_check 'checks for committed paths' 'the turn range is unavailable' ;;
+  .trellis-turn-range-unknown) _se_defer_check 'checks for committed paths' 'the commits since the last recorded Stop are unknown' ;;
 esac
 STOP_CHANGED_FILES=$(printf '%s\n%s\n' "$STOP_CHANGED_FILES" "$TURN_RANGE_FILES" | sort -u)
 case "$STOP_CHANGED_FILES" in
@@ -1505,7 +1417,7 @@ _se_run_checks() {
 
 if [ "$CHECKS_RUN" -gt 0 ]; then
   STOP_RECEIPT="" STOP_KEY="" STOP_FP="" __se_lv_ok=0 __se_lv_fp="" __se_lv_key="" __se_tree_moved=0
-  if [ "$__se_degraded" = 0 ] && [ "$__se_force_reverify" != 1 ] && [ -z "$VERIFICATION_UNAVAILABLE" ] && [ -z "$VERIFICATION_DEFERRED" ] && [ -z "$STOP_FAST_CMD" ] \
+  if [ -z "$VERIFICATION_UNAVAILABLE" ] && [ -z "$VERIFICATION_DEFERRED" ] && [ -z "$STOP_FAST_CMD" ] \
      && STOP_RECEIPT=$(_se_stop_receipt_file "$PROJECT_DIR" "$__se_harness") \
      && { [ -n "$__se_now" ] && STOP_FP="$__se_now" \
           || STOP_FP=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}"); } \
@@ -1534,7 +1446,7 @@ if [ "$CHECKS_RUN" -gt 0 ]; then
       fi
     fi
   else
-    # Measured on degraded and stop_checks.fast runs too: whether the Git tree
+    # Measured on stop_checks.fast runs too: whether the Git tree
     # held still decides whether these checks certified it at all. Taken
     # right before the run, not at the start of the Stop.
     __se_pre_fp="" __se_git=0
@@ -1547,7 +1459,7 @@ if [ "$CHECKS_RUN" -gt 0 ]; then
       STOP_FP2=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}" 2>/dev/null) || STOP_FP2=""
       [ -n "$__se_pre_fp" ] && [ "$STOP_FP2" = "$__se_pre_fp" ] || __se_tree_moved=1
     fi
-    if [ "$__se_tree_moved" = 0 ] && [ -n "$__se_pre_fp" ] && [ "$__se_degraded" = 0 ] && [ -z "$STOP_FAST_CMD" ] && [ -z "$VERIFICATION_DEFERRED" ]; then
+    if [ "$__se_tree_moved" = 0 ] && [ -n "$__se_pre_fp" ] && [ -z "$STOP_FAST_CMD" ] && [ -z "$VERIFICATION_DEFERRED" ]; then
       __se_lv_key=$(_se_stop_key "$STOP_FP2" 2>/dev/null) || __se_lv_key=""
       STOP_KEY="$__se_lv_key"
       __se_lv_ok=1 __se_lv_fp="$STOP_FP2"
@@ -1557,23 +1469,18 @@ if [ "$CHECKS_RUN" -gt 0 ]; then
   # harness. last-verified.json keeps it for later Stops on the same tree when
   # the tree held still through a full run (a stop_checks.fast run is not one).
   # A Git tree that moved while the checks ran (a check rewrote a file, or
-  # another process edited) was not what they passed on: no receipt, and no
-  # carry, so the next Stop runs them again on the tree as it is.
+  # another process edited) was not what they passed on: no receipt, so the
+  # next Stop runs them again on the tree as it is.
   if [ "$__se_tree_moved" = 1 ]; then
-    __se_carry=0
-    # Only where a receipt is owed, as in _se_receipt_gate: TURN_STATE=same and
-    # PROCESS_GATE_NO_RECEIPTS=1 pass, with no carry.
-    if [ "$TURN_STATE" != same ] && [ "${PROCESS_GATE_NO_RECEIPTS:-0}" != 1 ]; then
+    # Only where a receipt is owed, as in _se_receipt_gate.
+    if [ "${PROCESS_GATE_NO_RECEIPTS:-0}" != 1 ]; then
       # A check that broke the changed-file view says so, as on the paths below.
       _se_changed_files >/dev/null || emit_block "git changed files" "could not inspect staged, unstaged and untracked changes"
       emit_block "receipts" "the working tree changed while the checks ran (or could not be fingerprinted around them), so they did not verify it as it is now. The next Stop runs them again on the tree as it is."
     fi
   elif [ -z "$VERIFICATION_UNAVAILABLE" ] && [ -z "$VERIFICATION_DEFERRED" ] && [ -z "$TOOL_MISSING_NOTE" ]; then
     __se_verified_by_hook=1
-    # Carry exactly the tree the checks passed on: a change after the run (a
-    # check's detached child, another process) leaves no carry at exit.
-    __se_skip_fp="${__se_lv_fp:-${STOP_FP2:-}}"
-    if [ "$__se_lv_ok" = 1 ] && [ "$__se_degraded" = 0 ] && [ -z "$STOP_FAST_CMD" ]; then
+    if [ "$__se_lv_ok" = 1 ] && [ -z "$STOP_FAST_CMD" ]; then
       _se_last_verified_write "$PROJECT_DIR" "$__se_lv_fp" "$__se_harness" "$CHECKS_RUN" "$__se_defer_dir" "$__se_lv_key" "${__se_ck_cmd[@]}"
     fi
   fi
@@ -1581,7 +1488,7 @@ fi
 
 # --- Step 5: Receipts gate — structural done-detection. -----------------------
 # Reached on a dirty tree (the clean-tree skip already exited, except for a
-# committing turn, which Guard 2 sends straight to the gate) with no open todos
+# commit since the last recorded Stop, which Guard 2 sends straight to the gate) with no open todos
 # (TodoWrite check already blocked) and all configured checks passed.
 # Runs even when CHECKS_RUN==0: a code change with no toolchain STILL needs a
 # receipt. Placed BEFORE the CHECKS_RUN==0 advisory so it gates that path too.

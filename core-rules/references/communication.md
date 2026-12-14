@@ -89,12 +89,12 @@ caveats included.
 
 - These rules shape the reply a human sees, never the reasoning behind it.
   Think at whatever length the problem requires.
-- Structured blocks checked by hooks (such as `## Decisions made (L<n>)` at
-  L4/L5) are exempt from compression and emitted complete and exact. (`stop-verify`
+- Structured blocks checked by hooks (such as the `## Decisions made` block)
+  are exempt from compression and emitted complete and exact. (`stop-verify`
   records executed verification evidence into `<git-dir>/trellis-local/last-verified.json`
   automatically; state command, exit code, and diff summary concisely in prose.)
 - Content conventions for code, commit messages, and technical docs come from
-  `AGENTS.md` § Code quality. When one of those is the requested deliverable,
+  `core-rules/references/root-detail.md` § Code quality. When one of those is the requested deliverable,
   this doctrine adds only the ship-bare wrapper rule; the content itself
   follows its own conventions.
 - An unattended run's final message keeps the re-grounding requirement of

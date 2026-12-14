@@ -519,16 +519,12 @@ run_tier0 hc_canonical_clean "$CANON"
 run_tier0 hc_canonical_sync "$CANON"
 run_tier0 hc_conformance_passes "$CANON"
 run_tier0 hc_version_changelog_coherent "$CANON"
-# Canonical-side, single-arg, WARN-class (report-only): the root rules must name
-# last-verified.json, the receipt stop-verify records, so agents have a contract.
-run_tier0 hc_receipt_grammar_present "$CANON"
-# Canonical-side line-budget guardrail (adopt-loop, spec 008 — digest 2026-07-07
-# hygiene): WARN when core-rules/CLAUDE.md crosses the ~200-line attention cliff
-# where a CLAUDE.md starts being partially ignored. Advisory, future-growth
-# guard; never blocks (WARN-class, report-only).
+# Canonical-side budget guardrail: WARN when core-rules/AGENTS.md crosses the
+# ~200-line attention cliff or the hard 6,500-byte ceiling (a lower declared
+# target wins). Never blocks (WARN-class, report-only).
 run_tier0 hc_claudemd_budget "$CANON"
-# Codex-runtime precondition (spec 006 PD8): the Codex hooks — incl. the spec-gate
-# teeth — silently no-op unless the runtime has [features] hooks = true. Global,
+# Codex-runtime precondition (spec 006 PD8): the Codex hooks silently
+# no-op unless the runtime has [features] hooks = true. Global,
 # no project arg; WARN-class when Codex is enabled but its runtime hooks are off.
 run_tier0 hc_codex_hooks_enabled
 
@@ -538,6 +534,10 @@ run_tier0 hc_codex_hooks_enabled
 TIER0_ERROR=0
 [ "$N_ERROR" -gt 0 ] && TIER0_ERROR=1
 run_shared_infra_checks
+# Rule governance (spec 087 W12): the parent root grows only through a ledger
+# row naming its PR. ERROR-class and counted in the exit, but not a
+# canonical-clone precondition, so it does not hold back Tier-1 repair.
+run_tier0 hc_root_governance "$CANON"
 
 # Canonical Tier-0 fix hints are report-only. Shared-infra failures have their
 # own rows and do not imply that the canonical clone is off-main or dirty.
@@ -714,6 +714,12 @@ run_project_checks() {
   # --- commands symlinks (WARN) ---
   if emit "  " hc_commands_symlinks "$proj" "$CANON"; then :; else
     plan_add_migrate "$name" "$proj" "incomplete command set under .claude/commands/"
+  fi
+
+  # --- loaded definitions ceiling (WARN above 40; spec 087 W9/T39) ---
+  if emit "  " hc_loaded_definitions "$proj" "$CANON"; then :; else
+    add_hint "$name: over 40 loaded definitions (skills + commands + hook members) — prune or retire the least-used; scripts/skill-audit.py lists invocation counts"
+    plan_add PLAN_MANUAL "over 40 loaded definitions — review the skill audit and retire unused definitions"
   fi
 
   # --- harness-conditional artifacts (WARN), one row per enabled harness ---
@@ -2097,13 +2103,29 @@ if [ -n "$ONLY_FLEET" ] &&
   exit "$TRELLIS_EX_USAGE"
 fi
 run_check '  ' hc_portable_source_root "$HOME_PATH" || true
+# Deprecated fleet policy keys (1.7.0): INFO or nothing, next to the source
+# checkout row that validates the same trellis.config.json. The keys stay
+# valid for 1.6.x compat and are ignored here.
+fleet_keys_status=0
+fleet_keys_message="$(hc_deprecated_fleet_policy_keys "$HOME_PATH")" || fleet_keys_status=$?
+[ "$fleet_keys_status" -eq 0 ] || report '  ' "$fleet_keys_status" "$fleet_keys_message"
 run_check '  ' hc_portable_release_store "$HOME_PATH" || true
-run_check '  ' hc_portable_active_cli_release "$HOME_PATH" || true
-run_check '  ' hc_release_tmp_scratch "$HOME_PATH" || true
-# A nonce lock may still be live: diagnose, never remove or recover it here.
-if nonce_lock_row="$(hc_nonce_lock_state "$HOME_PATH")"; then :; else
-  report '  ' "$?" "$nonce_lock_row"
+# Spec 087 W1/W12: verified release payloads whose parent root is checked after
+# the rows (the active CLI release here, each adopted release in the row loop).
+RULE_RELEASES=''
+doctor_rule_release_add() {
+  [ -n "$1" ] || return 0
+  case $'\n'"$RULE_RELEASES" in
+    *$'\n'"$1"$'\n'*) ;;
+    *) RULE_RELEASES="$RULE_RELEASES$1"$'\n' ;;
+  esac
+}
+active_release_rc=0
+run_check '  ' hc_portable_active_cli_release "$HOME_PATH" || active_release_rc=$?
+if [ "$active_release_rc" -ne "$HC_ERROR" ]; then
+  doctor_rule_release_add "$(jq -r '.active_cli_release // empty' "$HOME_PATH/config.json" 2>/dev/null)"
 fi
+run_check '  ' hc_release_tmp_scratch "$HOME_PATH" || true
 # Spec 055 R2.7: WARN-only rows; silent when healthy.
 if launcher_row="$(hc_launcher_currency "${HOME:-}" "$HOME_PATH")"; then :; else
   report '  ' "$?" "$launcher_row"
@@ -2399,6 +2421,7 @@ while IFS= read -r row; do
     if run_check '  ' hc_portable_release "$HOME_PATH" "$release"; then
       if payload="$(TRELLIS_HOME="$HOME_PATH" release_store_locate "$release" 2>/dev/null)"; then
         release_ok=true
+        doctor_rule_release_add "$release"
       else
         report '  ' "$HC_ERROR" 'immutable release: verified payload disappeared before row inspection'
       fi
@@ -2553,6 +2576,11 @@ while IFS= read -r row; do
   project_rules_status=0
   project_rules_message="$(hc_project_rules "$root")" || project_rules_status=$?
   [ "$project_rules_status" -eq 0 ] || report '  ' "$project_rules_status" "$project_rules_message"
+  # Deprecated policy keys (1.7.0): INFO or nothing. `.trellis.json` autonomy /
+  # mandatory_pipeline stay valid for 1.6.x compat and are ignored here.
+  deprecated_keys_status=0
+  deprecated_keys_message="$(hc_deprecated_policy_keys "$root")" || deprecated_keys_status=$?
+  [ "$deprecated_keys_status" -eq 0 ] || report '  ' "$deprecated_keys_status" "$deprecated_keys_message"
   # Rendered bright-line guard registrations: WARN or nothing (re-render only).
   # Native arming is inspected through the runtime anchor, so without one the
   # row cannot be judged; the ownership and layout rows already report the
@@ -2680,6 +2708,20 @@ for orphan_owner in "$HOME_PATH"/state/attachments/*/*.json; do
       ;;
   esac
 done
+# Spec 087 SC-1, SC-13: each verified release payload this machine runs or a
+# project adopted keeps its parent root within the byte ceiling and its
+# rule-governance ledger. Checked once per release, after the rows, so a payload
+# finding never withholds a row's repair.
+if [ -n "$RULE_RELEASES" ]; then
+  echo; echo '== Release parent rules =='
+  while IFS= read -r rule_release; do
+    [ -n "$rule_release" ] || continue
+    rule_path="$(TRELLIS_HOME="$HOME_PATH" release_store_locate "$rule_release" 2>/dev/null)" || continue
+    printf '  release %s\n' "$(local_registry_safe_display "$rule_release")"
+    run_check '    ' hc_claudemd_budget "$rule_path/payload" || true
+    run_check '    ' hc_root_governance "$rule_path/payload" || true
+  done <<< "$RULE_RELEASES"
+fi
 if [ "$ROWS_CHECKED" -eq 0 ] && [ -n "$ONLY_PROJECT" ]; then report '  ' "$HC_ERROR" "local registry has no record for requested project $ONLY_PROJECT"; fi
 echo; echo '== Summary =='
 printf '%s %d error(s)  %s %d warning(s)  %s %d info  (%d local row(s) checked)\n' "$GLYPH_ERR" "$N_ERROR" "$GLYPH_WARN" "$N_WARN" "$GLYPH_INFO" "$N_INFO" "$ROWS_CHECKED"

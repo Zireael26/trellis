@@ -566,7 +566,7 @@ With no policy at the base, or a range the shared diff-base resolver (`core-rule
 
 The narrowing presumes that the protected base passed its own full gate. It does not reuse or verify a prior test receipt.
 
-**Trellis's own policy** is `.claude/skills/process-gate-local/docs-only-tests.policy`. It allows `docs/`, spec and top-level Markdown, and it denies the runbooks, the process doctrine, steering, prompt and setup text. Its `tests` line runs only the checks that read repository Markdown: `scripts/tests/gpt6-roster-sweep.bats`, the A3.8 repository scan in `scripts/tests/release-tag-consumers.bats`, the tracked-source scan in `scripts/tests/check-process-liveness.bats`, and `scripts/conformance-check.sh`.
+**Trellis's own policy** is `.claude/skills/process-gate-local/docs-only-tests.policy`. It allows `docs/`, spec and top-level Markdown, and it denies the runbooks, the process doctrine, steering, prompt and setup text. Its `tests` line runs only the checks that read repository Markdown: `scripts/tests/no-openai-routes.bats`, the A3.8 repository scan in `scripts/tests/release-tag-consumers.bats`, the tracked-source scan in `scripts/tests/check-process-liveness.bats`, and `scripts/conformance-check.sh`.
 
 ## Release-metadata class (base-side opt-in)
 

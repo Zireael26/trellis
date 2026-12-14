@@ -17,8 +17,8 @@ load helpers/t25-portable
 setup() {
   PROJ="$BATS_TEST_TMPDIR/project"
   PAYLOAD="$BATS_TEST_TMPDIR/releases/1.3.5/payload"
-  mkdir -p "$PROJ/.trellis" "$PAYLOAD/core-rules/pi/web-search/tests"
-  printf 'test("x", () => {})\n' > "$PAYLOAD/core-rules/pi/web-search/tests/search.test.ts"
+  mkdir -p "$PROJ/.trellis" "$PAYLOAD/core-rules/pi/extensions/tests"
+  printf 'test("x", () => {})\n' > "$PAYLOAD/core-rules/pi/extensions/tests/search.test.ts"
   ln -s "$PAYLOAD" "$PROJ/.trellis/runtime"
 }
 
@@ -140,8 +140,8 @@ export default { test: { exclude: [...configDefaults.exclude, trellis] } }"
 }
 
 @test "A3.1 a payload with no JS/TS tests gives no row" {
-  rm "$PAYLOAD/core-rules/pi/web-search/tests/search.test.ts"
-  printf '@test "x" { true; }\n' > "$PAYLOAD/core-rules/pi/web-search/tests/search.bats"
+  rm "$PAYLOAD/core-rules/pi/extensions/tests/search.test.ts"
+  printf '@test "x" { true; }\n' > "$PAYLOAD/core-rules/pi/extensions/tests/search.bats"
   config vitest.config.ts "export default { test: { include: ['src/**/*.test.ts'] } }"
   exposure
   no_row
@@ -186,7 +186,7 @@ export default { test: { exclude: [...configDefaults.exclude, trellis] } }"
 exposure_install_release() {
   local version=1.2.4 repo="$T25_SANDBOX/exposure release source"
   mkdir -p "$repo/scripts" "$repo/core-rules/skills/fixture-skill" "$repo/core-rules/githooks" \
-    "$repo/core-rules/pi/web-search/tests"
+    "$repo/core-rules/pi/extensions/tests"
   cp "$REPO_ROOT/scripts/seed-inheritance-symlinks.sh" "$repo/scripts/seed-inheritance-symlinks.sh"
   cp "$REPO_ROOT/scripts/attach-project.sh" "$repo/scripts/attach-project.sh"
   cp "$REPO_ROOT/scripts/trellis-launcher.sh" "$repo/scripts/trellis-launcher.sh"
@@ -199,7 +199,7 @@ exposure_install_release() {
   chmod 755 "$repo/core-rules/githooks/pre-push"
   printf '%s\n' '---' 'name: fixture-skill' 'description: fixture skill' '---' > \
     "$repo/core-rules/skills/fixture-skill/SKILL.md"
-  printf 'test("x", () => {})\n' > "$repo/core-rules/pi/web-search/tests/search.test.ts"
+  printf 'test("x", () => {})\n' > "$repo/core-rules/pi/extensions/tests/search.test.ts"
   cat > "$repo/core-rules/inheritance-manifest.json" <<'JSON'
 {
   "schema_version": 1,

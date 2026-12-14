@@ -46,8 +46,8 @@ LIVE_CANON="$(CDPATH= cd "$REPO_ROOT" && pwd -P)"
 
 # The full canonical inheritance surface a healthy project carries. Kept in
 # lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in health-checks.sh.
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -83,9 +83,7 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical documents the hook-recorded receipt (Tier-0
-  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
-  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
+  printf '# Parent engineering rules\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -272,7 +270,7 @@ EOF
   printf '# fixture rules\n' > "$PORTABLE_RELEASE_PAYLOAD/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" \
       > "$PORTABLE_RELEASE_PAYLOAD/core-rules/commands/$command_name.md"
   done

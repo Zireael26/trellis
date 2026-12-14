@@ -1476,7 +1476,7 @@ replace_hook_payload() (
   expected_shims=$(_attachment_hooks_expected_passthrough_names "$root" "$previous" "$replacement") || return "$TRELLIS_EX_UNAVAILABLE"
   while IFS= read -r shim_name; do
     [ -n "$shim_name" ] || continue
-    shim_body=$(_attachment_hooks_shim_body_for "$shim_name" "$previous") || return "$TRELLIS_EX_STATE"
+    shim_body=$(_attachment_hooks_shim_body_for "$shim_name" "$previous" "$replacement") || return "$TRELLIS_EX_STATE"
     write_hook_state_file "$temporary/$shim_name" "$shim_body" 700 || return "$?"
   done <<<"$expected_shims"
 

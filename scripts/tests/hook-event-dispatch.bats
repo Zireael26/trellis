@@ -73,7 +73,7 @@ assert p["members"][2]["condition"] == "unless_in_process_read_tracking"
   printf '%s' "$output" | python3 -I -c '
 import json,sys
 p=json.load(sys.stdin)
-assert [m["name"] for m in p["members"]] == ["spec-gate", "stop-verify", "ui-verify", "stamp-turn"]
+assert [m["name"] for m in p["members"]] == ["stop-verify", "ui-verify", "stamp-turn"]
 assert p["members"][-1]["condition"] == "after_acceptance"
 '
   # T20b/T34: pi reaches native through the post_action and
@@ -163,7 +163,7 @@ import json,sys
 h=sys.argv[1]
 p=json.load(sys.stdin)
 # T14 amended (owner 2026-11-10): the attachment checks verdict gates Stop first.
-expected=["attach-verdict","spec-gate"] + (["save-context-log"] if h == "codex" else []) + ["stop-verify","ui-verify","stamp-turn"]
+expected=["attach-verdict"] + (["save-context-log"] if h == "codex" else []) + ["stop-verify","ui-verify","stamp-turn"]
 assert p["candidate_only"] is True
 assert [m["name"] for m in p["members"]] == expected
 assert p["members"][-1]["condition"] == "always"
@@ -194,18 +194,17 @@ t40_binary() {
   run python3 -I - "$T40_BIN" "$BATS_TEST_DIRNAME/../../core-rules/templates" <<'PY'
 import json, subprocess, sys
 binary, templates = sys.argv[1:]
-CLAUDE_WRITE = ["slop-tripwire", "track-read"]
+CLAUDE_WRITE = ["slop-tripwire"]
 WRITE = ["post-edit-verify", "slop-tripwire", "track-read"]
 # T14 amended (owner 2026-11-10): attach-verdict gates Stop first.
-STOP = ["attach-verdict", "spec-gate", "stop-verify", "ui-verify", "stamp-turn"]
+STOP = ["attach-verdict", "stop-verify", "ui-verify", "stamp-turn"]
 expected = {
   ("claude", "PreToolUse", "Bash"): ["block-destructive", "pr-gate-shiftleft"],
   ("claude", "PreToolUse", "Skill"): ["skill-preload-guard"],
-  ("claude", "PreToolUse", "Edit"): ["reread-guard"], ("claude", "PreToolUse", "MultiEdit"): ["reread-guard"],
-  ("claude", "PreToolUse", "Write"): ["reread-guard"],
+  ("claude", "PreToolUse", "Edit"): ["state-guard"], ("claude", "PreToolUse", "MultiEdit"): ["state-guard"],
+  ("claude", "PreToolUse", "Write"): ["state-guard"],
   ("claude", "UserPromptExpansion", None): ["skill-slash-guard"],
-  ("claude", "UserPromptSubmit", None): ["turn-baseline"],
-  ("claude", "PostToolUse", "Read"): ["track-read"], ("claude", "PostToolUse", "Bash"): ["hookspath-guard"],
+  ("claude", "PostToolUse", "Bash"): ["hookspath-guard"],
   ("claude", "PostToolUse", "Write"): CLAUDE_WRITE, ("claude", "PostToolUse", "Edit"): CLAUDE_WRITE, ("claude", "PostToolUse", "MultiEdit"): CLAUDE_WRITE,
   ("claude", "PreCompact", None): ["save-context-log"],
   ("claude", "Stop", None): STOP,
@@ -213,10 +212,9 @@ expected = {
   ("codex", "PreToolUse", "Bash"): ["block-destructive", "pr-gate-shiftleft"],
   ("codex", "PreToolUse", "Edit"): ["reread-guard"], ("codex", "PreToolUse", "MultiEdit"): ["reread-guard"],
   ("codex", "PreToolUse", "Write"): ["reread-guard"],
-  ("codex", "UserPromptSubmit", None): ["turn-baseline"],
   ("codex", "PostToolUse", "Read"): ["track-read"], ("codex", "PostToolUse", "Bash"): ["hookspath-guard"],
   ("codex", "PostToolUse", "Write"): WRITE, ("codex", "PostToolUse", "Edit"): WRITE, ("codex", "PostToolUse", "MultiEdit"): WRITE,
-  ("codex", "Stop", None): ["attach-verdict", "spec-gate", "save-context-log"] + STOP[2:],
+  ("codex", "Stop", None): ["attach-verdict", "save-context-log"] + STOP[1:],
 }
 seen = set()
 for name in ("claude-settings.local.json", "codex-hooks.local.json", "claude-user-settings.json"):
@@ -259,10 +257,10 @@ codex PostToolUse apply_patch|["post-edit-verify","slop-tripwire","track-read"]
 pi post_action file_mutation|["post-edit-verify","slop-tripwire","track-read"]
 pi post_action file_read|["track-read"]
 pi post_action shell|[]
-pi agent_before_settle|["spec-gate","stop-verify","ui-verify","stamp-turn"]
+pi agent_before_settle|["stop-verify","ui-verify","stamp-turn"]
 pi session_start|["session-context"]
 pi session_compact|["task-context"]
-pi agent_settled|["spec-gate","ui-verify"]
+pi agent_settled|["ui-verify"]
 pi session_shutdown|[]
 ROWS
 }

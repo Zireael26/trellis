@@ -90,7 +90,10 @@ make_usage_stub() {
 import json
 print(json.dumps({
     "reports": [
-        {"provider": "openai-codex", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
+        {"provider": "google-ai-ultra", "limits": [
+            {"id": "shared", "amount": {"remainingFraction": 0.9}},
+            {"id": "carbon", "scope": {"modelId": "gemini-4-carbon"}, "status": "exhausted"},
+        ]},
         {"provider": "xai-oauth", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "opencode-go", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "nous-portal", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
@@ -142,7 +145,10 @@ os.environ["TRELLIS_RESOLUTION_NONCE"] = nonce
 usage = {
     "reports": [
         {"provider": "anthropic", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
-        {"provider": "openai-codex", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
+        {"provider": "google-ai-ultra", "limits": [
+            {"id": "shared", "amount": {"remainingFraction": 0.9}},
+            {"id": "carbon", "scope": {"modelId": "gemini-4-carbon"}, "status": "exhausted"},
+        ]},
         {"provider": "xai-oauth", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "opencode-go", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "nous-portal", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
@@ -379,6 +385,9 @@ PY
 
 @test "pi-review: refuses a policy-consistent retired model before invoking pi" {
   assert_policy_consistent_model_refused "opencode-go/gemini-retired:xhigh" "uses a retired pi route"
+  assert_policy_consistent_model_refused "google-gemini-cli/gemini-4-neon:high" "uses a retired pi route"
+  local retired_oauth="anti""gravity"
+  assert_policy_consistent_model_refused "google-${retired_oauth}/gemini-4-neon:high" "uses a retired pi route"
   assert_policy_consistent_model_refused "agy/stale-alias:xhigh" "uses a retired pi route"
 }
 

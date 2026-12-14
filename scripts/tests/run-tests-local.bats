@@ -2326,7 +2326,7 @@ SH
   cp "$SANDBOX/common" "$fixture/scripts/tests/doctor-fix.bats"
   for i in 1 2 3 4; do printf '@test "test %s" {\n  true\n}\n' "$i"; done >> "$fixture/scripts/tests/doctor-fix.bats"
   if [ "${FIXTURE_PAYLOAD_SCAN:-0}" = 1 ]; then
-    printf "#!/usr/bin/env bats\nSCAN_EXEMPT_PAIRS='core-rules/hooks/lib/spec-gate-core.sh|specs/\ntrellis.config.json|specs/'\n" > "$fixture/scripts/tests/release-payload-commit.bats"
+    printf "#!/usr/bin/env bats\nSCAN_EXEMPT_PAIRS='core-rules/skills/orchestrate/recipes/conductor.wf.js|specs/\ntrellis.config.json|specs/'\n" > "$fixture/scripts/tests/release-payload-commit.bats"
   fi
   mkdir -p "$fixture/.claude/skills/process-gate-local"
   printf 'PROCESS_GATE_TEST_CMD="python3 scripts/run-tests-local.py"\nPROCESS_GATE_TEST_TIMEOUT="${PROCESS_GATE_TEST_TIMEOUT:-3660}"\n' > "$fixture/.claude/skills/process-gate-local/local.config.sh"
@@ -2474,7 +2474,7 @@ PY
 from pathlib import Path
 import sys
 path = Path(sys.argv[1]); text = path.read_text()
-old = "SCAN_EXEMPT_PAIRS='core-rules/hooks/lib/spec-gate-core.sh|specs/\n"
+old = "SCAN_EXEMPT_PAIRS='core-rules/skills/orchestrate/recipes/conductor.wf.js|specs/\n"
 assert text.count(old) == 1
 path.write_text(text.replace(old, old + 'scripts/check-gate-inventory.sh|scripts/tests/\n'))
 PY
@@ -2504,8 +2504,8 @@ if mode == 'added':
 elif mode == 'changed':
     text = text.replace('trellis.config.json|specs/', 'trellis.config.json|wrong/')
 else:
-    text = text.replace('core-rules/hooks/lib/spec-gate-core.sh|specs/\ntrellis.config.json|specs/',
-                        'core-rules/hooks/lib/spec-gate-core.sh|specs/')
+    text = text.replace('core-rules/skills/orchestrate/recipes/conductor.wf.js|specs/\ntrellis.config.json|specs/',
+                        'core-rules/skills/orchestrate/recipes/conductor.wf.js|specs/')
 p.write_text(text)
 PY
     git -C "$GIT_FIXTURE" add .; git -C "$GIT_FIXTURE" commit -qm "test: $mode pair"

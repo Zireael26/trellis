@@ -301,7 +301,6 @@ root = Path(sys.argv[2])
 found = set()
 for path in ('scripts/lib/trellis-home.sh', 'scripts/lib/attachment.sh', 'scripts/doctor.sh',
              'scripts/lib/guard-rules-runtime.bash', 'core-rules/skills/process-gate/scripts/run-all.sh',
-             'core-rules/skills/process-gate/scripts/check-analyze.sh',
              'core-rules/skills/security-gate/scripts/lib/engine.sh',
              'core-rules/skills/security-gate/scripts/run-diff.sh'):
     found.update(guard.Scanner((root / path).read_text(encoding='utf-8')).locale_helper_names)

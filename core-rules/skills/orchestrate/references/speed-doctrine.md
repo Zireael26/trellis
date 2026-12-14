@@ -118,8 +118,8 @@ dependency-ordered landing sequence.
 **Status (2026-08-24).** Spec 011 D4a prerequisites remain SATISFIED (telemetry
 via `codex exec --json`; ×4 accounting in loop-safety anchored to the CLI's
 default 4-thread cap; instrumented paired run measured 1.38–2.09× spend vs
-xhigh with multi-agent machinery engaged — receipts in
-`docs/adr/2026-07-10-sol-ultra-capability-reground.md`). Per-stage routing
+xhigh with multi-agent machinery engaged — receipts in the 2026-07-10
+capability-reground ADR). Per-stage routing
 revisit has **fired**: the Workflow engine now exposes explicit per-stage model
 selection via `agentType`/`agent` in `agent()` opts, with lint enforcement
 (`scripts/lint-recipe-routing.sh` requires every `agent()` site to declare

@@ -7,9 +7,9 @@ argument-hint:
 
 > **Control-plane-only diagnostic.** Trellis intentionally does not seed this
 > command into project command directories and does not include it in
-> `HC_CANONICAL_COMMANDS`. The `analyze` skill performs the project-facing
-> constitution check; this command is the canonical operator's full-text
-> renderer for inspecting the layer contract itself.
+> `HC_CANONICAL_COMMANDS`. This command is the canonical operator's
+> full-text renderer for inspecting the layer contract itself; it performs
+> no project-facing check and emits no verdict.
 
 You are rendering the effective rule "constitution" for THIS repo: the §14.8 layer stack (parent → presets → project-local) exactly as the harness loads it, each rule labelled with the layer it came from. This is a render-only surfacing command. It **assembles, never adjudicates**, and it **writes nothing** — pure stdout, no audit file, git stays clean after a run.
 
@@ -78,7 +78,7 @@ Never write "so X wins" as a conclusion of your own — only restate the §14.8 
 
 - **Writes nothing.** No audit file (unlike `disk-janitor` / `doctor`, this does not write to `audits/`), no edits to any rule file, no symlink changes. Output is stdout only; `git status` is unchanged after a run.
 - **Assembles, never adjudicates.** Surface every layer + label provenance + note overlaps and cite the deference hint. Never declare a winner, never rewrite or "resolve" a rule, never merge layers into one collapsed ruling.
-- **No verdict line.** This command emits no PASS / NEEDS-REVISION / BLOCKED — that is the `analyze` skill's advisory verdict, a different surface. constitution just prints the stack.
+- **No verdict line.** This command emits no PASS / NEEDS-REVISION / BLOCKED — verdicts belong to a gating surface such as `process-gate`, not this renderer. constitution just prints the stack.
 - **Reach the parent by symlink, never by path.** The parent layer is whatever `.claude/rules/trellis.md` resolves to on this machine; do not hardcode a control-plane path.
 - **Don't recursively expand `@`-imports.** Render each layer's own file text; leave its internal pointers (`@…/engineering-process.md`, etc.) as text.
 - **Render loaded, not declared.** Read `.claude/rules/`; do not reconcile against `.trellis.json`. Declared-vs-present drift belongs to `trellis doctor --fleet`.

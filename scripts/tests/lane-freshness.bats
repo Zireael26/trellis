@@ -65,9 +65,9 @@ PY
 assert_normalized() {
   snapshot="$TRELLIS_HOME/state/lane-availability.json"
   jq -e '.fetchedAt and (.lanes | type == "object") and (.errors | type == "array")' "$snapshot" >/dev/null
-  jq -e '.lanes["codex"].remaining == 0.2 and .lanes["codex"].utilization == 0.8' "$snapshot" >/dev/null
-  jq -e '(.lanes | keys) == ["codex", "copilot"] and .lanes["copilot"].remaining == 1' "$snapshot" >/dev/null
-  jq -e '.stale == false and .errors == [] and (.lanes.codex.resetsAt == "2026-09-03T01:00:00Z") and (.lanes.codex.fetchedAt == .fetchedAt)' "$snapshot" >/dev/null
+  jq -e '.lanes["google-ai-ultra"].remaining == 0.2 and .lanes["google-ai-ultra"].utilization == 0.8' "$snapshot" >/dev/null
+  jq -e '(.lanes | keys) == ["copilot", "google-ai-ultra"] and .lanes["copilot"].remaining == 1' "$snapshot" >/dev/null
+  jq -e '.stale == false and .errors == [] and (.lanes["google-ai-ultra"].resetsAt == "2026-09-03T01:00:00Z") and (.lanes["google-ai-ultra"].fetchedAt == .fetchedAt)' "$snapshot" >/dev/null
   assert_private_snapshot
 }
 

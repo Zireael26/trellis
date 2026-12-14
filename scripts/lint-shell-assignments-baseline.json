@@ -58,20 +58,9 @@
     },
     {
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
-      "sha256": "123ed13742f39abae36b07ad2c517885e6365ecd5396889fa61f85b20f6853aa",
-      "count": 1,
-      "example_line": 199,
-      "command": "CDPATH='' cd \"$common\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"$common\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "1da26bde6dd915e792c92b96dbf75a0ee71094ed700493e8f3d019b3a6f5fbc1",
       "count": 1,
-      "example_line": 1237,
+      "example_line": 1115,
       "command": "CDPATH='' cd -P -- \"$(dirname -- \"$file\")\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"$file\")\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -82,31 +71,9 @@
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "20d8933520a3c0b8cd1c7182c5e9c7ea777527a4bad5d81ca9a6f44de4087063",
       "count": 1,
-      "example_line": 1542,
+      "example_line": 763,
       "command": "CDPATH='' cd -P \"$releases\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$releases\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
-      "sha256": "2f41a83b085720e0813ca0505596a48a66de4b6be87ca4d5756bef0242f2950a",
-      "count": 1,
-      "example_line": 189,
-      "command": "CDPATH='' cd \"${TRELLIS_HOME:-${HOME:-}/.trellis}\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"${TRELLIS_HOME:-${HOME:-}/.trellis}\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
-      "sha256": "53a25d80fad141e2807fea6cd6901f3a005f9dba59d35b7d88f480bd335c99a8",
-      "count": 1,
-      "example_line": 196,
-      "command": "CDPATH='' cd \"$root\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
       ]
@@ -126,20 +93,9 @@
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "9811ee8ab06fd9e3d1b675387e19b89d66ee89ed4d6d12ddc1c7772f0e432bf5",
       "count": 1,
-      "example_line": 1277,
+      "example_line": 524,
       "command": "CDPATH='' cd -P \"$2\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$2\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
-      "sha256": "a5b9ed5ad81f208464bb81e144ca6a9c24c73cfa926fa85f45d0bc815e8b3a64",
-      "count": 1,
-      "example_line": 296,
-      "command": "CDPATH='' cd \"${HOME:-}\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"${HOME:-}\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
       ]
@@ -157,20 +113,9 @@
     },
     {
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
-      "sha256": "aab5a23a7e6cd769a6c89028f052b594f626361ac6b715f807da176bd7f7f15e",
-      "count": 1,
-      "example_line": 297,
-      "command": "CDPATH='' cd \"${TRELLIS_HOME:-$user/.trellis}\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"${TRELLIS_HOME:-$user/.trellis}\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "ae8cda229f4b93187c43d2c18af35b7738986940c7a34732ed8d188699efeb58",
       "count": 2,
-      "example_line": 1276,
+      "example_line": 523,
       "command": "CDPATH='' cd -P \"$top\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$top\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -181,7 +126,7 @@
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "cb5a0a33cab8c9109d483cb90f3429e925e2df2b769fc244a661745b4a31f159",
       "count": 1,
-      "example_line": 1240,
+      "example_line": 1118,
       "command": "CDPATH='' cd -P -- \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -192,7 +137,7 @@
       "path": "core-rules/codex/hooks/lib/deps-heavy.sh",
       "sha256": "f83e241a3557ac42a8e19bf03afcc1b93c2d94bb00bed37b2702e9685f587e3d",
       "count": 1,
-      "example_line": 1462,
+      "example_line": 709,
       "command": "CDPATH='' cd -P \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -201,11 +146,33 @@
     },
     {
       "path": "core-rules/codex/hooks/lib/deps.sh",
+      "sha256": "123ed13742f39abae36b07ad2c517885e6365ecd5396889fa61f85b20f6853aa",
+      "count": 1,
+      "example_line": 180,
+      "command": "CDPATH='' cd \"$common\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$common\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "core-rules/codex/hooks/lib/deps.sh",
       "sha256": "ae8cda229f4b93187c43d2c18af35b7738986940c7a34732ed8d188699efeb58",
       "count": 1,
-      "example_line": 271,
+      "example_line": 386,
       "command": "CDPATH='' cd -P \"$top\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$top\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "core-rules/codex/hooks/lib/deps.sh",
+      "sha256": "e49daefec9ea2eccdf45d73e31d1163f66dce2a298280f6b34885b9c492bd93f",
+      "count": 1,
+      "example_line": 179,
+      "command": "CDPATH='' cd \"$gd\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$gd\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
       ]
@@ -291,7 +258,7 @@
       "path": "core-rules/hooks/lib/code-reviewer.sh",
       "sha256": "4dda001f931818310f12e02d1de0d957150e579be57fa3b2a8cb84608e935088",
       "count": 1,
-      "example_line": 399,
+      "example_line": 435,
       "command": "CDPATH='' cd -P -- \"${BASH_SOURCE[0]%/*}\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"${BASH_SOURCE[0]%/*}\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -300,20 +267,9 @@
     },
     {
       "path": "core-rules/hooks/lib/deps-heavy.sh",
-      "sha256": "123ed13742f39abae36b07ad2c517885e6365ecd5396889fa61f85b20f6853aa",
-      "count": 1,
-      "example_line": 183,
-      "command": "CDPATH='' cd \"$common\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"$common\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "1da26bde6dd915e792c92b96dbf75a0ee71094ed700493e8f3d019b3a6f5fbc1",
       "count": 1,
-      "example_line": 1221,
+      "example_line": 1099,
       "command": "CDPATH='' cd -P -- \"$(dirname -- \"$file\")\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$(dirname -- \"$file\")\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -324,7 +280,7 @@
       "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "20d8933520a3c0b8cd1c7182c5e9c7ea777527a4bad5d81ca9a6f44de4087063",
       "count": 1,
-      "example_line": 1526,
+      "example_line": 747,
       "command": "CDPATH='' cd -P \"$releases\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$releases\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -333,31 +289,9 @@
     },
     {
       "path": "core-rules/hooks/lib/deps-heavy.sh",
-      "sha256": "2f41a83b085720e0813ca0505596a48a66de4b6be87ca4d5756bef0242f2950a",
-      "count": 1,
-      "example_line": 173,
-      "command": "CDPATH='' cd \"${TRELLIS_HOME:-${HOME:-}/.trellis}\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"${TRELLIS_HOME:-${HOME:-}/.trellis}\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/lib/deps-heavy.sh",
-      "sha256": "53a25d80fad141e2807fea6cd6901f3a005f9dba59d35b7d88f480bd335c99a8",
-      "count": 1,
-      "example_line": 180,
-      "command": "CDPATH='' cd \"$root\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"$root\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "9811ee8ab06fd9e3d1b675387e19b89d66ee89ed4d6d12ddc1c7772f0e432bf5",
       "count": 1,
-      "example_line": 1261,
+      "example_line": 508,
       "command": "CDPATH='' cd -P \"$2\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$2\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -366,31 +300,9 @@
     },
     {
       "path": "core-rules/hooks/lib/deps-heavy.sh",
-      "sha256": "a5b9ed5ad81f208464bb81e144ca6a9c24c73cfa926fa85f45d0bc815e8b3a64",
-      "count": 1,
-      "example_line": 280,
-      "command": "CDPATH='' cd \"${HOME:-}\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"${HOME:-}\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/lib/deps-heavy.sh",
-      "sha256": "aab5a23a7e6cd769a6c89028f052b594f626361ac6b715f807da176bd7f7f15e",
-      "count": 1,
-      "example_line": 281,
-      "command": "CDPATH='' cd \"${TRELLIS_HOME:-$user/.trellis}\" 2>/dev/null",
-      "context": "$(CDPATH='' cd \"${TRELLIS_HOME:-$user/.trellis}\" 2>/dev/null && pwd -P)",
-      "assignments": [
-        "CDPATH"
-      ]
-    },
-    {
-      "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "ae8cda229f4b93187c43d2c18af35b7738986940c7a34732ed8d188699efeb58",
       "count": 2,
-      "example_line": 1260,
+      "example_line": 507,
       "command": "CDPATH='' cd -P \"$top\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$top\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -401,7 +313,7 @@
       "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "cb5a0a33cab8c9109d483cb90f3429e925e2df2b769fc244a661745b4a31f159",
       "count": 1,
-      "example_line": 1224,
+      "example_line": 1102,
       "command": "CDPATH='' cd -P -- \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -412,7 +324,7 @@
       "path": "core-rules/hooks/lib/deps-heavy.sh",
       "sha256": "f83e241a3557ac42a8e19bf03afcc1b93c2d94bb00bed37b2702e9685f587e3d",
       "count": 1,
-      "example_line": 1446,
+      "example_line": 693,
       "command": "CDPATH='' cd -P \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -421,11 +333,33 @@
     },
     {
       "path": "core-rules/hooks/lib/deps.sh",
+      "sha256": "123ed13742f39abae36b07ad2c517885e6365ecd5396889fa61f85b20f6853aa",
+      "count": 1,
+      "example_line": 147,
+      "command": "CDPATH='' cd \"$common\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$common\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "core-rules/hooks/lib/deps.sh",
       "sha256": "ae8cda229f4b93187c43d2c18af35b7738986940c7a34732ed8d188699efeb58",
       "count": 1,
-      "example_line": 238,
+      "example_line": 353,
       "command": "CDPATH='' cd -P \"$top\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$top\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "core-rules/hooks/lib/deps.sh",
+      "sha256": "e49daefec9ea2eccdf45d73e31d1163f66dce2a298280f6b34885b9c492bd93f",
+      "count": 1,
+      "example_line": 146,
+      "command": "CDPATH='' cd \"$gd\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$gd\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
       ]
@@ -448,6 +382,17 @@
       "example_line": 40,
       "command": "CDPATH='' cd -P \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P \"$root\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "core-rules/hooks/lib/resource-signals.sh",
+      "sha256": "f3cde294b2ae3401dbf58a3ae955fbec919ea790e9f491ac40fba75ee3e8fd8e",
+      "count": 1,
+      "example_line": 188,
+      "command": "CDPATH='' cd \"$dir\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$dir\" 2>/dev/null && pwd -P)",
       "assignments": [
         "CDPATH"
       ]
@@ -533,7 +478,7 @@
       "path": "core-rules/skills/process-gate/scripts/run-all.sh",
       "sha256": "5a45ad57a8c4a48458131c7cadf4dbc621b3decdcb19b55853edeb99b47aa3ca",
       "count": 1,
-      "example_line": 880,
+      "example_line": 919,
       "command": "PROCESS_GATE_PROJECT_DIR=\"$PG_CHECKOUT\" PG_TRUSTED_ROOT=\"$PG_TRUSTED_ROOT\" \\\n        PG_SKILL_ROOT=\"$SKILL_DIR\" PG_GATE_RANGE=\"$RANGE\" \\\n        BASH_ENV=\"$SKILL_DIR/scripts/lib/validator-env.sh\" bash \"$vpath\" --range=\"$RANGE\" 2>&1",
       "context": "$(cd \"$PG_CHECKOUT\" &&\n        PROCESS_GATE_PROJECT_DIR=\"$PG_CHECKOUT\" PG_TRUSTED_ROOT=\"$PG_TRUSTED_ROOT\" \\\n        PG_SKILL_ROOT=\"$SKILL_DIR\" PG_GATE_RANGE=\"$RANGE\" \\\n        BASH_ENV=\"$SKILL_DIR/scripts/lib/validator-env.sh\" bash \"$vpath\" --range=\"$RANGE\" 2>&1)",
       "assignments": [
@@ -559,7 +504,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "0e87027fdb2a27b12e3d409778849605718dc4e6577c59bffa48eb717a237afc",
       "count": 4,
-      "example_line": 1129,
+      "example_line": 1194,
       "command": "CDPATH='' cd -P -- \"${HOME:-/}\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"${HOME:-/}\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -570,7 +515,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "1711bfae86ecf85d645d86f644e718ac61bf396af68f4697ae4932fe27e590e5",
       "count": 1,
-      "example_line": 1127,
+      "example_line": 1192,
       "command": "CDPATH='' cd -L -- \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -L -- \"$root\" 2>/dev/null && pwd -L)",
       "assignments": [
@@ -579,9 +524,20 @@
     },
     {
       "path": "scripts/disk-janitor.sh",
+      "sha256": "21d718735d10adc8da217f2365827200975047ed9a27b986534e224817e1693e",
+      "count": 1,
+      "example_line": 797,
+      "command": "CDPATH='' cd \"$canon_abs/..\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$canon_abs/..\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "scripts/disk-janitor.sh",
       "sha256": "2dc4abe0df6da468a419cd7b54ea70d3c550ceee605700f11c2677ed6c2500c4",
       "count": 1,
-      "example_line": 1189,
+      "example_line": 1254,
       "command": "CDPATH='' cd -P -- \"$_darwin_base\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$_darwin_base\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -592,7 +548,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "411ea4c2ce8fe810a61bdc42bccb437c2b8c676ce16197256674b79c532042f4",
       "count": 1,
-      "example_line": 1126,
+      "example_line": 1191,
       "command": "CDPATH='' cd -P -- \"$anchor\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$anchor\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -603,7 +559,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "5e9ff0ee8afa7a1e2736679d705adb037d1ad20324e48371080889fc0a2d5789",
       "count": 1,
-      "example_line": 1149,
+      "example_line": 1214,
       "command": "CDPATH='' cd -P -- \"${TMPDIR:-/}\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"${TMPDIR:-/}\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -614,7 +570,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "cb5a0a33cab8c9109d483cb90f3429e925e2df2b769fc244a661745b4a31f159",
       "count": 1,
-      "example_line": 1128,
+      "example_line": 1193,
       "command": "CDPATH='' cd -P -- \"$root\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$root\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -625,7 +581,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "d5dfdda19cbb9b0997fb0aadb75af0a63ef0bd4d269b3664ae94b0794fea6586",
       "count": 1,
-      "example_line": 1125,
+      "example_line": 1190,
       "command": "CDPATH='' cd -L -- \"$anchor\" 2>/dev/null",
       "context": "$(CDPATH='' cd -L -- \"$anchor\" 2>/dev/null && pwd -L)",
       "assignments": [
@@ -636,7 +592,7 @@
       "path": "scripts/disk-janitor.sh",
       "sha256": "fe6e63194093ce3289c874896942b47fabacf312e284efee8a7e82df0dfe8998",
       "count": 1,
-      "example_line": 1169,
+      "example_line": 1234,
       "command": "CDPATH='' cd -P -- \"$TMPDIR\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$TMPDIR\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -645,9 +601,20 @@
     },
     {
       "path": "scripts/doctor.sh",
+      "sha256": "50cf03b4bac2c11d1160c58b97c25559ba33d494731cca2877cb7f284ef5e7ad",
+      "count": 1,
+      "example_line": 2719,
+      "command": "TRELLIS_HOME=\"$HOME_PATH\" release_store_locate \"$rule_release\" 2>/dev/null",
+      "context": "$(TRELLIS_HOME=\"$HOME_PATH\" release_store_locate \"$rule_release\" 2>/dev/null)",
+      "assignments": [
+        "TRELLIS_HOME"
+      ]
+    },
+    {
+      "path": "scripts/doctor.sh",
       "sha256": "c311da3b7d0595739a7951e4bd75c7ff8fde65810389278a28fcd6aae9ac3e2e",
       "count": 1,
-      "example_line": 1993,
+      "example_line": 2012,
       "command": "TRELLIS_HOME=\"$HOME_PATH\" release_store_locate \"$active_release\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$HOME_PATH\" release_store_locate \"$active_release\" 2>/dev/null)",
       "assignments": [
@@ -658,7 +625,7 @@
       "path": "scripts/doctor.sh",
       "sha256": "d555306ab9a1937c55a933fab02cbd480dbfd92e7864c4a664a47f5860b1d280",
       "count": 1,
-      "example_line": 2373,
+      "example_line": 2422,
       "command": "TRELLIS_HOME=\"$HOME_PATH\" release_store_locate \"$release\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$HOME_PATH\" release_store_locate \"$release\" 2>/dev/null)",
       "assignments": [
@@ -691,7 +658,7 @@
       "path": "scripts/lib/attachment.sh",
       "sha256": "2b9558bec4075c87600654b9e28e9c8c37ba7ccab5980696908d39ff7c4e5607",
       "count": 1,
-      "example_line": 8171,
+      "example_line": 8977,
       "command": "CDPATH='' cd \"$home\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$home\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -702,7 +669,7 @@
       "path": "scripts/lib/attachment.sh",
       "sha256": "61e9b6d3f44ec1794cc1d8bcb8428dd13bffd14fd7bf042e94f8f73425247849",
       "count": 1,
-      "example_line": 495,
+      "example_line": 562,
       "command": "CDPATH='' cd \"$base\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$base\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -713,7 +680,7 @@
       "path": "scripts/lib/attachment.sh",
       "sha256": "75e34707c9d4321ddc298ec65adfd618e3ce3bea20d156ebb2f5e49c328996c1",
       "count": 1,
-      "example_line": 568,
+      "example_line": 635,
       "command": "CDPATH='' cd \"$entry\"",
       "context": "$(CDPATH='' cd \"$entry\" && pwd -P 2>/dev/null)",
       "assignments": [
@@ -724,7 +691,7 @@
       "path": "scripts/lib/attachment.sh",
       "sha256": "a515e18002d0b7ead8cb90ad85b1be681a9d244d88947d2671af65e1e462c69c",
       "count": 1,
-      "example_line": 780,
+      "example_line": 847,
       "command": "CDPATH='' cd \"$user_home/.local/bin\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$user_home/.local/bin\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -735,7 +702,7 @@
       "path": "scripts/lib/attachment.sh",
       "sha256": "aa486c5b6f7a0607310b52142d08096cea69948eba317f7321750fa82e4f4ab2",
       "count": 1,
-      "example_line": 633,
+      "example_line": 700,
       "command": "CDPATH='' cd -P -- \"$entry\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$entry\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -746,7 +713,7 @@
       "path": "scripts/lib/config-load.sh",
       "sha256": "725cfa6deb87e6ac2772d2b470f7b0cf2122afc0eaba772742d6a6f53e6ff26d",
       "count": 1,
-      "example_line": 294,
+      "example_line": 307,
       "command": "CDPATH='' cd \"$(dirname \"$cfg\")\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$(dirname \"$cfg\")\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -817,7 +784,7 @@
       "path": "scripts/lib/disk-janitor-host.sh",
       "sha256": "0e87027fdb2a27b12e3d409778849605718dc4e6577c59bffa48eb717a237afc",
       "count": 1,
-      "example_line": 534,
+      "example_line": 645,
       "command": "CDPATH='' cd -P -- \"${HOME:-/}\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"${HOME:-/}\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -828,7 +795,7 @@
       "path": "scripts/lib/disk-janitor-host.sh",
       "sha256": "3375e42d9278dd3def5abbb9e4c61f500dbb51a3a5c7eb57ee0bdbb395d5a991",
       "count": 1,
-      "example_line": 317,
+      "example_line": 357,
       "command": "while IFS=\"$(printf '\\t')\" read -r _fleet _proj _co _wt _root _common",
       "context": "$(while IFS=\"$(printf '\\t')\" read -r _fleet _proj _co _wt _root _common; do\n      [ -f \"$_root/package.json\" ] || continue\n      jq -r '.packageManager // empty' \"$_root/package.json\" 2>/dev/null || true\n    done <\"$TARGETS_TMP\" | grep -oE 'pnpm@[0-9]+' 2>/dev/null | grep -oE '[0-9]+' 2>/dev/null | sort -u 2>/dev/null | tr '\\n' ' ' 2>/dev/null || true)",
       "assignments": [
@@ -839,7 +806,7 @@
       "path": "scripts/lib/disk-janitor-host.sh",
       "sha256": "724aa1b34c2948cd9e89065ef05bea68372d30964ed9d3b15625e5326582797b",
       "count": 1,
-      "example_line": 531,
+      "example_line": 642,
       "command": "CDPATH='' cd -P -- \"$base\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$base\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -850,7 +817,7 @@
       "path": "scripts/lib/disk-janitor-host.sh",
       "sha256": "c7cc97ce1eac40120922ccd5792b7d499a92c4fee05874931df34d0d97eda864",
       "count": 1,
-      "example_line": 606,
+      "example_line": 971,
       "command": "CDPATH='' cd -P -- \"$dir\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$dir\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -874,7 +841,7 @@
       "path": "scripts/lib/disk-janitor-lib.sh",
       "sha256": "e5fb3e0abf5e1a2eb3df004e8c68c08924aaa4fda0dba801292189d030b092fa",
       "count": 1,
-      "example_line": 807,
+      "example_line": 895,
       "command": "CDPATH='' cd \"$probe\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$probe\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -885,7 +852,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "035de98c4da5bd8ef81af7e12154eab9382b3d1ff6021c0b3a50454893932dff",
       "count": 1,
-      "example_line": 2649,
+      "example_line": 2783,
       "command": "CDPATH='' cd \"$entry\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$entry\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -896,7 +863,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "091fa99f2c67aa77c1ebda3957c8e450a7847a88c0737fe88d38eb86b87a0fb5",
       "count": 1,
-      "example_line": 2627,
+      "example_line": 2761,
       "command": "CDPATH='' cd \"$payload_dir\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$payload_dir\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -905,9 +872,20 @@
     },
     {
       "path": "scripts/lib/health-checks.sh",
+      "sha256": "123ed13742f39abae36b07ad2c517885e6365ecd5396889fa61f85b20f6853aa",
+      "count": 1,
+      "example_line": 4079,
+      "command": "CDPATH='' cd \"$common\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$common\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "scripts/lib/health-checks.sh",
       "sha256": "1273b5dbc59ba69d18e8b5d0984a72c25347c1c5e53f35026d22cd26f767eb5f",
       "count": 1,
-      "example_line": 3741,
+      "example_line": 3879,
       "command": "CDPATH='' cd \"${installed%/*}\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"${installed%/*}\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -918,7 +896,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "1db88ef0e93e87b2895fe3074d24ab36803d5b8e72c37210a31c6eaaf347ccd0",
       "count": 1,
-      "example_line": 1693,
+      "example_line": 1846,
       "command": "TRELLIS_HOME=\"$home\" release_store_canonical_releases_dir 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_canonical_releases_dir 2>/dev/null)",
       "assignments": [
@@ -928,8 +906,8 @@
     {
       "path": "scripts/lib/health-checks.sh",
       "sha256": "2b9558bec4075c87600654b9e28e9c8c37ba7ccab5980696908d39ff7c4e5607",
-      "count": 1,
-      "example_line": 3740,
+      "count": 2,
+      "example_line": 3878,
       "command": "CDPATH='' cd \"$home\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$home\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -940,7 +918,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "351cfd84657f86c2822c204940e2ba907bb49c6ad93ab4a3527b480eec575e20",
       "count": 1,
-      "example_line": 2206,
+      "example_line": 2362,
       "command": "TRELLIS_HOME=\"$home\" release_store_reap_tmp summary 1073741824 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_reap_tmp summary 1073741824 2>/dev/null)",
       "assignments": [
@@ -951,7 +929,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "398f0d348e1bdf110001e3fc967fdedacb96e527445d404457562a3e5e637859",
       "count": 1,
-      "example_line": 1646,
+      "example_line": 1799,
       "command": "TRELLIS_HOME=\"$home\" release_store_locate \"$version\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_locate \"$version\" 2>/dev/null)",
       "assignments": [
@@ -960,9 +938,20 @@
     },
     {
       "path": "scripts/lib/health-checks.sh",
+      "sha256": "53a25d80fad141e2807fea6cd6901f3a005f9dba59d35b7d88f480bd335c99a8",
+      "count": 1,
+      "example_line": 4074,
+      "command": "CDPATH='' cd \"$root\" 2>/dev/null",
+      "context": "$(CDPATH='' cd \"$root\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
+      "path": "scripts/lib/health-checks.sh",
       "sha256": "6964b0bc09a6e2dbce6674a61a36289648aa806f6598a48393b1452d8e7989d4",
       "count": 1,
-      "example_line": 2623,
+      "example_line": 2757,
       "command": "CDPATH='' cd \"$store_dir\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$store_dir\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -973,7 +962,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "7406cb8261ec17157e7a47a5189522b77d0e9c3fc6c9ac803cb97a8193d11259",
       "count": 1,
-      "example_line": 4205,
+      "example_line": 4481,
       "command": "TRELLIS_HOME=\"$home\" release_store_release_path \"$release\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_release_path \"$release\" 2>/dev/null)",
       "assignments": [
@@ -984,7 +973,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "7d133a84ef6eea14240934e126dfd046a33987a398882d2c64e3bfb0afb47e8e",
       "count": 2,
-      "example_line": 1694,
+      "example_line": 1847,
       "command": "TRELLIS_HOME=\"$home\" release_store_release_json_sha256_no_follow \"$releases\" \"$version\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_release_json_sha256_no_follow \"$releases\" \"$version\" 2>/dev/null)",
       "assignments": [
@@ -995,7 +984,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "8431b5aee54e2d368642b660af970170ac97330a1aa6066f81ff9143be07160e",
       "count": 1,
-      "example_line": 3527,
+      "example_line": 3665,
       "command": "CDPATH='' cd \"$caller_dir\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$caller_dir\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -1006,7 +995,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "879be716fb9e9a8fc207953d6167b83bc926f994918a2e408da214edf81678ad",
       "count": 1,
-      "example_line": 5313,
+      "example_line": 5665,
       "command": "CDPATH='' cd -P -- \"$runtime\" 2>/dev/null",
       "context": "$(CDPATH='' cd -P -- \"$runtime\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -1017,7 +1006,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "9b318778484df985eec72bf3b9c1db3a99afcc4606958ccc2758d175b0b7dae8",
       "count": 2,
-      "example_line": 2043,
+      "example_line": 2199,
       "command": "TRELLIS_HOME=\"$home\" release_store_release_path \"$version\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_release_path \"$version\" 2>/dev/null)",
       "assignments": [
@@ -1028,7 +1017,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "b3cb8a3641c021353fb1d0395221c94cff41b68b40a990b10e484302b07ea798",
       "count": 1,
-      "example_line": 2614,
+      "example_line": 2748,
       "command": "TRELLIS_HOME=\"$trellis_home\" release_store_locate \"$release\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$trellis_home\" release_store_locate \"$release\" 2>/dev/null)",
       "assignments": [
@@ -1039,7 +1028,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "e6ce60ce72b00417e1e7b44f3120f73ccf60695b9757609c4b3665d259371ae8",
       "count": 3,
-      "example_line": 2535,
+      "example_line": 2669,
       "command": "TRELLIS_HOME=\"$home\" release_store_locate \"$release\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$home\" release_store_locate \"$release\" 2>/dev/null)",
       "assignments": [
@@ -1050,7 +1039,7 @@
       "path": "scripts/lib/health-checks.sh",
       "sha256": "e8179b64cb06be40458c313e2ec77936a411057046315461b7168ac77bcfea81",
       "count": 1,
-      "example_line": 4903,
+      "example_line": 5189,
       "command": "CDPATH='' cd \"$runtime\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$runtime\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -1072,7 +1061,7 @@
       "path": "scripts/lib/surface-plan.sh",
       "sha256": "2b9558bec4075c87600654b9e28e9c8c37ba7ccab5980696908d39ff7c4e5607",
       "count": 1,
-      "example_line": 118,
+      "example_line": 131,
       "command": "CDPATH='' cd \"$home\" 2>/dev/null",
       "context": "$(CDPATH='' cd \"$home\" 2>/dev/null && pwd -P)",
       "assignments": [
@@ -1118,6 +1107,17 @@
       ]
     },
     {
+      "path": "scripts/run-state.sh",
+      "sha256": "61d6d74f6332856daf7ac882ce070363b4064d7a1618a856d7154337bb471c4f",
+      "count": 1,
+      "example_line": 20,
+      "command": "CDPATH='' cd -- \"$(dirname -- \"$0\")\" 2>/dev/null",
+      "context": "$(CDPATH='' cd -- \"$(dirname -- \"$0\")\" 2>/dev/null && pwd -P)",
+      "assignments": [
+        "CDPATH"
+      ]
+    },
+    {
       "path": "scripts/seed-inheritance-symlinks.sh",
       "sha256": "7406cb8261ec17157e7a47a5189522b77d0e9c3fc6c9ac803cb97a8193d11259",
       "count": 1,
@@ -1132,7 +1132,7 @@
       "path": "scripts/show-config.sh",
       "sha256": "cca95bb4bc6140d5752ea4a052c2ca4ea8597d45b9ff100533e3a5374a5f36b0",
       "count": 1,
-      "example_line": 517,
+      "example_line": 437,
       "command": "TRELLIS_HOME=\"$HOME_PATH\" release_store_release_path \"$ACTIVE_RELEASE\" 2>/dev/null",
       "context": "$(TRELLIS_HOME=\"$HOME_PATH\" release_store_release_path \"$ACTIVE_RELEASE\" 2>/dev/null)",
       "assignments": [

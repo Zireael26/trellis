@@ -71,8 +71,8 @@ PY
   }
 }
 
-@test "always-loaded doctrine gives each Claude model the routing rule's effort" {
-  run python3 -I - "$ROLES" "$REPO_ROOT/core-rules/references/model-prompting-deltas.md" "$REPO_ROOT/core-rules/AGENTS.md" <<'PY'
+@test "parent doctrine gives each Claude model the routing rule's effort" {
+  run python3 -I - "$ROLES" "$REPO_ROOT/core-rules/references/model-prompting-deltas.md" "$REPO_ROOT/core-rules/AGENTS.md" "$REPO_ROOT/core-rules/references/root-detail.md" <<'PY'
 import json, re, sys
 routing = json.load(open(sys.argv[1], encoding="utf-8"))["claude_roles"]["routing"]
 efforts = {row["model"]: row["effort"] for row in reversed(routing["rows"])}
@@ -97,8 +97,12 @@ for model in ("sonnet", "haiku"):
     if first != efforts[model]:
         bad.append(f"{model}: leads with {first}, routing says {efforts[model]}")
 agents = open(sys.argv[3], encoding="utf-8").read()
-if "/effort xhigh" in agents or "`high` for Opus and Fable" not in agents:
-    bad.append("AGENTS.md: the escalation rule does not cap Opus and Fable at high")
+detail = open(sys.argv[4], encoding="utf-8").read()
+if "/effort xhigh" in agents + detail:
+    bad.append("parent rules: /effort xhigh is back")
+# The escalation rule moved to the on-demand detail in 1.7.0 (PROMPT-v2).
+if "`high` for Opus and Fable" not in detail:
+    bad.append("root-detail.md: the escalation rule does not cap Opus and Fable at high")
 print("\n".join(bad) or "ok")
 PY
   [ "$output" = "ok" ] || { echo "$output"; false; }
@@ -195,7 +199,8 @@ PY
 }
 
 @test "the roster sits outside the 2000-byte cap: a long context-log keeps its full window" {
-  python3 -c 'print("# context log\n" + "x" * 5000)' > "$PROJECT_DIR/context-log.md"
+  # Legacy fallback requires the recorded branch to match this checkout.
+  python3 -c 'import sys; print("# context log\n" + "x" * 5000 + "\n## Branch\n" + sys.argv[1])' "$(git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD)" > "$PROJECT_DIR/context-log.md"
   for hook in core-rules/hooks/session-context.sh core-rules/codex/hooks/session-context.sh; do
     ctx="$(_session_ctx "$REPO_ROOT/$hook")"
     # The roster is the last block, after everything the cap governs.
@@ -234,11 +239,14 @@ PY
 
 @test "the pi/antigravity native bundle does not embed the orphan primer-index core" {
   rs="$REPO_ROOT/native/trellis-hooks/src/pi_lifecycle.rs"
-  if grep -qF 'inject-primer-index-core.sh' "$rs"; then
+  # Only the LIBS table embeds; the file's own unit test names the retired
+  # core to assert it stays out.
+  if awk '/^const LIBS:/{on=1; next} on&&/^\];/{exit} on' "$rs" | grep -qF 'inject-primer-index-core.sh'; then
     echo "pi_lifecycle.rs embeds inject-primer-index-core.sh, which no Pi/antigravity twin invokes"; false
   fi
+  # 21 since spec 087 T12 and T18 dropped spec-gate-core.sh and both autonomy.sh.
   declared="$(sed -nE 's/^const LIBS: \[\(&str, &\[u8\]\); ([0-9]+)\] = \[$/\1/p' "$rs")"
-  [ "$declared" = "24" ] || { echo "declared=$declared (want 24)"; false; }
+  [ "$declared" = "21" ] || { echo "declared=$declared (want 21)"; false; }
 }
 
 @test "SessionStart states the scratch rule: scratchpad or ~/scratch, never a new home directory" {

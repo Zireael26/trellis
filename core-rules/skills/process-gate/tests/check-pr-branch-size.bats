@@ -46,7 +46,16 @@ write_bulk() {
 
 # --- branch name -----------------------------------------------------------
 
-@test "branch: 'feature/portable-multi-fleet-setup' passes (spec skill mandates it)" {
+@test "branch: producer-contract comment names no retired skills" {
+  grep -Fq 'feature/<slug>` is the conventional feature-branch' "$SCRIPT"
+  grep -Fq 'the spec skill creates no branch' "$SCRIPT"
+  if grep -Fq 'plan/SKILL.md' "$SCRIPT" || grep -Fq 'tasks/SKILL.md' "$SCRIPT"; then
+    echo "stale producer-contract reference remains" >&2
+    false
+  fi
+}
+
+@test "branch: 'feature/portable-multi-fleet-setup' passes (conventional feature prefix)" {
   check_branch "feature/portable-multi-fleet-setup"
   [ "$status" -eq 0 ]
 }
@@ -77,6 +86,19 @@ write_bulk() {
   check_branch "nonsense/thing"
   [ "$status" -eq 2 ]
   grep -Fq 'does not match <type>/<kebab-slug>' <<<"$output"
+}
+
+@test "branch: --branch=<name> validates branch name on a detached HEAD checkout" {
+  (
+    cd "$PROJECT_DIR"
+    git commit --allow-empty -q -m "chore: work"
+    git checkout -q --detach HEAD
+  )
+  run bash -c "cd '$PROJECT_DIR' && '$SCRIPT' --range=HEAD~1..HEAD --branch=feat/clean-branch"
+  [ "$status" -eq 0 ]
+  run bash -c "cd '$PROJECT_DIR' && '$SCRIPT' --range=HEAD~1..HEAD --branch=nonsense/thing"
+  [ "$status" -eq 2 ]
+  grep -Fq 'branch:nonsense/thing — does not match <type>/<kebab-slug>' <<<"$output"
 }
 
 # --- range & retired PR size cap -------------------------------------------

@@ -9,6 +9,7 @@
     "`ignore_case` folds ASCII letters only. Bytes and characters outside ASCII are never letters, digits or space.",
     "Matching is locale-independent: the bash guards run in the C locale on bytes, and a JavaScript engine must not use Unicode-aware matching (no u or v flag), so a decision is the same on every host. A non-ASCII character such as é, U+00A0 or U+2003 is never a letter, digit or space; a command split only by U+00A0 is not split, as bash and zsh do not split it either.",
     "`exempt` applies only for the listed engines and only to its own rule, before its patterns run. This exemption guards against accidental secret reads by agents; a deliberate same-user bypass, such as writing a script file and running it, is out of scope, as it is for every pattern guard. If any line matches a `refuse_if_line_matches` pattern, nothing is exempt. Otherwise each line is cut into simple commands at every `boundaries` character, and each simple command into blank-separated words. A simple command is exempt when its words, exactly as written, start with one of the `allowed_commands` word sequences, optionally after one `command_prefixes` word. Nothing is exempt unless every simple command on every line that has a word is exempt, nor if an exempt simple command has a word that starts with a `refuse_short_flags` flag, a word starting with - whose text after its first = holds a match of `identifier` after a character in `identifier_boundary` (or at its start), or such a match at the start of or inside the word right after a word starting with -- that has no =. Otherwise, in each simple command, every non-overlapping match of `identifier` that follows a character in `identifier_boundary` (or the start of the simple command) is replaced, left to right, by `replacement`. Everything else is kept as it was. The replacement must not match any of the rule's own `match` patterns, so exempting can only stop a rule from firing; an engine may therefore skip the exemption when the patterns do not all match the raw text.",
+    "`input`: \"unquoted\" makes a rule read the command with every ' and \" character deleted (how bash reads a simple command, see gh-write-not-simple), then each %HH (two hex digits) made the character of that code when it is 1 to 127 and nothing otherwise, then split at every / with the empty and . pieces after the first dropped and joined with /; such a rule has no exemption and its first `match` pattern starts with (^|[^A-Za-z0-9_.-])[Gg][Hh], so an engine may give it an empty text when the command holds no g or G. `loose` lists patterns that must all match, besides `match` and `unless`, the loose text of the command, built in four steps. 1: split at every backslash; each piece after the first loses a leading newline, or else a leading x and 1-2 hex digits, u and 1-4, U and 1-8, or 1-3 octal digits, which become the character of that code when it is 1 to 127 and nothing otherwise; join the pieces; then decode each %HH as `input` \"unquoted\" does. 2: split at every {; each piece after the first whose previous piece ends in $ loses a leading # or !, then a run of letters, digits and _, then one of :- := :+ :? - = + ?; join the pieces. 3: delete every ', \", $ and }. 4: make each run of spaces, tabs and newlines one space, with none at either end. The loose text is one line, so the patterns read it whole. `or_multiline`: true lets the `match` patterns count as matched when the command has two or more non-empty lines. A rule with `loose` or `or_multiline` reads the raw text, without `input`, `ignore_case` or an exemption.",
     "Engines: `claude` is the Claude Code guard; `codex` is the Codex guard, which pi runs.",
     "Patterns use the common subset of POSIX ERE and JavaScript RegExp that scripts/gen-guard-rules.py enforces: no `.`, no backslash classes or backreferences, no POSIX [:classes:], no lookaround or lazy quantifiers, no backslash or leading ] inside brackets. Spell whitespace as [ \\t\\n\\v\\f\\r]."
   ],
@@ -264,6 +265,226 @@
         "identifier_boundary": "[^A-Za-z0-9_.-]",
         "replacement": "<exempt-identifier>"
       }
+    },
+    {
+      "id": "gh-write-not-simple",
+      "effect": "deny",
+      "reason": "Blocked a gh write (merge, comment, review, edit, close, reopen, ready, a gh api field, input or method flag, GraphQL, or xargs) that is not one plain command — write it on one line with no backslash, $, backquote, comment, here-document, glob or brace, or ; & | ( ) < >, and quote values only with whole '...' or \"...\" pairs, so the merge and owner-approval rules can read it.",
+      "match": [
+        "\\\\|[$`]|^([^'\";&|()<>#{}*?]|'[^']*'|\"[^\"]*\")*([;&|()<>#{}*?]|\\[)|^([^'\"]|'[^']*'|\"[^\"]*\")*('[^']*|\"[^\"]*)$"
+      ],
+      "or_multiline": true,
+      "loose": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)",
+        "(((^|[^A-Za-z0-9_])([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Aa][Pp][Ii])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Pp][Ii])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Xx][Aa][Rr][Gg][Ss])([^A-Za-z0-9_]|$)|(((^|[^A-Za-z0-9_])([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Gg][Hh]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Gg][Ii][Tt]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Ee][Dd][Ii][Tt][Oo][Rr]|[Vv][Ii][Ss][Uu][Aa][Ll]|[Gg][Hh]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Dd][Ii][Rr]|[Xx][Dd][Gg]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Hh][Oo][Mm][Ee]|[Gg][Hh]_[Hh][Oo][Ss][Tt]|[Gg][Hh]_[Rr][Ee][Pp][Oo])=)|(^|[^A-Za-z0-9_-])(-[A-Za-z0-9]*[FfXx]|--[Ff][Ii][Ee][Ll][Dd]|--[Rr][Aa][Ww]-[Ff][Ii][Ee][Ll][Dd]|--[Ii][Nn][Pp][Uu][Tt]|--[Mm][Ee][Tt][Hh][Oo][Dd]|--[Bb][Oo][Dd][Yy]-[Ff][Ii][Ll][Ee]|--[Ee][Dd][Ii][Tt][Oo][Rr]))"
+      ]
+    },
+    {
+      "id": "gh-write-config",
+      "effect": "deny",
+      "reason": "Blocked gh alias set, import or delete, gh config set, or a GH_EDITOR, GIT_EDITOR, EDITOR, VISUAL, GH_CONFIG_DIR, XDG_CONFIG_HOME, GH_HOST or GH_REPO assignment beside gh — each can turn a plain-looking gh command into a merge or an owner approval; change gh settings by hand.",
+      "match": [
+        "[^ \t\n\u000b\f\r]"
+      ],
+      "loose": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)",
+        "(((^|[^A-Za-z0-9_])([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Gg][Hh]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Gg][Ii][Tt]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Ee][Dd][Ii][Tt][Oo][Rr]|[Vv][Ii][Ss][Uu][Aa][Ll]|[Gg][Hh]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Dd][Ii][Rr]|[Xx][Dd][Gg]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Hh][Oo][Mm][Ee]|[Gg][Hh]_[Hh][Oo][Ss][Tt]|[Gg][Hh]_[Rr][Ee][Pp][Oo])=)"
+      ]
+    },
+    {
+      "id": "gh-editor-body",
+      "effect": "deny",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit that takes its text from an editor (--editor or -e) — the text cannot be checked for owner approval lines; pass it inline with --body.",
+      "match": [
+        "[^ \t\n\u000b\f\r]"
+      ],
+      "loose": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)",
+        "((^|[^A-Za-z0-9_])([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_]|$))",
+        "(^|[^A-Za-z0-9_-])(-[A-Za-z]*[Ee][A-Za-z]*|--[Ee][Dd][Ii][Tt][Oo][Rr])([^A-Za-z0-9_.-]|$)"
+      ]
+    },
+    {
+      "id": "gh-unknown-command",
+      "effect": "deny",
+      "reason": "Blocked gh with a first word that is not a gh command — it may be an alias or an extension, which can merge or post approvals; use the gh command itself.",
+      "match": [
+        "[^ \t\n\u000b\f\r]"
+      ],
+      "loose": [
+        "(^|[;&|(!] ?|/|[A-Za-z0-9_]=[^ ]* |(^|[^A-Za-z0-9_])([Ee][Nn][Vv]|[Ss][Uu][Dd][Oo]|[Cc][Oo][Mm][Mm][Aa][Nn][Dd]|[Ee][Xx][Ee][Cc]|[Nn][Oo][Hh][Uu][Pp]|[Tt][Ii][Mm][Ee]|[Tt][Hh][Ee][Nn]|[Dd][Oo]|[Ee][Ll][Ss][Ee]|[Xx][Aa][Rr][Gg][Ss])( -[^ ]*)* )[Gg][Hh] ([^ abcdefghilmoprstvw-][^ ]*|a([^ cglptu][^ ]*|c([^ ct][^ ]*|c([^ e][^ ]*|e([^ s][^ ]*|s([^ s][^ ]*|s([^ i][^ ]*|i([^ b][^ ]*|b([^ i][^ ]*|i([^ l][^ ]*|l([^ i][^ ]*|i([^ t][^ ]*|t([^ y][^ ]*|y([^ ][^ ]*))?)?)?)?)?)?)?)?)?)?|t([^ i][^ ]*|i([^ o][^ ]*|o([^ n][^ ]*|n([^ s][^ ]*|s([^ ][^ ]*))?)?)?)?)?|g([^ e][^ ]*|e([^ n][^ ]*|n([^ t][^ ]*|t([^ -][^ ]*|-([^ t][^ ]*|t([^ a][^ ]*|a([^ s][^ ]*|s([^ k][^ ]*|k([^ ][^ ]*))?)?)?)?)?)?)?)?|l([^ i][^ ]*|i([^ a][^ ]*|a([^ s][^ ]*|s([^ ][^ ]*))?)?)?|p([^ i][^ ]*|i([^ ][^ ]*))?|t([^ t][^ ]*|t([^ e][^ ]*|e([^ s][^ ]*|s([^ t][^ ]*|t([^ a][^ ]*|a([^ t][^ ]*|t([^ i][^ ]*|i([^ o][^ ]*|o([^ n][^ ]*|n([^ ][^ ]*))?)?)?)?)?)?)?)?)?|u([^ t][^ ]*|t([^ h][^ ]*|h([^ ][^ ]*))?)?)?|b([^ r][^ ]*|r([^ o][^ ]*|o([^ w][^ ]*|w([^ s][^ ]*|s([^ e][^ ]*|e([^ ][^ ]*))?)?)?)?)?|c([^ aos][^ ]*|a([^ c][^ ]*|c([^ h][^ ]*|h([^ e][^ ]*|e([^ ][^ ]*))?)?)?|o([^ dmnp][^ ]*|d([^ e][^ ]*|e([^ s][^ ]*|s([^ p][^ ]*|p([^ a][^ ]*|a([^ c][^ ]*|c([^ e][^ ]*|e([^ ][^ ]*))?)?)?)?)?)?|m([^ p][^ ]*|p([^ l][^ ]*|l([^ e][^ ]*|e([^ t][^ ]*|t([^ i][^ ]*|i([^ o][^ ]*|o([^ n][^ ]*|n([^ ][^ ]*))?)?)?)?)?)?)?|n([^ f][^ ]*|f([^ i][^ ]*|i([^ g][^ ]*|g([^ ][^ ]*))?)?)?|p([^ i][^ ]*|i([^ l][^ ]*|l([^ o][^ ]*|o([^ t][^ ]*|t([^ ][^ ]*))?)?)?)?)?|s([^ ][^ ]*))?|d([^ i][^ ]*|i([^ s][^ ]*|s([^ c][^ ]*|c([^ u][^ ]*|u([^ s][^ ]*|s([^ s][^ ]*|s([^ i][^ ]*|i([^ o][^ ]*|o([^ n][^ ]*|n([^ ][^ ]*))?)?)?)?)?)?)?)?)?|e([^ nx][^ ]*|n([^ v][^ ]*|v([^ i][^ ]*|i([^ r][^ ]*|r([^ o][^ ]*|o([^ n][^ ]*|n([^ m][^ ]*|m([^ e][^ ]*|e([^ n][^ ]*|n([^ t][^ ]*|t([^ ][^ ]*))?)?)?)?)?)?)?)?)?|x([^ it][^ ]*|i([^ t][^ ]*|t([^ -][^ ]*|-([^ c][^ ]*|c([^ o][^ ]*|o([^ d][^ ]*|d([^ e][^ ]*|e([^ s][^ ]*|s([^ ][^ ]*))?)?)?)?)?)?)?|t([^ e][^ ]*|e([^ n][^ ]*|n([^ s][^ ]*|s([^ i][^ ]*|i([^ o][^ ]*|o([^ n][^ ]*|n([^ s][^ ]*|s([^ ][^ ]*)))?)?)?)?)?))?)?|f([^ o][^ ]*|o([^ r][^ ]*|r([^ m][^ ]*|m([^ a][^ ]*|a([^ t][^ ]*|t([^ t][^ ]*|t([^ i][^ ]*|i([^ n][^ ]*|n([^ g][^ ]*|g([^ ][^ ]*))?)?)?)?)?)?)?)?)?|g([^ ip][^ ]*|i([^ s][^ ]*|s([^ t][^ ]*|t([^ ][^ ]*))?)?|p([^ g][^ ]*|g([^ -][^ ]*|-([^ k][^ ]*|k([^ e][^ ]*|e([^ y][^ ]*|y([^ ][^ ]*))?)?)?)?)?)?|h([^ e][^ ]*|e([^ l][^ ]*|l([^ p][^ ]*|p([^ ][^ ]*))?)?)?|i([^ s][^ ]*|s([^ s][^ ]*|s([^ u][^ ]*|u([^ e][^ ]*|e([^ ][^ ]*))?)?)?)?|l([^ ai][^ ]*|a([^ b][^ ]*|b([^ e][^ ]*|e([^ l][^ ]*|l([^ ][^ ]*))?)?)?|i([^ c][^ ]*|c([^ e][^ ]*|e([^ n][^ ]*|n([^ s][^ ]*|s([^ e][^ ]*|e([^ s][^ ]*|s([^ ][^ ]*))?)?)?)?)?)?)?|m([^ i][^ ]*|i([^ n][^ ]*|n([^ t][^ ]*|t([^ t][^ ]*|t([^ y][^ ]*|y([^ ][^ ]*))?)?)?)?)?|o([^ r][^ ]*|r([^ g][^ ]*|g([^ ][^ ]*))?)?|p([^ r][^ ]*|r([^ eo][^ ]*|e([^ v][^ ]*|v([^ i][^ ]*|i([^ e][^ ]*|e([^ w][^ ]*|w([^ ][^ ]*))?)?)?)?|o([^ j][^ ]*|j([^ e][^ ]*|e([^ c][^ ]*|c([^ t][^ ]*|t([^ ][^ ]*))?)?)?)?))?|r([^ esu][^ ]*|e([^ flp][^ ]*|f([^ e][^ ]*|e([^ r][^ ]*|r([^ e][^ ]*|e([^ n][^ ]*|n([^ c][^ ]*|c([^ e][^ ]*|e([^ ][^ ]*))?)?)?)?)?)?|l([^ e][^ ]*|e([^ a][^ ]*|a([^ s][^ ]*|s([^ e][^ ]*|e([^ ][^ ]*))?)?)?)?|p([^ o][^ ]*|o([^ ][^ ]*))?)?|s([^ ][^ ]*)|u([^ ln][^ ]*|l([^ e][^ ]*|e([^ s][^ ]*|s([^ e][^ ]*|e([^ t][^ ]*|t([^ ][^ ]*))?)?)?)?|n([^ ][^ ]*))?)?|s([^ ekst][^ ]*|e([^ ac][^ ]*|a([^ r][^ ]*|r([^ c][^ ]*|c([^ h][^ ]*|h([^ ][^ ]*))?)?)?|c([^ r][^ ]*|r([^ e][^ ]*|e([^ t][^ ]*|t([^ ][^ ]*))?)?)?)?|k([^ i][^ ]*|i([^ l][^ ]*|l([^ l][^ ]*|l([^ ][^ ]*))?)?)?|s([^ h][^ ]*|h([^ -][^ ]*|-([^ k][^ ]*|k([^ e][^ ]*|e([^ y][^ ]*|y([^ ][^ ]*))?)?)?)?)?|t([^ a][^ ]*|a([^ t][^ ]*|t([^ u][^ ]*|u([^ s][^ ]*|s([^ ][^ ]*))?)?)?)?)?|t([^ e][^ ]*|e([^ l][^ ]*|l([^ e][^ ]*|e([^ m][^ ]*|m([^ e][^ ]*|e([^ t][^ ]*|t([^ r][^ ]*|r([^ y][^ ]*|y([^ ][^ ]*))?)?)?)?)?)?)?)?|v([^ ae][^ ]*|a([^ r][^ ]*|r([^ i][^ ]*|i([^ a][^ ]*|a([^ b][^ ]*|b([^ l][^ ]*|l([^ e][^ ]*|e([^ ][^ ]*))?)?)?)?)?)?|e([^ r][^ ]*|r([^ s][^ ]*|s([^ i][^ ]*|i([^ o][^ ]*|o([^ n][^ ]*|n([^ ][^ ]*))?)?)?)?)?)?|w([^ o][^ ]*|o([^ r][^ ]*|r([^ k][^ ]*|k([^ f][^ ]*|f([^ l][^ ]*|l([^ o][^ ]*|o([^ w][^ ]*|w([^ ][^ ]*))?)?)?)?)?)?)?)( |$)"
+      ]
+    },
+    {
+      "id": "gh-escaped-word",
+      "effect": "deny",
+      "reason": "Blocked a gh command or write next to a $'...' string with a character escape (\\x, \\u, \\U, \\c or octal), which can spell gh or its subcommand — spell the command plainly.",
+      "match": [
+        "[$]'([^']|\\\\')*(\\\\(x|u|U|c|[0-7])|$)|[$]\\\\$"
+      ],
+      "loose": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)|(((^|[^A-Za-z0-9_])([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Aa][Pp][Ii])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Pp][Ii])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Xx][Aa][Rr][Gg][Ss])([^A-Za-z0-9_]|$)|(((^|[^A-Za-z0-9_])([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Gg][Hh]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Gg][Ii][Tt]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Ee][Dd][Ii][Tt][Oo][Rr]|[Vv][Ii][Ss][Uu][Aa][Ll]|[Gg][Hh]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Dd][Ii][Rr]|[Xx][Dd][Gg]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Hh][Oo][Mm][Ee]|[Gg][Hh]_[Hh][Oo][Ss][Tt]|[Gg][Hh]_[Rr][Ee][Pp][Oo])=)|(^|[^A-Za-z0-9_-])(-[A-Za-z0-9]*[FfXx]|--[Ff][Ii][Ee][Ll][Dd]|--[Rr][Aa][Ww]-[Ff][Ii][Ee][Ll][Dd]|--[Ii][Nn][Pp][Uu][Tt]|--[Mm][Ee][Tt][Hh][Oo][Dd]|--[Bb][Oo][Dd][Yy]-[Ff][Ii][Ll][Ee]|--[Ee][Dd][Ii][Tt][Oo][Rr]))"
+      ]
+    },
+    {
+      "id": "gh-brace-word",
+      "effect": "deny",
+      "reason": "Blocked a gh command or write with an unquoted { * ? or [ — brace expansion and globs can spell gh, a subcommand or a flag the guard cannot read; write the words out, or quote them.",
+      "match": [
+        "^([^'\"{*?]|'[^']*'|\"[^\"]*\")*([{*?]|\\[)"
+      ],
+      "loose": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)|(((^|[^A-Za-z0-9_])([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Aa][Pp][Ii])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Pp][Ii])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Xx][Aa][Rr][Gg][Ss])([^A-Za-z0-9_]|$)|(((^|[^A-Za-z0-9_])([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Gg][Hh]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Gg][Ii][Tt]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Ee][Dd][Ii][Tt][Oo][Rr]|[Vv][Ii][Ss][Uu][Aa][Ll]|[Gg][Hh]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Dd][Ii][Rr]|[Xx][Dd][Gg]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Hh][Oo][Mm][Ee]|[Gg][Hh]_[Hh][Oo][Ss][Tt]|[Gg][Hh]_[Rr][Ee][Pp][Oo])=)|(^|[^A-Za-z0-9_-])(-[A-Za-z0-9]*[FfXx]|--[Ff][Ii][Ee][Ll][Dd]|--[Rr][Aa][Ww]-[Ff][Ii][Ee][Ll][Dd]|--[Ii][Nn][Pp][Uu][Tt]|--[Mm][Ee][Tt][Hh][Oo][Dd]|--[Bb][Oo][Dd][Yy]-[Ff][Ii][Ll][Ee]|--[Ee][Dd][Ii][Tt][Oo][Rr]))"
+      ]
+    },
+    {
+      "id": "gh-pr-merge",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked gh pr merge — agents merge only through `trellis merge <pr>`, which queues the PR for the laptop merge queue or runs the full gate (Spec 087 W15).",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+pr([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+merge([ \t\n\u000b\f\r]|[;&|)]|$)"
+      ]
+    },
+    {
+      "id": "gh-api-merge-endpoint",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked gh api on a pull-request merge, branch merge, git ref, commit status or check-run endpoint, whatever the method — agents merge only through `trellis merge <pr>`, and only the laptop merge check posts statuses; read a PR's state with gh pr view and statuses with commits/<sha>/statuses (Spec 087 W15).",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
+        "(pulls/[^/ \t]+/merge([^A-Za-z0-9_-]|$)|/merges([^A-Za-z0-9_-]|$)|/merge-upstream([^A-Za-z0-9_-]|$)|git/refs|statuses/|check-runs)"
+      ]
+    },
+    {
+      "id": "gh-api-graphql-mutation",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked a GraphQL mutation through gh api — mutations can merge, move refs, post statuses or write comments; agents merge only through `trellis merge <pr>` and comment with gh pr comment (Spec 087 W15).",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
+        "[ \t/]graphql([^A-Za-z0-9_]|$)",
+        "(^|[^A-Za-z0-9_])[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]([^A-Za-z0-9_]|$)"
+      ]
+    },
+    {
+      "id": "gh-api-graphql-opaque",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked a GraphQL call whose query comes from a file, --input, a variable or a command substitution — its mutations cannot be checked; pass the query inline.",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
+        "[ \t/]graphql([^A-Za-z0-9_]|$)",
+        "((^|[ \t\n\u000b\f\r])(-[A-Za-z]*F|--field|--input)|[$]|`)"
+      ]
+    },
+    {
+      "id": "gh-pr-owner-approval",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit carrying an owner approval — only the owner writes gate-config-approved: or owner-approved: lines.",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(pr|issue)([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(comment|review|edit)([ \t\n\u000b\f\r]|[;&|)]|$)",
+        "(gate-config-approved:|owner-approved:)"
+      ]
+    },
+    {
+      "id": "gh-comment-opaque-body",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit whose text comes from a file, a variable or a command substitution — it cannot be checked for owner approval lines; pass the text inline with --body, and leave out backquotes and $ (even inside single quotes).",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(pr|issue)([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(comment|review|edit)([ \t\n\u000b\f\r]|[;&|)]|$)",
+        "((^|[ \t\n\u000b\f\r])(--body-file|-[A-Za-z]*F)|[$]|`)"
+      ]
+    },
+    {
+      "id": "gh-api-owner-approval",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked a gh api comment or review write carrying an owner approval — only the owner writes gate-config-approved: or owner-approved: lines.",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
+        "(issues/[^/ \t]+/comments|issues/comments|pulls/[^/ \t]+/(reviews|comments)|pulls/comments)",
+        "(^|[ \t\n\u000b\f\r])(-[A-Za-z]*X[ \t]*=?[ \t]*([Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])|--method([ \t]+|=)([Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])|-[A-Za-z]*[fF]|--field|--raw-field|--input)",
+        "(gate-config-approved:|owner-approved:)"
+      ]
+    },
+    {
+      "id": "gh-api-comment-opaque",
+      "effect": "deny",
+      "input": "unquoted",
+      "reason": "Blocked a gh api comment or review write whose body comes from a file, --input, a variable or a command substitution — it cannot be checked for owner approval lines; pass the body inline with -f and leave out backquotes and $.",
+      "match": [
+        "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
+        "(issues/[^/ \t]+/comments|issues/comments|pulls/[^/ \t]+/(reviews|comments)|pulls/comments)",
+        "(^|[ \t\n\u000b\f\r])(-[A-Za-z]*X[ \t]*=?[ \t]*([Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])|--method([ \t]+|=)([Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])|-[A-Za-z]*[fF]|--field|--raw-field|--input)",
+        "((^|[ \t\n\u000b\f\r])(-[A-Za-z]*F|--field|--input)|[$]|`)"
+      ]
+    },
+    {
+      "id": "git-clean-force",
+      "effect": "deny",
+      "reason": "Blocked git clean with force — it deletes untracked files, including another session's in a shared worktree. Run manually if intentional; dry runs (git clean -n) stay allowed.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(clean)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?(--f(o(r(c(e)?)?)?)?|-[a-zA-Z]*f[a-zA-Z]*)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "git-checkout-dot",
+      "effect": "deny",
+      "reason": "Blocked git checkout of the whole tree (., ./, :/ or :(top)) — it discards every uncommitted change, including another session's in a shared worktree. Run manually if intentional.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(checkout)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "git-restore-worktree-dot",
+      "effect": "deny",
+      "reason": "Blocked git restore --worktree or --source of the whole tree (., ./, :/ or :(top)), before or after the path — it discards every uncommitted change, including another session's in a shared worktree, even beside --staged. Run manually if intentional.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(restore)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+([\"']?(--w(o(r(k(t(r(e(e)?)?)?)?)?)?)?|--so(u(r(c(e)?)?)?)?(=([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|-[a-zA-Z]*[Ws][a-zA-Z]*)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)|[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?(--w(o(r(k(t(r(e(e)?)?)?)?)?)?)?|--so(u(r(c(e)?)?)?)?(=([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|-[a-zA-Z]*[Ws][a-zA-Z]*)[\"']?)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "git-restore-dot",
+      "effect": "deny",
+      "reason": "Blocked git restore of the whole worktree (., ./, :/ or :(top)) — without --staged it discards every uncommitted change, including another session's in a shared worktree. git restore --staged . stays allowed; run manually if intentional.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(restore)[\"']?([ \t\n\u000b\f\r]+([^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"[^-\"\n][^\"\n]*\"(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|'[^-'\n][^'\n]*'(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"\"|''|-|-[a-zA-RT-Z]+|--|--[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--s|--s[^t\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--st[^a\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--sta[^g\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stag[^e\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stage[^d\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--staged[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"-\"|'-'|\"-[a-zA-RT-Z]+\"|'-[a-zA-RT-Z]+'|\"--\"|\"--[^s\"\n][^\"\n]*\"|\"--s\"|\"--s[^t\"\n][^\"\n]*\"|\"--st[^a\"\n][^\"\n]*\"|\"--sta[^g\"\n][^\"\n]*\"|\"--stag[^e\"\n][^\"\n]*\"|\"--stage[^d\"\n][^\"\n]*\"|\"--staged[^\"\n][^\"\n]*\"|'--'|'--[^s'\n][^'\n]*'|'--s'|'--s[^t'\n][^'\n]*'|'--st[^a'\n][^'\n]*'|'--sta[^g'\n][^'\n]*'|'--stag[^e'\n][^'\n]*'|'--stage[^d'\n][^'\n]*'|'--staged[^'\n][^'\n]*'))*[ \t\n\u000b\f\r]+[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)[\"']?([ \t\n\u000b\f\r]+([^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"[^-\"\n][^\"\n]*\"(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|'[^-'\n][^'\n]*'(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"\"|''|-|-[a-zA-RT-Z]+|--|--[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--s|--s[^t\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--st[^a\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--sta[^g\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stag[^e\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stage[^d\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--staged[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"-\"|'-'|\"-[a-zA-RT-Z]+\"|'-[a-zA-RT-Z]+'|\"--\"|\"--[^s\"\n][^\"\n]*\"|\"--s\"|\"--s[^t\"\n][^\"\n]*\"|\"--st[^a\"\n][^\"\n]*\"|\"--sta[^g\"\n][^\"\n]*\"|\"--stag[^e\"\n][^\"\n]*\"|\"--stage[^d\"\n][^\"\n]*\"|\"--staged[^\"\n][^\"\n]*\"|'--'|'--[^s'\n][^'\n]*'|'--s'|'--s[^t'\n][^'\n]*'|'--st[^a'\n][^'\n]*'|'--sta[^g'\n][^'\n]*'|'--stag[^e'\n][^'\n]*'|'--stage[^d'\n][^'\n]*'|'--staged[^'\n][^'\n]*'))*[ \t\n\u000b\f\r]*([;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "git-commit-amend",
+      "effect": "deny",
+      "reason": "Blocked git commit --amend — it rewrites a commit another checkout or reviewer may already hold. Make a new commit; run manually if intentional.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(commit)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?--am(e(n(d)?)?)?[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "git-hook-bypass",
+      "effect": "deny",
+      "reason": "Blocked a Git hook bypass (--no-verify, -n on git commit, or -c core.hooksPath= on a hook-running command) — hooks are the gate; fix what they report instead.",
+      "match": [
+        "((^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(commit[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?(--no-veri(f(y)?)?|-[apsveqoiz]*n[apsveqoiz]*([mFCct]([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')*)?)|(push|merge|rebase|am|pull|cherry-pick|revert)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?--no-ver(i(f(y)?)?)?)[\"']?([ \t\n\u000b\f\r;&|)`}]|$))|((^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(-c|--config-env)[\"']?([ \t\n\u000b\f\r]+|=)[\"']?[cC][oO][rR][eE][.][hH][oO][oO][kK][sS][pP][aA][tT][hH]=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(commit|push|merge|rebase|am|pull|cherry-pick|revert)[\"']?([ \t\n\u000b\f\r;&|)`}]|$))"
+      ]
+    },
+    {
+      "id": "git-checkout-discard",
+      "effect": "warn",
+      "message": "block-destructive: git checkout -- <path> discards uncommitted changes to those paths. Make sure this is your own worktree and the changes are yours; a session sharing it loses its work.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(checkout)[\"']?([ \t\n\u000b\f\r]+([^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"[^-\"\n][^\"\n]*\"(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|'[^-'\n][^'\n]*'(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"\"|''|-|-[^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--|--[^ot\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--o|--o[^u\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--ou[^r\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--our[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--ours[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--t|--t[^h\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--th[^e\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--the[^i\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--thei[^r\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--their[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--theirs[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?))*[ \t\n\u000b\f\r]+[\"']?--[\"']?([ \t\n\u000b\f\r]+([^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"[^-\"\n][^\"\n]*\"(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|'[^-'\n][^'\n]*'(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"\"|''|-|-[^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--|--[^ot\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--o|--o[^u\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--ou[^r\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--our[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--ours[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--t|--t[^h\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--th[^e\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--the[^i\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--thei[^r\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--their[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--theirs[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?))+[ \t\n\u000b\f\r]*([;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "git-stash-untracked",
+      "effect": "warn",
+      "message": "block-destructive: git stash with untracked files moves them out of the worktree. In a shared or live worktree that takes another session's new files; prefer a commit on your own branch.",
+      "match": [
+        "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(stash)[\"']?(([ \t\n\u000b\f\r]+[\"']?(push|save)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*)|([ \t\n\u000b\f\r]+[\"']?-([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*)[ \t\n\u000b\f\r]+[\"']?(--include-untracked|--all|-[a-zA-Z]*[ua][a-zA-Z]*)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
+      ]
     }
   ]
 }

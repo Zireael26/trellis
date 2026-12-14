@@ -396,14 +396,6 @@ PY
   done
 }
 
-# turn-baseline.sh without jq: exit 0 and the non-blocking prompt-context
-# warning on stdout (spec 074 T30 apex residual ruling).
-_turn_baseline_degraded_notice() {
-  [ "$status" -eq 0 ] &&
-    [[ "$output" == *'"hookEventName":"UserPromptSubmit"'* ]] &&
-    [[ "$output" == *'turn-baseline degraded: the next Stop may not detect this turn'* ]] || false
-}
-
 @test "P1.5: every hook reports missing jq or emits a Codex Stop block" {
   jq_free_path="$(make_jq_free_path)"
   ln -s "$(command -v python3)" "$jq_free_path/python3"
@@ -411,13 +403,7 @@ _turn_baseline_degraded_notice() {
   failed=()
   for h in "${HOOKS[@]}"; do
     PATH="$jq_free_path" TRELLIS_ROOT="$HOOKS_RUNTIME" run_with_stderr "$h" '{}'
-    if [ "${h##*/}" = turn-baseline.sh ]; then
-      # Spec 074 T30 apex ruling: the prompt hook never blocks or fails a
-      # prompt; with no usable state it warns the model in prompt context.
-      if ! _turn_baseline_degraded_notice; then
-        failed+=("$h:rc=$status")
-      fi
-    elif [ "$h" = "$CODEX_HOOKS_DIR/stop-verify.sh" ]; then
+    if [ "$h" = "$CODEX_HOOKS_DIR/stop-verify.sh" ]; then
       # Codex Stop blocks are JSON on stdout with exit 0, not exit 2.
       if [ "$status" -ne 0 ] || [[ "$output" != *'"decision":"block"'* ]] || ! [[ "$stderr" == *"install jq"* ]]; then
         failed+=("$h:rc=$status")
@@ -458,12 +444,7 @@ _turn_baseline_degraded_notice() {
   guards=0
   for h in "${HOOKS[@]}"; do
     PATH="$jq_free_path" TRELLIS_ROOT="$HOOKS_RUNTIME" run_with_stderr "$h" '{}'
-    if [ "${h##*/}" = turn-baseline.sh ]; then
-      # T30: the prompt hook warns instead of degrading silently.
-      if ! _turn_baseline_degraded_notice || [[ "$stderr" == *"degrading"* ]]; then
-        failed+=("$h:rc=$status")
-      fi
-    elif grep -qE '^_se_require_jq "[a-z-]+" block$' "$h"; then
+    if grep -qE '^_se_require_jq "[a-z-]+" block$' "$h"; then
       guards=$((guards + 1))
       if [ "$status" -ne 2 ] || ! [[ "$stderr" == *"jq required but not found; refusing"* ]] ||
         [[ "$stderr" == *"degrading"* ]]; then
@@ -473,8 +454,8 @@ _turn_baseline_degraded_notice() {
       failed+=("$h:rc=$status")
     fi
   done
-  # block-destructive and reread-guard, in both trees.
-  [ "$guards" -eq 4 ] || failed+=("bright-line guards found: $guards")
+  # block-destructive and reread-guard, in both trees, and Claude's state-guard.
+  [ "$guards" -eq 5 ] || failed+=("bright-line guards found: $guards")
   unset TRELLIS_NO_JQ_DEGRADE
   PATH="$PATH_BACKUP"
   rm -rf "$jq_free_path"

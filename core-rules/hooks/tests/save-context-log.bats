@@ -10,12 +10,16 @@ CODEX_HOOK="$CODEX_HOOKS_DIR/save-context-log.sh"
 setup() {
   export TRELLIS_ROOT="${HOOKS_DIR%/core-rules/hooks}"
   setup_project_dir
+  # Spec 087 T35: the log is per branch under .claude/context-log/.
+  CTX_LOG="$(ctx_log_path "$PROJECT_DIR")"
+  CTX_DIR="${CTX_LOG%/*}"
 }
 
 teardown() {
   # Ensure unwritable fixtures don't block cleanup
   if [ -n "${PROJECT_DIR:-}" ] && [ -d "$PROJECT_DIR" ]; then
     chmod 700 "$PROJECT_DIR" 2>/dev/null || true
+    [ ! -d "$CTX_DIR" ] || chmod 700 "$CTX_DIR" 2>/dev/null || true
   fi
   teardown_project_dir
 }
@@ -40,24 +44,24 @@ EOF
   seed_transcript "$TRANSCRIPT"
   run bash "$HOOK" <<<"{\"transcript_path\": \"$TRANSCRIPT\"}"
   [ "$status" -eq 0 ]
-  [ -f "$PROJECT_DIR/context-log.md" ]
+  [ -f "$CTX_LOG" ]
   # Real user prompts present
-  grep -q "first real user prompt" "$PROJECT_DIR/context-log.md"
-  grep -q "second real user prompt" "$PROJECT_DIR/context-log.md"
+  grep -q "first real user prompt" "$CTX_LOG"
+  grep -q "second real user prompt" "$CTX_LOG"
   # tool_result content NOT present. Counted, not `! grep -q`: a leading `!`
   # is never fatal under `set -e`, so the bare form asserted nothing.
-  [ "$(grep -cF "tool output here" "$PROJECT_DIR/context-log.md")" -eq 0 ] ||
-    { cat "$PROJECT_DIR/context-log.md"; false; }
-  [ "$(grep -cF "tool_use_id" "$PROJECT_DIR/context-log.md")" -eq 0 ] ||
-    { cat "$PROJECT_DIR/context-log.md"; false; }
+  [ "$(grep -cF "tool output here" "$CTX_LOG")" -eq 0 ] ||
+    { cat "$CTX_LOG"; false; }
+  [ "$(grep -cF "tool_use_id" "$CTX_LOG")" -eq 0 ] ||
+    { cat "$CTX_LOG"; false; }
 }
 
 @test "P1.4: real transcript → assistant section extracts text blocks only" {
   TRANSCRIPT="$PROJECT_DIR/transcript.jsonl"
   seed_transcript "$TRANSCRIPT"
   run bash "$HOOK" <<<"{\"transcript_path\": \"$TRANSCRIPT\"}"
-  grep -q "first assistant decision" "$PROJECT_DIR/context-log.md"
-  grep -q "second assistant decision" "$PROJECT_DIR/context-log.md"
+  grep -q "first assistant decision" "$CTX_LOG"
+  grep -q "second assistant decision" "$CTX_LOG"
 }
 
 @test "P1.4: bad PROJECT_DIR → rc=1 + stderr line" {
@@ -86,14 +90,14 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"save-context-log"* ]] || false
   [[ "$stderr" == *"malformed envelope"* ]] || false
-  [ ! -f "$PROJECT_DIR/context-log.md" ]
+  [ ! -f "$CTX_LOG" ]
 }
 
 @test "C6-F12: malformed envelope with not json → exit1 and no file (canonical)" {
   run_with_stderr "$HOOK" 'not json'
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"save-context-log"* ]] || false
-  [ ! -f "$PROJECT_DIR/context-log.md" ]
+  [ ! -f "$CTX_LOG" ]
 }
 
 @test "C8-F14: malformed envelope → exit1 and no file (codex)" {
@@ -101,18 +105,18 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"save-context-log"* ]] || false
   [[ "$stderr" == *"malformed envelope"* ]] || false
-  [ ! -f "$PROJECT_DIR/context-log.md" ]
+  [ ! -f "$CTX_LOG" ]
 }
 
 @test "C8-F14: malformed envelope with not json → exit1 and no file (codex)" {
   run_with_stderr "$CODEX_HOOK" 'not json'
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"save-context-log"* ]] || false
-  [ ! -f "$PROJECT_DIR/context-log.md" ]
+  [ ! -f "$CTX_LOG" ]
 }
 
 @test "todo input stays harness-specific: Claude file, Codex override then Codex and Claude files" {
-  local log="$PROJECT_DIR/context-log.md" override="$BATS_TEST_TMPDIR/todos.json"
+  local log="$CTX_LOG" override="$BATS_TEST_TMPDIR/todos.json"
   mkdir -p "$PROJECT_DIR/.claude" "$PROJECT_DIR/.codex"
   printf '%s\n' '[{"status":"pending","content":"claude-todo"}]' > "$PROJECT_DIR/.claude/todos.json"
   printf '%s\n' '[{"status":"pending","content":"codex-todo"}]' > "$PROJECT_DIR/.codex/todos.json"
@@ -143,11 +147,11 @@ EOF
   echo "{ invalid" > "$PROJECT_DIR/.claude/todos.json"
   run bash "$HOOK" <<<'{}'
   [ "$status" -eq 0 ]
-  [ -f "$PROJECT_DIR/context-log.md" ]
-  grep -q "malformed" "$PROJECT_DIR/context-log.md"
-  grep -q "todos" "$PROJECT_DIR/context-log.md"
+  [ -f "$CTX_LOG" ]
+  grep -q "malformed" "$CTX_LOG"
+  grep -q "todos" "$CTX_LOG"
   # valid bounded sections still present
-  grep -q "Branch" "$PROJECT_DIR/context-log.md"
+  grep -q "Branch" "$CTX_LOG"
 }
 
 @test "C8-F14: malformed todos visible (codex)" {
@@ -155,10 +159,10 @@ EOF
   echo "{ invalid" > "$PROJECT_DIR/.codex/todos.json"
   run bash "$CODEX_HOOK" <<<'{}'
   [ "$status" -eq 0 ]
-  [ -f "$PROJECT_DIR/context-log.md" ]
-  grep -q "malformed" "$PROJECT_DIR/context-log.md"
-  grep -q "todos" "$PROJECT_DIR/context-log.md"
-  grep -q "Branch" "$PROJECT_DIR/context-log.md"
+  [ -f "$CTX_LOG" ]
+  grep -q "malformed" "$CTX_LOG"
+  grep -q "todos" "$CTX_LOG"
+  grep -q "Branch" "$CTX_LOG"
 }
 
 # Per-section jq status: invalid transcript must be visible
@@ -168,10 +172,10 @@ EOF
   echo "not json" > "$TRANSCRIPT"
   run_with_stderr "$HOOK" "{\"transcript_path\": \"$TRANSCRIPT\"}"
   [ "$status" -eq 0 ]
-  [ -f "$PROJECT_DIR/context-log.md" ]
-  grep -q "malformed" "$PROJECT_DIR/context-log.md"
-  grep -q "transcript" "$PROJECT_DIR/context-log.md"
-  grep -q "Branch" "$PROJECT_DIR/context-log.md"
+  [ -f "$CTX_LOG" ]
+  grep -q "malformed" "$CTX_LOG"
+  grep -q "transcript" "$CTX_LOG"
+  grep -q "Branch" "$CTX_LOG"
 }
 
 @test "C8-F14: malformed transcript visible (codex)" {
@@ -179,9 +183,9 @@ EOF
   echo "not json" > "$TRANSCRIPT"
   run_with_stderr "$CODEX_HOOK" "{\"transcript_path\": \"$TRANSCRIPT\"}"
   [ "$status" -eq 0 ]
-  [ -f "$PROJECT_DIR/context-log.md" ]
-  grep -q "malformed" "$PROJECT_DIR/context-log.md"
-  grep -q "transcript" "$PROJECT_DIR/context-log.md"
+  [ -f "$CTX_LOG" ]
+  grep -q "malformed" "$CTX_LOG"
+  grep -q "transcript" "$CTX_LOG"
 }
 
 # Select last two JSON records before rendering — multiline safe
@@ -199,14 +203,14 @@ EOF
   run bash "$HOOK" <<<"{\"transcript_path\": \"$TRANSCRIPT\"}"
   [ "$status" -eq 0 ]
   # last two user messages must be complete, not fragments
-  grep -q "second" "$PROJECT_DIR/context-log.md"
-  grep -q "third" "$PROJECT_DIR/context-log.md"
-  grep -q "many" "$PROJECT_DIR/context-log.md"
+  grep -q "second" "$CTX_LOG"
+  grep -q "third" "$CTX_LOG"
+  grep -q "many" "$CTX_LOG"
   # first should not be present (we take last two)
-  [ "$(grep -c "first" "$PROJECT_DIR/context-log.md")" -eq 0 ] || { cat "$PROJECT_DIR/context-log.md"; false; }
+  [ "$(grep -c "first" "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
   # assistant last two complete
-  grep -q "second assistant" "$PROJECT_DIR/context-log.md"
-  grep -q "multiline" "$PROJECT_DIR/context-log.md"
+  grep -q "second assistant" "$CTX_LOG"
+  grep -q "multiline" "$CTX_LOG"
 }
 
 @test "C8-F14: multiline last two asks complete (codex)" {
@@ -222,13 +226,13 @@ EOF
   run bash "$CODEX_HOOK" <<<"{\"transcript_path\": \"$TRANSCRIPT\"}"
   [ "$status" -eq 0 ]
   # last two user records: c/d and e/f should be present, a/b should not
-  grep -q "c" "$PROJECT_DIR/context-log.md"
-  grep -q "e" "$PROJECT_DIR/context-log.md"
-  grep -q "f" "$PROJECT_DIR/context-log.md"
-  [ "$(grep -c "^a$" "$PROJECT_DIR/context-log.md")" -eq 0 ] || { cat "$PROJECT_DIR/context-log.md"; false; }
+  grep -q "c" "$CTX_LOG"
+  grep -q "e" "$CTX_LOG"
+  grep -q "f" "$CTX_LOG"
+  [ "$(grep -c "^a$" "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
   # assistant last two
-  grep -q "p" "$PROJECT_DIR/context-log.md"
-  grep -q "m" "$PROJECT_DIR/context-log.md"
+  grep -q "p" "$CTX_LOG"
+  grep -q "m" "$CTX_LOG"
 }
 
 # NUL-delimited porcelain: preserve names with spaces and rename paths, bounded to 40
@@ -240,9 +244,9 @@ EOF
   git -C "$PROJECT_DIR" mv old.txt "new with spaces.txt"
   run bash "$HOOK" <<<'{}'
   [ "$status" -eq 0 ]
-  grep -q "file with spaces" "$PROJECT_DIR/context-log.md"
-  grep -q "old.txt" "$PROJECT_DIR/context-log.md"
-  grep -q "new with spaces" "$PROJECT_DIR/context-log.md"
+  grep -q "file with spaces" "$CTX_LOG"
+  grep -q "old.txt" "$CTX_LOG"
+  grep -q "new with spaces" "$CTX_LOG"
 }
 
 @test "C8-F14: filename with spaces and rename complete (codex)" {
@@ -252,9 +256,9 @@ EOF
   git -C "$PROJECT_DIR" mv old.txt "new with spaces.txt"
   run bash "$CODEX_HOOK" <<<'{}'
   [ "$status" -eq 0 ]
-  grep -q "file with spaces" "$PROJECT_DIR/context-log.md"
-  grep -q "old.txt" "$PROJECT_DIR/context-log.md"
-  grep -q "new with spaces" "$PROJECT_DIR/context-log.md"
+  grep -q "file with spaces" "$CTX_LOG"
+  grep -q "old.txt" "$CTX_LOG"
+  grep -q "new with spaces" "$CTX_LOG"
 }
 
 # Atomic temp+rename: write/setup/rename failure emits one stderr diagnostic while non-blocking
@@ -308,13 +312,13 @@ EOF
       echo "$hook never reached git status"
       false
     fi
-    temp_dir="$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')"
+    temp_dir="$(find "$CTX_DIR" -maxdepth 1 -name "${CTX_LOG##*/}.tmp.*" 2>/dev/null)"
     kill -TERM "$pid"
     kill -TERM "$git_pid" 2>/dev/null || :
     rc=0
     wait "$pid" || rc=$?
     [ -n "$temp_dir" ] || { echo "$hook had no temp dir mid-run"; false; }
-    leftovers="$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')"
+    leftovers="$(find "$CTX_DIR" -maxdepth 1 -name "${CTX_LOG##*/}.tmp.*" 2>/dev/null)"
     [ -z "$leftovers" ] || { echo "$hook left after TERM: $leftovers"; false; }
     [ "$rc" -eq 143 ] || { echo "$hook exited $rc after TERM"; false; }
   done
@@ -323,25 +327,27 @@ EOF
   for hook in "$HOOK" "$CODEX_HOOK"; do
     diagnostic="$(trap '' XFSZ; ulimit -f 1; printf '{"transcript_path":"%s"}' "$BATS_TEST_TMPDIR/t.jsonl" | CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" 2>&1)"
     [[ "$diagnostic" == *'failed to write temp file'* ]] || { echo "$hook: $diagnostic"; false; }
-    leftovers="$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')"
+    leftovers="$(find "$CTX_DIR" -maxdepth 1 -name "${CTX_LOG##*/}.tmp.*" 2>/dev/null)"
     [ -z "$leftovers" ] || { echo "$hook left after write failure: $leftovers"; false; }
   done
 }
 
 @test "guard: mktemp -d setup failure logs and exits 0 (canonical)" {
-  chmod 500 "$PROJECT_DIR"
+  mkdir -p "$CTX_DIR"
+  chmod 500 "$CTX_DIR"
   run_with_stderr "$HOOK" '{}'
   [ "$status" -eq 0 ]
   [[ "$stderr" == *"failed to create temp directory"* ]] || false
-  chmod 700 "$PROJECT_DIR"
+  chmod 700 "$CTX_DIR"
 }
 
 @test "guard: mktemp -d setup failure logs and exits 0 (codex)" {
-  chmod 500 "$PROJECT_DIR"
+  mkdir -p "$CTX_DIR"
+  chmod 500 "$CTX_DIR"
   run_with_stderr "$CODEX_HOOK" '{}'
   [ "$status" -eq 0 ]
   [[ "$stderr" == *"failed to create temp directory"* ]] || false
-  chmod 700 "$PROJECT_DIR"
+  chmod 700 "$CTX_DIR"
 }
 
 @test "sweep-fx1: write-failure flag prevents truncated replace" {
@@ -353,12 +359,16 @@ EOF
   git -C "$proj" init -q
   git -C "$proj" config user.email test@test.invalid
   git -C "$proj" config user.name test
-  printf '# Context log\n\n_GOOD_SENTINEL_\n' > "$proj/context-log.md"
+  git -C "$proj" commit -q --allow-empty -m init
+  local log
+  log="$(ctx_log_path "$proj")"
+  mkdir -p "${log%/*}"
+  printf '# Context log\n\n_GOOD_SENTINEL_\n' > "$log"
   jq -nc --arg x "$(printf 'x%.0s' {1..5000})" '{type:"user",message:{role:"user",content:$x}}' > "$proj/transcript.jsonl"
   local hook
   for hook in "$HOOK" "$CODEX_HOOK"; do
     ( trap '' XFSZ; ulimit -f 1; printf '{"transcript_path":"%s"}' "$proj/transcript.jsonl" | CLAUDE_PROJECT_DIR="$proj" CODEX_PROJECT_DIR="$proj" bash "$hook" >/dev/null 2>&1 )
-    grep -q '_GOOD_SENTINEL_' "$proj/context-log.md" || { echo "good log lost for $hook"; cat "$proj/context-log.md"; false; }
+    grep -q '_GOOD_SENTINEL_' "$log" || { echo "good log lost for $hook"; cat "$log"; false; }
   done
 }
 
@@ -391,16 +401,21 @@ t61_fixture() {
   t61_fixture
   t61_spies
   for hook in "$HOOK" "$CODEX_HOOK"; do
-    rm -f "$T61_SPY/calls" "$PROJECT_DIR/context-log.md"
+    rm -f "$T61_SPY/calls" "$CTX_LOG"
     printf '{"transcript_path":"%s"}' "$PROJECT_DIR/t.jsonl" |
       TRELLIS_HOME="$PROJECT_DIR/.trellis-t61" PATH="$T61_SPY:$PATH" bash "$hook"
-    grep -q 'second real user prompt' "$PROJECT_DIR/context-log.md"
-    grep -q 'second assistant decision' "$PROJECT_DIR/context-log.md"
-    grep -q 'a file.txt' "$PROJECT_DIR/context-log.md"
-    grep -q 'open item' "$PROJECT_DIR/context-log.md"
+    grep -q 'second real user prompt' "$CTX_LOG"
+    grep -q 'second assistant decision' "$CTX_LOG"
+    grep -q 'a file.txt' "$CTX_LOG"
+    grep -q 'open item' "$CTX_LOG"
     [ "$(grep -c '^jq ' "$T61_SPY/calls")" -eq 3 ] || { echo "$hook"; cat "$T61_SPY/calls"; false; }
     [ "$(grep -c '^git .*rev-parse --is-inside-work-tree' "$T61_SPY/calls")" -eq 1 ] || { cat "$T61_SPY/calls"; false; }
-    ! grep -q '^cut \|^tr ' "$T61_SPY/calls" || { cat "$T61_SPY/calls"; false; }
+    [ "$(grep -c '^cut ' "$T61_SPY/calls")" -eq 0 ] || { cat "$T61_SPY/calls"; false; }
+    # Spec 087 T35 adds one tr per run, the log-file name sanitiser; a
+    # per-entry tr would show once per changed file (three here).
+    [ "$(grep -c '^tr ' "$T61_SPY/calls")" -le 1 ] || { cat "$T61_SPY/calls"; false; }
+    [ "$(grep -c '^tr ' "$T61_SPY/calls")" -eq "$(grep -cx 'tr -c A-Za-z0-9._- -' "$T61_SPY/calls")" ] ||
+      { cat "$T61_SPY/calls"; false; }
   done
 }
 
@@ -409,16 +424,16 @@ t61_fixture() {
   export TRELLIS_HOME="$PROJECT_DIR/.trellis-t61"
   t61_fixture
   printf '{"transcript_path":"%s"}' "$PROJECT_DIR/t.jsonl" | bash "$CODEX_HOOK"
-  first="$(ls -i "$PROJECT_DIR/context-log.md")"
+  first="$(ls -i "$CTX_LOG")"
   sleep 1.1
   printf '{"transcript_path":"%s"}' "$PROJECT_DIR/t.jsonl" | bash "$CODEX_HOOK"
-  [ "$(ls -i "$PROJECT_DIR/context-log.md")" = "$first" ] || { echo "unchanged transcript rewrote the log"; false; }
+  [ "$(ls -i "$CTX_LOG")" = "$first" ] || { echo "unchanged transcript rewrote the log"; false; }
   printf '%s\n' '{"type":"user","message":{"role":"user","content":"third prompt"}}' >> "$PROJECT_DIR/t.jsonl"
   printf '{"transcript_path":"%s"}' "$PROJECT_DIR/t.jsonl" | bash "$CODEX_HOOK"
-  grep -q 'third prompt' "$PROJECT_DIR/context-log.md"
-  second="$(ls -i "$PROJECT_DIR/context-log.md")"
+  grep -q 'third prompt' "$CTX_LOG"
+  second="$(ls -i "$CTX_LOG")"
   printf '{"transcript_path":"%s"}' "$PROJECT_DIR/t.jsonl" | bash "$HOOK"
-  [ "$(ls -i "$PROJECT_DIR/context-log.md")" != "$second" ] || { echo "PreCompact skipped its write"; false; }
+  [ "$(ls -i "$CTX_LOG")" != "$second" ] || { echo "PreCompact skipped its write"; false; }
 }
 
 @test "T61: a linked worktree writes the log atomically at the canonical root (both twins)" {
@@ -427,13 +442,15 @@ t61_fixture() {
   t61_fixture
   wt="$(mktemp -d)/linked wt"
   git -C "$PROJECT_DIR" worktree add -q -b t61-linked "$wt"
+  CTX_LOG="$(ctx_log_path "$PROJECT_DIR" "$wt")"
   for hook in "$HOOK" "$CODEX_HOOK"; do
-    rm -f "$PROJECT_DIR/context-log.md"
+    rm -f "$CTX_LOG"
     printf '{"transcript_path":"%s"}' "$PROJECT_DIR/t.jsonl" |
       CLAUDE_PROJECT_DIR="$wt" CODEX_PROJECT_DIR="$wt" bash "$hook"
-    grep -q 't61-linked' "$PROJECT_DIR/context-log.md" || { cat "$PROJECT_DIR/context-log.md"; false; }
+    grep -q 't61-linked' "$CTX_LOG" || { cat "$CTX_LOG"; false; }
     [ ! -e "$wt/context-log.md" ]
-    [ -z "$(find "$PROJECT_DIR" -maxdepth 1 -name 'context-log.md.tmp.*')" ]
+    [ ! -e "$wt/.claude/context-log" ]
+    [ -z "$(find "$CTX_DIR" -maxdepth 1 -name "${CTX_LOG##*/}.tmp.*" 2>/dev/null)" ]
   done
   git -C "$PROJECT_DIR" worktree remove --force "$wt"
 }
@@ -447,14 +464,14 @@ t61_fixture() {
 {"type":"PLANNER_RESPONSE","content":"Confirmed token $ghp and updated config."}
 EOF
   for hook in "$HOOK" "$CODEX_HOOK"; do
-    rm -f "$PROJECT_DIR/context-log.md"
+    rm -f "$CTX_LOG"
     run env TRELLIS_HOME="$BATS_TEST_TMPDIR/th-p43-$(basename "$(dirname "$hook")")" \
       CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
       bash "$hook" <<<"{\"transcriptPath\":\"$tx\"}"
     [ "$status" -eq 0 ] || { echo "$hook: $status $output"; false; }
-    grep -q 'Deploy using \[REDACTED\] please' "$PROJECT_DIR/context-log.md" || { cat "$PROJECT_DIR/context-log.md"; false; }
-    grep -q 'Confirmed token \[REDACTED\] and updated config.' "$PROJECT_DIR/context-log.md" || { cat "$PROJECT_DIR/context-log.md"; false; }
-    [ "$(grep -cF "$sk" "$PROJECT_DIR/context-log.md")" -eq 0 ]
-    [ "$(grep -cF "$ghp" "$PROJECT_DIR/context-log.md")" -eq 0 ]
+    grep -q 'Deploy using \[REDACTED\] please' "$CTX_LOG" || { cat "$CTX_LOG"; false; }
+    grep -q 'Confirmed token \[REDACTED\] and updated config.' "$CTX_LOG" || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF "$sk" "$CTX_LOG")" -eq 0 ]
+    [ "$(grep -cF "$ghp" "$CTX_LOG")" -eq 0 ]
   done
 }

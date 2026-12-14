@@ -372,12 +372,7 @@ no_jq_path() {
         run --separate-stderr env -u TRELLIS_NO_JQ_DEGRADE PATH="$path" \
           /bin/bash "$DEPLOY/$hook" <<<"$(stop_payload)"
       fi
-      if [ "$hook" = spec-gate.sh ]; then
-        [ "$status" -eq 0 ]
-        assert_codex_output Stop "$output"
-        printf '%s' "$output" | jq -e '.decision == "block" and (.reason | length > 0)' >/dev/null
-        [[ "$output$stderr" == *jq* ]] || false
-      elif [ "$degrade" -eq 0 ] && [ "$hook" = stop-verify.sh ]; then
+      if [ "$degrade" -eq 0 ] && [ "$hook" = stop-verify.sh ]; then
         [ "$status" -eq 0 ]
         assert_codex_output Stop "$output"
         printf '%s' "$output" | jq -e '.decision == "block" and (.reason | length > 0)' >/dev/null
@@ -395,22 +390,6 @@ no_jq_path() {
       fi
     done
   done
-}
-
-@test "spec-gate Stop blocks on malformed opted-in policy with Codex output" {
-  printf '{"mandatory_pipeline":' > "$PROJECT_DIR/.trellis.json"
-  run_stop spec-gate.sh "$(stop_payload)"
-  assert_run_block
-  [[ "$output" == *'spec-gate'* ]] || false
-}
-
-@test "spec-gate re-entrancy guard suppresses a second block on the same state" {
-  printf '{"mandatory_pipeline":' > "$PROJECT_DIR/.trellis.json"
-  run_stop spec-gate.sh "$(stop_payload)"
-  assert_run_block
-  run_stop spec-gate.sh "$(stop_payload | jq -c '.stop_hook_active = true')"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
 }
 
 @test "stop-verify project-directory failure blocks with Codex output" {
@@ -447,26 +426,10 @@ no_jq_path() {
 }
 
 @test "missing-core Stop blocks (spec 055 R1.3) keep Codex output" {
-  rm -f "$DEPLOY/lib/spec-gate-core.sh" "$DEPLOY/lib/ui-verify-core.sh"
-  run_stop spec-gate.sh "$(stop_payload)"
-  assert_run_block
-  [[ "$output" == *'core library missing'* ]] || false
+  rm -f "$DEPLOY/lib/ui-verify-core.sh"
   run_stop ui-verify.sh "$(stop_payload)"
   assert_run_block
   [[ "$output" == *'core library missing'* ]] || false
-}
-
-@test "missing-core spec-gate block is valid JSON without jq on a hostile path" {
-  local path proj
-  path="$(no_jq_path)"
-  proj="$BATS_TEST_TMPDIR/q\"uo\\te"$'\n'"line"
-  mkdir -p "$proj"
-  git -C "$proj" init -q
-  rm -f "$DEPLOY/lib/spec-gate-core.sh"
-  run --separate-stderr env PATH="$path" bash -c 'cd "$1" && printf "{}" | bash "$2"' \
-    _ "$proj" "$DEPLOY/spec-gate.sh"
-  assert_run_block
-  printf '%s' "$output" | jq -e --arg p "$proj" '.reason | contains($p)' >/dev/null
 }
 
 @test "Stop exit 2 is rejected even with a valid JSON object and stderr continuation" {
@@ -509,6 +472,8 @@ no_jq_path() {
   [ "$status" -ne 0 ]
   [[ "$output" == *'unexpected Stop exit: 2'* ]] || false
   cp "$original" "$hook"
+  # A fresh block, not a repeat on the same file set (which escapes, B-ESC).
+  rm -f "$PROJECT_DIR/.codex/.fail-counter"
   run_stop stop-verify.sh "$(stop_payload)"
   assert_run_block
 }

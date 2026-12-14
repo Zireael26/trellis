@@ -62,8 +62,10 @@ _basenames() {
     # WorktreeCreate/WorktreeRemove; Codex has no such events (its rotation
     # is app-managed, spec 069 A8), so these two hooks have no Codex twin
     # by design, not by omission.
+    # state-guard.sh (spec 087 N-RG) is Claude-only: Codex keeps reread-guard
+    # and track-read, which state-guard replaces on Claude.
     case "$h" in
-      trellis-worktree-create.sh|trellis-worktree-remove.sh) continue ;;
+      trellis-worktree-create.sh|trellis-worktree-remove.sh|state-guard.sh) continue ;;
     esac
     [ -f "$CODEX_HOOKS/$h" ] || missing="$missing $h"
   done < <(_basenames "$CLAUDE_HOOKS")

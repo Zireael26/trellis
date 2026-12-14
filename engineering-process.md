@@ -22,7 +22,7 @@ procedure is [docs/UPGRADING.md](docs/UPGRADING.md).
 2. [Principles](#2-principles)
 3. [Portable policy and local machine state](#3-portable-policy-and-local-machine-state)
 4. [Project regime](#4-project-regime)
-5. [Attachment and the three harnesses](#5-attachment-and-the-three-harnesses)
+5. [Attachment and the four harnesses](#5-attachment-and-the-four-harnesses)
 6. [Source development and immutable releases](#6-source-development-and-immutable-releases)
 7. [Git workflow and publication roles](#7-git-workflow-and-publication-roles)
 8. [Definition of done](#8-definition-of-done)
@@ -42,7 +42,7 @@ procedure is [docs/UPGRADING.md](docs/UPGRADING.md).
 
 Trellis supplies a compact parent policy, process skills, deterministic hooks,
 and release tooling to projects that explicitly opt in on a particular machine.
-It supports Claude Code, Codex, and Pi as first-class native harnesses.
+It supports Claude Code, Codex, Pi, and antigravity as first-class native harnesses.
 
 The old model made a source checkout's current files and machine inventory part
 of every project's runtime. That model was path-bound, mutable, and unsafe across
@@ -99,8 +99,9 @@ and explicit attachment are the recovery mechanisms.
    branch switch, source relocation, or publication worktree cannot change an
    attached project's effective rules.
 4. **Manifest-driven native surfaces.** One release-owned inheritance manifest
-   describes all Claude Code, Codex, and Pi leaves, plus the `.agents` leaves
-   Codex and Pi share. Attach, detach, doctor,
+   describes all Claude Code, Codex, Pi, and antigravity leaves, plus the
+   shared `.agents` leaves Codex, Pi, antigravity, and opencode draw on.
+   Attach, detach, doctor,
    and worktree repair expand the same plan rather than maintaining separate
    hand-written surface lists.
 5. **Ownership before mutation.** Attachment preflights every destination,
@@ -217,7 +218,7 @@ runtime anchor, local hook setting, or any machine-specific value.
 
 A contributor who clones only the tracked repository sees ordinary project
 files. The manifest does not create rules links, settings, hooks, exclusions,
-or a Pi surface. If Trellis is absent, all three harnesses must continue with
+or a Pi surface. If Trellis is absent, all four harnesses must continue with
 no Trellis warning, injection, or discovery failure.
 
 ### 4.2 Local attachment is the only activation path
@@ -256,9 +257,9 @@ silently overwrites a project file.
 
 ---
 
-## 5. Attachment and the three harnesses
+## 5. Attachment and the four harnesses
 
-### 5.1 One manifest, three native surfaces
+### 5.1 One manifest, four native surfaces
 
 `core-rules/inheritance-manifest.json` inside the selected immutable payload is
 the sole source of truth for attachment, detachment, doctor, and worktree
@@ -269,6 +270,7 @@ reconciliation. It describes managed leaf sources and destinations for:
 | **Claude Code** | Parent-rule, skill, command, and lifecycle leaves plus explicit local settings integration where declared by the manifest. |
 | **Codex** | Native agent/rule, skill, command/workflow, and lifecycle leaves described by the same release manifest. |
 | **Pi** | Its own managed extension and hook-dispatch bridge under `.pi/`, plus the shared `.agents` rule, skill, command/workflow, and agent leaves it discovers alongside Codex — without replacing project-owned Pi configuration. |
+| **antigravity** | No links of its own: the shared `.agents/AGENTS.md`, `.agents/skills/`, and workflow leaves whose manifest consumers include `antigravity`, plus its own rendered `.agents/hooks.json` lifecycle surface (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`). |
 
 The selected release—not the source checkout—is the source for every managed
 leaf. Leaves point relatively through `.trellis/runtime`, so adoption swaps one
@@ -377,10 +379,10 @@ The canonical commands are intentionally narrow:
 
 ```sh
 trellis attach [--fleet NAME] [--release VERSION] \
-  [--harness claude|codex|pi]... PATH
+  [--harness claude|codex|pi|antigravity]... PATH
 trellis relink [--fleet NAME] PATH
 trellis recover PATH
-trellis detach [--harness claude|codex|pi]... [--all-worktrees] PATH
+trellis detach [--harness claude|codex|pi|antigravity]... [--all-worktrees] PATH
 ```
 
 `relink` repairs an existing owned immutable anchor and local dispatcher; it
@@ -544,6 +546,13 @@ Commits remain the default. `main` is never force-pushed; revert a merged change
 through a PR instead of resetting shared history. Project branch protection,
 CI, and project-owned hook managers remain project responsibilities.
 
+Agents merge with `trellis merge <pr>` only. On a repo whose default tip sets
+`PROCESS_GATE_SPLIT=1` it queues the PR for the laptop merge queue, which tests
+the exact merge commit and fast-forwards the default branch to it; otherwise it
+runs the full merge gate locally and merges with a merge commit. The Bash guard
+denies `gh pr merge` and the equivalent `gh api` writes
+(`core-rules/hooks.md`, Agent merge path).
+
 Trellis's local attachment does not make otherwise-untracked policy files part
 of a project commit. Before committing a migration, review the project diff and
 stage only deliberate tracked changes such as `.trellis.json` and removal of
@@ -604,7 +613,7 @@ release, inspect the push URLs and the intended public diff. The gate requires:
 
 1. a reviewed implementation branch and release package;
 2. release tag, `VERSION`, and release metadata agreement;
-3. immutable-release verification and three-harness smoke evidence;
+3. immutable-release verification and four-harness smoke evidence;
 4. an inspected private/public mirror diff with no `~/.trellis` paths, fleet
    inventory, registry data, source paths, credentials, or operator-only state;
 5. normal process/security gates and documented release receipts.
@@ -651,15 +660,12 @@ below that explanation as evidence, not as a replacement for it.
 
 ### 9.1 Planning, scope, and safety
 
-- Use the established feature pipeline for cross-cutting or load-bearing work;
-  follow the accepted plan and record a real fork rather than silently widening
-  scope.
+- For cross-cutting or load-bearing work, follow the accepted spec and record a
+  real fork rather than silently widening scope.
 - Read the relevant caller, public surface, and existing convention before
   changing unfamiliar code. Make surgical changes unless structural rot blocks
   the requested behavior.
-- Re-read an existing file before editing it. On a rename or signature change,
-  separately search direct calls, types, strings, imports, re-exports, and
-  mocks.
+- Re-read an existing file before editing it.
 - Prefer a general fix over special-casing one input. Do not add speculative
   fallback behavior or an abstraction that has one caller.
 - Verify behavior with the smallest command or scenario that can falsify the
@@ -668,7 +674,8 @@ below that explanation as evidence, not as a replacement for it.
 ### 9.2 Parent and project documentation
 
 `core-rules/CLAUDE.md` is a terse parent policy contained in each immutable
-release. A project `CLAUDE.md` remains project-owned context: its purpose,
+release, at most 6,500 bytes; its on-demand detail is
+`core-rules/references/root-detail.md`. A project `CLAUDE.md` remains project-owned context: its purpose,
 current gotchas, architecture notes, and local commands. It must not contain an
 absolute parent `@` import or a machine path to Trellis. Attachment supplies the
 parent policy locally when the operator opts in.
@@ -684,8 +691,9 @@ or project configuration.
 Rules that need mechanical enforcement belong in release-owned hooks or skills,
 not in copied project files. A project can own local validation configuration
 where the manifest explicitly permits it, but it does not edit a released
-canonical artifact in place. A recurring cross-project rule earns promotion only
-with evidence; project-specific rules stay project-specific.
+canonical artifact in place. A cross-project rule is promoted, kept or pruned
+only as `core-rules/references/rule-governance.md` sets out; project-specific
+rules stay project-specific.
 
 ---
 
@@ -932,7 +940,7 @@ harm.
 A source change becomes runtime behavior only after review, an immutable
 annotated release, installation, verification, and explicit adoption. Update
 release metadata, migration compatibility notes, public mirror material, and
-all three harness surfaces together. Never repair drift by source-copy syncing
+all four harness surfaces together. Never repair drift by source-copy syncing
 files into projects.
 
 ### 14.3 Compatibility discipline
@@ -946,13 +954,12 @@ removed.
 
 ### 14.4 Choosing the track
 
-Size every change before building it. Direct surgical work for a tiny obvious
-change; a short design pass and a project-local plan for a self-contained
-change; the full pipeline of §14.7 for cross-cutting or load-bearing work. When
-two tracks are plausible, take the heavier one — a little extra design is cheap
-and a wrong "surgical" change is not. The autonomy level of §14.9 determines who
-answers the interactive gates, not whether safety, receipts, review, and
-immutable release boundaries apply.
+Size every change before building it. Direct work for a clear, self-contained
+change; one `specs/<NNN>-<slug>/spec.md` file (§14.7) for multi-change,
+cross-cutting, or unclear work. When in doubt, write the one-file spec first — a
+short design pass is cheap and reworking an unclear change is not. `core-rules/autonomy.md`
+(§14.9) defines which decisions agents take directly and which hard-to-undo
+actions always go to the owner.
 
 ### 14.5 Versioning & the upgrade flow
 
@@ -1009,75 +1016,9 @@ on clean `main`, then trust every project's live symlinks — is retired with th
 checkout that made it necessary. Source-checkout cleanliness is no longer a
 runtime health signal, because no attached project resolves through it.
 
-### 14.7 The clarify → spec → plan → tasks → analyze pipeline (opt-in)
+### 14.7 The one-file spec (optional)
 
-Five skills take a vague request through structured questioning, formal
-specification, technical design, work breakdown, and a coherence check. They are
-release-owned under `core-rules/skills/`, and an attached project receives them
-as manifest-owned leaves in its native Claude Code surface and in the shared
-`.agents` surface Codex and Pi both discover.
-
-- `clarify` — front-step question pass. Use before `spec` when the request is
-  vague, contradictory, or leaves any of the five canonical intent dimensions
-  unresolved. The five questions are a floor: add the ones whose answers would
-  change the architecture, and ask those first.
-- `spec` — problem, users, success criteria, non-goals, constraints, risks.
-  *What* and *why* only, no implementation detail.
-- `plan` — file-by-file technical design, sequencing, test strategy, risks. When
-  a working implementation of the semantics already exists, point the plan at
-  that code rather than describing it.
-- `tasks` — checkbox breakdown, ≤4h per task, each mapped to a spec criterion.
-  `tasks.md` is the document of record; `TodoWrite` mirrors the active slice, and
-  if they disagree `tasks.md` wins.
-- `analyze` — advisory drift check across the artifacts. Verdict only; the
-  operator owns whether to act or override.
-
-All three tracks of §14.4 converge on the single builder, `execute`, which runs
-*after* these artifacts exist.
-
-**Decision rule.** Invoke the pipeline when any of: three or more acceptance
-criteria; net-new behavior across more than two files; cross-cutting or
-load-bearing work; or the operator asks for a write-up. Otherwise skip it — bug
-fixes with clear reproductions, behavior-preserving refactors, single-file
-additions, and operational tasks stay on the surgical default.
-
-**When `mandatory_pipeline` is enabled** in effective portable policy (the
-tracked project declaration is `.trellis.json`; default off), that decision rule
-stops being a judgment call above the floor. A branch whose net gated diff
-exceeds `spec_required_diff_lines` cannot be pushed without one of: a spec triad
-added on this branch, a size-capped `/surgical` declaration, or a logged
-`/surgical --emergency`. Sub-floor work stays surgical-default at every setting.
-The gate is a pure function of git and filesystem state, so it enforces
-identically across harnesses. What flexes with autonomy is only *who answers*
-the intake interview (§14.9): the block itself fires the same at every level.
-Mechanism: `core-rules/hooks.md`.
-
-**Exploration is a different loop from building.** For work whose *shape* is
-undecided, explore first in its own session at deliberately low fidelity: set
-direction before generating, keep fidelity low while structure is in question,
-generate several options and remix, and take the last 5% by hand. Treat the
-output as disposable — what carries forward is the chosen direction, not the
-exploration code.
-
-**Implementation notes.** While building, keep an untracked
-`implementation-notes.md` at the repo root of the active checkout: one line per
-place the code had to depart from the plan, and the choice made at that fork.
-Repo root and untracked are both load-bearing — `process-gate` looks for it at
-the repo root, and keeping it out of the index stops it shifting a task's diff
-stat. Delete it before a worktree is reaped, and after harvesting its entries
-into the PR description and `gotchas.md`.
-
-**Stopping points.** Review each artifact before dependent work. Existing
-authorization and the effective autonomy level determine who answers unresolved
-questions, not whether the operator is present. Continue already-authorized
-transitions; an explicit plan-only request still ends with the plan. Pause for
-consequential unresolved input or actions beyond authorization, retaining all
-review gates and destructive-action safeguards. The `spec`→`plan` transition is
-not mechanical — a plan that settles an architectural question surfaces inline
-even at L5. See `core-rules/autonomy.md` for consultation rules.
-
-Artifacts live at `<project-root>/specs/<NNN>-<slug>/` and stay in git as
-historical record after the feature ships.
+For multi-change, cross-cutting, or unclear work, the release-owned `spec` skill (`core-rules/skills/spec/SKILL.md`) scaffolds and authors one optional document at `<project-root>/specs/<NNN>-<slug>/spec.md` (`core-rules/skills/spec/scripts/new-feature.sh <slug>` picks the next number across `specs/` and all Git refs without switching branches). That single file holds the problem, quoted owner decisions, measurable success criteria with how each is checked, non-goals, constraints, invariants, the hard-to-undo owner list (§14.9), design (files, migration, compatibility), `<=4h` checkbox tasks with dependencies and covered criteria (ticked directly in `spec.md` as work lands), verification commands, rollout and rollback thresholds, open questions (marked explicitly, never guessed), and deferred items, with any attached fixtures or mockups stored beside `spec.md` and preserved in Git as historical record alongside older multi-file triads; no spec is required for any change and there is no diff-size floor or spec gate.
 
 ### 14.8 Presets — layering opt-in rule variants on top of parent
 
@@ -1126,29 +1067,33 @@ and a two-project minimum before it ships. An optional operator `preset-drift`
 audit compares each local row's declared array against the leaves actually
 attached.
 
-### 14.9 Autonomy — the responsibility slider
+### 14.9 Autonomy — two lists
 
-Trellis ships an L1–L5 responsibility slider that determines *who* answers the
-harness's interactive gates: user at the lower levels, agent at the higher ones.
-Every gate and quality control remains at every level; the level changes only
-the consultation surface. L3 is the default and the historical behavior.
+Who answers the harness's interactive gates is settled by two lists, not a
+slider (`core-rules/autonomy.md` is canonical):
 
-- **L1 Pedagogical** — ask, and explain why you recommend what you recommend.
-- **L2 Cautious** — ask, with an embedded recommendation.
-- **L3 Standard** — the default.
-- **L4 Initiative** — single plan approval, batched questions; architectural
-  decisions still surface inline.
-- **L5 Autonomous** — silent decision-making plus a decision log; architectural
-  decisions still surface inline.
+- **Agents decide alone (reversible)** — interpretation of a request, scope
+  inside the task, code patterns, tests, refactors, file layout, branch and
+  worktree handling, PR creation, merging agent PRs that are gate-green and
+  reviewed at their tier, retries, routing within the roster, local tooling,
+  and dependency bumps inside a lockfile-reviewed PR.
+- **Always ask the owner (hard to undo)** — releases and production deploys
+  outside a standing order; schema or storage changes; auth, billing, and
+  credentials; external messages to other people; destructive operations;
+  gate config and GitHub repo settings; new dependencies or data stores that
+  cross a module boundary; anything in a ClusterBid repo; anything the active
+  request does not authorize. A preset can widen this list with
+  `always_ask_add:` in its frontmatter; it can never narrow it.
 
-Level resolution reads portable project policy from `.trellis.json`, then the
-active immutable release and its declared presets, then a session override, and
-finally clamps to the lowest preset `autonomy_ceiling`. Bright-line guardrails —
-one fresh-context review per change before merge; `stop-verify` plus the push
-gate; `ui-verify` kept; destructive operations; external messages; secrets; and
-the untrusted-content boundary — stay mandatory at every level. At L4/L5,
-decisions taken on the operator's behalf are recorded in the project's
-`decisions-log.md`. Full matrix and precedence: `core-rules/autonomy.md`.
+Bright-line guardrails apply regardless of which list a call falls under: one
+fresh-context review per change before merge; `stop-verify` plus the push
+gate; `ui-verify` kept on UI-visible changes; destructive operations and
+external messages confirmed; secrets never disclosed; the untrusted-content
+boundary. Decisions agents take on the owner's behalf that are not routine go
+to the project's `decisions-log.md`, and session context injects the last 10
+entries at session start. Legacy `autonomy` / `autonomy_default` config keys
+remain valid in `.trellis.json` and `trellis.config.json` for 1.6.x
+compatibility and are ignored.
 
 ---
 

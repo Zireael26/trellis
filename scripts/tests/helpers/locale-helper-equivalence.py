@@ -124,15 +124,6 @@ compare("_gr_reread_override_active",
         '_gr_reread_override_active "$value"; printf "%s\\0" "$?"',
         'GR_REREAD_OVERRIDE_TTL=600\n_gr_now() { GR_NOW=1700000000; }')
 
-analyze_dir = scratch / "analyze"
-analyze_dir.mkdir()
-for name in ("analyze.md", "analyze-2.md", "analyze-0003.md", "analyze-99.md",
-             "analyze-100000000000000000000000.md", "analyze-K.md", "analyze-٢.md"):
-    (analyze_dir / name).write_text("## Verdict: PASS\n", encoding="utf-8")
-compare("resolve_analyze_report", production("core-rules/skills/process-gate/scripts/check-analyze.sh", "resolve_analyze_report"),
-        ["resolve_analyze_report"], [os.fsencode(analyze_dir)],
-        'resolve_analyze_report "$value"; printf "\\0%s\\0" "$?"')
-
 hooks_dir = scratch / "hooks"
 hooks_dir.mkdir()
 for name in ("pre-commit", "commit-msg", "post-merge", "post-rewrite", "pre-rebase", "update", "é", "K", os.fsdecode(b"\xff")):
@@ -146,8 +137,13 @@ for name in ("pre-commit", "commit-msg", "post-merge", "post-rewrite", "pre-reba
         raise
     file.chmod(0o700)
 dependency = production("scripts/lib/attachment.sh", "_attachment_hooks_is_passthrough_name")
+# The enumeration moved into _attachment_hooks_expected_prior_names; the
+# wrapper adds commit-msg (already among these hooks), so the original
+# output still holds byte for byte.
 compare("_attachment_hooks_expected_passthrough_names",
-        dependency + production("scripts/lib/attachment.sh", "_attachment_hooks_expected_passthrough_names"),
+        dependency + production("scripts/lib/attachment.sh", "_attachment_hooks_expected_passthrough_names",
+                                "_attachment_hooks_expected_prior_names",
+                                "_attachment_hooks_payload_checks_commit_msg"),
         ["_attachment_hooks_expected_passthrough_names"], [os.fsencode(hooks_dir)],
         '_attachment_hooks_expected_passthrough_names / "$value"; printf "\\0%s\\0" "$?"',
         dependency)

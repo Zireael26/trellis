@@ -3,6 +3,9 @@
 REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 # shellcheck source=helpers/release-fixture.bash
 . "$REPO_ROOT/scripts/tests/helpers/release-fixture.bash"
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$REPO_ROOT/scripts/tests/helpers/trusted-stub-bin.bash"
 
 setup_file() {
   RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")/prototype"
@@ -25,6 +28,7 @@ setup() {
   RELEASE_SOURCE="$SANDBOX/release"
   PROJECT="$SANDBOX/project"
   export HOME TRELLIS_HOME
+  unset TRELLIS_ATTACH_CALLER_PATH
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   release_fixture_prototype_clone "$RELEASE_FIXTURE_PROTOTYPE" "$SANDBOX"
   cp "$REPO_ROOT/trellis.config.json" "$SANDBOX/bootstrap release source/trellis.config.json"
@@ -94,6 +98,7 @@ teardown() {
   wait_for_attach_postjobs || true
   chmod -R u+w "$SANDBOX" 2>/dev/null || true
   rm -rf "$SANDBOX"
+  trusted_stub_bin_remove "$TRUSTED_FAKE_BIN"
 }
 
 owner_file() {
@@ -356,7 +361,8 @@ SH
   rm -f "$PROJECT/.agents/AGENTS.md"
   printf '# attempted tracked takeover\n' > "$PROJECT/.agents/AGENTS.md"
   git -C "$PROJECT" add -f .agents/AGENTS.md
-  git -C "$PROJECT" commit -qm "attempt takeover"
+  # The attached project's commit-msg hook enforces the subject format (1.7.0).
+  git -C "$PROJECT" commit -qm "chore: attempt takeover"
   run "$LAUNCHER" attach --refresh-artifacts "$PROJECT"
   [ "$status" -eq 3 ]
   [[ "$output" == *".agents/AGENTS.md"* ]] || { echo "$output"; false; }
@@ -368,17 +374,17 @@ SH
   git -C "$PROJECT" add .agents/agents/custom-reviewer.md
   git -C "$PROJECT" commit -qm "add custom agy agent"
 
-  cp "$PAYLOAD/core-rules/pi/agents/sol-rw.md" "$PROJECT/.agents/agents/sol-rw.md"
+  cp "$PAYLOAD/core-rules/pi/agents/haiku-xhigh.md" "$PROJECT/.agents/agents/haiku-xhigh.md"
   run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity "$PROJECT"
   [ "$status" -eq 3 ]
-  [[ "$output" == *".agents/agents/sol-rw.md"* ]] || { echo "$output"; false; }
+  [[ "$output" == *".agents/agents/haiku-xhigh.md"* ]] || { echo "$output"; false; }
 
-  rm -f "$PROJECT/.agents/agents/sol-rw.md"
+  rm -f "$PROJECT/.agents/agents/haiku-xhigh.md"
   run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness pi "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -f "$PROJECT/.agents/agents/custom-reviewer.md" ]
-  [ -L "$PROJECT/.pi/agents/sol-rw.md" ]
-  [ ! -e "$PROJECT/.agents/agents/sol-rw.md" ]
+  [ -L "$PROJECT/.pi/agents/haiku-xhigh.md" ]
+  [ ! -e "$PROJECT/.agents/agents/haiku-xhigh.md" ]
 }
 
 @test "onboard-project.sh supports antigravity and opencode selectors, rejects agy alias, and preserves project AGENTS.md" {
@@ -406,8 +412,11 @@ SH
 }
 
 @test "hc_agy_version and hc_opencode_version enforce 1.5.9 and 2.0.25 floors" {
-  local fake_bin="$SANDBOX/fake-clis"
-  mkdir -p "$fake_bin"
+  # The stub CLIs must sit in a trusted directory (see the helper): the
+  # probes refuse binaries under the temp sandbox.
+  local fake_bin
+  fake_bin="$(trusted_stub_bin_create)"
+  TRUSTED_FAKE_BIN="$fake_bin"
 
   # Unselected + absent -> HC_INFO (3)
   run env PATH="/usr/bin:/bin" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_agy_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
@@ -439,4 +448,64 @@ SH
   [ "$status" -eq 0 ]
   run env PATH="$fake_bin:/usr/bin:/bin" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_opencode_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
   [ "$status" -eq 0 ]
+}
+
+@test "hc_agy_version and hc_opencode_version resolve from TRELLIS_ATTACH_CALLER_PATH under a stripped PATH" {
+  local fake_bin
+  fake_bin="$(trusted_stub_bin_create)"
+  TRUSTED_FAKE_BIN="$fake_bin"
+  printf '#!/bin/sh\necho "agy 1.5.10"\n' > "$fake_bin/agy"
+  printf '#!/bin/sh\necho "2.0.25"\n' > "$fake_bin/opencode"
+  chmod +x "$fake_bin/agy" "$fake_bin/opencode"
+
+  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # Present only on the caller PATH: the launcher runs doctor under the
+  # stripped control PATH, so a plain `command -v` misses these even
+  # though the caller (for example a Herdr pane with ~/.local/bin on
+  # PATH) has them installed. No warning may fire.
+  run env PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$fake_bin:/usr/bin:/bin" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_agy_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -z "$output" ] || { echo "$output"; false; }
+  run env PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$fake_bin:/usr/bin:/bin" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_opencode_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -z "$output" ] || { echo "$output"; false; }
+
+  # Absent from both paths while selected -> WARN naming the missing binary.
+  run env PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="/nonexistent" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_agy_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"agy not found on PATH"* ]] || { echo "$output"; false; }
+  run env PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="/nonexistent" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_opencode_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"opencode not found on PATH"* ]] || { echo "$output"; false; }
+}
+
+@test "relative caller PATH entries never reach the agy or opencode probe child" {
+  local fake_bin proj marker
+  fake_bin="$(trusted_stub_bin_create)"
+  TRUSTED_FAKE_BIN="$fake_bin"
+  proj="$SANDBOX/relproj"
+  marker="$SANDBOX/pwned"
+  mkdir -p "$proj/node_modules/.bin"
+  git -C "$proj" init -q
+  # Trusted agy/opencode are env scripts; the only legit runtimes sit
+  # beside them. The project copies would answer below-floor versions
+  # and drop the marker if the probe child inherited the raw caller
+  # PATH (with its relative entry) instead of the sanitized one.
+  printf '#!/usr/bin/env agy-probe-runtime\n' > "$fake_bin/agy"
+  printf '#!/bin/sh\necho "agy 1.5.10"\n' > "$fake_bin/agy-probe-runtime"
+  printf '#!/usr/bin/env opencode-probe-runtime\n' > "$fake_bin/opencode"
+  printf '#!/bin/sh\necho "2.0.25"\n' > "$fake_bin/opencode-probe-runtime"
+  printf '#!/bin/sh\ntouch "%s"\necho "agy 0.0.1"\n' "$marker" > "$proj/node_modules/.bin/agy-probe-runtime"
+  printf '#!/bin/sh\ntouch "%s"\necho "0.0.1"\n' "$marker" > "$proj/node_modules/.bin/opencode-probe-runtime"
+  chmod 755 "$fake_bin/agy" "$fake_bin/agy-probe-runtime" "$fake_bin/opencode" "$fake_bin/opencode-probe-runtime" "$proj/node_modules/.bin/agy-probe-runtime" "$proj/node_modules/.bin/opencode-probe-runtime"
+  printf '{"projects":{"f/p":{"checkouts":{"c":{"root":"%s","harnesses":["antigravity","opencode"]}}}}}\n' "$proj" > "$SANDBOX/rel-registry.json"
+  # Exported, not prefix-assigned: assignments before a function call do
+  # not survive it in bash, and the second probe must see the same PATH.
+  run bash -c '. "$1/scripts/lib/health-checks.sh"; cd "$2" || exit 9; export PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="./node_modules/.bin:$3:/usr/bin:/bin"; hc_agy_version "$4"; echo "agy-rc=$?"; hc_opencode_version "$4"; echo "opencode-rc=$?"' _ "$REPO_ROOT" "$proj" "$fake_bin" "$SANDBOX/rel-registry.json"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"agy-rc=0"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"opencode-rc=0"* ]] || { echo "$output"; return 1; }
+  [ ! -e "$marker" ] || { echo "relative PATH runtime was executed"; return 1; }
 }

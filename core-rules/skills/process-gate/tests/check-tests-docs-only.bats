@@ -734,7 +734,7 @@ trellis_fixture() {
   run_gate
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   assert_narrowed 3
-  [ "$(cat "$CONSUMER_LOG")" = "bats scripts/tests/gpt6-roster-sweep.bats
+  [ "$(cat "$CONSUMER_LOG")" = "bats scripts/tests/no-openai-routes.bats
 bats -f A3[.]8 every off-main tag consumer pattern in the repository is reviewed scripts/tests/release-tag-consumers.bats
 bats -f tracked live sources contain no full-argv process identity probe scripts/tests/check-process-liveness.bats
 conformance" ] || { cat "$CONSUMER_LOG"; return 1; }
@@ -744,8 +744,8 @@ conformance" ] || { cat "$CONSUMER_LOG"; return 1; }
   local root
   root="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd -P)"
   [ -f "$root/scripts/conformance-check.sh" ]
-  grep -qF '@test "the SC1 live set contains no retired model identifiers"' \
-    "$root/scripts/tests/gpt6-roster-sweep.bats"
+  grep -qF '@test "SC-20: live routing, pi, references, usage-federation and roster scripts carry no OpenAI, GPT, Sol, Terra or Astra routes"' \
+    "$root/scripts/tests/no-openai-routes.bats"
   grep -qF '@test "A3.8 every off-main tag consumer pattern in the repository is reviewed"' \
     "$root/scripts/tests/release-tag-consumers.bats"
   grep -qF '@test "tracked live sources contain no full-argv process identity probe"' \

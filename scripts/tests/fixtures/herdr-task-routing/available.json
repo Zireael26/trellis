@@ -12,7 +12,7 @@
       ]
     },
     {
-      "provider": "openai-codex",
+      "provider": "google-ai-ultra",
       "limits": [
         {"id": "shared", "amount": {"remainingFraction": 0.9}}
       ]

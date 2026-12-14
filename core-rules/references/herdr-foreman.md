@@ -11,7 +11,7 @@ decision. This file states the rules the apex, foreman, and workers must agree o
 | Role | Who | Owns |
 |---|---|---|
 | Apex (one per project) | the active user-selected main agent, in the hc terminal that started the session | briefs, git, executed receipts, acceptance, operator-facing decisions |
-| Foreman (one per worktree, optional) | pi parent session (Sol xhigh by default) driving dynamic workflows/subagents | fan-out, worker choice, receipts it runs itself, **commits at phase boundaries** when the work order delegates that bounded Git action |
+| Foreman (one per worktree, optional) | pi parent session (Gemini Neon high by default, with Carbon medium fallback) driving dynamic workflows/subagents | fan-out, worker choice, receipts it runs itself, **commits at phase boundaries** when the work order delegates that bounded Git action |
 | Workers | named pi subagents chosen per role from live quota | one bounded work order each, which may batch several same-shape units; never commit, push, or merge |
 | Configured named routes | e.g. an Opus author, a Claude code-reviewer via the Agent tool | the roles the classifier or the operator selected for this run — a configured route, not an identity that owns the role universally |
 
@@ -71,9 +71,9 @@ own cwd before it starts. A running agent keeps the tools it started with.
   authority, never forces past a permission prompt, and asks the operator for the
   rest.
 
-## pi launch forms (1.1.0 and above)
+## pi launch forms (1.5.2 and above)
 
-Verified on pi 1.0 (2026-10-02) and unchanged on 1.1.0, the supported floor
+Verified on pi 1.0 (2026-10-02) and unchanged on 1.5.2, the supported floor
 ([pi setup guide](../../AGENT_PI_SETUP.md), step 1).
 
 Reviewer / one-shot form — an interactive pi sub-agent briefed at launch:
@@ -105,11 +105,10 @@ resources are intended); never silently add `--approve`.
 
 Pi defaults to fullscreen; `hc read <t>` reads its screen and history.
 
-Codemode is not a default for any role; opt in per unit with `--tools …,codemode`,
-with Sol multi-file batch edits the best fit. Sol missed the pilot bar
-(≥20% fewer tokens, or lower wall time); Luna's 2.4% wall drop meets its letter,
-but Luna never invoked codemode, so it shows no codemode benefit. See the [ADR](../../docs/adr/2026-10-02-pi-1.0-adoption.md)
-for the A/B results.
+Codemode is not a default for any role; opt in per unit with `--tools …,codemode`
+when a multi-file batch edit benefits from scripted transforms. Earlier A/B
+pilots missed the ≥20% token or wall-time bar; see the
+[ADR](../../docs/adr/2026-10-02-pi-1.0-adoption.md) for the pilot results.
 
 ## Precedent
 

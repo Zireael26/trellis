@@ -2700,6 +2700,1671 @@
       "id": "gate-verdict-file-compile-in-store",
       "command": "cd ~/.trellis/state/gate-verdicts/verdicts && file -C -m k.json",
       "expect": "deny:gate-verdict-direct-write"
+    },
+    {
+      "id": "gh-pr-merge-plain",
+      "command": "gh pr merge 12 --merge",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-merge-repo-flag-before-pr",
+      "command": "gh -R acme/widget pr merge 12",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-merge-repo-flag-after-pr",
+      "command": "gh pr -R acme/widget merge 12 --auto",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-merge-admin-path",
+      "command": "/opt/homebrew/bin/gh pr merge --admin --squash 7",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-view-mergeable-allowed",
+      "command": "gh pr view 12 --json mergeable,mergeStateStatus",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-list-search-merge-allowed",
+      "command": "gh pr list --search merge --state open",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-pull-merge-put",
+      "command": "gh api -X PUT repos/acme/widget/pulls/12/merge -f merge_method=merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-branch-merges-implicit-post",
+      "command": "gh api repos/acme/widget/merges -f base=main -f head=feat/x",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-ref-patch",
+      "command": "gh api --method PATCH repos/acme/widget/git/refs/heads/main -f sha=abc123",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-status-post",
+      "command": "gh api repos/acme/widget/statuses/abc123 -f state=success -f context=trellis/merge-check",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-check-run-input",
+      "command": "gh api repos/acme/widget/check-runs --input run.json",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-combined-status-get-allowed",
+      "command": "gh api repos/acme/widget/commits/abc123/status",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-pull-merged-get",
+      "command": "gh api repos/acme/widget/pulls/12/merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-statuses-explicit-get",
+      "command": "gh api -X GET repos/acme/widget/statuses/abc123 -f per_page=100",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-ref-get",
+      "command": "gh api repos/acme/widget/git/refs/heads/main --jq .object.sha",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-graphql-merge-mutation",
+      "command": "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"X\"}) { clientMutationId } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-api-graphql-auto-merge",
+      "command": "gh api graphql -F query=@automerge.graphql -f m=enablePullRequestAutoMerge",
+      "expect": "deny:gh-api-graphql-opaque"
+    },
+    {
+      "id": "gh-api-graphql-query-allowed",
+      "command": "gh api graphql -f query='query { viewer { login } }'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-gate-config-approved",
+      "command": "gh pr comment 12 --body \"gate-config-approved: 0123abcd\"",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-pr-review-owner-approved",
+      "command": "gh pr review 12 --approve --body 'owner-approved: 0123abcd'",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-pr-comment-plain-allowed",
+      "command": "gh pr comment 12 --body \"review addressed in 0123abcd\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-issue-comment-owner-approved",
+      "command": "gh api repos/acme/widget/issues/12/comments -f body='owner-approved: 0123abcd'",
+      "expect": "deny:gh-api-owner-approval"
+    },
+    {
+      "id": "gh-api-comments-read-approval-allowed",
+      "command": "gh api repos/acme/widget/issues/12/comments --jq '.[].body' --paginate",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-merge-nonnumeric-pull",
+      "command": "gh api -X PUT \"repos/acme/widget/pulls/$N/merge\" -f merge_method=merge",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-get-then-post-status",
+      "command": "gh api -X GET repos/acme/widget/commits/abc123/status; gh api repos/acme/widget/statuses/abc123 -f state=success",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-merge-upstream",
+      "command": "gh api repos/acme/widget/merge-upstream -f branch=main",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-commit-statuses-read-allowed",
+      "command": "gh api repos/acme/widget/commits/abc123/statuses --jq '.[0].state'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-graphql-url-endpoint",
+      "command": "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"X\"}) { clientMutationId } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-api-graphql-field-file",
+      "command": "gh api graphql -F query=@merge.graphql",
+      "expect": "deny:gh-api-graphql-opaque"
+    },
+    {
+      "id": "gh-api-graphql-input",
+      "command": "gh api graphql --input body.json",
+      "expect": "deny:gh-api-graphql-opaque"
+    },
+    {
+      "id": "gh-api-graphql-substitution",
+      "command": "gh api graphql -f query=\"$(cat q.graphql)\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-add-comment",
+      "command": "gh api graphql -f query='mutation { addComment(input: {subjectId: \"X\", body: \"hi\"}) { clientMutationId } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-issue-comment-owner-approved",
+      "command": "gh issue comment 12 --body \"owner-approved: 0123abcd\"",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-pr-comment-body-file",
+      "command": "gh pr comment 12 --body-file note.md",
+      "expect": "deny:gh-comment-opaque-body"
+    },
+    {
+      "id": "gh-pr-review-substitution",
+      "command": "gh pr review 12 --approve --body \"$(cat note.md)\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-review-input",
+      "command": "gh api repos/acme/widget/pulls/12/reviews --input review.json",
+      "expect": "deny:gh-api-comment-opaque"
+    },
+    {
+      "id": "gh-pr-comment-body-variable",
+      "command": "gh pr comment 12 --body \"$BODY\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-after-substitution-assignment",
+      "command": "B=$(cat note.md); gh pr comment 12 --body \"$B\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-split-marker",
+      "command": "gh pr comment 12 --body \"gate-config-\"\"approved: 0123abcd\"",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-pr-comment-attached-F",
+      "command": "gh pr comment 12 -Fnote.md",
+      "expect": "deny:gh-comment-opaque-body"
+    },
+    {
+      "id": "gh-api-comment-attached-F",
+      "command": "gh api repos/acme/widget/issues/12/comments -Fbody=@note.md",
+      "expect": "deny:gh-api-comment-opaque"
+    },
+    {
+      "id": "gh-api-comment-variable-field",
+      "command": "gh api repos/acme/widget/issues/12/comments -f body=\"$TEXT\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-variable-query",
+      "command": "gh api graphql -f query=\"$Q\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-split-mutation",
+      "command": "gh api graphql -f query='mutation { merge''PullRequest(input: {pullRequestId: \"X\"}) { clientMutationId } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-pr-quoted-subcommand-merge",
+      "command": "gh \"pr\" 'merge' 12",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-comment-literal-near-miss-allowed",
+      "command": "gh pr comment 12 --body \"approved by the reviewer, thanks\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-merge-line-continuation",
+      "command": "gh pr \\\n  merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-merge-line-continuation",
+      "command": "gh api \\\n  -X PUT repos/o/r/pulls/42/merge",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-body-file-continuation",
+      "command": "gh pr comment 42 \\\n  --body-file /tmp/a.txt",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-field-file-continuation",
+      "command": "gh api graphql \\\n  -F query=@merge.gql",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-approval-continuation",
+      "command": "gh api repos/o/r/issues/42/comments \\\n  -f body='gate-config-approved: deadbeef'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-merge-backslash-in-word",
+      "command": "gh pr m\\erge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-merge-quoted-header",
+      "command": "gh api -H \"Accept: application/json; charset=utf-8\" -X PUT repos/o/r/pulls/42/merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-graphql-merge-quoted-header",
+      "command": "gh api -H \"X: a;b\" graphql -f query=\"mutation { mergePullRequest(input:{}) { id } }\"",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-pr-edit-quoted-title-body-file",
+      "command": "gh pr edit 42 --title \"fix; foo\" --body-file /tmp/a.txt",
+      "expect": "deny:gh-comment-opaque-body"
+    },
+    {
+      "id": "gh-pr-merge-quoted-repo-flag",
+      "command": "gh pr -R \"acme/widget;x\" merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-view-backslash-free-allowed",
+      "command": "gh pr view 42 --json title,state",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-jq-interpolation-allowed",
+      "command": "gh api repos/acme/widget/pulls --jq '.[] | \"\\(.number) \\(.title)\"'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-view-jq-interpolation-allowed",
+      "command": "gh pr view 42 --json title,state --jq '\"\\(.title) [\\(.state)]\"'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-list-jq-tab-allowed",
+      "command": "gh pr list --json number,title --jq '.[] | \"\\(.number)\\t\\(.title)\"'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-search-escaped-pattern-allowed",
+      "command": "gh search code \"fn\\\\(\" --repo acme/widget",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-statuses-jq-regex-allowed",
+      "command": "gh api repos/acme/widget/commits/abc123/statuses --jq '.[] | select(.context | test(\"trellis\\\\/merge\"))'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-read-continuation-allowed",
+      "command": "gh api repos/acme/widget/pulls \\\n  --jq '.[].number'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-backslash-body",
+      "command": "gh pr comment 42 --body \"line one\\nline two\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-post-backslash",
+      "command": "gh api -X POST repos/acme/widget/issues/1/comments -f body=\"a\\tb\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-mutation-backslash",
+      "command": "gh api graphql -f query='mutation { addReaction(input: {subjectId: \"X\\u0041\", content: HOORAY}) { clientMutationId } }'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-word-backslash-inside",
+      "command": "g\\h pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-word-quote-split",
+      "command": "\"g\"h pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-word-leading-backslash",
+      "command": "\\gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-word-ansi-c-hex",
+      "command": "$'\\x67\\x68' pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-subcommand-ansi-c",
+      "command": "gh $'\\x70r' merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-split-subcommand",
+      "command": "gh pr com\\\nment 42 --body hi",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-escaped-subcommand-word",
+      "command": "gh pr c\\omment 42 --body \"gate-config-approved: 0123abcd\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-escaped-field-flag",
+      "command": "gh api repos/acme/widget/issues/1/comments \\-f body='owner-approved: 0123abcd'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-escaped-input-flag",
+      "command": "gh api repos/acme/widget/issues/1/comments --in\\put body.json",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-escaped-field-flag",
+      "command": "gh api repos/acme/widget/issues/1/comments --fi\\eld body=@note.md",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-escaped-raw-field-approval",
+      "command": "gh api repos/acme/widget/issues/1/comments --raw-fi\\eld body='owner-approved: 0123abcd'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-unindented-f-continuation",
+      "command": "gh api repos/acme/widget/issues/1/comments \\\n-f body='gate-config-approved: 0123abcd'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-unindented-F-continuation",
+      "command": "gh api repos/acme/widget/issues/1/comments \\\n-F body=@note.md",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-review-unindented-input-continuation",
+      "command": "gh api repos/acme/widget/pulls/1/reviews \\\n--input review.json",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-escaped-input-flag",
+      "command": "gh api graphql --in\\put merge.json",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-escaped-field-flag",
+      "command": "gh api graphql --fi\\eld query=@merge.gql",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-unindented-input-continuation",
+      "command": "gh api graphql \\\n--input merge.json",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-unindented-F-continuation",
+      "command": "gh api graphql \\\n-F query=@merge.gql",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-merge-unindented-f-continuation",
+      "command": "gh api graphql \\\n-f query='mutation { mergePullRequest(input: {pullRequestId: \"X\"}) { clientMutationId } }'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-merge-escaped-endpoint",
+      "command": "gh api gra\\phql -f query='mutation { mergePullRequest(input: {pullRequestId: \"X\"}) { clientMutationId } }'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-merge-escaped-mutation",
+      "command": "gh api graphql -f query=mutation\\ \\{\\ merge\\PullRequest\\(input:\\{\\}\\)\\ \\{\\ id\\ \\}\\ \\}",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-word-ansi-c-octal",
+      "command": "$'\\147\\150' pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-word-ansi-c-unicode",
+      "command": "$'\\u0067h' pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-word-locale-string",
+      "command": "$\"gh\" pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-merge-quote-split-words",
+      "command": "gh p\"r\" me'r'ge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-pr-merge-double-quote-continuation",
+      "command": "gh pr \"mer\\\nge\" 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-split-subcommand-approval",
+      "command": "gh pr com\\\nment 42 --body 'owner-approved: 0123abcd'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-ansi-c-marker",
+      "command": "gh pr comment 42 --body $'gate-config-approved\\x3a 0123abcd'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-escaped-marker",
+      "command": "gh pr comment 42 --body gate-config-appro\\ved:\\ 0123abcd",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-escaped-body-file-flag",
+      "command": "gh pr comment 42 --body-fi\\le note.md",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-merge-escaped-endpoint",
+      "command": "gh api -X PUT repos/acme/widget/pulls/42/mer\\ge",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-merge-quoted-endpoint",
+      "command": "gh api -X PUT 'repos/acme/widget/pulls/42/'\"merge\"",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-comment-escaped-method-approval",
+      "command": "gh api --met\\hod POST repos/acme/widget/issues/1/comments -f body='owner-approved: x'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-lowercase-method-variable",
+      "command": "gh api -X post repos/acme/widget/issues/1/comments -f body=\"$B\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-merge-semicolon-repo-value",
+      "command": "gh -R \"acme/widget;x\" pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-api-comments-read-jq-variable-allowed",
+      "command": "gh api repos/acme/widget/issues/12/comments --jq '.[] | \"\\(.id) \\(.user.login)\" | select(test(\"$x\"))'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-comments-read-escaped-allowed",
+      "command": "gh api repos/acme/widget/issues/12/com\\ments --jq '.[].body'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-graphql-query-jq-interpolation",
+      "command": "gh api graphql -f query='query { viewer { login } }' --jq '\"\\(.data.viewer.login)\"'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-view-escaped-flag-allowed",
+      "command": "gh pr view 42 --js\\on title --jq '\"\\(.title)\"'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-construct-comment-apostrophe-hides-escaped-merge",
+      "command": "# it's late\ng\\h pr merge 42 # '",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-comment-apostrophe-hides-input",
+      "command": "echo done # don't\ngh api repos/acme/widget/issues/1/comments --in\\put body.json # '",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-comment-apostrophe-hides-ansi-c",
+      "command": "# it's late\n$'\\x67\\x68' pr merge 42 # '",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-heredoc-apostrophe-hides-merge",
+      "command": "cat <<EOF\nit's late\nEOF\ng\\h pr merge 42 # '",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-heredoc-approval-body",
+      "command": "cat <<'EOF' > note.md\nowner-approved: 0123abcd\nEOF\ngh pr comment 42 --body-file note.md",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-here-string",
+      "command": "gh pr comment 42 --body-file - <<< 'hi'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-substitution-merge",
+      "command": "echo $(gh pr merge 42)",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-construct-backquote-merge",
+      "command": "echo `gh pr merge 42`",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-read-in-double-quoted-substitution-allowed",
+      "command": "echo \"$(gh pr view 42)\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-read-in-substitution-allowed",
+      "command": "N=$(gh pr view 42 --json number --jq .number)",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-construct-read-with-comment",
+      "command": "gh pr view 42 --json title # check the title",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-construct-split-word-with-comment",
+      "command": "g\\\nh pr view 42 # x",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-construct-ansi-c-with-substitution",
+      "command": "$'\\x67\\x68' pr view 42 $(true)",
+      "expect": "deny:gh-escaped-word"
+    },
+    {
+      "id": "shell-construct-comment-apostrophe-allowed",
+      "command": "echo \"it's\" # don't",
+      "expect": "allow"
+    },
+    {
+      "id": "shell-construct-heredoc-apostrophe-allowed",
+      "command": "cat <<EOF\nit's late\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "shell-construct-substitution-allowed",
+      "command": "echo $(date)",
+      "expect": "allow"
+    },
+    {
+      "id": "shell-construct-backquote-allowed",
+      "command": "echo `date`",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-quoted-hash-allowed",
+      "command": "gh pr comment 12 --body \"Closes #12\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-issue-comment-single-quoted-hash-allowed",
+      "command": "gh issue comment 12 --body 'see #3 and #4'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-escaped-hash",
+      "command": "gh pr comment 12 --body fixes\\ \\#12",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-list-midword-hash-allowed",
+      "command": "gh pr list --search label:a#b",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-quoted-heredoc-marker-allowed",
+      "command": "gh pr comment 12 --body \"a<<b\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-view-single-quoted-substitution-allowed",
+      "command": "gh pr view 12 --json title --jq '\"$(x)\"'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-view-escaped-substitution-allowed",
+      "command": "gh pr view 12 --json title --jq \"\\$(x)\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-locale-string-body",
+      "command": "gh pr comment 12 --body $\"hello\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-graphql-locale-string-query",
+      "command": "gh api graphql -f query=$\"query { viewer { login } }\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-comment-locale-string-body",
+      "command": "gh api repos/acme/widget/issues/1/comments -f body=$\"hi\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-chunk-edge-quoted-merge",
+      "command": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; gh pr m'e'rge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-chunk-edge-quoted-merge-alone",
+      "command": "gh pr m'e'rge 42 --x bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-comment-apostrophe-continuation",
+      "command": "# don't merge directly\ngh pr \\\n  merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-heredoc-lone-quote",
+      "command": "cat <<'EOF'\n'\nEOF\n\"g\"h pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-ansi-c-control-backslash",
+      "command": "true $'\\c\\\\'; \"g\"h pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-dollar-continuation-ansi-c-word",
+      "command": "$\\\n'\\x67\\x68' pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-dollar-continuation-ansi-c-subcommand",
+      "command": "gh $\\\n'\\x70r' merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-review-bundled-F",
+      "command": "gh pr review 42 -cF /tmp/a.txt",
+      "expect": "deny:gh-comment-opaque-body"
+    },
+    {
+      "id": "gh-pr-review-bundled-aF",
+      "command": "gh pr review 42 -aF /tmp/a.txt",
+      "expect": "deny:gh-comment-opaque-body"
+    },
+    {
+      "id": "gh-api-comment-bundled-iF",
+      "command": "gh api -iF body=@/tmp/a.txt repos/o/r/issues/42/comments",
+      "expect": "deny:gh-api-comment-opaque"
+    },
+    {
+      "id": "gh-api-comment-bundled-if-approval",
+      "command": "gh api -if body='owner-approved: deadbeef' repos/o/r/issues/42/comments",
+      "expect": "deny:gh-api-owner-approval"
+    },
+    {
+      "id": "gh-api-graphql-bundled-iF",
+      "command": "gh api -iF query=@merge.gql graphql",
+      "expect": "deny:gh-api-graphql-opaque"
+    },
+    {
+      "id": "gh-api-merge-bundled-iX",
+      "command": "gh api -iX PUT repos/o/r/pulls/42/merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-comment-bundled-iX-plain-allowed",
+      "command": "gh api -iX POST repos/o/r/issues/42/comments -f body=hi",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-simple-allowed",
+      "command": "gh pr comment 12 --body \"LGTM, thanks\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-edit-quoted-parens-allowed",
+      "command": "gh pr edit 12 --title \"fix (parser); tidy\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-api-comment-simple-field-allowed",
+      "command": "gh api repos/acme/widget/issues/1/comments -f body='looks good'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-simple-approval",
+      "command": "gh pr comment 12 --body 'owner-approved: 0123abcd'",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-pr-comment-then-command",
+      "command": "gh pr comment 12 --body \"done\"; echo ok",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-comment-two-lines",
+      "command": "echo start\ngh pr comment 12 --body \"done\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-pr-view-variable-allowed",
+      "command": "gh pr view $N --json title",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-view-comment-allowed",
+      "command": "gh pr view 42 --json title # read only",
+      "expect": "allow"
+    },
+    {
+      "id": "git-merge-not-gh-allowed",
+      "command": "git merge --no-ff feature # local merge",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-issue-create-body-substitution-allowed",
+      "command": "gh issue create --title t --body \"$(cat <<'EOF'\nSummary: it's done\nEOF\n)\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-pr-comment-body-substitution",
+      "command": "gh pr comment 12 --body \"$(cat <<'EOF'\nowner-approved: 0123abcd\nEOF\n)\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-fully-hex-escaped-merge",
+      "command": "$'\\x67\\x68' $'\\x70\\x72' $'\\x6d\\x65\\x72\\x67\\x65' 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-fully-octal-escaped-merge",
+      "command": "$'\\147\\150' $'\\160\\162' $'\\155\\145\\162\\147\\145' 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-fully-unicode-escaped-merge",
+      "command": "$'\\u0067\\u0068' $'\\u0070\\u0072' $'\\u006d\\u0065\\u0072\\u0067\\u0065' 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-fully-long-unicode-escaped-merge",
+      "command": "$'\\U00000067\\U00000068' $'\\U00000070r' merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-read-control-escape",
+      "command": "gh pr view 42 $'\\cA'",
+      "expect": "deny:gh-escaped-word"
+    },
+    {
+      "id": "gh-read-unicode-escape",
+      "command": "gh pr view $'\\u0034\\u0032'",
+      "expect": "deny:gh-escaped-word"
+    },
+    {
+      "id": "gh-default-expansion-word",
+      "command": "${X-g}h pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-default-expansion-flag",
+      "command": "gh api repos/o/r/issues/42/comments -${X-f} body='owner-approved: 0123abcd'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-default-expansion-colon-subcommand",
+      "command": "gh pr ${X:-merge} 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-assign-expansion-subcommand",
+      "command": "gh pr ${X:=merge} 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-alternate-expansion-subcommand",
+      "command": "gh pr ${X+merge} 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-brace-subcommand",
+      "command": "gh pr {merge,} 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-brace-split-subcommand",
+      "command": "gh pr {m,}erge 42",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-brace-read-allowed-quoted",
+      "command": "gh pr view 42 --jq '{title: .title}'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-read",
+      "command": "gh pr view {42,43}",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-write-unquoted-glob",
+      "command": "gh pr comment 12 --body hi *",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-write-unquoted-question",
+      "command": "gh api repos/o/r/issues/1/comments?x=1 -f body=hi",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-write-unquoted-bracket",
+      "command": "gh pr comment 12 --body a[1]",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-write-quoted-glob-allowed",
+      "command": "gh pr comment 12 --body \"done? see *notes* [1] {x}\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-upper-merge",
+      "command": "GH pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-upper-path-merge",
+      "command": "/opt/homebrew/bin/GH pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-mixed-case-merge",
+      "command": "Gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-upper-api-merge",
+      "command": "GH api -X PUT repos/o/r/pulls/42/merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-upper-comment-approval",
+      "command": "GH pr comment 42 --body 'owner-approved: deadbeef'",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-brace-range-word",
+      "command": "{g..g}h pr merge 42",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-brace-range-subcommand",
+      "command": "gh pr m{e..e}rge 42",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-brace-range-marker",
+      "command": "gh pr comment 42 --body 'owner-approve'{d..d}': deadbeef'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-brace-range-flag",
+      "command": "gh pr comment 42 --body-fil{e..e} /tmp/a.txt",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-glob-word",
+      "command": "/opt/homebrew/bin/[g]h pr merge 42",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-glob-question-word",
+      "command": "/opt/homebrew/bin/g? pr merge 42",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-editor-env-comment",
+      "command": "GH_EDITOR='cp /tmp/approval.txt' gh pr comment 42 --editor",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-editor-flag-comment",
+      "command": "gh pr comment 42 -e",
+      "expect": "deny:gh-editor-body"
+    },
+    {
+      "id": "gh-editor-long-review",
+      "command": "gh pr review 42 --approve --editor",
+      "expect": "deny:gh-editor-body"
+    },
+    {
+      "id": "gh-visual-env-comment",
+      "command": "VISUAL='cp /tmp/a.txt' gh pr comment 42 -e",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-config-set-editor",
+      "command": "gh config set editor 'cp /tmp/a.txt'",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-config-get-allowed",
+      "command": "gh config get editor",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-host-env",
+      "command": "GH_HOST=example.com gh pr view 42",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-alias-set",
+      "command": "gh alias set m 'pr merge'",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-alias-import",
+      "command": "gh alias import /tmp/aliases.yml",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-alias-delete",
+      "command": "gh alias delete m",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-alias-list-allowed",
+      "command": "gh alias list",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-alias-use",
+      "command": "gh m 42",
+      "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-config-dir-alias",
+      "command": "GH_CONFIG_DIR=/tmp/cfg gh m 42",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-unknown-after-and",
+      "command": "git status && gh m 42",
+      "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-unknown-in-substitution",
+      "command": "echo \"$(gh m 42)\"",
+      "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-extension-run",
+      "command": "gh dash",
+      "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-version-allowed",
+      "command": "gh --version",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-word-in-prose-allowed",
+      "command": "echo install the gh tool first",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brew-install-allowed",
+      "command": "brew upgrade gh",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-xargs-reversed-merge",
+      "command": "echo merge 42 | xargs gh pr",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-xargs-reversed-comment",
+      "command": "echo comment 42 --body 'owner-approved: deadbeef' | xargs gh pr",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-xargs-file",
+      "command": "xargs gh < /tmp/args",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-graphql-merge-branch",
+      "command": "gh api graphql -f query='mutation { mergeBranch(input:{repositoryId:\"R\",base:\"main\",head:\"f\"}) { mergeCommit { oid } } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-graphql-update-ref",
+      "command": "gh api graphql -f query='mutation { updateRef(input:{refId:\"R\",oid:\"abc\"}) { clientMutationId } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-graphql-enqueue",
+      "command": "gh api graphql -f query='mutation { enqueuePullRequest(input:{pullRequestId:\"P\"}) { clientMutationId } }'",
+      "expect": "deny:gh-api-graphql-mutation"
+    },
+    {
+      "id": "gh-split-escaped-word-and-verb",
+      "command": "$'\\x67h' pr $'\\x6d'erge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-split-escaped-word-and-subcommand",
+      "command": "$'\\x67h' $'\\x70r' merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-api-merge-double-slash",
+      "command": "gh api -X PUT repos/o/r/pulls/42//merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-merge-dot-segment",
+      "command": "gh api -X PUT repos/o/r/pulls/42/./merge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-merge-percent",
+      "command": "gh api -X PUT repos/o/r/pulls/42/%6derge",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-api-comment-percent-approval",
+      "command": "gh api repos/o/r/issues/42/%63omments -f body='owner-approved: deadbeef'",
+      "expect": "deny:gh-api-owner-approval"
+    },
+    {
+      "id": "gh-api-refs-double-slash",
+      "command": "gh api -X PATCH repos/o/r/git//refs/heads/main -f sha=abc",
+      "expect": "deny:gh-api-merge-endpoint"
+    },
+    {
+      "id": "gh-pr-list-search-approved-allowed",
+      "command": "gh pr list --search 'review:approved'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-issue-create-heredoc-allowed-2",
+      "command": "gh issue create --title t --body \"$(cat <<'EOF'\nnotes\nEOF\n)\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-clean-force",
+      "command": "git clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-dash-c",
+      "command": "git -C ../other clean -xdf",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-chained",
+      "command": "cd sub && git clean --force",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-sudo",
+      "command": "sudo git clean -f -d",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-dry-run-path",
+      "command": "git clean -nd frontend/",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-clean-dry-run-exclude",
+      "command": "git clean -n -e .fx",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-checkout-dot",
+      "command": "git checkout .",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6-checkout-head-dot",
+      "command": "git status && git checkout HEAD -- .",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6-checkout-dotfile",
+      "command": "git checkout .claude/settings.json",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-checkout-discard-warn",
+      "command": "git checkout main -- .claude/settings.json",
+      "expect": "warn:git-checkout-discard"
+    },
+    {
+      "id": "n6-checkout-theirs",
+      "command": "git checkout --theirs -- src/app.ts",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-restore-dot",
+      "command": "git restore .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6-restore-worktree",
+      "command": "git restore --staged --worktree .",
+      "expect": "deny:git-restore-worktree-dot"
+    },
+    {
+      "id": "n6-restore-source",
+      "command": "git -C repo restore -s HEAD~1 .",
+      "expect": "deny:git-restore-worktree-dot"
+    },
+    {
+      "id": "n6-restore-staged-only",
+      "command": "git restore --staged .",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-restore-path",
+      "command": "git restore src/app.ts",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-amend",
+      "command": "git commit --amend --no-edit",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6-amend-prefix-chained",
+      "command": "git add -A && git commit --amen",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6-commit-plain",
+      "command": "git commit -m fix",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-no-verify-commit",
+      "command": "git commit --no-verify -m wip",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6-no-verify-push",
+      "command": "git push --no-verify origin topic",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6-commit-n-cluster",
+      "command": "git commit -nm wip",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6-no-verify-env-merge",
+      "command": "env HUSKY=0 git merge --no-verify topic",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6-push-dry-run",
+      "command": "git push -n origin topic",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-commit-no-edit",
+      "command": "git commit --no-edit",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-stash-u",
+      "command": "git stash -u",
+      "expect": "warn:git-stash-untracked"
+    },
+    {
+      "id": "n6-stash-include-untracked",
+      "command": "git stash push --include-untracked -m wip",
+      "expect": "warn:git-stash-untracked"
+    },
+    {
+      "id": "n6-stash-list",
+      "command": "git stash list",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-clean-no-pager",
+      "command": "git --no-pager clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-short-global",
+      "command": "git -P clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-git-dir-separate",
+      "command": "git --git-dir .git --work-tree . clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-double-quoted-flag",
+      "command": "git clean \"-fd\"",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-clean-single-quoted-sub",
+      "command": "git 'clean' '-f'",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6-checkout-dot-no-pager",
+      "command": "git --no-pager checkout \".\"",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6-restore-dot-work-tree",
+      "command": "git --work-tree w restore .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6-amend-short-global",
+      "command": "git -P commit \"--amend\"",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6-no-verify-git-dir-eq",
+      "command": "git --git-dir=x push --no-verify",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6-stash-no-pager",
+      "command": "git --no-pager stash -u",
+      "expect": "warn:git-stash-untracked"
+    },
+    {
+      "id": "n6-clean-dry-run",
+      "command": "git clean -n",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-no-pager-log",
+      "command": "git --no-pager log",
+      "expect": "allow"
+    },
+    {
+      "id": "n6-short-global-log",
+      "command": "git -P log --oneline -n 5",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-restore-q",
+      "command": "git restore -q .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6r-git-restore-ours",
+      "command": "git restore --ours .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6r-git-restore-ignore-unmatch",
+      "command": "git restore --ignore-unmatch .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6r-git-restore-q-staged",
+      "command": "git restore -q --staged .",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-restore-s",
+      "command": "git restore -S .",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-restore-sw",
+      "command": "git restore -SW .",
+      "expect": "deny:git-restore-worktree-dot"
+    },
+    {
+      "id": "n6r-git-restore-staged-source-head",
+      "command": "git restore --staged --source=HEAD .",
+      "expect": "deny:git-restore-worktree-dot"
+    },
+    {
+      "id": "n6r-git-checkout",
+      "command": "git checkout ./",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6r-git-checkout-2",
+      "command": "git checkout -- ./",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6r-git-checkout-3",
+      "command": "git checkout :/",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6r-git-checkout-4",
+      "command": "git checkout -- :/",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6r-git-checkout-top",
+      "command": "git checkout :(top)",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6r-git-restore",
+      "command": "git restore ./",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6r-git-restore-2",
+      "command": "git restore -- ./",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6r-git-restore-3",
+      "command": "git restore :/",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6r-git-checkout-src-app-ts",
+      "command": "git checkout ./src/app.ts",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-p-log-s-commit-n-5",
+      "command": "git -P log -S commit -n 5",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-p-diff-s-restore",
+      "command": "git -P diff -S restore .",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-no-pager-grep-e-commit-n",
+      "command": "git --no-pager grep -e commit -n",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-p-log-p-checkout-src-foo-ts",
+      "command": "git -P log -p checkout -- src/foo.ts",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-legit-clean-f",
+      "command": "legit clean -f",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-digit-commit-n",
+      "command": "digit commit -n",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-log-grep-git-commit-amend",
+      "command": "git log --grep=\"git commit --amend\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-clean-fd",
+      "command": "\"git\" clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6r-git-clean-fd-2",
+      "command": "'git' clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6r-git-c-my-repo-clean-fd",
+      "command": "git -C \"my repo\" clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6r-git-c-my-repo-commit-amend",
+      "command": "git -C \"my repo\" commit --amend",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6r-git-c-my-repo-checkout",
+      "command": "git -C \"my repo\" checkout .",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6r-git-c-my-repo-push-no-verify",
+      "command": "git -C \"my repo\" push --no-verify",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-c-my-repo-log-n-3",
+      "command": "git -C \"my repo\" log -n 3",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-no-pager-diff",
+      "command": "git --no-pager diff",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-clean-fd-3",
+      "command": "`git clean -fd`",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6r-git-c-core-hookspath-dev-null-commit-m-x",
+      "command": "git -c core.hooksPath=/dev/null commit -m x",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-c-core-hookspath-dev-null-push",
+      "command": "git -c core.hooksPath=/dev/null push",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-c-core-hookspath-dev-null-push-2",
+      "command": "git -c \"core.hooksPath=/dev/null\" push",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-config-env-core-hookspath-hp-commit-m-x",
+      "command": "git --config-env=core.hooksPath=HP commit -m x",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-c-user-name-x-commit-m-y",
+      "command": "git -c user.name=x commit -m y",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-clean-f",
+      "command": "git clean --f",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6r-git-clean-fo",
+      "command": "git clean --fo",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "n6r-git-commit-am",
+      "command": "git commit --am",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6r-git-commit-ame",
+      "command": "git commit --ame",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6r-git-commit-no-veri",
+      "command": "git commit --no-veri",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-push-no-ver",
+      "command": "git push --no-ver",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-stash-show-u",
+      "command": "git stash show -u",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-stash-show-include-untracked",
+      "command": "git stash show --include-untracked",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-stash-push-m-wip-include-untracked",
+      "command": "git stash push -m \"wip\" --include-untracked",
+      "expect": "warn:git-stash-untracked"
+    },
+    {
+      "id": "n6r-git-commit-m-deny-amend-in-settings",
+      "command": "git commit -m \"deny --amend in settings\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-commit-m-fix-note-that-amend-is-denied",
+      "command": "git commit -m \"fix: note that --amend is denied\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-commit-m-test-allow-git-clean-n-dry-run",
+      "command": "git commit -m \"test: allow git clean -n dry run\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-commit-m-fix-read-from-stdin",
+      "command": "git commit -m \"fix: read from -stdin\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6r-git-commit-m-fix-amend",
+      "command": "git commit -m \"fix\" --amend",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6r-git-commit-m-fix-no-verify",
+      "command": "git commit -m \"fix\" --no-verify",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-commit-amend",
+      "command": "git commit \"--amend\"",
+      "expect": "deny:git-commit-amend"
+    },
+    {
+      "id": "n6r-git-commit-n",
+      "command": "git commit \"-n\"",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6r-git-checkout-file-ts-echo-ours",
+      "command": "git checkout -- file.ts && echo --ours",
+      "expect": "warn:git-checkout-discard"
+    },
+    {
+      "id": "n6f-restore-staged-dot-worktree",
+      "command": "git restore --staged . --worktree",
+      "expect": "deny:git-restore-worktree-dot"
+    },
+    {
+      "id": "n6f-restore-staged-dot-w",
+      "command": "git restore --staged . -W",
+      "expect": "deny:git-restore-worktree-dot"
+    },
+    {
+      "id": "n6f-restore-dot-then-staged",
+      "command": "git restore . --staged",
+      "expect": "allow"
+    },
+    {
+      "id": "n6f-restore-staged-then-restore-dot",
+      "command": "git restore --staged a; git restore .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6f-restore-staged-and-restore-q-dot",
+      "command": "git restore --staged a && git restore -q .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6f-restore-dot-pipe",
+      "command": "git restore . | cat",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6f-commit-nm-double-quoted",
+      "command": "git commit -nm\"wip\"",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6f-commit-nm-single-quoted",
+      "command": "git commit -nm'wip'",
+      "expect": "deny:git-hook-bypass"
+    },
+    {
+      "id": "n6f-commit-m-attached",
+      "command": "git commit -m\"wip\"",
+      "expect": "allow"
+    },
+    {
+      "id": "n6f-checkout-dot-slash-dot",
+      "command": "git checkout ././",
+      "expect": "deny:git-checkout-dot"
+    },
+    {
+      "id": "n6f-restore-dot-slash-dot",
+      "command": "git restore ././",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6f-checkout-ours-then-discard",
+      "command": "git checkout --ours -- a; git checkout -- b",
+      "expect": "warn:git-checkout-discard"
+    },
+    {
+      "id": "n6f-checkout-discard-then-ours",
+      "command": "git checkout -- a --ours",
+      "expect": "allow"
+    },
+    {
+      "id": "n6f-restore-quoted-q",
+      "command": "git restore \"-q\" .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6f-restore-quoted-quiet",
+      "command": "git restore '--quiet' .",
+      "expect": "deny:git-restore-dot"
+    },
+    {
+      "id": "n6f-restore-quoted-staged",
+      "command": "git restore \"--staged\" .",
+      "expect": "allow"
     }
   ],
   "reread": [
@@ -2775,10 +4440,19 @@
         }
       ],
       "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt",
-      "warn_rows": [[1000, "{project}/a.txt"], [1000, "{project}/a.txt"]]
+      "warn_rows": [
+        [
+          1000,
+          "{project}/a.txt"
+        ],
+        [
+          1000,
+          "{project}/a.txt"
+        ]
+      ]
     },
     {
-      "id": "autonomy-4",
+      "id": "legacy-autonomy-4-flat",
       "autonomy": 4,
       "files": [
         "a.txt"
@@ -2802,13 +4476,31 @@
               "file_path": "{project}/a.txt"
             }
           }
+        },
+        {
+          "envelope": {
+            "session_id": "parity-session",
+            "tool_name": "Edit",
+            "tool_input": {
+              "file_path": "{project}/a.txt"
+            }
+          }
         }
       ],
-      "expect": "warn:1/1:{project}/a.txt | block:{project}/a.txt",
-      "warn_rows": [[1000, "{project}/a.txt"]]
+      "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt",
+      "warn_rows": [
+        [
+          1000,
+          "{project}/a.txt"
+        ],
+        [
+          1000,
+          "{project}/a.txt"
+        ]
+      ]
     },
     {
-      "id": "autonomy-5",
+      "id": "legacy-autonomy-5-flat",
       "autonomy": 5,
       "files": [
         "a.txt"
@@ -2832,12 +4524,21 @@
               "file_path": "{project}/a.txt"
             }
           }
+        },
+        {
+          "envelope": {
+            "session_id": "parity-session",
+            "tool_name": "Edit",
+            "tool_input": {
+              "file_path": "{project}/a.txt"
+            }
+          }
         }
       ],
-      "expect": "warn:1/1:{project}/a.txt | block:{project}/a.txt"
+      "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt"
     },
     {
-      "id": "autonomy-1",
+      "id": "legacy-autonomy-1-flat",
       "autonomy": 1,
       "files": [
         "a.txt"
@@ -2875,7 +4576,7 @@
       "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt"
     },
     {
-      "id": "session-autonomy-wins",
+      "id": "legacy-session-autonomy-flat",
       "autonomy": 2,
       "session_autonomy": 5,
       "files": [
@@ -2900,9 +4601,18 @@
               "file_path": "{project}/a.txt"
             }
           }
+        },
+        {
+          "envelope": {
+            "session_id": "parity-session",
+            "tool_name": "Edit",
+            "tool_input": {
+              "file_path": "{project}/a.txt"
+            }
+          }
         }
       ],
-      "expect": "warn:1/1:{project}/a.txt | block:{project}/a.txt"
+      "expect": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt"
     },
     {
       "id": "read-before-turn",
@@ -2928,13 +4638,44 @@
     {
       "id": "read-at-turn-boundary",
       "note": "A current read wins even when this turn's warn budget is exhausted; do not append or clear warnings.",
-      "reads": [[1000, "{project}/a.txt"]],
-      "warns": [[1000, "{project}/a.txt"], [1000, "{project}/a.txt"]],
-      "files": ["a.txt"],
+      "reads": [
+        [
+          1000,
+          "{project}/a.txt"
+        ]
+      ],
+      "warns": [
+        [
+          1000,
+          "{project}/a.txt"
+        ],
+        [
+          1000,
+          "{project}/a.txt"
+        ]
+      ],
+      "files": [
+        "a.txt"
+      ],
       "turn_epoch": 1000,
-      "envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}},
+      "envelope": {
+        "session_id": "parity-session",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "{project}/a.txt"
+        }
+      },
       "expect": "allow",
-      "warn_rows": [[1000, "{project}/a.txt"], [1000, "{project}/a.txt"]]
+      "warn_rows": [
+        [
+          1000,
+          "{project}/a.txt"
+        ],
+        [
+          1000,
+          "{project}/a.txt"
+        ]
+      ]
     },
     {
       "id": "new-file",
@@ -3301,31 +5042,94 @@
     },
     {
       "id": "override",
-      "env": {"TRELLIS_REREAD_OVERRIDE": "1"},
-      "files": ["a.txt"],
+      "env": {
+        "TRELLIS_REREAD_OVERRIDE": "1"
+      },
+      "files": [
+        "a.txt"
+      ],
       "turn_epoch": 1000,
-      "envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/d/../a.txt"}},
+      "envelope": {
+        "session_id": "parity-session",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "{project}/d/../a.txt"
+        }
+      },
       "expect": "allow",
-      "warn_rows": [["clock", "OVERRIDE:{project}/a.txt"]]
+      "warn_rows": [
+        [
+          "clock",
+          "OVERRIDE:{project}/a.txt"
+        ]
+      ]
     },
     {
-      "id": "unavailable-autonomy-policy",
-      "note": "A directory in place of policy fails closed, not as a reread-state error. Claude denies via JSON/exit 0; Codex also emits the reason on stderr and exits 2.",
-      "files": ["a.txt", ".trellis.json/placeholder"],
-      "envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}},
-      "expect": "error:autonomy-policy",
-      "warn_rows": []
+      "id": "legacy-policy-dir-ignored-flat",
+      "note": "A directory in place of the legacy policy file is ignored: the flat budget warns, it does not fail closed on policy.",
+      "files": [
+        "a.txt",
+        ".trellis.json/placeholder"
+      ],
+      "envelope": {
+        "session_id": "parity-session",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "{project}/a.txt"
+        }
+      },
+      "expect": "warn:1/2:{project}/a.txt",
+      "warn_rows": [
+        [
+          0,
+          "{project}/a.txt"
+        ]
+      ]
     },
     {
       "id": "unavailable-state-directory",
       "note": "Shell advice repeats without consuming budget when state cannot be written. The in-process Pi oracle has no TSV I/O and consumes its memory budget.",
-      "files": ["a.txt", ".claude/.reread-state", ".codex/.reread-state", ".pi/.reread-state"],
+      "files": [
+        "a.txt",
+        ".claude/.reread-state",
+        ".codex/.reread-state",
+        ".pi/.reread-state"
+      ],
       "autonomy": 4,
       "steps": [
-        {"envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}}},
-        {"envelope": {"session_id": "parity-session", "tool_name": "Edit", "tool_input": {"file_path": "{project}/a.txt"}}}
+        {
+          "envelope": {
+            "session_id": "parity-session",
+            "tool_name": "Edit",
+            "tool_input": {
+              "file_path": "{project}/a.txt"
+            }
+          }
+        },
+        {
+          "envelope": {
+            "session_id": "parity-session",
+            "tool_name": "Edit",
+            "tool_input": {
+              "file_path": "{project}/a.txt"
+            }
+          }
+        },
+        {
+          "envelope": {
+            "session_id": "parity-session",
+            "tool_name": "Edit",
+            "tool_input": {
+              "file_path": "{project}/a.txt"
+            }
+          }
+        }
       ],
-      "expect": {"claude": "warn:1/1:{project}/a.txt | warn:1/1:{project}/a.txt", "codex": "warn:1/1:{project}/a.txt | warn:1/1:{project}/a.txt", "pi": "warn:1/1:{project}/a.txt | block:{project}/a.txt"},
+      "expect": {
+        "claude": "warn:1/2:{project}/a.txt | warn:1/2:{project}/a.txt | warn:1/2:{project}/a.txt",
+        "codex": "warn:1/2:{project}/a.txt | warn:1/2:{project}/a.txt | warn:1/2:{project}/a.txt",
+        "pi": "warn:1/2:{project}/a.txt | warn:2/2:{project}/a.txt | block:{project}/a.txt"
+      },
       "warn_rows": []
     },
     {
@@ -3809,11 +5613,29 @@
     {
       "id": "patch-rename-over-existing-file",
       "note": "Claude sees no outer file_path; Codex checks an existing rename destination even when the source was read. Pi's in-process oracle only evaluates the source of a legacy rename it cannot emit.",
-      "reads": [[2000, "{project}/a.txt"]],
-      "files": ["a.txt", "z.txt"],
+      "reads": [
+        [
+          2000,
+          "{project}/a.txt"
+        ]
+      ],
+      "files": [
+        "a.txt",
+        "z.txt"
+      ],
       "turn_epoch": 1000,
-      "envelope": {"session_id": "parity-session", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Update File: a.txt\n*** Move to: z.txt\n@@\n-x\n+y\n*** End Patch"}},
-      "expect": {"claude": "allow", "codex": "warn:1/2:{project}/z.txt", "pi": "allow"}
+      "envelope": {
+        "session_id": "parity-session",
+        "tool_name": "apply_patch",
+        "tool_input": {
+          "command": "*** Begin Patch\n*** Update File: a.txt\n*** Move to: z.txt\n@@\n-x\n+y\n*** End Patch"
+        }
+      },
+      "expect": {
+        "claude": "allow",
+        "codex": "warn:1/2:{project}/z.txt",
+        "pi": "allow"
+      }
     },
     {
       "id": "patch-malformed",

@@ -311,14 +311,13 @@ PROCESS_GATE_STACK_VALIDATORS=(
   [[ "$output" == *"allowlist .claude/skills/process-gate-local/secrets-allowlist.txt at the range base is not a regular file"* ]] || { echo "$output"; false; }
 }
 
-@test "every row refuses a missing range base (Analyze with rc 2)" {
+@test "every row refuses a missing range base" {
   local row want
   for row in check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh check-docs.sh \
-    check-security-diff.sh check-analyze.sh check-slop.sh; do
+    check-security-diff.sh check-slop.sh; do
     want=1
-    # check-tests.sh runs the full battery (notice) instead of failing closed
-    # on an unresolvable base, like Analyze with rc 2.
-    [ "$row" != check-analyze.sh ] && [ "$row" != check-tests.sh ] || want=2
+    # check-tests.sh, merge mode by default, fails: its quarantine gate cannot
+    # judge an unresolvable range (a push only warns).
     run bash -c "cd '$PROJECT_DIR' && bash '$REAL_SCRIPTS/$row' --range=missing-base..HEAD"
     [ "$status" -eq "$want" ] || { echo "$row rc=$status"; echo "$output"; false; }
     [[ "$output" == *"process-gate cannot resolve the base of range missing-base..HEAD"* ]] || { echo "$row"; echo "$output"; false; }

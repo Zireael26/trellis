@@ -6,12 +6,6 @@
 
 _rg_load_policy_deps() {
   local lib_dir="$1" sync_cmd="$2"
-  [ -f "$lib_dir/autonomy.sh" ] && [ -r "$lib_dir/autonomy.sh" ] || {
-    echo "reread-guard: missing sibling autonomy lib at $lib_dir/autonomy.sh — re-run $sync_cmd" >&2
-    exit 2
-  }
-  # shellcheck source=autonomy.sh
-  . "$lib_dir/autonomy.sh" || exit 2
   [ -f "$lib_dir/guard-rules.sh" ] && [ -r "$lib_dir/guard-rules.sh" ] || {
     echo "reread-guard: missing sibling lib at $lib_dir/guard-rules.sh — re-run $sync_cmd" >&2
     exit 2
@@ -124,12 +118,9 @@ _rg_check_normalized() {
     return 0
   fi
 
-  # Unavailable autonomy policy fails closed, unlike reread-state I/O.
-  if ! _se_resolve_autonomy "$root"; then
-    RG_BLOCK_REASON="reread-guard: autonomy policy unavailable; restore read access and retry"
-    return 1
-  fi
-  _gr_reread_budget "$AUTONOMY_LEVEL"
+  # Flat warn budget (1.7.0): no policy resolution; legacy autonomy keys in
+  # .trellis.json / trellis.config.json are accepted and ignored.
+  _gr_reread_budget
   budget=$GR_BUDGET
 
   # Count warnings for this exact path and turn only (override rows do not

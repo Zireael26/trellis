@@ -25,11 +25,14 @@ setup() {
   printf 'old\n' > "$TARGET"
 }
 
-# guard <claude|codex> <target> → status, output, stderr
+# guard <claude|state|codex> <target> → status, output, stderr
 guard() {
   local script=$GUARD errf="$TMP/stderr"
   # In place from the payload, as the rendered hooks.json runs it.
-  [ "$1" = claude ] || { script=$CODEX_GUARD; export CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_ROOT="$REPO"; }
+  case "$1" in
+    state) script="$REPO/core-rules/hooks/state-guard.sh" ;;
+    codex) script=$CODEX_GUARD; export CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_ROOT="$REPO" ;;
+  esac
   set +e
   output="$(jq -nc --arg sid "$SID" --arg t "$2" --arg cwd "$PROJECT_DIR" \
       '{session_id: $sid, cwd: $cwd, tool_name: "Write", tool_input: {file_path: $t, content: "x"}}' |
@@ -106,13 +109,15 @@ state_dir() { [ "$1" = claude ] && echo "$PROJECT_DIR/.claude/.reread-state" || 
   [[ "$stderr" == *"warn 1/"* ]] || { echo "$stderr"; false; }
 }
 
-@test "both shell twins deny edits inside the record directory, even under an override" {
+@test "both shell twins and the Claude state-guard deny edits inside the record directory, even under an override" {
   "$REPO/scripts/trellis" reread override --session "$SID" --reason "bats" 2>/dev/null
   export TRELLIS_REREAD_OVERRIDE=1
   for t in "$RECORDS/$KEY" "$RECORDS/new" "$RECORDS/../reread-overrides/x" "$TRELLIS_HOME/State/Reread-Overrides/x"; do
-    guard claude "$t"
-    [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* ]] || { echo "$t: $output"; false; }
-    [[ "$output" == *"written only by trellis reread override"* ]] || false
+    for h in claude state; do
+      guard "$h" "$t"
+      [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* ]] || { echo "$h $t: $output"; false; }
+      [[ "$output" == *"written only by trellis reread override"* ]] || false
+    done
     guard codex "$t"
     [ "$status" -eq 2 ] && [[ "$output" == *'"decision":"block"'* ]] || { echo "$t: $status $output"; false; }
     [[ "$output" == *"written only by trellis reread override"* ]] || { echo "$t: $output"; false; }

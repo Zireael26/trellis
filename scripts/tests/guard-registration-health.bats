@@ -5,22 +5,28 @@
 # when the installed Claude Code supports it (WARN, re-render only). Fixtures
 # are private copies of the templates; claude is a stub, never the real CLI.
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 
 setup() {
   SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/guard-health.XXXXXX")"
   ROOT="$SANDBOX/project"
-  mkdir -p "$ROOT/.claude" "$ROOT/.codex" "$SANDBOX/bin" "$SANDBOX/claude-bin"
+  mkdir -p "$ROOT/.claude" "$ROOT/.codex" "$SANDBOX/bin"
+  # The claude stub dir must be trusted (see the helper): a stub under the
+  # temp sandbox reads as absent to the version contract.
+  TRUSTED_BIN="$(trusted_stub_bin_create)"
   # shellcheck disable=SC1090
   . "$REPO/scripts/lib/attachment.sh"
   # shellcheck disable=SC1090
   . "$REPO/scripts/lib/health-checks.sh"
   unset TRELLIS_ATTACH_CALLER_PATH
-  PATH="$SANDBOX/claude-bin:/usr/bin:/bin"
+  PATH="$TRUSTED_BIN:/usr/bin:/bin"
 }
 
 stub_claude() {
-  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$1" > "$SANDBOX/claude-bin/claude"
-  chmod 755 "$SANDBOX/claude-bin/claude"
+  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$1" > "$TRUSTED_BIN/claude"
+  chmod 755 "$TRUSTED_BIN/claude"
 }
 
 # guard_hook <name>: jq selector for a guard's hook in either command form.
@@ -28,7 +34,10 @@ guard_hook() {
   printf '.hooks[][].hooks[] | select([.command] + (.args // []) | join(" ") | contains("/%s.sh"))' "$1"
 }
 
-teardown() { [ -n "$SANDBOX" ] && rm -rf "$SANDBOX"; }
+teardown() {
+  [ -n "$SANDBOX" ] && rm -rf "$SANDBOX"
+  trusted_stub_bin_remove "$TRUSTED_BIN"
+}
 
 # Rendered settings plus the supervisor their commands reference.
 render() {
@@ -106,12 +115,12 @@ render() {
 @test "a rendered Claude guard without onFailure block -> WARN at or above 2.1.295, silent below it" {
   local f="$ROOT/.claude/settings.local.json" version
   render
-  jq "($(guard_hook reread-guard)) |= del(.onFailure)" "$f" > "$f.next" && mv "$f.next" "$f"
+  jq "($(guard_hook state-guard)) |= del(.onFailure)" "$f" > "$f.next" && mv "$f.next" "$f"
   for version in 2.1.295 2.1.314 2.2.0; do
     stub_claude "$version"
     run hc_guard_registrations "$ROOT"
     [ "$status" -eq "$HC_WARN" ] || { echo "$version: status=$status $output"; false; }
-    [[ "$output" == *".claude/settings.local.json: reread-guard (timeout 30, no onFailure block)"* ]] ||
+    [[ "$output" == *".claude/settings.local.json: state-guard (timeout 30, no onFailure block)"* ]] ||
       { echo "$version: $output"; false; }
     [[ "$output" != *"block-destructive"* ]] || { echo "$version: $output"; false; }
   done
@@ -120,7 +129,7 @@ render() {
   stub_claude 2.1.294
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_OK" ] || { echo "status=$status $output"; false; }
-  rm "$SANDBOX/claude-bin/claude"
+  rm "$TRUSTED_BIN/claude"
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_OK" ] || { echo "status=$status $output"; false; }
 }
@@ -219,7 +228,7 @@ PY
   printf '{"active_cli_release":"%s"}\n' "$version" > "$TRELLIS_HOME/config.json"
   ln -s "$NATIVE_RELEASE/payload" "$ROOT/.trellis/runtime"
   source="$NATIVE_RELEASE/payload/core-rules/templates/claude-settings.local.json"
-  jq -n '{hooks:{PreToolUse:(["Bash","Edit|MultiEdit|Write","Skill"] | map({matcher:.,hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","PreToolUse"],timeout:30,onFailure:"block"}]})), UserPromptSubmit:[{hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","UserPromptSubmit"],timeout:30,onFailure:"block"}]}], UserPromptExpansion:[{matcher:".*",hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","UserPromptExpansion"],timeout:30,onFailure:"block"}]}], Stop:[{hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","Stop"],timeout:30,onFailure:"block"}]}]}}' > "$source"
+  jq -n '{hooks:{PreToolUse:(["Bash","Edit|MultiEdit|Write","Skill"] | map({matcher:.,hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","PreToolUse"],timeout:30,onFailure:"block"}]})), UserPromptExpansion:[{matcher:".*",hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","UserPromptExpansion"],timeout:30,onFailure:"block"}]}], Stop:[{hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","claude","Stop"],timeout:30,onFailure:"block"}]}]}}' > "$source"
   context="$(attachment_contextual_render_context "$TRELLIS_HOME")" || return 1
   stub_claude 2.1.300
   attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$context" "$ROOT" > "$ROOT/.claude/settings.local.json" || return 1
@@ -242,13 +251,13 @@ native_health_owner() {
       '{status:"committed",project_root:$root,worktree_root:$root,checkout_id:$co,worktree_id:$wt,release:$version,artifacts:[{kind:"symlink",path:".trellis/runtime",target:$target}],renders:[]}' > "$owner"
   fi
   jq --arg render "$render" --slurpfile doc "$file" \
-    '.renders |= (map(select(.path != $render)) + [{path:$render,owned_keys:[{path:["hooks","UserPromptSubmit"],value:$doc[0].hooks.UserPromptSubmit}]}])' "$owner" > "$owner.next" && mv "$owner.next" "$owner"
+    '.renders |= (map(select(.path != $render)) + [{path:$render,owned_keys:[{path:["hooks","PreToolUse"],value:$doc[0].hooks.PreToolUse}]}])' "$owner" > "$owner.next" && mv "$owner.next" "$owner"
   chmod 600 "$owner"
 }
 
 native_health_codex() {
   local source="$NATIVE_RELEASE/payload/core-rules/templates/codex-hooks.local.json" context
-  jq -n '{hooks:{PreToolUse:(["Bash","Edit|MultiEdit|Write"] | map({matcher:.,hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","codex","PreToolUse"],timeout:30}]})), UserPromptSubmit:[{hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","codex","UserPromptSubmit"],timeout:30}]}], Stop:[{hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","codex","Stop"],timeout:30}]}]}}' > "$source"
+  jq -n '{hooks:{PreToolUse:(["Bash","Edit|MultiEdit|Write"] | map({matcher:.,hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","codex","PreToolUse"],timeout:30}]})), Stop:[{hooks:[{type:"command",command:"__TRELLIS_LAUNCHER__",args:["hook","event","codex","Stop"],timeout:30}]}]}}' > "$source"
   context="$(attachment_contextual_render_context "$TRELLIS_HOME")" || return 1
   attachment_contextual_template_render "$source" core-rules/templates/codex-hooks.local.json "$context" "$ROOT" > "$ROOT/.codex/hooks.json" || return 1
   native_health_owner codex
@@ -260,7 +269,9 @@ native_health_codex() {
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_OK" ] || { echo "valid native: $status $output"; return 1; }
   cp "$f" "$original"
-  for mutation in 'del(.hooks.UserPromptSubmit)' 'del(.hooks.PreToolUse[1])' '(.hooks.PreToolUse[0].hooks[0].type) = "prompt"' '(.hooks.PreToolUse[0].hooks[0].timeout) = 5' 'del(.hooks.PreToolUse[0].hooks[0].onFailure)'; do
+  # Spec 087 T24 unregistered UserPromptSubmit; the skill-slash guard's
+  # UserPromptExpansion row is still required.
+  for mutation in 'del(.hooks.UserPromptExpansion)' 'del(.hooks.PreToolUse[1])' '(.hooks.PreToolUse[0].hooks[0].type) = "prompt"' '(.hooks.PreToolUse[0].hooks[0].timeout) = 5' 'del(.hooks.PreToolUse[0].hooks[0].onFailure)'; do
     jq "$mutation" "$original" > "$f"
     run hc_guard_registrations "$ROOT"
     [ "$status" -eq "$HC_ERROR" ] || { echo "$mutation: status=$status output=$output"; return 1; }
@@ -321,13 +332,10 @@ native_health_codex() {
   [ "$status" -eq "$HC_OK" ] || { echo "user Claude hook: $status $output"; return 1; }
 }
 
-@test "B9 a plain project user Claude hook is unarmed and doctor OK" {
-  local deps="$REPO/core-rules/hooks/lib/deps.sh" state
+@test "B9 a plain project user Claude hook is doctor OK" {
   mkdir -p "$ROOT/.claude/hooks"
   printf '#!/bin/sh\nexit 0\n' > "$ROOT/.claude/hooks/format.sh"
   jq -n '{hooks:{PreToolUse:[{hooks:[{type:"command",command:".claude/hooks/format.sh"}]}]}}' > "$ROOT/.claude/settings.json"
-  state="$(. "$deps"; _se_turn_baseline_arming "$ROOT" claude)"
-  [ "$state" = unarmed ] || { echo "user hook state: $state"; return 1; }
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_OK" ] || { echo "user hook doctor: $status $output"; return 1; }
 }
@@ -356,13 +364,24 @@ native_health_codex() {
   [[ "$output" == *"codex native wiring or companion could not be verified"* ]] || false
 }
 
-@test "T62 Codex native guard coverage and prompt binding are enforced" {
+@test "T62 Codex native guard coverage and argv binding are enforced" {
   native_health_fixture; native_health_codex
   local f="$ROOT/.codex/hooks.json" original="$SANDBOX/codex-original.json" mutation
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_OK" ] || { echo "valid Codex native: $status $output"; return 1; }
   cp "$f" "$original"
-  for mutation in 'del(.hooks.UserPromptSubmit)' 'del(.hooks.PreToolUse[1])' '(.hooks.PreToolUse[0].hooks[0].timeout) = 5'; do
+  # Spec 087 T24 unregistered the UserPromptSubmit prompt binding; a guard
+  # row bound to another event's argv is still refused.
+  # The rendered row is the shell-command form, so the event is a quoted word
+  # inside .command, not an args element.
+  jq --arg from "'PreToolUse'" --arg to "'Stop'" \
+    '(.hooks.PreToolUse[0].hooks[0].command) |= (split($from) | join($to))' "$original" > "$f"
+  [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$f")" != "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$original")" ] ||
+    { echo "argv mutation left .command unchanged"; return 1; }
+  [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$f")" == *"'Stop'"* ]] || false
+  run hc_guard_registrations "$ROOT"
+  [ "$status" -eq "$HC_ERROR" ] || { echo "argv rebind: status=$status output=$output"; return 1; }
+  for mutation in 'del(.hooks.PreToolUse[1])' '(.hooks.PreToolUse[0].hooks[0].timeout) = 5'; do
     jq "$mutation" "$original" > "$f"
     run hc_guard_registrations "$ROOT"
     [ "$status" -eq "$HC_ERROR" ] || { echo "$mutation: status=$status output=$output"; return 1; }
@@ -400,6 +419,94 @@ native_health_codex() {
   mv "$f" "$SANDBOX/removed-settings"
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_ERROR" ] || { echo "missing settings: $status $output"; return 1; }
+}
+
+# native_health_only <claude|codex>: a native attachment of that harness alone,
+# so a fail-open in one harness cannot be masked by the other's failure.
+native_health_only() {
+  native_health_fixture
+  [ "$1" = codex ] || return 0
+  native_health_codex
+  local owner
+  owner="$(find "$TRELLIS_HOME/state/attachments" -name '*.json' -type f)"
+  jq '.renders |= map(select(.path != ".claude/settings.local.json"))' "$owner" > "$owner.next" && mv "$owner.next" "$owner" && chmod 600 "$owner"
+  rm -f "${ROOT:?}/.claude/settings.local.json"
+}
+
+native_health_settings() {
+  if [ "$1" = codex ]; then printf '%s\n' "$ROOT/.codex/hooks.json"; else printf '%s\n' "$ROOT/.claude/settings.local.json"; fi
+}
+
+# Spec 087 u170 H1: wiping or hiding the rendered guards, or corrupting the
+# release inputs that say the attachment is native, never reads as legacy.
+@test "H1 wiped native settings are a guard ERROR" {
+  local harness f content
+  for harness in claude codex; do
+    native_health_only "$harness"
+    f="$(native_health_settings "$harness")"
+    run hc_guard_registrations "$ROOT"
+    [ "$status" -eq "$HC_OK" ] || { echo "$harness control: $status $output"; return 1; }
+    cp "$f" "$SANDBOX/original.json"
+    for content in '{}' '{"hooks":{}}'; do
+      printf '%s\n' "$content" > "$f"
+      run hc_guard_registrations "$ROOT"
+      [ "$status" -eq "$HC_ERROR" ] || { echo "$harness $content: $status $output"; return 1; }
+      [[ "$output" == *"$harness native wiring or companion could not be verified"* ]] || { echo "$harness $content: $output"; return 1; }
+    done
+    teardown; setup
+  done
+}
+
+@test "H1 unreadable native settings are a guard ERROR" {
+  local harness f
+  for harness in claude codex; do
+    native_health_only "$harness"
+    f="$(native_health_settings "$harness")"
+    chmod 000 "$f"
+    [ ! -r "$f" ] || skip 'mode 000 is still readable (root)'
+    run hc_guard_registrations "$ROOT"
+    chmod 600 "$f"
+    [ "$status" -eq "$HC_ERROR" ] || { echo "$harness unreadable: $status $output"; return 1; }
+    [[ "$output" == *"$harness native wiring or companion could not be verified"* ]] || { echo "$harness: $output"; return 1; }
+    teardown; setup
+  done
+}
+
+@test "H1 a corrupt artifact manifest is a guard ERROR, not a legacy release" {
+  local harness f manifest corrupt
+  for harness in claude codex; do
+    for corrupt in '{bad json' digest; do
+      native_health_only "$harness"
+      f="$(native_health_settings "$harness")"
+      manifest="$NATIVE_RELEASE/payload/core-rules/native/artifacts.json"
+      rm -f "$f"
+      if [ "$corrupt" = digest ]; then
+        jq '.assets |= map_values(.sha256 = "not-a-digest")' "$manifest" > "$manifest.next" && mv "$manifest.next" "$manifest"
+      else
+        printf '%s\n' "$corrupt" > "$manifest"
+      fi
+      run hc_guard_registrations "$ROOT"
+      [ "$status" -eq "$HC_ERROR" ] || { echo "$harness $corrupt: $status $output"; return 1; }
+      [[ "$output" == *"$harness native wiring or companion could not be verified"* ]] || { echo "$harness $corrupt: $output"; return 1; }
+      teardown; setup
+    done
+  done
+}
+
+@test "H1 a corrupt native template is a guard ERROR, not a legacy template" {
+  local harness f template
+  for harness in claude codex; do
+    native_health_only "$harness"
+    f="$(native_health_settings "$harness")"
+    template="$NATIVE_RELEASE/payload/core-rules/templates/claude-settings.local.json"
+    [ "$harness" = claude ] || template="$NATIVE_RELEASE/payload/core-rules/templates/codex-hooks.local.json"
+    printf '{}\n' > "$f"
+    printf '{bad json\n' > "$template"
+    run hc_guard_registrations "$ROOT"
+    [ "$status" -eq "$HC_ERROR" ] || { echo "$harness corrupt template: $status $output"; return 1; }
+    [[ "$output" == *"$harness native wiring or companion could not be verified"* ]] || { echo "$harness: $output"; return 1; }
+    teardown; setup
+  done
 }
 
 native_health_acl_add() {
@@ -754,7 +861,8 @@ PY
   local companion
   run hc_launcher_currency "$HOME" "$TRELLIS_HOME"
   [ "$status" -eq "$HC_OK" ] || { echo "valid pinned launcher: $status $output"; return 1; }
-  companion="$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].args[4]' "$ROOT/.claude/settings.local.json")"
+  companion="$(find "$TRELLIS_HOME/bin/native" -type f -name trellis-hooks)"
+  [ -n "$companion" ]
   chmod u+w "$companion"; printf 'tamper' >> "$companion"; chmod 500 "$companion"
   run hc_launcher_currency "$HOME" "$TRELLIS_HOME"
   [ "$status" -eq "$HC_ERROR" ] || { echo "stale companion: $status $output"; return 1; }
@@ -763,7 +871,8 @@ PY
 @test "T62 launcher currency rejects a changed launcher, wrong release and missing companion" {
   native_health_fixture
   local launcher="$HOME/.local/bin/trellis" companion
-  companion="$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].args[4]' "$ROOT/.claude/settings.local.json")"
+  companion="$(find "$TRELLIS_HOME/bin/native" -type f -name trellis-hooks)"
+  [ -n "$companion" ]
   cp "$launcher" "$SANDBOX/good-launcher"
   printf '# drift\n' >> "$launcher"
   run hc_launcher_currency "$HOME" "$TRELLIS_HOME"
@@ -787,7 +896,7 @@ PY
   local f="$ROOT/.claude/settings.local.json" source context original="$SANDBOX/r2.json"
   source="$NATIVE_RELEASE/payload/core-rules/templates/claude-settings.local.json"
   context="$(attachment_contextual_render_context "$TRELLIS_HOME")"
-  rm -f "$SANDBOX/claude-bin/claude"
+  rm -f "$TRUSTED_BIN/claude"
   attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$context" "$ROOT" > "$f"
   jq -e 'all(.hooks.PreToolUse[].hooks[]; has("args") | not)' "$f" >/dev/null || { cat "$f"; false; }
   native_health_owner claude

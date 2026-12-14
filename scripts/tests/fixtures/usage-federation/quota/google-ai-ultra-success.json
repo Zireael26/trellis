@@ -1,0 +1,10 @@
+{
+  "daily": {
+    "utilization": 18,
+    "resets_at": "2026-08-24T00:00:00Z"
+  },
+  "weekly": {
+    "utilization": 26,
+    "resets_at": "2026-08-30T00:00:00Z"
+  }
+}

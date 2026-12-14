@@ -30,7 +30,7 @@ db_cbranch() {
 }
 db_cfg() { git config --get "$1" 2>/dev/null || true; }
 # Per-call memo. A caller that resolves the default branch more than once in
-# the same checkout and policy (spec-gate's protected-branch check and its
+# the same checkout and policy (the carrier's protected-branch check and its
 # diff range) may run db_memo_print once in a resolver subshell and set the
 # fields it prints as _db_memo_* in the caller's shell; later resolver
 # subshells inherit them. A memo never applies to another directory or policy

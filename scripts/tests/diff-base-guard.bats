@@ -25,7 +25,6 @@ GUARD_PATHS=(
 GUARD_ALLOWLIST='core-rules/skills/security-gate/scripts/run-diff.sh|fallback when the process-gate skill is absent (spec 6.1.1)|RANGE="origin/main..HEAD"
 core-rules/skills/security-gate/scripts/run-diff.sh|fallback when the process-gate skill is absent (spec 6.1.1)|RANGE="main..HEAD"
 core-rules/skills/security-gate/scripts/run-diff.sh|fallback when the process-gate skill is absent (spec 6.1.1)|RANGE="master..HEAD"
-core-rules/hooks/lib/spec-gate-core.sh|1.3.10 legacy marker binding only, never a verdict (spec 067 6.1.7)|base=$(git -C "$dir" merge-base "$head" "origin/$b" 2>/dev/null) && { printf '"'"'%s'"'"' "$base"; return; }
 core-rules/skills/process-gate/scripts/lib/common.sh|coordinator ruling D1 (1.3.12-a): superset fallback when the resolver refuses and no flag was given|DB_RANGE="main..HEAD"
 core-rules/skills/process-gate/scripts/lib/common.sh|coordinator ruling D1 (1.3.12-a): superset fallback when the resolver refuses and no flag was given|DB_RANGE="master..HEAD"
 core-rules/githooks/pre-push|pending P1c-2|AEO_GATE_RANGE="${RANGE:-origin/main..HEAD}" bash -p "$AEOGATE" || true

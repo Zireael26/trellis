@@ -1,6 +1,5 @@
 ---
-autonomy_ceiling: 5
-autonomy_default: 4
+always_ask_add: []
 ---
 
 # Preset: experimental-loose
@@ -31,4 +30,4 @@ These RELAX parent discipline. Each carve-out names the parent rule by section a
 - Do NOT enable this preset on a project that has external consumers (production traffic, paying customers, dependent services). The carve-outs assume the blast radius is the operator's own machine.
 - The `security-gate` baseline still runs under this preset. Throwaway code is still attack surface; secrets and high-severity findings get reported. The carve-outs are about ceremony, not safety.
 - If you find yourself wanting to keep this preset on indefinitely, that's a signal the project has graduated past experimental status — switch to the parent rules + (if needed) a stricter preset.
-- **Autonomy ceiling L5, default L4.** Experimental work explores; the agent should not have to ask permission for routine decisions. L4 is a sensible default (single plan-approval, batched questions, architectural decisions still surface inline). L5 available for pure-chore sessions.
+- **Nothing added to the always-ask list.** Experimental work explores; the agent should not have to ask permission for routine decisions. Architectural decisions still surface inline mid-turn, and decisions taken on the owner's behalf still go to `decisions-log.md` — the carve-outs above relax ceremony, not the record.

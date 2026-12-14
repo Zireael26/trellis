@@ -741,7 +741,7 @@ _se_wt_diagnose() (
 
 # trellis_session_context <project-dir> <payload-scripts-lib-or-empty>
 #                         <task-lib> <receipt-lib> <hookspath-lib>
-# Requires the adapter's deps.sh, autonomy.sh, and jq. Writes raw context;
+# Requires the adapter's deps.sh and jq. Writes raw context;
 # a subshell scopes the cwd and read-only Git environment to this assembly.
 # --- Roster digest (owner direction 2026-12-07) ---
 # A compact, generated digest of the current routing roster so every session sees
@@ -778,7 +778,7 @@ ROSTER
 # END GENERATED roster digest
 trellis_session_context() (
   local PROJECT_DIR="$1" scripts_lib="$2" task_lib="$3" receipt_lib="$4" hookspath_lib="$5"
-  local REPO_ROOT CTX CTX_TAIL AUTONOMY_CTX TASK_CTX BRANCH DIRTY COMMITS
+  local REPO_ROOT CTX CTX_TAIL TASK_CTX BRANCH DIRTY COMMITS
   local LOG_CONTENT DIGEST_CONTENT RECENT UNRESOLVED _se_worktree_warn _se_wt_msg
   local _se_hookspath_line _se_attach_status_line FULL_CTX FULL_CTX_BYTES
   local TRIM_MARKER RESERVED_CTX RESERVED_BYTES MARKER_BYTES NONCRITICAL_BUDGET NONCRITICAL_CTX ROSTER_CTX
@@ -834,8 +834,11 @@ ${COMMITS}
   # in practice the anchored gotchas regex (audit §2.1) keeps that section
   # small enough that 1200 of log content fits without crowding gotchas out.
   # Paired with post-compact-context.sh's 8000 — see comment there for asymmetry.
-  if [ -f "${REPO_ROOT}/context-log.md" ]; then
-    LOG_CONTENT=$(_se_utf8_head "$(head -c 1200 "${REPO_ROOT}/context-log.md")" 1200)
+  # Per-branch log for this checkout (spec 087 W10), falling back to the
+  # legacy root context-log.md once and only on the main checkout.
+  _se_ctx_log=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
+  if [ -f "$_se_ctx_log" ]; then
+    LOG_CONTENT=$(_se_utf8_head "$(head -c 1200 "$_se_ctx_log")" 1200)
     CTX="${CTX}--- context-log.md (previous session) ---
 ${LOG_CONTENT}
 
@@ -853,25 +856,6 @@ ${DIGEST_CONTENT}
 "
   fi
 
-  # --- Autonomy level ---
-  # The shared resolver implements the complete canonical pick/clamp algorithm,
-  # including preset defaults and the lowest active preset ceiling.
-  _se_resolve_autonomy "$REPO_ROOT" || :
-  AUTONOMY_CTX="--- Autonomy ---
-Level: L${AUTONOMY_LEVEL} (${AUTONOMY_NAME})
-"
-  if [ -n "${AUTONOMY_ERROR:-}" ]; then
-    AUTONOMY_CTX="--- Autonomy ---
-Policy unavailable; use conservative L1 and restore read access: ${AUTONOMY_ERROR}.
-"
-  fi
-  if [ "$AUTONOMY_CLAMPED" -eq 1 ]; then
-    AUTONOMY_CTX="${AUTONOMY_CTX}Requested autonomy L${AUTONOMY_REQUESTED_LEVEL}, clamped to L${AUTONOMY_CEILING} (preset ${AUTONOMY_LIMITING_PRESET}).
-"
-  fi
-  AUTONOMY_CTX="${AUTONOMY_CTX}
-"
-
   TASK_CTX="--- Task context (captured task documents; canonical documents authoritative) ---
 $(_se_task_context_block "$PROJECT_DIR" "$task_lib")
 
@@ -883,11 +867,11 @@ $(_se_task_context_block "$PROJECT_DIR" "$task_lib")
 
   CTX_TAIL=""
 
-  # --- Recent decisions (L4/L5 only) ---
-  if [ "$AUTONOMY_LEVEL" -ge 4 ] && [ -f "$REPO_ROOT/decisions-log.md" ]; then
+  # --- Recent decisions (always: owner-side decisions are session context) ---
+  if [ -f "$REPO_ROOT/decisions-log.md" ]; then
     RECENT=$(grep -E '^- 20[0-9]{2}-' "$REPO_ROOT/decisions-log.md" 2>/dev/null | tail -10)
     if [ -n "$RECENT" ]; then
-      CTX_TAIL="${CTX_TAIL}--- Recent decisions (L4/L5) ---
+      CTX_TAIL="${CTX_TAIL}--- Recent decisions ---
 ${RECENT}
 
 "
@@ -950,10 +934,10 @@ ${CTX}"
     fi
   fi
 
-  FULL_CTX="${CTX}${AUTONOMY_CTX}${TASK_CTX}${CTX_TAIL}"
-  # Hard cap at 2000 UTF-8 BYTES per spec. Autonomy governs the current session
-  # and the task advisory is the only task evidence in this envelope, so both are
-  # RESERVED: the surrounding context is trimmed around them, never the other way
+  FULL_CTX="${CTX}${TASK_CTX}${CTX_TAIL}"
+  # Hard cap at 2000 UTF-8 BYTES per spec. The task advisory is the only task
+  # evidence in this envelope, so it is
+  # RESERVED: the surrounding context is trimmed around it, never the other way
   # round, and the cut lands on a UTF-8 character boundary. Normal output retains
   # the established section order. The roster digest is not part of the cap; it
   # follows the capped context (see _se_roster_digest).
@@ -963,7 +947,7 @@ ${CTX}"
 ...[trimmed]
 
 "
-    RESERVED_CTX="${AUTONOMY_CTX}${TASK_CTX}"
+    RESERVED_CTX="${TASK_CTX}"
     RESERVED_BYTES=$(printf '%s' "$RESERVED_CTX" | /usr/bin/env LC_ALL=C wc -c | tr -d '[:space:]')
     MARKER_BYTES=$(printf '%s' "$TRIM_MARKER" | /usr/bin/env LC_ALL=C wc -c | tr -d '[:space:]')
     NONCRITICAL_BUDGET=$((2000 - RESERVED_BYTES - MARKER_BYTES))

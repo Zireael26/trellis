@@ -13,9 +13,9 @@
       }
     ],
     "serving_recovery": {
-      "lane_id": "openai-codex",
-      "route": "openai-responses",
-      "model": "openai-codex/gpt-5.6-luna:max",
+      "lane_id": "google-ai-ultra",
+      "route": "google-generative-ai",
+      "model": "google-ai-ultra/gemini-4-neon:max",
       "success_observed_at": "2026-08-22T13:00:05Z"
     }
   },
@@ -23,11 +23,11 @@
     "status": "complete",
     "lanes": [
       {
-        "lane_id": "openai-codex",
+        "lane_id": "google-ai-ultra",
         "models": [
           {
-            "route": "openai-responses",
-            "model": "openai-codex/gpt-5.6-luna:max",
+            "route": "google-generative-ai",
+            "model": "google-ai-ultra/gemini-4-neon:max",
             "availability": {
               "status": "available",
               "observed_at": "2026-08-22T13:00:05Z",

@@ -1,27 +1,27 @@
 # Trellis pi harness setup
 
-This recipe supports pi **1.5.2 and above**, and installs 1.5.2, the version the reference
-setup runs. Earlier pi versions are not supported: `trellis doctor` warns below 1.5.2. It
+This recipe supports pi **1.5.2 and above**, and installs the latest `@earendil-works/pi-coding-agent`
+release (`npm install --global @earendil-works/pi-coding-agent`, no version pin; step 1's Verify
+enforces the `1.5.2` floor). Earlier pi versions are not supported: `trellis doctor` warns below 1.5.2. It
 installs no computer-use tools: pi has none in this setup. Route a unit that needs a browser page or
-a native desktop app to Codex CLI as an hc sub-agent or to Claude Code, as
+a native desktop app to Claude Code, as
 [Computer use with Pi](docs/PI-COMPUTER-USE.md) describes; that page also covers removing an
 earlier install.
 
 This guide has two reading modes:
 
 - **Skim:** the checklist below shows the complete order and the expected checkpoint.
-- **Execute:** run every numbered **Command** and **Verify** block in order in the same Bash shell. Stop on the first non-zero exit. Within a step, do not substitute versions, paths, or settings — those are pinned for a reason the reasoning section gives. Providers and models are the one thing you *are* expected to swap; see the next section. Blocks marked **UNVERIFIED** are operator actions and are the only exceptions.
+- **Execute:** run every numbered **Command** and **Verify** block in order in the same Bash shell. Stop on the first non-zero exit. Within a step, do not substitute paths or settings — those are fixed for a reason the reasoning section gives, while `pi` and `@tintinweb/pi-subagents` install unpinned latest releases checked against their supported floors (`1.5.2` and `0.26.0`). Providers and models are the one thing you *are* expected to swap; see the next section. Blocks marked **UNVERIFIED** are operator actions and are the only exceptions.
 
-The operator input is six credential actions: paste two OpenCode Go keys and one OpenRouter key into hidden terminal prompts, then complete the ChatGPT Codex, xAI, and GitHub Copilot OAuth browser flows. The executing agent must hand those actions to the operator and must never ask the operator to paste a secret into chat.
+The operator input is five credential actions: paste two OpenCode Go keys and one OpenRouter key into hidden terminal prompts, then complete the Google AI Ultra (`google-ai-ultra`) and Meta (`meta`) OAuth browser flows. The executing agent must hand those actions to the operator and must never ask the operator to paste a secret into chat.
 
 ## What this repository does and does not ship
 
-The boundary is a **subset**, not the whole pi tree. The public publisher withholds exactly two directories under `core-rules/pi` — `agents/`, the provider roster, and `extensions/tests/`, the web-search extension's test suite, whose fixtures the mirror lint rejects — and publishes everything else there. So the machinery this guide depends on is in the public mirror:
+The boundary is a **subset**, not the whole pi tree. The public publisher withholds exactly two directories under `core-rules/pi` — `agents/`, the provider roster, and `extensions/tests/`, the pi extensions' test suite, whose fixtures the mirror lint rejects — and publishes everything else there. So the machinery this guide depends on is in the public mirror:
 
 | Published | What it is |
 |---|---|
 | `core-rules/pi/extensions/trellis.ts` | the pi extension |
-| `core-rules/pi/extensions/trellis-web-search.ts` | the always-loaded web-search extension step 2 installs |
 | `core-rules/pi/extensions/trellis-bash-guard.ts` | the bash timeout and output-cap guard step 2 installs |
 | `core-rules/pi/hooks/dispatch.sh` | the hook dispatcher |
 | `core-rules/pi/statusline/omp-statusline/` | the `omp-statusline` footer fork source (the upstream `pi-statusline` footer plus OMP-parity segments). Install with `npm ci --omit=dev --legacy-peer-deps` inside the copied directory. |
@@ -41,7 +41,7 @@ Substitute your own providers. Everything from step 1 to step 8 is provider-shap
 
 ### Pi is an opt-in harness selection, not a new default
 
-`trellis.config.json` publishes with `"harnesses": ["claude"]`. That placeholder is unchanged and is *not* a statement that pi is unsupported — it is the same conservative default the mirror has always shipped. To get the pi surface, name it: pass `--harness pi` explicitly to `trellis attach` (alongside `--harness claude --harness codex` for all three). Changing `trellis.config.json` does not select attachment harnesses. The attachment default is Claude Code and Codex. Selecting `pi` or `codex` also pulls in the shared `.agents` surface; selecting neither leaves both untouched.
+`trellis.config.json` publishes with `"harnesses": ["claude"]`. That placeholder is unchanged and is *not* a statement that pi is unsupported — it is the same conservative default the mirror has always shipped. To get the pi surface, name it: pass `--harness pi` explicitly to `trellis attach` (alongside `--harness claude --harness codex --harness antigravity` for all four). Changing `trellis.config.json` does not select attachment harnesses. The attachment default is Claude Code and Codex. Selecting `pi`, `codex`, `antigravity`, or `opencode` also pulls in the shared `.agents` surface; selecting none of them leaves it untouched.
 
 You can see exactly what a selection would install, with no writes and no attachment, by running the planner against a checkout's `core-rules` directory:
 
@@ -58,18 +58,17 @@ bash scripts/lib/surface-plan.sh --payload "$PWD/core-rules" --harness pi
 | Step | Action | Passing checkpoint |
 |---:|---|---|
 | 0 | Enter the Trellis checkout | Darwin host and git checkout found |
-| 1 | Select Node.js 26.14.0 LTS and install pi 1.5.2 | `node --version` prints `v26.14.0` and `pi --version` prints `1.5.2` or later |
-| 2 | Install active add-ons and `settings.json` | two npm packages at checked versions, local `trellis-web-search.ts` and `trellis-bash-guard.ts`, `omp-statusline` fork, exact `settings.json` with the built-in MCP off |
+| 1 | Select Node.js 26.14.0 LTS and install the latest pi (`>= 1.5.2`) | `node --version` prints `v26.14.0` and `pi --version` prints `1.5.2` or later |
+| 2 | Install active add-ons and `settings.json` | `@tintinweb/pi-subagents` (`>= 0.26.0`), local `trellis-bash-guard.ts`, `omp-statusline` fork, exact `settings.json` with the built-in MCP off |
 | 3 | Put API keys in macOS Keychain | all three Keychain lookups succeed without printing a key |
 | 4 | Configure command-backed API-key auth | mode `0600`; API-provider commands match |
-| 5 | Perform subscription OAuth logins | Codex, xAI, and GitHub Copilot credentials are ready |
+| 5 | Perform subscription OAuth logins | Google AI Ultra and Meta credentials are ready |
 | 6 | Write `subagents.json` | exact five settings print, workflows off by default and on per project |
 | 7 | Write `pi-statusline.json` | exact 19-segment OMP-parity ordered list prints |
 | 8 | Configure account 2 and durable pi temp root | account-2 env loads; `os.tmpdir()` resolves under `~/projects/worktrees/_pi` |
 | 9 | Author and materialize your agent roster | every agent you wrote resolves from `.pi/agents/`; boundaries pass |
 | 10 | Launch agents as hc sub-agents | one `hc run --bg`, briefed at launch; no pane placement |
-| 11 | Understand remote compaction | six reason codes understood; not installed by step 2 |
-| 12 | Fire pi and enumerate active tools | the eight-name tool list prints, including `trellis_web_search` |
+| 11 | Fire pi and enumerate active tools | the seven-name tool list prints |
 
 Computer use has no row: pi carries no computer-use tools in this setup.
 
@@ -95,7 +94,7 @@ Expected: two lines ending in the checkout path and `os=Darwin`.
 
 This guide is macOS-only by construction: step 3 stores keys in the macOS Keychain and step 8 pins a temp root below `~/projects/worktrees/_pi`. On Linux, substitute your own secret store in step 3 and keep every other step.
 
-## 1. Install pi 1.5.2
+## 1. Install pi
 
 Use Node.js 26.14.0 LTS for the Pi setup and keep it active through step 2. The
 statusline fork requires Node.js 26.14.0 or a later Node.js 26 release. If you
@@ -103,14 +102,14 @@ use `nvm`, load it in this shell and run `nvm install 26.14.0` if the version is
 missing, then run `nvm use 26.14.0`. With another version manager, select
 Node.js 26.14.0 in the same shell.
 
-**The supported floor is pi 1.5.2; any later version is supported.** The install pins 1.5.2 exactly, the version the reference setup runs, so a fresh install is reproducible: do not use `latest` or omit `@1.5.2`. A machine that already runs a later pi keeps it; the Verify below accepts it, and step 12 is the check to re-run after any pi upgrade. `trellis doctor` warns when pi is below 1.5.2, or missing while a registered checkout selects the pi harness.
+**The supported floor is pi 1.5.2; install the latest release.** Run `npm install --global @earendil-works/pi-coding-agent` without an exact version pin, and verify that the installed release meets the `1.5.2` floor; step 11 is the check to re-run after any pi upgrade. `trellis doctor` warns when pi is below 1.5.2, or missing while a registered checkout selects the pi harness.
 
-The setup relies on pi 1.5.2 and `@tintinweb/pi-subagents@0.26.0`. Pi 1.x ships a built-in MCP client, which step 2's `settings.json` switches off with `"extensions": ["-builtin:mcp"]`. And with `pi-subagents` 0.26.0, a project `<cwd>/.pi/subagents.json` merges over the global one, which is how step 6 keeps workflows off everywhere except a foreman's worktree. The pi launch forms Herdr uses (fullscreen TUI; one-shot reviewers as interactive `--no-tools` sessions briefed at launch) are unchanged on 1.5.2.
+The setup relies on pi `1.5.2` or later and `@tintinweb/pi-subagents` (`0.26.0` or later). Pi 1.x ships a built-in MCP client, which step 2's `settings.json` switches off with `"extensions": ["-builtin:mcp"]`. With `pi-subagents` `0.26.0` and above, a project `<cwd>/.pi/subagents.json` merges over the global one, which is how step 6 keeps workflows off everywhere except a foreman's worktree. The pi launch forms Herdr uses (fullscreen TUI; one-shot reviewers as interactive `--no-tools` sessions briefed at launch) are unchanged on 1.5.2 and above.
 
 **Command**
 
 ```bash
-npm install --global @earendil-works/pi-coding-agent@1.5.2
+npm install --global @earendil-works/pi-coding-agent
 ```
 
 **Verify**
@@ -123,28 +122,25 @@ pi --version </dev/null | awk -F. '
 npm list --global --depth=0 @earendil-works/pi-coding-agent
 ```
 
-Expected: `v26.14.0`, `pi=1.5.2 floor=1.5.2` (or a later Pi version), `@earendil-works/pi-coding-agent@1.5.2` (or the same later Pi version), and exit 0.
+Expected: `v26.14.0`, `pi=<version> floor=1.5.2` (`1.5.2` or later), `@earendil-works/pi-coding-agent@<version>`, and exit 0.
 
 ## 2. Install the active add-ons
 
-There are **two npm packages and three local extensions**: `@tintinweb/pi-subagents`, `@narumitw/pi-codex-compact`, and the local files `trellis-web-search.ts` (the `trellis_web_search` tool), `trellis-bash-guard.ts` (a timeout and output cap for bash calls), and the `omp-statusline` fork. The step also writes the whole `settings.json`. This is the trimmed package set the reference setup runs: no MCP adapter, no computer-use server and no session-messaging package, so pi runs no MCP server, and `settings.json` switches pi 1.x's built-in MCP client off. `pi install` performs initial npm package registration. The final `npm ci --legacy-peer-deps` replays the generated lockfile and verifies its integrity without trying to lock pi's globally supplied peer packages. After this first installation, **every reinstall is `npm ci --legacy-peer-deps` in `~/.pi/agent/npm`; never run `npm install` there.**
-
-`trellis-remote-compact` is a separate customization; it is not in the active package set and no implementation ships here. Step 11 records the contract it must satisfy.
+There is **one npm package and two local extensions**: `@tintinweb/pi-subagents` (latest, `0.26.0` floor), and the local files `trellis-bash-guard.ts` (a timeout and output cap for bash calls) and the `omp-statusline` fork. The step also writes the whole `settings.json`. This is the trimmed package set the reference setup runs: no MCP adapter, no computer-use server, no unused compaction or OAuth add-on, and no session-messaging package, so pi runs no MCP server, and `settings.json` switches pi 1.x's built-in MCP client off. `pi install` performs initial npm package registration. The final `npm ci --legacy-peer-deps` replays the generated lockfile and verifies its integrity without trying to lock pi's globally supplied peer packages. After this first installation, **every reinstall is `npm ci --legacy-peer-deps` in `~/.pi/agent/npm`; never run `npm install` there.**
 
 The footer itself is the `omp-statusline` fork at `core-rules/pi/statusline/omp-statusline/` (the upstream `pi-statusline` 0.50.x footer plus OMP-parity segments `hostname`, `session`, `subagents`, `token_in/out`, `token_rate`, `cache_read/write`, `context_total`, `time_spent`). It is self-contained, so the upstream package is not installed; step 7 writes the 19-segment config the fork renders.
 
 **Command**
 
-Run these blocks in order. Each block tagged `<!-- pi-guide:file <path> -->` writes exactly that file; `scripts/pi-guide-parity.sh` replays only those tagged blocks, into a temporary HOME, to prove what they write. The guide has seven: `settings.json`, the two `.ts` extensions and the statusline fork here, then `subagents.json`, `pi-statusline.json` and the `~/.zshenv` snippet. Step 4's `auth.json` merge is deliberately untagged (see step 4).
+Run these blocks in order. Each block tagged `<!-- pi-guide:file <path> -->` writes exactly that file; `scripts/pi-guide-parity.sh` replays only those tagged blocks, into a temporary HOME, to prove what they write. The guide has six: `settings.json`, the `.ts` extension and the statusline fork here, then `subagents.json`, `pi-statusline.json` and the `~/.zshenv` snippet. Step 4's `auth.json` merge is deliberately untagged (see step 4).
 
-Register the npm add-ons.
+Register the npm add-on.
 
 ```bash
-pi install npm:@tintinweb/pi-subagents@0.26.0
-pi install npm:@narumitw/pi-codex-compact@0.54.0
+pi install npm:@tintinweb/pi-subagents
 ```
 
-Write the whole `settings.json`, in the reference setup's key order, after the `pi install` calls above (each of them rewrites it). `lastChangelogVersion` is pi-managed; writing the installed version only skips the first-run changelog. `"extensions": ["-builtin:mcp"]` disables pi's built-in MCP client, so pi's own MCP layer loads no server and adds no MCP or codemode tool. The model ids and thinking levels are the reference roster — swap them for yours.
+Write the whole `settings.json`, in the reference setup's key order, after the `pi install` call above (which rewrites it). `lastChangelogVersion` is pi-managed; writing the floor version skips the pre-1.5.2 changelog. `"extensions": ["-builtin:mcp"]` disables pi's built-in MCP client, so pi's own MCP layer loads no server and adds no MCP or codemode tool. The model ids and thinking levels are the live reference roster (`google-ai-ultra/gemini-4-carbon` capped at `medium`) — swap them for yours.
 
 <!-- pi-guide:file ~/.pi/agent/settings.json -->
 ```bash
@@ -153,11 +149,10 @@ cat > "$HOME/.pi/agent/settings.json" <<'JSON'
 {
   "lastChangelogVersion": "1.5.2",
   "theme": "dark",
-  "defaultProvider": "openai-codex",
-  "defaultModel": "gpt-6.2-sol",
+  "defaultProvider": "google-ai-ultra",
+  "defaultModel": "gemini-4-carbon",
   "packages": [
-    "npm:@tintinweb/pi-subagents",
-    "npm:@narumitw/pi-codex-compact@0.54.0"
+    "npm:@tintinweb/pi-subagents"
   ],
   "showHardwareCursor": false,
   "outputPad": 1,
@@ -172,11 +167,14 @@ cat > "$HOME/.pi/agent/settings.json" <<'JSON'
   "doubleEscapeAction": "tree",
   "shellCommandPrefix": "if [ -d \"${TRELLIS_PI_TMPDIR:-}\" ]; then export TMPDIR=\"$TRELLIS_PI_TMPDIR\"; fi",
   "modelThinkingLevels": {
-    "openai-codex/gpt-6.1-terra": "medium",
-    "openai-codex/gpt-6.2-sol": "high",
-    "openai-codex/gpt-6.2-astra": "high",
-    "openai-codex/gpt-5.3-codex-spark": "xhigh",
-    "openrouter/minimax/minimax-m3:free": "high"
+    "google-ai-ultra/gemini-4-carbon": "medium",
+    "google-ai-ultra/gemini-4-neon": "high",
+    "google-ai-ultra/gemini-4-hydrogen": "low",
+    "google-ai-ultra/gemini-3.5-flash-lite": "medium",
+    "meta/muse-ember-1.1": "max",
+    "opencode-go/muse-spark-1.3-contributor": "xhigh",
+    "opencode-go/deepseek-v4.1-flash": "xhigh",
+    "anthropic/claude-haiku-5-5": "xhigh"
   },
   "tuiMode": "fullscreen",
   "extensions": ["-builtin:mcp"]
@@ -191,15 +189,6 @@ Replay the npm lockfile to verify exact package installation.
   cd "$HOME/.pi/agent/npm"
   npm ci --legacy-peer-deps
 )
-```
-
-Install web search. The extension registers `trellis_web_search`. It uses Codex hosted web search with the ChatGPT Codex login from step 5. It allows 20 calls per pi process by default.
-
-<!-- pi-guide:file ~/.pi/agent/extensions/trellis-web-search.ts -->
-```bash
-mkdir -p "$HOME/.pi/agent/extensions"
-install -m 0644 "$TRELLIS_REPO_ROOT/core-rules/pi/extensions/trellis-web-search.ts" \
-  "$HOME/.pi/agent/extensions/trellis-web-search.ts"
 ```
 
 Install the bash guard. pi's bash tool has no default timeout and writes any output past 50 KB to a `pi-bash-*.log` with no size limit, so one runaway command can fill the disk. The guard gives every bash tool call that has no timeout one of 1800 s, and passes at most 512 MiB of its output, then one line `[trellis-bash-guard: output truncated at 536870912 bytes]`; a producer cut off there exits 141 (SIGPIPE). `TRELLIS_PI_BASH_TIMEOUT_S` and `TRELLIS_PI_BASH_CAP_BYTES` change either, and 0 turns it off; `trellis doctor` reports both. The command runs unchanged in its own `bash -c`, so state that `shellCommandPrefix` sets reaches it only when exported, as step 2's prefix does. The cap needs `perl` on `PATH`; without it commands run uncapped, with a notice. `!` commands you type yourself do not pass through the guard.
@@ -238,24 +227,16 @@ const root = process.argv[2];
 const configured = JSON.parse(fs.readFileSync(path.join(root, "..", "settings.json"), "utf8")).packages;
 const expectedSources = [
   "npm:@tintinweb/pi-subagents",
-  "npm:@narumitw/pi-codex-compact@0.54.0",
 ];
 if (JSON.stringify(configured) !== JSON.stringify(expectedSources)) throw new Error("settings packages differ");
 console.log(`settings-packages=${configured.length}`);
-const expected = new Map([
-  ["@tintinweb/pi-subagents", "0.26.0"],
-  ["@narumitw/pi-codex-compact", "0.54.0"],
-]);
-for (const [name, want] of expected) {
-  const file = path.join(root, "node_modules", ...name.split("/"), "package.json");
-  const got = JSON.parse(fs.readFileSync(file, "utf8")).version;
-  if (got !== want) throw new Error(`${name}: expected ${want}, got ${got}`);
-  console.log(`${name}@${got}`);
+const subagentsFile = path.join(root, "node_modules", "@tintinweb", "pi-subagents", "package.json");
+const got = JSON.parse(fs.readFileSync(subagentsFile, "utf8")).version;
+const parts = got.split(".").map((n) => Number.parseInt(n, 10));
+if (parts.length < 3 || parts.some(Number.isNaN) || (parts[0] === 0 && parts[1] < 26)) {
+  throw new Error(`@tintinweb/pi-subagents: expected >= 0.26.0, got ${got}`);
 }
-const search = fs.readFileSync(path.join(process.env.HOME, ".pi", "agent", "extensions", "trellis-web-search.ts"));
-const searchSource = fs.readFileSync(path.join(process.env.TRELLIS_REPO_ROOT, "core-rules", "pi", "extensions", "trellis-web-search.ts"));
-if (!search.equals(searchSource)) throw new Error("trellis-web-search.ts differs from core-rules/pi/extensions");
-console.log("local:trellis-web-search.ts=ready");
+console.log(`@tintinweb/pi-subagents@${got} floor=0.26.0`);
 const guard = fs.readFileSync(path.join(process.env.HOME, ".pi", "agent", "extensions", "trellis-bash-guard.ts"));
 const guardSource = fs.readFileSync(path.join(process.env.TRELLIS_REPO_ROOT, "core-rules", "pi", "extensions", "trellis-bash-guard.ts"));
 if (!guard.equals(guardSource)) throw new Error("trellis-bash-guard.ts differs from core-rules/pi/extensions");
@@ -271,18 +252,20 @@ agent = Path.home() / ".pi" / "agent"
 raw = (agent / "settings.json").read_bytes()
 assert raw == (json.dumps(json.loads(raw), indent=2) + "\n").encode(), "settings.json: not the step-2 rendering"
 settings = json.loads((agent / "settings.json").read_text(encoding="utf-8"))
-assert settings["modelThinkingLevels"]["openai-codex/gpt-6.1-terra"] == "medium", settings
-assert settings["defaultProvider"] == "openai-codex", settings
-assert settings["defaultModel"] == "gpt-6.2-sol", settings
+assert settings["modelThinkingLevels"]["google-ai-ultra/gemini-4-carbon"] == "medium", settings
+assert settings["modelThinkingLevels"]["google-ai-ultra/gemini-4-neon"] == "high", settings
+assert settings["modelThinkingLevels"]["meta/muse-ember-1.1"] == "max", settings
+assert settings["defaultProvider"] == "google-ai-ultra", settings
+assert settings["defaultModel"] == "gemini-4-carbon", settings
 assert settings["extensions"] == ["-builtin:mcp"], settings
 print(f"settings.json keys={len(settings)} thinking_levels={len(settings['modelThinkingLevels'])}")
 PY
 pi list
 ```
 
-Expected: `settings-packages=2`, two exact npm `name@version` lines, `local:trellis-web-search.ts=ready`, `local:trellis-bash-guard.ts=ready`, `local:omp-statusline=0.50.0-omp.1`, `settings.json keys=17 thinking_levels=5`, and the two npm packages under `User packages`. Local `.ts` files are auto-discovered and therefore do not appear in `pi list`; the forked statusline directory is auto-discovered via its `package.json` `pi.extensions` entry.
+Expected: `settings-packages=1`, `@tintinweb/pi-subagents@<version> floor=0.26.0` (`0.26.0` or later), `local:trellis-bash-guard.ts=ready`, `local:omp-statusline=0.50.0-omp.1`, `settings.json keys=17 thinking_levels=8`, and `@tintinweb/pi-subagents` under `User packages`. Local `.ts` files are auto-discovered and therefore do not appear in `pi list`; the forked statusline directory is auto-discovered via its `package.json` `pi.extensions` entry.
 
-Pi auto-discovers this extension. It allows 20 calls per process by default (`TRELLIS_WEB_SEARCH_MAX_CALLS`, 1–100), one at a time, each under a 90 s deadline. See [Web search in Pi](docs/pi-web-search.md) for the search and error contract.
+Pi carries no web-search tool in this setup. A unit that needs live web search routes to the apex Claude session, which uses its own WebSearch tool; Pi workers do not search.
 
 ## 3. Put API keys in macOS Keychain
 
@@ -316,7 +299,7 @@ Expected: three `keychain:...=ready` lines. No key value is printed.
 
 ## 4. Configure command-backed API-key entries in `auth.json`
 
-Keep the three API-key bytes in Keychain. Merge these four objects into `~/.pi/agent/auth.json`; do not replace OAuth objects already present. The legacy `opencode` and `opencode-go` auth entries use account 1; shipped `cheap-ro` now uses `opencode-go-2`. The local `opencode-go-2` provider reads `OPENCODE_GO_2_API_KEY` at runtime, while the matching command-backed entry keeps the provider/account mapping explicit in the auth store.
+Keep the three API-key bytes in Keychain. Merge these four objects into `~/.pi/agent/auth.json`; do not replace OAuth objects already present. The `opencode` and `opencode-go` auth entries use account 1; account-2 OpenCode Go routes use `opencode-go-2`. The local `opencode-go-2` provider reads `OPENCODE_GO_2_API_KEY` at runtime, while the matching command-backed entry keeps the provider/account mapping explicit in the auth store.
 
 ```json
 {
@@ -407,49 +390,40 @@ PY
 
 Expected: `auth.json mode=0600 api_providers=opencode,opencode-go,opencode-go-2,openrouter`.
 
-## 5. Perform the three OAuth logins by hand
+## 5. Perform the OAuth logins by hand
 
 This is the second operator handoff. Pi's OAuth flows open a browser and require the account owner. The executing agent starts pi, then the operator performs exactly these inputs:
 
-1. Type `/login` and select **ChatGPT Codex**; complete the browser flow.
-2. Type `/login xai`, select **Use a subscription**, and complete the browser flow.
-3. Type `/login github-copilot` and complete the GitHub sign-in.
-4. Type `/exit` and press Return.
+1. Type `/login google-ai-ultra` and complete the Google AI Ultra browser flow.
+2. Type `/login meta` and complete the Meta browser flow.
+3. Type `/exit` and press Return.
 
 Pi stores OAuth access/refresh state in `auth.json`; the `!security` value form applies to API-key `key` fields, not OAuth credential objects. Keep `auth.json` at `0600` and never print its OAuth objects.
 
 **Command — operator-only, UNVERIFIED in this documentation pass**
 
 ```bash
-env -u PI_CODING_AGENT_DIR -u OPENAI_API_KEY -u XAI_API_KEY pi
+env -u PI_CODING_AGENT_DIR -u GEMINI_API_KEY -u GOOGLE_API_KEY pi
 ```
 
 **Verify**
 
 ```bash
-for provider in openai-codex xai; do
+for provider in google-ai-ultra meta; do
   result="$(zsh -lc "pi auth check --provider $provider --json")"
   printf '%s\n' "$result"
   printf '%s\n' "$result" | python3 -c \
     'import json, sys; data=json.load(sys.stdin); assert data["status"] == "ready", data'
 done
-python3 - <<'PY'
-import json
-from pathlib import Path
-data = json.loads((Path.home() / ".pi" / "agent" / "auth.json").read_text())
-provider = "github-copilot"
-assert data.get(provider, {}).get("type") == "oauth", provider
-print(f"{provider} oauth=ready")
-PY
 ```
 
-Expected: ready markers for Codex, xAI, and GitHub Copilot.
+Expected: ready markers for `google-ai-ultra` and `meta`.
 
 ## 6. Write `subagents.json`
 
 These are global defaults for the installed subagent extension. `SubagentWorkflow` is off by default and the `Agent` tool description is compact, because both tool schemas are paid by every pi session.
 
-Workflows are turned on per project, not globally. On pi 1.1.0, pi-subagents merges a project `<cwd>/.pi/subagents.json` over this file and lets the project win, so a session that drives workflows gets `SubagentWorkflow` from `{"workflowsEnabled": true, "toolDescriptionMode": "compact"}` in its own working directory. Let the foreman launcher write it: `foreman-start.sh` rewrites the file to exactly those two keys in the foreman's worktree before pi starts, and the project check accepts that payload only for a foreman launch. Do not hand-write one for an interactive session: step 8's `pi()` refuses an untracked or branch-modified `.pi/subagents.json`, because any of its keys would override the fail-closed global settings below. A project that always wants workflows commits the file through an owner-approved PR. A pane keeps the tools it started with.
+Workflows are turned on per project, not globally. On pi 1.5.2 and above (with `pi-subagents` 0.26.0+), pi-subagents merges a project `<cwd>/.pi/subagents.json` over this file and lets the project win, so a session that drives workflows gets `SubagentWorkflow` from `{"workflowsEnabled": true, "toolDescriptionMode": "compact"}` in its own working directory. Let the foreman launcher write it: `foreman-start.sh` rewrites the file to exactly those two keys in the foreman's worktree before pi starts, and the project check accepts that payload only for a foreman launch. Do not hand-write one for an interactive session: step 8's `pi()` refuses an untracked or branch-modified `.pi/subagents.json`, because any of its keys would override the fail-closed global settings below. A project that always wants workflows commits the file through an owner-approved PR. A pane keeps the tools it started with.
 
 **Command**
 
@@ -729,34 +703,9 @@ The agent is the caller's sub-agent: the app lists it under the caller with live
 
 Against your own launcher: start five panes with the same `--tab` label and assert the first four land in one tab and the fifth opens a second tab with that label.
 
-## 11. Understand `trellis-remote-compact`
+## 11. Fire pi and verify the tool surface registers
 
-`trellis-remote-compact` is provider-side compaction for Codex Responses sessions. Pi's built-in local compaction asks a model for a prose summary and discards the prior transcript, including encrypted GPT reasoning blocks. The remote extension captures pi's already-assembled native request and headers, posts them to OpenAI's `/responses/compact`, persists the returned opaque compaction item, and replays it with turns after the compaction boundary. GPT sessions need this to preserve reasoning state instead of paying to reconstruct it after every local summary.
-
-**It is not installed by step 2 and no implementation ships here.** The design is settled; implementation and live runtime acceptance are pending. This section is the contract to build against, not a component you can install today.
-
-After landing, it is working only when all three are true:
-
-1. a Codex compaction emits the extension's distinct remote-success log rather than a skip/failure;
-2. persisted `details.compactionItem.encrypted_content` is non-empty;
-3. the next provider request starts with `replacementHistory` and then the turns after the boundary.
-
-Non-Codex sessions intentionally fall back locally with `skip:not-codex`. Every compaction-time skip/failure returns control to pi's local compactor. `replay:boundary-lost` is later: it leaves the outgoing payload untouched and drops the stored replay rather than risking a corrupt splice. Every degraded path is logged. The six required reason codes are:
-
-| Condition | Reason code |
-|---|---|
-| non-Codex model | `skip:not-codex` |
-| no captured request input | `skip:no-capture` |
-| non-2xx response | `fail:http-<status>` |
-| response lacks a compaction item | `fail:no-compaction-item` |
-| 180-second timeout | `fail:timeout` |
-| replay boundary cannot be found | `replay:boundary-lost` |
-
-The load-bearing property is that **every** failure mode is a named, logged degradation back to local compaction — never a silent partial splice. If you implement this, keep that property before you keep the reason-code spellings.
-
-## 12. Fire pi and verify the tool surface registers
-
-This probe loads the real pi profile and all installed extensions. It exits from `session_start` before a model request, so tool enumeration is runtime registration evidence rather than model prose or source inspection. The base seven tools are the four default coding tools plus the three subagent tools left when workflows are off. The eighth tool, `trellis_web_search`, comes from the extension installed in step 2. Run the probe from a directory without a `.pi/subagents.json`, so step 6's global defaults decide.
+This probe loads the real pi profile and all installed extensions. It exits from `session_start` before a model request, so tool enumeration is runtime registration evidence rather than model prose or source inspection. The base seven tools are the four default coding tools plus the three subagent tools left when workflows are off. No local extension adds a tool. Run the probe from a directory without a `.pi/subagents.json`, so step 6's global defaults decide.
 
 **Command**
 
@@ -780,7 +729,7 @@ TS
 ```bash
 actual="$(env -u PI_CODING_AGENT_DIR TMPDIR="$HOME/projects/worktrees/_pi" \
   pi --offline --no-session -e "$PROBE_PATH" -p "unused")"
-expected='TRELLIS_TOOLS=Agent,bash,edit,get_subagent_result,read,steer_subagent,trellis_web_search,write'
+expected='TRELLIS_TOOLS=Agent,bash,edit,get_subagent_result,read,steer_subagent,write'
 printf '%s\n' "$actual"
 test "$actual" = "$expected"
 python3 - "$PROBE_PATH" <<'PY'
@@ -793,12 +742,12 @@ PY
 Expected: exactly this one line and exit 0:
 
 ```text
-TRELLIS_TOOLS=Agent,bash,edit,get_subagent_result,read,steer_subagent,trellis_web_search,write
+TRELLIS_TOOLS=Agent,bash,edit,get_subagent_result,read,steer_subagent,write
 ```
 
-The four default coding tools are `read`, `bash`, `edit`, `write`; `@tintinweb/pi-subagents` adds `Agent`, `get_subagent_result`, and `steer_subagent`, plus `SubagentWorkflow` only where `workflowsEnabled` is true. The statusline, the bash guard and the local account-2 provider intentionally add no tools. `trellis-web-search.ts` adds `trellis_web_search`. On 2026-10-08 a pi 1.1.0 session showed `SubagentWorkflow` absent with a project `workflowsEnabled: false` and present with `true`.
+The four default coding tools are `read`, `bash`, `edit`, `write`; `@tintinweb/pi-subagents` adds `Agent`, `get_subagent_result`, and `steer_subagent`, plus `SubagentWorkflow` only where `workflowsEnabled` is true. The statusline, the bash guard and the local account-2 provider intentionally add no tools. On 2026-10-08 a pi 1.1.0 session showed `SubagentWorkflow` absent with a project `workflowsEnabled: false` and present with `true`.
 
-`trellis_web_search` sends the model-written query to `chatgpt.com/backend-api/codex/responses` using Pi's ChatGPT Codex OAuth session. On failure the tool returns a fixed reason. Verify the source links before acting on the answer.
+Pi has no web-search tool. Route a unit that needs live web search to the apex Claude session, which uses its own WebSearch tool, rather than to a Pi worker.
 
 ## Trellis skills and commands in this management checkout
 
@@ -845,7 +794,7 @@ ls core-rules/commands/*.md | wc -l
 
 The stricter probe drives the installed bundled CLI (`pi --mode rpc --no-session --no-tools`, `get_commands` only — no model request). Disposable regression fixtures explicitly use `--approve --no-extensions --offline`, without changing saved trust or global settings. The separate `capture` mode preserves the checkout's actual native trust and extension configuration. Its expected set is the complete canonical roster read off disk, so a canonical resource pi fails to discover, or any file below `core-rules/commands` that becomes a user command, exits non-zero with its raw cause rather than being filtered out of the expectation.
 
-**Measured once, on pi 0.85.0, in one operator's local checkout: 17 of 17 skills and 9 of 9 commands**, each once, from its canonical realpath, with the user's own global resources untouched and no collision diagnostics — the legacy `.agents/skills` symlinks resolve to the same realpaths and are deduped silently, so they need no removal. That figure is local evidence from a version this recipe does not install, it has not been re-measured on any later pi version, including the 1.1.0 installed here, and it is not certified by any published test. Re-run the count against your own checkout rather than inheriting it.
+**Measured once, on pi 0.85.0, in one operator's local checkout: 17 of 17 skills and 9 of 9 commands**, each once, from its canonical realpath, with the user's own global resources untouched and no collision diagnostics — the legacy `.agents/skills` symlinks resolve to the same realpaths and are deduped silently, so they need no removal. That figure is local evidence from a version this recipe does not install, it has not been re-measured on any later pi version, including pi 1.5.2 and above, and it is not certified by any published test. Re-run the count against your own checkout rather than inheriting it.
 
 Getting there required fixing three canonical files whose frontmatter was not valid YAML, which pi had been rejecting: `core-rules/skills/{orchestrate,security-gate}/SKILL.md` (unquoted `: ` inside `description`) and `core-rules/commands/surgical.md` (a quoted `argument-hint` followed by bare `| --emergency …`). The affected values are now single-quoted; their intended text and the file bodies are preserved. Keep new frontmatter values quoted when they contain `: `, `|`, or `"` — pi warns for a skill and drops a prompt template silently.
 
@@ -855,11 +804,11 @@ Each line below names the measured failure, not a preference.
 
 ### Pi 1.5.2 is the floor
 
-**Customization:** install pi 1.5.2 (step 1); keep any later version; never run an earlier one.
+**Customization:** install the latest pi (`npm install --global @earendil-works/pi-coding-agent`, step 1) and enforce the `1.5.2` floor; never run an earlier version.
 
-**What breaks without it:** the setup depends on pi 1.5.2 and `@tintinweb/pi-subagents@0.26.0`. Its `settings.json` switches off pi's built-in MCP client with the pi 1.x `extensions` key, and workflows are scoped to a foreman's worktree by the project `.pi/subagents.json` merge. Earlier hosts are not re-checked.
+**What breaks without it:** the setup depends on pi `1.5.2+` and `@tintinweb/pi-subagents` (`0.26.0+`). Its `settings.json` switches off pi's built-in MCP client with the pi 1.x `extensions` key, and workflows are scoped to a foreman's worktree by the project `.pi/subagents.json` merge. Earlier hosts are not re-checked.
 
-**Demonstration:** step 1's Verify refuses a version below 1.5.2; `trellis doctor` warns on one, and on a missing pi while a registered checkout selects the pi harness; step 2 checks `"extensions": ["-builtin:mcp"]`; step 12 verifies `SubagentWorkflow` absent under a project `workflowsEnabled: false` and present under `true`.
+**Demonstration:** step 1's Verify refuses a version below 1.5.2; `trellis doctor` warns on one, and on a missing pi while a registered checkout selects the pi harness; step 2 checks `"extensions": ["-builtin:mcp"]` and the `0.26.0` `pi-subagents` floor; step 11 verifies `SubagentWorkflow` absent under a project `workflowsEnabled: false` and present under `true`.
 
 ### `PI_CODING_AGENT_DIR` stays unset
 
@@ -867,7 +816,7 @@ Each line below names the measured failure, not a preference.
 
 **What breaks without it:** pi stops using the canonical `~/.pi/agent` profile, so local extensions, auth, sessions, and OpenUsage accounting can resolve from different roots. The roster's global discovery fallback also moves to the wrong `$PI_CODING_AGENT_DIR/agents` directory.
 
-**Demonstration:** step 8 requires the variable to be absent; step 12 unsets it explicitly while loading the full tool surface; step 9 documents the actual discovery roots.
+**Demonstration:** step 8 requires the variable to be absent; step 11 unsets it explicitly while loading the full tool surface; step 9 documents the actual discovery roots.
 
 ### Interactive pi pins a durable `TMPDIR`
 
@@ -875,7 +824,7 @@ Each line below names the measured failure, not a preference.
 
 **What breaks without it:** pi-subagents creates worktrees under `os.tmpdir()`. On macOS that is the volatile `/var/folders` root, so reboot or OS cleanup can erase a worktree containing unmerged agent changes. pi's bash spill logs share that root, so a root inside `~/.trellis` lets a recursive grep there read its own output without end; and with no split, every build cache the commands write becomes durable and unreaped.
 
-**Demonstration:** step 8 makes Node report the durable root and verifies the exact shell function body; step 12 uses that root for its runtime probe.
+**Demonstration:** step 8 makes Node report the durable root and verifies the exact shell function body; step 11 uses that root for its runtime probe.
 
 ### Read-only agents say `isolation: off` explicitly
 
@@ -905,7 +854,7 @@ metadata only when it leaves this field absent.
 
 **What breaks without it:** `agent-runner.ts:636` forces `extensions: false`, unloading every extension for that child, including the subagent surface the harness depends on.
 
-**Demonstration:** step 9 fails on a literal `isolated: true`; step 12 then proves the parent extension surface still loads.
+**Demonstration:** step 9 fails on a literal `isolated: true`; step 11 then proves the parent extension surface still loads.
 
 ### Read-only agents omit `bash`
 
@@ -935,15 +884,15 @@ Expected on the measured host: `cpus=14 workflowConcurrency=12`. Step 6 separate
 
 **What breaks without it:** `npm install` may float the caret-ranged declarations to newer extension versions; plain npm 12 `npm ci` instead fails by trying to add the globally supplied pi peers to the local lock. Either path prevents a reproducible reinstall.
 
-**Demonstration:** step 2 fires the measured `npm ci --legacy-peer-deps`, which installs from the lockfile and verifies tarball integrity, then reads both npm versions back from `node_modules`.
+**Demonstration:** step 2 fires the measured `npm ci --legacy-peer-deps`, which installs from the lockfile and verifies tarball integrity, then reads `@tintinweb/pi-subagents` back from `node_modules` and checks its `0.26.0` floor.
 
 ### The active add-ons
 
-**Customization:** install `@tintinweb/pi-subagents@0.26.0`, `@narumitw/pi-codex-compact@0.54.0`, local `trellis-web-search.ts`, local `trellis-bash-guard.ts`, and the `omp-statusline@0.50.0-omp.1` fork from `core-rules/pi/statusline/omp-statusline/`.
+**Customization:** install `@tintinweb/pi-subagents` (`>= 0.26.0`), local `trellis-bash-guard.ts`, and the `omp-statusline@0.50.0-omp.1` fork from `core-rules/pi/statusline/omp-statusline/`.
 
-**What breaks without it:** omitting subagents removes three active tools and makes the roster undispatchable; omitting the forked statusline removes the provider/model/tool/context/usage footer (upstream alone renders the old 11-segment footer, which is why a mirror checkout shows a different status line); omitting `pi-codex-compact` removes Codex compaction support; omitting `trellis-web-search.ts` removes `trellis_web_search`.
+**What breaks without it:** omitting subagents removes three active tools and makes the roster undispatchable; omitting the forked statusline removes the provider/model/tool/context/usage footer (upstream alone renders the old 11-segment footer, which is why a mirror checkout shows a different status line).
 
-**Demonstration:** step 2 checks both npm versions, the web-search and bash-guard bytes and the fork version; step 5 checks the Codex OAuth login; step 12 proves the tool-producing registrations remain active.
+**Demonstration:** step 2 checks the `pi-subagents` `0.26.0` floor, the bash-guard bytes and the fork version; step 5 checks the `google-ai-ultra` and `meta` OAuth logins; step 11 proves the tool-producing registrations remain active.
 
 ### The forked statusline renders the 19-segment footer
 
@@ -961,7 +910,7 @@ Copy `core-rules/pi/statusline/omp-statusline/` to `~/.pi/agent/extensions/omp-s
 
 **What breaks without it:** ordinary fan-out queues too early; every pi session pays for the `SubagentWorkflow` schema and the full `Agent` description, used or not; unknown names may silently fall back to `general-purpose`; malformed agent files may be skipped instead of refusing dispatch. A workflow-driving session without its project file has no `SubagentWorkflow` tool.
 
-**Demonstration:** step 6 compares the complete five-field JSON object, and step 12 proves `SubagentWorkflow` is absent by default.
+**Demonstration:** step 6 compares the complete five-field JSON object, and step 11 proves `SubagentWorkflow` is absent by default.
 
 ### The launcher materializes the agent roster
 
@@ -978,11 +927,3 @@ Copy `core-rules/pi/statusline/omp-statusline/` to `~/.pi/agent/extensions/omp-s
 **What breaks without it:** a prompt sent after launch can be dropped while pi boots, hand-placed panes sprawl, and an agent with no hc parent is neither listed under its apex nor reported when it gets stuck.
 
 **Demonstration:** step 10 states the launch form, the wait and the teardown.
-
-### Codex uses remote compaction after it lands
-
-**Customization:** add `trellis-remote-compact` once an implementation exists, preserving the remote compaction item and replay history rather than discarding reasoning state on every local summary.
-
-**What breaks without it:** local summary compaction discards encrypted GPT reasoning blocks. Long Codex sessions lose reasoning state at each boundary and spend tokens reconstructing context; silent remote failure would make that degradation look like success.
-
-**Demonstration:** step 11 verifies the branch design and all six observable fallback reasons. Live success remains explicitly unverified until the implementation exists; after landing, require a remote-success log, non-empty encrypted content, and replay beginning with `replacementHistory`.

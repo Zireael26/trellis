@@ -50,19 +50,25 @@ A **one-shot fan-out with no rounds** — a single dispatch barrier, no iteratio
 On any ceiling trip:
 
 - **Hard stop** — never auto-continue past a tripped ceiling.
-- **Structured halt report** — emit which ceiling tripped, the last progress marker, the running `spent_usd / budget_ceiling_usd` cost line, and the work completed so far.
+- **Structured halt report** — emit which ceiling tripped, the last progress marker, the running `spent_usd / budget_ceiling_usd` cost line, the four resource-signal values (elapsed time, budget used against its ceiling, model quota remaining, free disk — `core-rules/hooks/lib/resource-signals.sh`), and the work completed so far. Clearing the run-state (`scripts/run-state.sh end <project-root>`) is part of the halt: a run that stops without it must not leave its project pinned in long-run mode.
 - **Surface for unattended loops** — overnight / cron / `--run-in-background` loops surface the halt in their run report (and notification where wired) rather than dying silently.
+
+## Resource signals
+
+`core-rules/hooks/lib/resource-signals.sh` prints one line with elapsed time since run start, budget used against `budget_ceiling_usd`, model quota remaining, and free disk on the project volume. A value that cannot be read is `unknown`, never a default number (the fallback ceiling is labelled `default`; a stale or missing quota snapshot is `unknown`). It runs at session start for long runs and in each loop iteration, and prints again only when a threshold trips: elapsed over 2 h, budget over 80% of ceiling, quota under 20%, or free disk under 20 GB. When nothing trips it prints nothing, so it costs no extra turn text. Every loop halt report carries all four values, whatever tripped the halt.
+
+Run inputs reach session-start through a file, not the environment: attached sessions run under the launcher's scrubbed `env -i` re-exec, which drops `TRELLIS_LONG_RUN`/`TRELLIS_RUN_START_EPOCH`/`TRELLIS_SPENT_USD`. So the loop / orchestrate / scheduled-task starter calls `scripts/run-state.sh begin <project-root> [spent_usd] [ceiling_usd]` **before launching the session the run belongs to** — session-start fires before the agent reads its prompt, so a run's first session gets the start line only when the starter called `begin` before launching it. An agent that starts the run itself mid-session (via the library's `trellis_resource_signals_begin_run`) equips only later sessions. The writer records `<TRELLIS_HOME>/state/run/<project-key>.json`; session-start reads it back via `trellis_resource_signals_load_state`. Refresh spend mid-run with `trellis_resource_signals_update_run <project> <spent_usd>` (which also refreshes the state's last-activity time) and clear it with `scripts/run-state.sh end <project-root>` when the run ends or halts. A run-state whose last activity is older than 12 hours expires automatically at session start (the file is removed), so a crashed or killed run that never called `end` cannot pin its project in long-run mode forever. Explicit environment values still win when present (direct runs, tests).
 
 ## Review loops and the three-round cap
 
 Every check-fix or review-fix cycle obeys a **three-round cap** (`max_iterations: 3` where declared as a per-loop `safety` override):
 
-- **Check-fix / debugging rounds:** after three failed rounds on the same check, stop and report what failed, which assumptions were falsified, and what remains open rather than attempting a fourth round (`core-rules/CLAUDE.md` § Debugging).
+- **Check-fix / debugging rounds:** after three failed rounds on the same check, stop and report what failed, which assumptions were falsified, and what remains open rather than attempting a fourth round (`core-rules/CLAUDE.md` § Definition of done; between-round steps in `core-rules/references/root-detail.md` § Debugging).
 - **Review-fix loops:** a review-fix loop (review, fix, re-review — covering only new commits on re-review) runs at most three rounds (`max_iterations: 3`). It ends early, as goal met, once a round reports no high-severity finding; remaining lower-severity findings are recorded, not chased. If round three still reports a high-severity finding, reconsider the approach, hard-stop, and send the structured halt report with the open findings to the owner for a decision. Owner direction 2026-12-07 / 2026-12-11.
 
 ## Resolution order (most specific wins)
 
-Modeled on the autonomy resolution (`core-rules/CLAUDE.md` § Autonomy, `core-rules/autonomy.md`). Each ceiling resolves independently, most specific wins:
+Each ceiling resolves independently, most specific wins:
 
 1. **Per-loop `safety` override** — a recipe's `safety` block or an operator-run loop declaration explicitly sets a value.
 2. **Project-local `.trellis.json.loop_safety`** — optional, for a project that needs different ceilings. The pre-cutover `.trellis.config.json` spelling is a deprecated read-only fallback.

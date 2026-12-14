@@ -46,8 +46,8 @@ LIVE_CANON="$(CDPATH= cd "$REPO_ROOT" && pwd -P)"
 
 # The full canonical inheritance surface a healthy project carries. Kept in
 # lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in health-checks.sh.
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -87,9 +87,7 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical documents the hook-recorded receipt (Tier-0
-  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
-  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
+  printf '# Parent engineering rules\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -276,7 +274,7 @@ EOF
   printf '# fixture rules\n' > "$PORTABLE_RELEASE_PAYLOAD/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" \
       > "$PORTABLE_RELEASE_PAYLOAD/core-rules/commands/$command_name.md"
   done
@@ -1014,12 +1012,12 @@ PY
   build_healthy_project
   write_config
   # Drop one canonical skill symlink from the project.
-  rm -f "$PROJECTS/healthy/.claude/skills/analyze"
+  rm -f "$PROJECTS/healthy/.claude/skills/debrief"
 
   run_doctor
   [ "$status" -eq 0 ]
   [[ "$output" == *"⚠ skills:"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"analyze"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"debrief"* ]] || { echo "$output"; false; }
   # Degraded, not broken: zero errors, no broken-inheritance line.
   [[ "$output" == *"✗ 0 error(s)"* ]] || { echo "$output"; false; }
   [[ "$output" != *"✗ inheritance is broken"* ]] || { echo "$output"; false; }
@@ -1293,37 +1291,6 @@ PY
     && [[ "$output" == *"no pre-push hook"* ]]
 }
 
-@test "P8a hc_receipt_grammar_present (Tier-0): canonical CLAUDE.md MISSING last-verified.json => WARN, exit 0" {
-  build_canonical_tree
-  git_init_canonical_main
-  build_healthy_project
-  write_config
-  # Strip the receipt contract from the canonical rules (a retired dod-receipt
-  # marker no longer counts), then re-commit so
-  # the canonical tree stays clean (else the Tier-0 dirty check would fire too).
-  printf '# Parent engineering rules\n\n<!-- dod-receipt cmd= exit=0 diff= -->\n' > "$CANON/core-rules/CLAUDE.md"
-  ( cd "$CANON" && git add -A && git commit -q -m "strip receipt grammar" )
-
-  run_doctor
-  # Chained terminal assertion (DL-P8a-12): WARN substring is the final
-  # discriminator so the test goes RED under an always-HC_OK mutation.
-  [[ "$output" != *"✗ inheritance is broken"* ]] || { echo "$output"; false; }
-  [ "$status" -eq 0 ] \
-    && [[ "$output" == *"⚠ receipt-grammar-present:"* ]] \
-    && [[ "$output" == *"hook-recorded receipt (last-verified.json) MISSING"* ]]
-}
-
-@test "P8a hc_receipt_grammar_present (Tier-0): canonical CLAUDE.md with last-verified.json => OK" {
-  build_canonical_tree
-  git_init_canonical_main
-  build_healthy_project
-  write_config
-  # build_canonical_tree lays down the last-verified.json contract.
-  run_doctor
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"✓ receipt-grammar-present: hook-recorded receipt (last-verified.json) documented"* ]] || { echo "$output"; false; }
-}
-
 @test "adopt-008 hc_claudemd_budget (Tier-0): canonical CLAUDE.md under line budget => OK" {
   build_canonical_tree
   git_init_canonical_main
@@ -1342,12 +1309,12 @@ PY
   git_init_canonical_main
   build_healthy_project
   write_config
-  # Grow the canonical rules past the 200-line attention budget while KEEPING the
-  # receipt contract (so receipt-grammar stays OK and this WARN is isolated),
-  # then re-commit so the canonical tree stays clean (else the Tier-0 dirty check
-  # would also fire and mask the result).
+  # Grow the canonical rules past the 200-line attention budget (still under the
+  # byte ceiling, so this WARN is the line budget's), then re-commit so the
+  # canonical tree stays clean (else the Tier-0 dirty check would also fire and
+  # mask the result).
   {
-    printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n'
+    printf '# Parent engineering rules\n\n'
     i=1
     while [ "$i" -le 250 ]; do
       printf -- '- rule line %s\n' "$i"
@@ -1388,6 +1355,29 @@ PY
   [[ "$output" == *"no locally registered checkout records"* ]] || { echo "$output"; false; }
   [[ "$output" == *"user surface: unmanaged (no committed user owner record)"* ]] ||
     { echo "$output"; false; }
+}
+
+@test "portable doctor reports deprecated keys INFO for project manifest and fleet policy" {
+  build_portable_doctor_home
+  # Project manifest carries the retired slider key; the fleet policy file
+  # at the validated source root carries its fleet twin. Both must surface
+  # as INFO rows in the doctor output (deleting either doctor.sh wiring
+  # block turns this red) without affecting the exit status.
+  jq '.autonomy = 4' "$PORTABLE_PROJECT/.trellis.json" > "$PORTABLE_PROJECT/.trellis.json.next"
+  mv "$PORTABLE_PROJECT/.trellis.json.next" "$PORTABLE_PROJECT/.trellis.json"
+  prepare_portable_attachment
+  jq '.autonomy_default = 5' "$PORTABLE_SOURCE/trellis.config.json" > "$PORTABLE_SOURCE/trellis.config.json.next"
+  mv "$PORTABLE_SOURCE/trellis.config.json.next" "$PORTABLE_SOURCE/trellis.config.json"
+
+  run_portable_doctor --project portable-fixture
+
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"deprecated policy keys in .trellis.json: autonomy"*"accepted and ignored"* ]] ||
+    { echo "$output"; false; }
+  [[ "$output" == *"deprecated policy keys in trellis.config.json: autonomy_default"*"accepted and ignored"* ]] ||
+    { echo "$output"; false; }
+  [ "$(grep -c 'deprecated policy keys in .trellis.json' <<<"$output")" -eq 1 ] || { echo "$output"; false; }
+  [ "$(grep -c 'deprecated policy keys in trellis.config.json' <<<"$output")" -eq 1 ] || { echo "$output"; false; }
 }
 
 @test "portable doctor accepts a healthy committed user surface" {
@@ -1608,18 +1598,6 @@ PY
   [ -L "$PORTABLE_HOME/state/user-attachment-journals" ]
   [ "$(readlink "$PORTABLE_HOME/state/user-attachment-journals")" = "$outside" ]
   [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
-}
-
-@test "T30 portable doctor reports an existing nonce lock without deleting it" {
-  local lock
-  build_portable_doctor_home
-  lock="$PORTABLE_HOME/state/turn-baseline/0123456789abcdef/.nonces.lock"
-  mkdir -p "$lock"
-  chmod 700 "$PORTABLE_HOME/state" "$PORTABLE_HOME/state/turn-baseline" "${lock%/*}" "$lock"
-  run_portable_doctor
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"nonce lock:"*"$lock"* ]] || { echo "missing nonce-lock warning: $output"; return 1; }
-  [ -d "$lock" ] && [ ! -L "$lock" ] || { echo 'doctor altered the lock'; return 1; }
 }
 
 @test "portable doctor reports a pending user transaction without cleanup or recovery" {

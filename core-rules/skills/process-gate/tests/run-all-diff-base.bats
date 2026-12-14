@@ -5,7 +5,7 @@
 # commit subjects in it.
 
 RECEIPT_RE='^diff-base: ([0-9a-f]{12}|-) ([^ ]+) via (explicit|pr-cache|recorded|reflog|upstream|default|fallback|refused) \(.*\) range=([^ ]+) head=([^ ]+)$'
-ROWS="check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh check-docs.sh check-security-diff.sh check-analyze.sh check-slop.sh"
+ROWS="check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh check-docs.sh check-security-diff.sh check-slop.sh"
 
 setup() {
   unset PG_PUSH_TEST_SCOPE
@@ -16,6 +16,9 @@ setup() {
   LOGS="$BATS_TEST_TMPDIR/logs"
   mkdir -p "$STUB/scripts/lib" "$LOGS"
   cp "$real/run-all.sh" "$STUB/scripts/run-all.sh"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$STUB/scripts/check-review.sh"
+  chmod +x "$STUB/scripts/check-review.sh"
   cp "$real/lib/common.sh" "$real/lib/diff-base.sh" "$STUB/scripts/lib/"
   for name in $ROWS; do
     cat > "$STUB/scripts/$name" <<EOF

@@ -30,7 +30,7 @@ setup() {
   unset TRELLIS_HEAVY_OWNER_PID
   unset TRELLIS_HEAVY_GATE_MAX_HOLD_SECONDS TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU TRELLIS_HEAVY_TEST_HOLD_SKEW
   unset TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_GIB TRELLIS_HEAVY_GATE_OVERFLOW_DISK_FLOOR_PCT
-  unset TRELLIS_HEAVY_TEST_GIT
+  unset TRELLIS_HEAVY_TEST_GIT TRELLIS_HEAVY_TEST_IDENTITY_FAIL_CAP
   mkdir -p "$HOME" "$TRELLIS_HOME" "$TMPDIR" "$SANDBOX/bin"
   chmod 700 "$TRELLIS_HOME"
   # `trellis` on the workload's PATH, for nested calls.
@@ -2557,7 +2557,16 @@ assert_no_holder_files() {
   printf 'not-a-valid-head\n' > "$SANDBOX/main/invalid-head/.git/HEAD"
   cp "$SANDBOX/main/.git/config" "$SANDBOX/main/invalid-head/.git/config"
   mkdir -p "$SANDBOX/main/invalid-gitfile"
-  printf 'not-a-gitfile\n' > "$SANDBOX/main/invalid-gitfile/.git"
+  printf '%s\n' "$SANDBOX/main/.git" > "$SANDBOX/main/invalid-gitfile/.git"
+  git init -q "$SANDBOX/badsection"
+  printf '[user]\n\tname = x\n[core] bare = true\n' >> "$SANDBOX/badsection/.git/config"
+  mkdir -p "$SANDBOX/commondir-dotgit/.git/objects" "$SANDBOX/commondir-dotgit/.git/refs"
+  printf 'ref: refs/heads/main\n' > "$SANDBOX/commondir-dotgit/.git/HEAD"
+  cp "$SANDBOX/main/.git/config" "$SANDBOX/commondir-dotgit/.git/config"
+  printf '%s\n' "$SANDBOX/main/.git" > "$SANDBOX/commondir-dotgit/.git/commondir"
+  mkdir -p "$SANDBOX/no-objects/.git"
+  printf 'ref: refs/heads/main\n' > "$SANDBOX/no-objects/.git/HEAD"
+  cp "$SANDBOX/main/.git/config" "$SANDBOX/no-objects/.git/config"
   mkdir -p "$SANDBOX/sym-dotgit"
   ln -s "$SANDBOX/main/.git" "$SANDBOX/sym-dotgit/.git"
   git -C "$SANDBOX/main" worktree add -q -b inwt "$SANDBOX/inwt"
@@ -2638,9 +2647,9 @@ assert_no_holder_files() {
       no warnings "redefine";
       local *_pp_bounded = sub { die "unexpected _pp_bounded fallback in " . Cwd::getcwd() . "\n" };
       chdir($case->[0]) or die $!;
-      my ($repo, $wt) = gate_identity();
-      die "$case->[0]: got=" . ($repo // "<undef>") . "," . ($wt // "<undef>") . "\n"
-        unless defined $repo && $repo eq $want_id && defined $wt && $wt eq $case->[1];
+      my ($repo, $wt, $settled, $cerr) = gate_identity();
+      die "$case->[0]: got=" . ($repo // "<undef>") . "," . ($wt // "<undef>") . "," . ($settled // "<undef>") . "," . ($cerr // "<undef>") . "\n"
+        unless defined $repo && $repo eq $want_id && defined $wt && $wt eq $case->[1] && $settled == 1 && $cerr == 0;
     }
 
     # Parity table for fail-closed fast-path guards: _git_identity_fast() must return
@@ -2663,6 +2672,9 @@ assert_no_holder_files() {
       ["$sb/contcfg", 1],
       ["$sb/main/invalid-head", 1],
       ["$sb/main/invalid-gitfile", 0],
+      ["$sb/badsection", 0],
+      ["$sb/commondir-dotgit", 1],
+      ["$sb/no-objects", 0],
       ["$sb/sym-dotgit", 1],
       ["$sb/inwt/wt-gitdir", 0],
       ["$sb/inwt/wt-gitdir/logs", 0],
@@ -2677,9 +2689,13 @@ assert_no_holder_files() {
       chdir($dir) or die $!;
       my $fast = _git_identity_fast();
       die "fast path claimed $dir ($fast)\n" if defined $fast;
-      my ($repo, $wt) = gate_identity();
+      my ($repo, $wt, $settled, $cerr) = gate_identity();
       my $got_pair = (defined $repo ? $repo : "<undef>") . "|" . (defined $wt ? $wt : "<undef>");
       die "parity mismatch in $dir: got=$got_pair want=$want_pair\n" unless $got_pair eq $want_pair;
+      my $is_fatal_cfg = ($dir =~ m{/(?:badext|badver|invalid-gitfile)\z}) ? 1 : 0;
+      my ($want_s, $want_c) = $is_fatal_cfg ? (0, 1) : (1, 0);
+      die "tuple mismatch in $dir: settled=$settled cerr=$cerr want=$want_s,$want_c\n"
+        unless defined $settled && defined $cerr && $settled == $want_s && $cerr == $want_c;
     }
 
     # Cross-device filesystem boundaries ($cur_st[0] != $dev) and foreign-UID ownership
@@ -2706,9 +2722,125 @@ assert_no_holder_files() {
     # TRELLIS_HEAVY_TEST_GIT bypasses the fast path so git fault-injection hooks stay authoritative.
     chdir("$sb/linked") or die $!;
     $override = "/nonexistent-git-override";
-    my @over = gate_identity();
-    die "expected override failure, got=@over\n" if @over;
+    my ($over_repo, $over_wt, $over_settled, $over_cerr) = gate_identity();
+    die "expected override completed-error, got=" . ($over_repo // "<undef>") . "," . ($over_wt // "<undef>") . "," . ($over_settled // "<undef>") . "," . ($over_cerr // "<undef>") . "\n"
+      if defined $over_repo || defined $over_wt || ($over_settled // 1) != 0 || ($over_cerr // 0) != 1;
     print "ok\n";
   ' "$REPO_ROOT/scripts/lib/heavy-supervisor.pl" "$SANDBOX"
   [ "$status" -eq 0 ] && [ "$output" = "ok" ] || { echo "status=$status $output"; false; }
+}
+
+@test "a transient git timeout during startup repo identity probe recovers on poll without failing open" {
+  gate_fixture
+  cat > "$SANDBOX/bin/slow-git" <<EOF
+#!/bin/sh
+mode="\$(cat '$SANDBOX/git-mode' 2>/dev/null || echo ok)"
+printf '%s\n' "\$mode" >> '$SANDBOX/git-calls'
+case "\$mode" in
+  stall-once)
+    printf 'ok\n' > '$SANDBOX/git-mode'
+    sleep 3
+    ;;
+  stall)
+    sleep 3
+    ;;
+  not-repo)
+    printf 'fatal: not a git repository (or any of the parent directories): .git\n' >&2
+    exit 128
+    ;;
+  oom-128)
+    printf 'fatal: Out of memory, malloc failed (tried to allocate 4096 bytes)\n' >&2
+    exit 128
+    ;;
+  exit-1)
+    exit 1
+    ;;
+esac
+[ -x /usr/bin/git ] && exec /usr/bin/git "\$@" || exec /bin/git "\$@"
+EOF
+  chmod 755 "$SANDBOX/bin/slow-git"
+
+  # 0. A stub git exiting 128 with an unrelated fatal error (e.g. OOM) is NOT
+  #    settled as a non-repo and is NOT admitted as an unattributed primary at cap 2.
+  rm -f "$SANDBOX/git-calls" "$SANDBOX/oom-primary.ran"
+  printf 'oom-128\n' > "$SANDBOX/git-mode"
+  cd "$SANDBOX/first"
+  env TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git" "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate \
+    -- touch "$SANDBOX/oom-primary.ran" > "$SANDBOX/oom-primary.out" 2>&1 3>&- &
+  local oom_primary=$!
+  PIDS+=("$oom_primary")
+  cd - >/dev/null
+  wait_for_grep 'reason=probe-unknown (repo identity unavailable)' "$SANDBOX/oom-primary.out" 150
+  local tries=100
+  while [ "$(wc -l < "$SANDBOX/git-calls" 2>/dev/null | tr -d '[:space:]')" -lt 2 ] && [ "$tries" -gt 0 ]; do
+    sleep 0.05
+    tries=$((tries - 1))
+  done
+  [ "$(wc -l < "$SANDBOX/git-calls" 2>/dev/null | tr -d '[:space:]')" -ge 2 ] || { cat "$SANDBOX/git-calls"; false; }
+  [ ! -e "$SANDBOX/oom-primary.ran" ]
+  kill -TERM "$oom_primary"
+  wait "$oom_primary" || [ "$?" -eq 143 ]
+  [ ! -e "$SANDBOX/oom-primary.ran" ]
+
+  # 0b. Completed probe errors (e.g. exit 1 / safe.directory) at cap 2 with
+  #     nothing held wait for the bounded failure count, then fall back to an
+  #     unattributed primary (while overflow still fails closed).
+  rm -f "$SANDBOX/git-calls" "$SANDBOX/err-primary.ran"
+  printf 'exit-1\n' > "$SANDBOX/git-mode"
+  cd "$SANDBOX/first"
+  env TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git" TRELLIS_HEAVY_TEST_IDENTITY_FAIL_CAP=3 \
+    "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate \
+    -- touch "$SANDBOX/err-primary.ran" > "$SANDBOX/err-primary.out" 2>&1 3>&- &
+  local err_primary=$!
+  PIDS+=("$err_primary")
+  cd - >/dev/null
+  wait_for_file "$SANDBOX/err-primary.ran" 40
+  wait "$err_primary"
+  grep -qF 'reason=probe-unknown (repo identity unavailable)' "$SANDBOX/err-primary.out" || { cat "$SANDBOX/err-primary.out"; false; }
+  grep -qF 'admitted process-gate primary on slot-0' "$SANDBOX/err-primary.out" || { cat "$SANDBOX/err-primary.out"; false; }
+  [ "$(wc -l < "$SANDBOX/git-calls" | tr -d '[:space:]')" -eq 3 ] || { cat "$SANDBOX/git-calls"; false; }
+
+  # 1. Primary admission at cap=2 waits out a transient startup git timeout so
+  #    it publishes its verified repo identity and permits a second repo's gate.
+  printf 'stall-once\n' > "$SANDBOX/git-mode"
+  cd "$SANDBOX/first"
+  env TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git" "${HEAVY[@]}" --require-gate-protocol=2 --lane process-gate \
+    -- sh -c 'touch "$1"; exec sleep 60' _ "$SANDBOX/a" > "$SANDBOX/primary.out" 2>&1 3>&- &
+  local primary=$!
+  PIDS+=("$primary")
+  cd - >/dev/null
+  wait_for_file "$SANDBOX/a" 150
+
+  # 2. Fail-closed while git stalls past the 2 s probe bound: must deny with
+  #    probe-unknown (repo identity unavailable), never admit.
+  printf 'stall\n' > "$SANDBOX/git-mode"
+  expect_overflow stalled second probe-unknown TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git"
+  grep -qF 'reason=probe-unknown (repo identity unavailable)' "$SANDBOX/stalled.out" || { cat "$SANDBOX/stalled.out"; false; }
+
+  # 3. Startup timeout followed by healthy git on poll: recovers and reaches the
+  #    real disk denial (the exact d22cap flake under load ~38) and admission.
+  printf 'healthy 0 disk 23068672/482766932\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  printf 'stall-once\n' > "$SANDBOX/git-mode"
+  expect_overflow d22recover second disk TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git"
+  grep -qF 'reason=disk (free 22.0 GiB < floor 23.0 GiB, 5% of 460.4 GiB)' "$SANDBOX/d22recover.out" || { cat "$SANDBOX/d22recover.out"; false; }
+
+  printf 'healthy 0\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
+  printf 'stall-once\n' > "$SANDBOX/git-mode"
+  expect_overflow admitted second admitted TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git"
+
+  # 4. Same-repo waiter whose startup identity timed out still resolves to
+  #    same-repo rather than borrowing the overflow.
+  git -C "$SANDBOX/first" worktree add -q -b sibling "$SANDBOX/linked"
+  printf 'stall-once\n' > "$SANDBOX/git-mode"
+  expect_overflow samerecover linked same-repo TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git"
+
+  # 5. Definitive non-repository LC_ALL=C stderr with exit 128 settles once and remains fail-closed.
+  rm -f "$SANDBOX/git-calls"
+  printf 'not-repo\n' > "$SANDBOX/git-mode"
+  expect_overflow broken second probe-unknown TRELLIS_HEAVY_TEST_HOLD_SKEW=1800 TRELLIS_HEAVY_TEST_GIT="$SANDBOX/bin/slow-git"
+  grep -qF 'reason=probe-unknown (repo identity unavailable)' "$SANDBOX/broken.out" || { cat "$SANDBOX/broken.out"; false; }
+  [ "$(wc -l < "$SANDBOX/git-calls" | tr -d '[:space:]')" -eq 1 ] || { cat "$SANDBOX/git-calls"; false; }
+
+  kill -TERM "$primary"
+  wait "$primary" || [ "$?" -eq 143 ]
 }

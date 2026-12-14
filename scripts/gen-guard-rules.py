@@ -202,6 +202,11 @@ def check_strings(value, where, nonempty=False):
     return value
 
 
+# Every "input": "unquoted" rule starts by matching gh in either case, so a guard
+# may skip the unquoted copy of a command without a g or G (_gr_unquoted).
+UNQUOTED_RULE_HEAD = "(^|[^A-Za-z0-9_.-])[Gg][Hh]"
+
+
 def load_destructive(doc):
     check_keys(doc, "destructive.json", ("schema_version", "guard", "description", "semantics", "rules"))
     if type(doc["schema_version"]) is not int or doc["schema_version"] != 1 or doc["guard"] != "block-destructive":
@@ -214,7 +219,8 @@ def load_destructive(doc):
     for n, rule in enumerate(doc["rules"]):
         where = f"destructive.json rules[{n}]"
         check_keys(rule, where, ("id", "effect", "match"),
-                   ("reason", "message", "message_by_engine", "ignore_case", "unless", "exempt"))
+                   ("reason", "message", "message_by_engine", "ignore_case", "unless", "exempt", "input",
+                    "loose", "or_multiline"))
         rid = rule["id"]
         if not isinstance(rid, str) or not re.fullmatch(r"[a-z0-9-]+", rid) or rid in seen:
             raise RuleError(f"{where}: id must be unique lowercase-hyphenated: {rid!r}")
@@ -239,10 +245,21 @@ def load_destructive(doc):
         else:
             raise RuleError(f"{where}: effect must be deny or warn")
         check_strings(rule["match"], f"{where} match", nonempty=True)
+        if "input" in rule and (rule["input"] != "unquoted" or "exempt" in rule
+                                or not rule["match"][0].startswith(UNQUOTED_RULE_HEAD)):
+            raise RuleError(f"{where}: input must be \"unquoted\", on a rule without an exemption whose "
+                            f"first match pattern starts {UNQUOTED_RULE_HEAD}")
+        if ("loose" in rule or "or_multiline" in rule) and ("exempt" in rule or icase or "input" in rule):
+            raise RuleError(f"{where}: loose and or_multiline go on a raw, case-sensitive rule without an exemption")
+        if "loose" in rule:
+            check_strings(rule["loose"], f"{where} loose", nonempty=True)
+        if "or_multiline" in rule and rule["or_multiline"] is not True:
+            raise RuleError(f"{where}: or_multiline is true or absent")
         check_strings(rule.get("unless", []), f"{where} unless")
         compiled = dict(rule)
         compiled["match"] = [(p, check_pattern(p, f"{where} match", icase)) for p in rule["match"]]
         compiled["unless"] = [(p, check_pattern(p, f"{where} unless", icase)) for p in rule.get("unless", [])]
+        compiled["loose"] = [check_pattern(p, f"{where} loose") and p for p in rule.get("loose", [])]
         if "exempt" in rule:
             ex = rule["exempt"]
             check_keys(ex, f"{where} exempt", ("engines", "allowed_commands", "command_prefixes",
@@ -287,13 +304,11 @@ def load_reread(doc):
     if doc["schema_version"] != 1 or doc["guard"] != "reread-guard":
         raise RuleError("reread.json: schema_version 1, guard reread-guard expected")
     budget = doc["warn_budget"]
-    check_keys(budget, "reread.json warn_budget", ("default", "by_level"))
-    # The block fires at every autonomy level; a budget of 0 would skip the
-    # warns that must precede it (locked decision #2).
-    values = [budget["default"], *budget["by_level"].values()]
-    if any(not isinstance(v, int) or isinstance(v, bool) or v < 1 for v in values) or \
-            any(k not in ("1", "2", "3", "4", "5") for k in budget["by_level"]):
-        raise RuleError("reread.json warn_budget: levels 1-5, budgets of at least 1")
+    check_keys(budget, "reread.json warn_budget", ("default",))
+    # The warn budget is flat (1.7.0: no per-level entries); a budget of 0
+    # would skip the warns that must precede the block (locked decision #2).
+    if not isinstance(budget["default"], int) or isinstance(budget["default"], bool) or budget["default"] < 1:
+        raise RuleError("reread.json warn_budget: flat budget of at least 1")
     messages = doc["messages"]
     check_keys(messages, "reread.json messages", ("warn", "block"))
     for name, allowed in (("warn", {"path", "count", "budget"}), ("block", {"path"})):
@@ -361,11 +376,16 @@ def render_destructive(rules):
         "}",
         "",
         "_gr_destructive_rules() {",
+        "  _gr_cmd=$2",
         "  _gr_lines_of \"$2\"",
     ]
     icase = False
+    unquoted = False
     for n, rule in enumerate(rules):
         out.append(f"  # {rule['id']}")
+        if (rule.get("input") == "unquoted") != unquoted:
+            unquoted = not unquoted
+            out.append("  _gr_unquoted \"$2\"; _gr_lines_of \"$_gr_unq\"" if unquoted else "  _gr_lines_of \"$2\"")
         if rule.get("ignore_case", False) != icase:
             icase = not icase
             out.append(f"  _gr_icase {int(icase)}")
@@ -381,8 +401,11 @@ def render_destructive(rules):
                 f"      {sh(' '.join(exempt['refuse_short_flags']))}",
                 "  fi",
             ]
-        cond = " && ".join([match_call(p, t) for p, t in rule["match"]] +
-                           [f"! {match_call(p, t)}" for p, t in rule["unless"]])
+        matches = [match_call(p, t) for p, t in rule["match"]]
+        if rule.get("or_multiline"):
+            matches = ["{ [ \"${#_gr_lines[@]}\" -gt 1 ] || { " + " && ".join(matches) + "; }; }"]
+        cond = " && ".join(matches + [f"! {match_call(p, t)}" for p, t in rule["unless"]] +
+                           [f"_gr_loose_m {sh(p)}" for p in rule["loose"]])
         out.append(f"  if {cond}; then")
         if rule["effect"] == "deny":
             out += [
@@ -403,7 +426,7 @@ def render_destructive(rules):
             else:
                 out.append(f"    printf '%s\\n' {sh(rule['message'])} >&2")
         out.append("  fi")
-        if exempt and n + 1 < len(rules):
+        if exempt and n + 1 < len(rules) and rules[n + 1].get("input") != "unquoted":
             out.append("  _gr_lines_of \"$2\"")
     out += ["  return 1", "}"]
     return out
@@ -411,20 +434,11 @@ def render_destructive(rules):
 
 def render_reread(reread):
     budget = reread["budget"]
-    by_value = {}
-    for level, value in sorted(budget["by_level"].items()):
-        by_value.setdefault(value, []).append(level)
     markers = reread["markers"]
     out = [
-        "# _gr_reread_budget <autonomy-level> — GR_BUDGET = warns allowed before a block.",
+        "# _gr_reread_budget — GR_BUDGET = warns allowed before a block (flat).",
         "_gr_reread_budget() {",
-        "  case $1 in",
-    ]
-    for value, levels in by_value.items():
-        out.append(f"    {'|'.join(levels)}) GR_BUDGET={value} ;;")
-    out += [
-        f"    *) GR_BUDGET={budget['default']} ;;",
-        "  esac",
+        f"  GR_BUDGET={budget['default']}",
         "}",
         "",
         "# _gr_reread_warn_msg <path> <count> <budget> — GR_MSG = the warn advisory.",

@@ -189,7 +189,7 @@ Write a high-quality, general-purpose solution. Implement logic that works corre
 Report every issue you find, including ones you are uncertain about or consider low-severity. Do not filter for importance or confidence at this stage — a separate step does that. For each finding, include your confidence level and an estimated severity so a downstream filter can rank them.
 ```
 
-**On removing verification scaffolding** (corpus §2.1). Prompt-level nagging — "double-check your answer", "re-verify before responding", "include a final verification step" — over-fires on this generation and should be **deleted**, not softened. Note this inverts a standard prompting best practice, so a prompt library that applies "ask Claude to self-check" uniformly needs a carve-out here. **This does not apply to deterministic gates.** `post-edit-verify`, `stop-verify`, `spec-gate`, and the push gate are mechanisms, not prompts; they stay as deterministic checks. The distinction is: if a human can't skip it, it isn't scaffolding.
+**On removing verification scaffolding** (corpus §2.1). Prompt-level nagging — "double-check your answer", "re-verify before responding", "include a final verification step" — over-fires on this generation and should be **deleted**, not softened. Note this inverts a standard prompting best practice, so a prompt library that applies "ask Claude to self-check" uniformly needs a carve-out here. **This does not apply to deterministic gates.** `post-edit-verify`, `stop-verify`, and the push gate are mechanisms, not prompts; they stay as deterministic checks. The distinction is: if a human can't skip it, it isn't scaffolding.
 
 ## 7. Long-horizon and multi-window work
 
@@ -297,5 +297,5 @@ capability unverified here).
 
 - **API-only mechanics.** Prefill migration, sampling parameters, thinking configuration, max-output-token sizing, and `output_config.effort` are Messages-API concerns. Trellis steers Claude Code, where effort is the `effortLevel` setting (§1) and thinking is adaptive automatically — none of these are actionable here. Projects that call the API directly should use the bundled `claude-api` skill, which tracks the current request surface.
 - **`alwaysThinkingEnabled: true` in the template.** Over-trigger risk given Trellis's large injected system prompt (§1).
-- **Removing the deterministic gates.** The guidance to strip verification scaffolding (§6) targets prompt-level nagging. `post-edit-verify`, `stop-verify`, `spec-gate`, the push gate, and the loop-safety ceilings are mechanisms, not prompts. They stay.
+- **Removing the deterministic gates.** The guidance to strip verification scaffolding (§6) targets prompt-level nagging. `post-edit-verify`, `stop-verify`, the push gate, and the loop-safety ceilings are mechanisms, not prompts. They stay.
 - **The long pre-4.8 `frontend-design` snippet.** Deprecated for this generation (§8).

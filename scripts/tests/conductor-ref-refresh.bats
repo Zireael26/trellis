@@ -77,7 +77,7 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: "sol",
+    authorAgent: "ultra-carbon-medium",
     reviewerAgent: "deepseek",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
@@ -89,7 +89,7 @@ json_assert() {
   }')"
   run_recipe "$args"
   json_assert "!r.error && r.result.routing_status === \"routed\" && r.result.auto_execute_hold === false && r.result.reviews.length === 1 && r.result.executions.length === 1 && r.result.executions[0].pr_url === \"https://github.com/example/repo/pull/7\""
-  json_assert "(() => { const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); const rv=r.prompts.find(p=>p.opts.label===\"review:alpha\"); const ex=r.prompts.find(p=>p.opts.label===\"execute:alpha\"); return s && rv && ex && s.opts.agentType === \"sol\" && rv.opts.agentType === \"deepseek\" && ex.opts.agentType === \"sol\" && !(\"agent\" in s.opts) && !(\"agent\" in rv.opts) && !(\"agent\" in ex.opts); })()"
+  json_assert "(() => { const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); const rv=r.prompts.find(p=>p.opts.label===\"review:alpha\"); const ex=r.prompts.find(p=>p.opts.label===\"execute:alpha\"); return s && rv && ex && s.opts.agentType === \"ultra-carbon-medium\" && rv.opts.agentType === \"deepseek\" && ex.opts.agentType === \"ultra-carbon-medium\" && !(\"agent\" in s.opts) && !(\"agent\" in rv.opts) && !(\"agent\" in ex.opts); })()"
 }
 
 @test "conductor auto-execution with same-family routing holds as DEGRADED" {
@@ -100,8 +100,8 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: "sol",
-    reviewerAgent: "terra-medium",
+    authorAgent: "ultra-carbon-medium",
+    reviewerAgent: "ultra-neon-high",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -183,7 +183,7 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    roles: {implementer: {chosen:{agent:"sol", model:"openai-codex/gpt-5.6-sol:xhigh", provider:"openai-codex"}}, reviewer: {chosen:{agent:"deepseek", model:"opencode-go/deepseek-v4.1-flash:xhigh", provider:"opencode-go"}}},
+    roles: {implementer: {chosen:{agent:"ultra-carbon-medium", model:"google-ai-ultra/gemini-4-carbon:medium", provider:"google-ai-ultra"}}, reviewer: {chosen:{agent:"deepseek", model:"opencode-go/deepseek-v4.1-flash:xhigh", provider:"opencode-go"}}},
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
       rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
@@ -193,7 +193,7 @@ json_assert() {
     }
   }')"
   run_recipe "$args3"
-  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"sol\""
+  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"ultra-carbon-medium\""
 
   # unknown family also holds
   local unknownArgs
@@ -203,7 +203,7 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: "sol",
+    authorAgent: "ultra-carbon-medium",
     reviewerAgent: "unknown-agent",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
@@ -215,10 +215,16 @@ json_assert() {
   json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"unknown-family\" && r.result.auto_execute_hold === true"
 
   # Stale resolver input cannot revive a retired seat by supplying its family.
-  local retiredArgs
+  local retiredArgs retiredGptArgs
   retiredArgs="$(jq -c '.reviewerAgent = "hydrogen-high" | .reviewerFamily = "google"' <<<"$unknownArgs")"
   run_recipe "$retiredArgs"
   json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"retired-agent\" && r.result.auto_execute_hold === true && !r.prompts.some(p=>p.opts.agentType===\"hydrogen-high\")"
+  # Every retired GPT seat name stays retired as reviewer, even with its family supplied.
+  for retired_gpt in sol sol-low sol-medium sol-xhigh sol-max sol-ro sol-rw terra-low terra-medium astra astra-medium astra-ro; do
+    retiredGptArgs="$(jq -c --arg agent "$retired_gpt" '.reviewerAgent = $agent | .reviewerFamily = "openai"' <<<"$unknownArgs")"
+    run_recipe "$retiredGptArgs"
+    json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"retired-agent\" && r.result.auto_execute_hold === true && !r.prompts.some(p=>p.opts.agentType===\"$retired_gpt\")"
+  done
 
   # custom unknown agent with explicit family is allowed
   local customArgs
@@ -251,7 +257,7 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: "sol",
+    authorAgent: "ultra-carbon-medium",
     reviewerAgent: "deepseek",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
@@ -262,7 +268,7 @@ json_assert() {
     }
   }')"
   run_recipe "$routedArgs"
-  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"spec:alpha\").opts.agentType === \"sol\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"sol\""
+  json_assert "!r.error && r.result.routing_status === \"routed\" && r.prompts.find(p=>p.opts.label===\"spec:alpha\").opts.agentType === \"ultra-carbon-medium\" && r.prompts.find(p=>p.opts.label===\"review:alpha\").opts.agentType === \"deepseek\" && r.prompts.find(p=>p.opts.label===\"execute:alpha\").opts.agentType === \"ultra-carbon-medium\""
 
   # propose-only Auto-spec must inherit (no agentType) even with routed agents absent
   proposeArgs="$(jq -nc --arg sha "$SHA" '{
@@ -279,14 +285,14 @@ json_assert() {
   run_recipe "$proposeArgs"
   json_assert "!r.error && r.result.routing_status === \"inherit\" && r.result.auto_execute_hold === false && r.result.reviews.length === 0 && (()=>{const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); return s && !(\"agentType\" in s.opts);})()"
 
-  # family-mismatch: known agent sol is openai but claimed as anthropic => DEGRADED
+  # family-mismatch: known agent ultra-carbon-medium is google but claimed as anthropic => DEGRADED
   mismatchArgs="$(jq -nc --arg sha "$SHA" '{
     today: "2026-07-14",
     backlogPath: "/private/tasks/personal/conductor/backlog.json",
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: "sol",
+    authorAgent: "ultra-carbon-medium",
     reviewerAgent: "deepseek",
     authorFamily: "anthropic",
     __agentOutputByLabel: {
@@ -299,7 +305,7 @@ json_assert() {
   json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"family-mismatch\" && r.result.auto_execute_hold === true && !r.prompts.some(p=>p.opts.label===\"review:alpha\")"
   json_assert "r.logs.some(l=>l.includes(\"DEGRADED\") && l.includes(\"family-mismatch\"))"
 
-  # sol/terra-medium cannot be spoofed as different families via explicit override
+  # ultra-carbon-medium/ultra-neon-high cannot be spoofed as different families via explicit override
   local spoofArgs
   spoofArgs="$(jq -nc --arg sha "$SHA" '{
     today: "2026-07-14",
@@ -307,9 +313,9 @@ json_assert() {
     registryPath: "/private/tasks/personal/conductor/snapshot.json",
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: "sol",
-    reviewerAgent: "terra-medium",
-    authorFamily: "openai",
+    authorAgent: "ultra-carbon-medium",
+    reviewerAgent: "ultra-neon-high",
+    authorFamily: "google",
     reviewerFamily: "anthropic",
     __agentOutputByLabel: {
       "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},

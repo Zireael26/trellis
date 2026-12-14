@@ -8,8 +8,6 @@ bats core-rules/codex/hooks/tests/hookspath-guard.bats	10
 bats core-rules/codex/hooks/tests/reread-guard.bats	22
 bats core-rules/codex/hooks/tests/session-context-autonomy.bats	4
 bats core-rules/codex/hooks/tests/stop-verify-receipts.bats	22
-bats core-rules/codex/hooks/tests/stop-verify-rollout.bats	7
-bats core-rules/codex/hooks/tests/turn-baseline.bats	59
 bats core-rules/hooks/tests/aeo-gate-warn.bats	14
 bats core-rules/hooks/tests/block-destructive.bats	11
 bats core-rules/hooks/tests/code-reviewer-ladder.bats	6
@@ -36,8 +34,6 @@ bats core-rules/hooks/tests/session-context.bats	30
 bats core-rules/hooks/tests/session-start.bats	10
 bats core-rules/hooks/tests/skill-preload-guard.bats	40
 bats core-rules/hooks/tests/slop-tripwire.bats	13
-bats core-rules/hooks/tests/spec-gate-cache.bats	21
-bats core-rules/hooks/tests/spec-gate-defbranch-memo.bats	5
 bats core-rules/hooks/tests/stop-verify-active.bats	33
 bats core-rules/hooks/tests/stop-verify-dependencies.bats	118
 bats core-rules/hooks/tests/stop-verify-flagged.bats	192
@@ -47,16 +43,13 @@ bats core-rules/hooks/tests/stop-verify-reuse.bats	1612
 bats core-rules/hooks/tests/stop-verify.bats	60
 bats core-rules/hooks/tests/task-context.bats	10
 bats core-rules/hooks/tests/task-state.bats	20
-bats core-rules/hooks/tests/turn-baseline.bats	731
 bats core-rules/hooks/tests/ui-verify.bats	56
 bats core-rules/hooks/tests/verification-bash.bats	21
 bats core-rules/hooks/tests/verification-receipt.bats	334
 bats core-rules/hooks/tests/worktree-hooks.bats	220
 bats core-rules/skills/anti-slop/tests/profile-fixtures.bats	9
-bats core-rules/skills/execute/tests/dual-dialect.bats	4
 bats core-rules/skills/herdr-foreman/tests/accept-branch-receipt.bats	10
 bats core-rules/skills/herdr-foreman/tests/foreman-start-hc.bats	66
-bats core-rules/skills/process-gate/tests/check-analyze.bats	12
 bats core-rules/skills/process-gate/tests/check-bypass.bats	903
 bats core-rules/skills/process-gate/tests/check-docs.bats	116
 bats core-rules/skills/process-gate/tests/check-pr-branch-size.bats	157
@@ -194,7 +187,6 @@ bats scripts/tests/gate-queue.bats	6
 bats scripts/tests/gate-verdict-guard.bats	11
 bats scripts/tests/gate-verdict.bats	509
 bats scripts/tests/git-mutation-fence.bats	15
-bats scripts/tests/gpt6-roster-sweep.bats	2
 bats scripts/tests/group-plan-lease.bats	12
 bats scripts/tests/guard-registration-health.bats	212
 bats scripts/tests/harness-capability-observation.bats	3
@@ -214,7 +206,6 @@ bats scripts/tests/hook-passthrough-shims.bats	181
 bats scripts/tests/hygiene-common.bats	86
 bats scripts/tests/install-commit-hooks.bats	3
 bats scripts/tests/install-disk-janitor-launchd.bats	23
-bats scripts/tests/install-pi-web-search.bats	11
 bats scripts/tests/lane-freshness.bats	1
 bats scripts/tests/launcher-exec-snapshot.bats	164
 bats scripts/tests/launcher-remote-transport.bats	1
@@ -236,6 +227,7 @@ bats scripts/tests/native-cargo-home.bats	29
 bats scripts/tests/native-hooks-delivery.bats	835
 bats scripts/tests/native-pair-acl.bats	0
 bats scripts/tests/native-stage-scope.bats	112
+bats scripts/tests/no-openai-routes.bats	2
 bats scripts/tests/non-trellis-inert.bats	43
 bats scripts/tests/onboard-project.bats	6
 bats scripts/tests/orchestrate-meta-mirror.bats	1
@@ -246,9 +238,7 @@ bats scripts/tests/pi-attachment.bats	454
 bats scripts/tests/pi-dispatch-parity.bats	33
 bats scripts/tests/pi-guide-parity.bats	18
 bats scripts/tests/pi-spill-watchdog.bats	4
-bats scripts/tests/pi-turn-baseline.bats	177
 bats scripts/tests/pi-version.bats	8
-bats scripts/tests/pi-web-search.bats	96
 bats scripts/tests/portable-home-registry-release.bats	252
 bats scripts/tests/portable-policy.bats	8
 bats scripts/tests/post-checkout-fastpath-state.bats	845
@@ -318,9 +308,7 @@ bats scripts/tests/skill-eval-v2.bats	14
 bats scripts/tests/skill-frontmatter-identity.bats	5
 bats scripts/tests/skill-size.bats	34
 bats scripts/tests/skills-command.bats	8
-bats scripts/tests/spec-gate-diff-base.bats	117
-bats scripts/tests/spec-gate-differential.bats	18
-bats scripts/tests/spec-gate.bats	73
+bats scripts/tests/spec-skill.bats	4
 bats scripts/tests/stage-weights.bats	1
 bats scripts/tests/stop-checks-fast-host.bats	2
 bats scripts/tests/suite-coverage.bats	22
@@ -362,7 +350,6 @@ bats scripts/tests/w2-empty-selectors.bats	5
 bats scripts/tests/w2-fastpath-claude.bats	109
 bats scripts/tests/w2-hook-sidecar.bats	2
 bats scripts/tests/w2-mirror-failures.bats	1
-bats scripts/tests/w2-pi-search-installer.bats	0
 bats scripts/tests/w2-preset-status.bats	0
 bats scripts/tests/w2-registry-io.bats	1
 bats scripts/tests/w2-registry-validation.bats	0
@@ -385,7 +372,6 @@ bats scripts/tests/worktree-migrate-classify.bats	83
 bats scripts/tests/worktree-migrate-preserve.bats	29
 bats scripts/tests/worktree-migrate.bats	13
 bats scripts/tests/worktree-wrapper.bats	112
-cargo test native/trellis-hooks/tests/baseline_concurrency.rs	22
 cargo test native/trellis-hooks/tests/contract.rs	96
 cargo test native/trellis-hooks/tests/events.rs	1537
 cargo test native/trellis-hooks/tests/optional_locks.rs	20
@@ -410,7 +396,6 @@ node --test core-rules/pi/tests/session-boundaries.test.mjs	2
 node --test core-rules/pi/tests/shared-rule-parity.test.mjs	1
 node --test core-rules/pi/tests/skill-budget-parity.test.mjs	0
 node --test core-rules/pi/tests/task-compact-context.test.mjs	3
-node --test core-rules/pi/tests/turn-baseline.test.mjs	0
 recipe routing lint	0
 shellcheck (CI scope, severity=warning)	272
 prose line citations	1

@@ -46,8 +46,8 @@ LIVE_CANON="$(CDPATH= cd "$REPO_ROOT" && pwd -P)"
 
 # The full canonical inheritance surface a healthy project carries. Kept in
 # lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in health-checks.sh.
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -83,9 +83,7 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical documents the hook-recorded receipt (Tier-0
-  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
-  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
+  printf '# Parent engineering rules\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -272,7 +270,7 @@ EOF
   printf '# fixture rules\n' > "$PORTABLE_RELEASE_PAYLOAD/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" \
       > "$PORTABLE_RELEASE_PAYLOAD/core-rules/commands/$command_name.md"
   done
@@ -775,7 +773,6 @@ copy_show_config_into() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"manifest:              invalid portable policy"* ]] || { echo "$output"; false; }
   [[ "$output" == *"selected fleet:        personal"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"=== Resolved autonomy level (this turn) ==="* ]] || { echo "$output"; false; }
 }
 
 @test "portable show-config rejects a schema-valid owner with mismatched registry identity" {
@@ -790,7 +787,7 @@ copy_show_config_into() {
   [[ "$output" != *"valid strict local attachment"* ]] || { echo "$output"; false; }
 }
 
-@test "portable show-config renders autonomy from verified attachment policy" {
+@test "portable show-config renders no autonomy sections (1.7.0 two-list policy)" {
   build_portable_doctor_home
   prepare_portable_attachment
   jq '.presets = ["strict"]' "$PORTABLE_PROJECT/.trellis.json" > "$PORTABLE_PROJECT/.trellis.json.next"
@@ -800,14 +797,11 @@ copy_show_config_into() {
 
   run_portable_show_config
 
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"policy source:         verified immutable attachment payload $PORTABLE_RELEASE_PAYLOAD"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"strict: default=L4 ceiling=L2"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"session override:      L5"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"requested level:       L5"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"effective level:       L2 (Cautious)"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"effective ceiling:     L2"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"limiting preset:       strict"* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"presets:               strict"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Active preset autonomy"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Resolved autonomy level"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"autonomy override:"* ]] || { echo "$output"; false; }
 }
 
 @test "portable show-config verifies render context from the owner rather than caller HOME" {
@@ -829,7 +823,7 @@ copy_show_config_into() {
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"attachment:            valid strict local attachment"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"policy source:         verified immutable attachment payload $PORTABLE_RELEASE_PAYLOAD"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Active preset autonomy"* ]] || { echo "$output"; false; }
 }
 
 # ===========================================================================

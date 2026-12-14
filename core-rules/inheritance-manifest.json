@@ -178,15 +178,6 @@
           ]
         },
         {
-          "source": "core-rules/commands/surgical.md",
-          "destination": ".agents/workflows/surgical.md",
-          "consumers": [
-            "antigravity",
-            "codex",
-            "pi"
-          ]
-        },
-        {
           "source": "core-rules/commands/lean-sweep.md",
           "destination": ".agents/workflows/lean-sweep.md",
           "consumers": [
@@ -267,11 +258,6 @@
           "executable": true
         },
         {
-          "source": "core-rules/hooks/lib/turn-baseline-core.sh",
-          "destination": ".codex/hooks/lib/turn-baseline-core.sh",
-          "executable": true
-        },
-        {
           "source": "core-rules/hooks/lib/reread-guard-core.sh",
           "destination": ".codex/hooks/lib/reread-guard-core.sh",
           "executable": true
@@ -307,11 +293,6 @@
           "executable": true
         },
         {
-          "source": "core-rules/hooks/lib/spec-gate-core.sh",
-          "destination": ".codex/hooks/lib/spec-gate-core.sh",
-          "executable": true
-        },
-        {
           "source": "core-rules/hooks/lib/stop-verify-core.sh",
           "destination": ".codex/hooks/lib/stop-verify-core.sh",
           "executable": true
@@ -339,6 +320,11 @@
         {
           "source": "core-rules/hooks/lib/hookspath-check.sh",
           "destination": ".codex/hooks/lib/hookspath-check.sh",
+          "executable": true
+        },
+        {
+          "source": "core-rules/hooks/lib/resource-signals.sh",
+          "destination": ".codex/hooks/lib/resource-signals.sh",
           "executable": true
         },
         {

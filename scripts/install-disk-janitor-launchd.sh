@@ -534,10 +534,10 @@ def validate_rendered_plist(rendered, label, user_home, trellis_home, logs_dir, 
         "--norc",
     ]
     if label == "org.trellis.disk-janitor":
-        expected_arguments.extend([launcher, "disk-janitor", "--report", "--scopes", "caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts"])
+        expected_arguments.extend([launcher, "disk-janitor", "--report", "--scopes", "caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs"])
         expected_schedule = {"Hour": 3, "Minute": 30}
     elif label == "org.trellis.disk-janitor-apply":
-        expected_arguments.extend([launcher, "disk-janitor", "--apply", "--yes", "--safe-only", "--dehydrate", "--scopes", "worktrees,caches,docker,releases,release-tmp,pi,tmp"])
+        expected_arguments.extend([launcher, "disk-janitor", "--apply", "--yes", "--safe-only", "--dehydrate", "--scopes", "worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs"])
         expected_schedule = {"Hour": 4, "Minute": 0}
     elif label == "org.trellis.pi-spill-watchdog":
         expected_arguments.append(os.path.join(trellis_home, "state", "disk-janitor", "pi-spill-watchdog"))
@@ -824,7 +824,10 @@ plist_is_owned() {
   local label="$1" destination="$2"
   [ "$(plist_value "$destination" Label)" = "$label" ] || return 1
   # ProgramArguments and schedule: the one shared expectation (spec 059 R3).
-  dj_agent_matches "$destination" "$label" "$user_home" "$trellis_home" || return 1
+  # A previous release's agent (scopes-only diff) is still installer-owned:
+  # install re-renders it and uninstall may remove it.
+  dj_agent_matches "$destination" "$label" "$user_home" "$trellis_home" ||
+    [ "${DJ_AGENT_PREVIOUS_RELEASE:-0}" = 1 ] || return 1
   ! plist_value "$destination" EnvironmentVariables >/dev/null 2>&1 || return 1
   [ "$(plist_value "$destination" StandardOutPath)" = "$logs_dir/$label.log" ] || return 1
   [ "$(plist_value "$destination" StandardErrorPath)" = "$logs_dir/$label.log" ] || return 1
@@ -847,6 +850,12 @@ require_matching_janitor_agents() {
         printf 'trellis launchd: refusing to install: %s is degraded (%s)\n' "$path" "$detail" >&2
         printf 'trellis launchd: remedy:\n  %s\n' "$(dj_agent_remedy "$path")" >&2
         refused=true
+        ;;
+      stale)
+        # Previous release's agent (known-good scopes, predates
+        # context-logs): installing re-renders it, so never refuse beside
+        # it — the remedy for a stale agent is this very command.
+        continue
         ;;
       mismatch)
         printf 'trellis launchd: refusing to install: %s does not match the installer'"'"'s expected arguments and schedule (%s)\n' "$path" "$detail" >&2
@@ -989,7 +998,7 @@ install_agent() {
     local dj_script="$SCRIPT_DIR/disk-janitor.sh"
     local dry_run_rc=0 dry_run_out=""
     if [ -x "$dj_script" ]; then
-      dry_run_out="$(env TRELLIS_HOME="$trellis_home" HOME="$user_home" "$dj_script" --apply --yes --safe-only --dehydrate --scopes "worktrees,caches,docker,releases,release-tmp,pi,tmp" --dry-run 2>&1)" || dry_run_rc=$?
+      dry_run_out="$(env TRELLIS_HOME="$trellis_home" HOME="$user_home" "$dj_script" --apply --yes --safe-only --dehydrate --scopes "worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs" --dry-run 2>&1)" || dry_run_rc=$?
     else
       dry_run_rc=126
       dry_run_out="janitor script is missing or not executable: $dj_script"
@@ -1115,14 +1124,14 @@ main() {
   dj_agent_write_tool_path "$trellis_home" "$caller_path" "$caller_tmpdir" || return "$?"
 
   install_agent "$report_label" || return "$?"
-  printf '  runs: %s disk-janitor --report --scopes caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts (daily 03:30, report-only)\n' "$launcher"
+  printf '  runs: %s disk-janitor --report --scopes caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs (daily 03:30, report-only)\n' "$launcher"
   printf '  TRELLIS_HOME: %s\n' "$trellis_home"
   printf '  logs: %s/%s.log\n' "$logs_dir" "$report_label"
 
   if "$with_apply"; then
     printf '\n!! installing the NIGHTLY APPLY agent — this one DELETES worktrees.\n'
     install_agent "$apply_label" || return "$?"
-    printf '  runs: %s disk-janitor --apply --yes --safe-only --dehydrate --scopes worktrees,caches,docker,releases,release-tmp,pi,tmp (daily 04:00)\n' "$launcher"
+    printf '  runs: %s disk-janitor --apply --yes --safe-only --dehydrate --scopes worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs (daily 04:00)\n' "$launcher"
     printf '  reaps ONLY: merged + porcelain-clean + non-detached + non-secret worktrees\n'
     printf '  NEVER reaps: pushed-but-unmerged, dirty, secret-bearing, or ephemeral /private/tmp trees\n'
     printf '  logs: %s/%s.log\n' "$logs_dir" "$apply_label"

@@ -26,8 +26,8 @@ DOCTOR="$REPO_ROOT/scripts/doctor.sh"
 
 # Kept in lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in
 # health-checks.sh (same lists doctor.bats uses).
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"

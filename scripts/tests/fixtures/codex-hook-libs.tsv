@@ -19,13 +19,13 @@ reread-guard.sh	deps.sh
 reread-guard.sh	reread-guard-core.sh
 save-context-log.sh	deps.sh
 save-context-log.sh	save-context-log-core.sh
-session-context.sh	autonomy.sh
 session-context.sh	deps.sh
 session-context.sh	hookspath-check.sh
 session-context.sh	session-context-core.sh
 session-context.sh	task-context.sh
 session-context.sh	verification-receipt.sh
 session-start.sh	deps.sh
+session-start.sh	resource-signals.sh
 skill-preload-guard.sh	skill-preload.sh
 skill-preload-guard.sh	skill-size.sh
 skill-slash-guard.sh	skill-preload.sh
@@ -33,7 +33,6 @@ skill-slash-guard.sh	skill-size.sh
 slop-tripwire.sh	action-normalize.sh
 slop-tripwire.sh	deps.sh
 slop-tripwire.sh	slop-patterns.sh
-spec-gate.sh	spec-gate-core.sh
 stamp-turn.sh	deps.sh
 stop-verify.sh	deps-heavy.sh
 stop-verify.sh	stop-verify-core.sh
@@ -42,6 +41,5 @@ track-read.sh	action-normalize.sh
 track-read.sh	deps.sh
 track-read.sh	guard-rules.sh
 track-read.sh	track-read-core.sh
-turn-baseline.sh	turn-baseline-core.sh
 ui-verify.sh	deps.sh
 ui-verify.sh	ui-verify-core.sh

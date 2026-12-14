@@ -86,7 +86,7 @@ PY
     and ([.artifacts[] | select(.destination == ".agents/AGENTS.md")] | length) == 0
     and ([.artifacts[] | select(.destination == ".claude/rules/trellis.md" and .source == "core-rules/AGENTS.md")] | length) == 1
     and ([.artifacts[] | select(.destination == ".agents/rules/trellis.md" and .source == "core-rules/AGENTS.md")] | length) == 1
-    and ([.artifacts[] | select(.destination == ".codex/hooks/lib/spec-gate-core.sh" and .source == "core-rules/hooks/lib/spec-gate-core.sh")] | length) == 1
+    and ([.artifacts[] | select(.destination | contains("spec-gate"))] | length) == 0
     and ([.artifacts[] | select(.kind == "symlink" and .source == "core-rules/hooks/lib/reread-guard-core.sh") | .destination] | sort) == [
       ".claude/hooks/lib/reread-guard-core.sh",
       ".codex/hooks/lib/reread-guard-core.sh"
@@ -108,7 +108,6 @@ PY
       ".agents/workflows/primer-refresh.md",
       ".agents/workflows/primer.md",
       ".agents/workflows/red-team.md",
-      ".agents/workflows/surgical.md",
       ".agents/workflows/test-cleanup.md"
     ]
     and ([.artifacts[] | select(.harness == "pi")] | length) == 0
@@ -426,7 +425,7 @@ PY
     and ([.artifacts[] | select(.destination == ".agents/AGENTS.md" and .source == "core-rules/AGENTS.md" and .deferrable == false)] | length) == 1
     and ([.artifacts[] | select(.destination == ".agents/hooks.json" and .kind == "render" and .template == "core-rules/templates/agy-hooks.local.json" and .merge == "explicit-json")] | length) == 1
     and ([.artifacts[] | select(.destination | startswith(".agents/skills/"))] | length) > 0
-    and ([.artifacts[] | select(.destination | startswith(".agents/workflows/"))] | length) == 9
+    and ([.artifacts[] | select(.destination | startswith(".agents/workflows/"))] | length) == 8
     and ([.artifacts[] | select(.destination == ".agents/primers/INDEX.md")] | length) == 1
     and ([.artifacts[] | select(.destination | (startswith(".pi/") or startswith(".agents/agents/") or . == ".agents/rules/trellis.md" or . == ".opencode/opencode.json" or . == "AGENTS.md"))] | length) == 0
   ' >/dev/null
@@ -651,15 +650,15 @@ PY
   external_skill="$SANDBOX/external-skill"
   mkdir -p "$external_skill"
   printf '# external\n' > "$external_skill/SKILL.md"
-  rm -rf "$PAYLOAD/core-rules/skills/clarify"
-  ln -s "$external_skill" "$PAYLOAD/core-rules/skills/clarify"
+  rm -rf "$PAYLOAD/core-rules/skills/debrief"
+  ln -s "$external_skill" "$PAYLOAD/core-rules/skills/debrief"
 
   run_plan --harness claude
   [ "$status" -eq 4 ]
   [[ "$output" == *"source symlink escapes immutable payload"* ]] || { echo "$output"; false; }
 
-  rm "$PAYLOAD/core-rules/skills/clarify"
-  ln -s "spec" "$PAYLOAD/core-rules/skills/clarify"
+  rm "$PAYLOAD/core-rules/skills/debrief"
+  ln -s "spec" "$PAYLOAD/core-rules/skills/debrief"
 
   run_plan --harness claude
   [ "$status" -eq 4 ]
@@ -756,8 +755,9 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   printf '%s\n' "$output" | jq -e --argjson shadowed "$shadowed" '
     ([.artifacts[] | select(.destination as $d | $shadowed | index($d))] | length) == 0
-    and ([.artifacts[] | select(.destination == ".claude/skills/clarify" and .source == "core-rules/skills/clarify")] | length) == 1
-    and ([.artifacts[] | select(.destination == ".agents/skills/clarify" and .source == "core-rules/skills/clarify")] | length) == 1
+    and ([.artifacts[] | select(.destination == ".claude/skills/spec" and .source == "core-rules/skills/spec")] | length) == 1
+    and ([.artifacts[] | select(.destination == ".agents/skills/spec" and .source == "core-rules/skills/spec")] | length) == 1
+    and ([.artifacts[] | select(.source | IN("core-rules/skills/brainstorming", "core-rules/skills/clarify", "core-rules/skills/plan", "core-rules/skills/tasks", "core-rules/skills/analyze", "core-rules/skills/execute"))] | length) == 0
   ' >/dev/null || { echo "$output"; false; }
 }
 

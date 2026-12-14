@@ -56,10 +56,10 @@ No Trellis-managed automation. Per-PR developer workflow:
    Lighthouse panel, mobile profile, Performance category. CLI alternative:
    `npx lighthouse <url> --only-categories=performance --form-factor=mobile`.
 3. Attach the score (and any regression delta against `main`) to the PR
-   description's Receipts section.
+   description's Testing section.
 
 If the change is JS-bundle-shaped (new dependency, route-level code split,
-image-handling change), include a build-size delta in receipts.
+image-handling change), include a build-size delta there too.
 
 ## Lighthouse CI — deferred
 

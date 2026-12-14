@@ -24,6 +24,7 @@ setup() {
 # passing rc without exactly one Overall line in one verdict block.
 printf '%s\n' "$*" >> "$PROCESS_GATE_CAPTURE"
 printf '%s\n' "${PG_PUSH_TEST_SCOPE:-unset}" >> "$PROCESS_GATE_CAPTURE.scope"
+printf '%s\n' "${PG_FAST_PUSH_ELIGIBLE_REMOTE:-unset}" >> "$PROCESS_GATE_CAPTURE.eligible"
 printf '## process-gate verdict (mode=push)\n\nOverall: MERGEABLE\n'
 exit 0
 SH
@@ -43,7 +44,7 @@ run_hook() {
   local hook="$1" lines="$2"
   shift 2
   printf '%s\n' "$lines" > "$BATS_TEST_TMPDIR/refs"
-  rm -f "$CAPTURE" "$CAPTURE.scope"
+  rm -f "$CAPTURE" "$CAPTURE.scope" "$CAPTURE.eligible"
   run env PROCESS_GATE_CAPTURE="$CAPTURE" "$@" sh -c \
     'cd "$1" && sh "$2" origin https://example.invalid/repo.git < "$3"' \
     _ "$REPO" "$hook" "$BATS_TEST_TMPDIR/refs"
@@ -199,6 +200,26 @@ refs/tags/v9.9.9 $new refs/tags/v9.9.9 $ZERO"
     [ ! -f "$CAPTURE" ] || return 1
 
     run_hook "$1" "refs/heads/main $new refs/heads/main $old" TRELLIS_ALLOW_MAIN_PUSH=1 PG_PUSH_TEST_SCOPE=full
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    assert_args "--mode=merge --range=$old..$new --target=main" || return 1
+    [ "$(tail -n 1 "$CAPTURE.scope")" = unset ] || return 1
+  }
+  for_each_hook check
+}
+
+@test "a direct push to a non-main default branch with no template.branch is protected and runs merge mode" {
+  old="$(snap base)"
+  git -C "$REPO" branch -m feat/slice-1-contracts
+  git -C "$REPO" update-ref refs/remotes/origin/feat/slice-1-contracts "$old"
+  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feat/slice-1-contracts
+  new="$(snap next)"
+  check() {
+    run_hook "$1" "refs/heads/feat/slice-1-contracts $new refs/heads/feat/slice-1-contracts $old"
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"Direct push to refs/heads/feat/slice-1-contracts blocked by Trellis policy"* ]] || { echo "$output"; return 1; }
+    [ ! -f "$CAPTURE" ] || return 1
+
+    run_hook "$1" "refs/heads/feat/slice-1-contracts $new refs/heads/feat/slice-1-contracts $old" TRELLIS_ALLOW_MAIN_PUSH=1 PG_PUSH_TEST_SCOPE=branch
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     assert_args "--mode=merge --range=$old..$new --target=main" || return 1
     [ "$(tail -n 1 "$CAPTURE.scope")" = unset ] || return 1
@@ -391,4 +412,96 @@ refs/tags/underivable $tip refs/tags/underivable 1111111111111111111111111111111
     [ ! -f "$CAPTURE" ] || return 1
   }
   for_each_hook check || return 1
+}
+
+@test "W15 H1 (P1-P3): fast-push eligibility requires configured remote, local origin/HEAD, non-default target, and live ls-remote match" {
+  local bare="$BATS_TEST_TMPDIR/bare.git"
+  local full_mark="$BATS_TEST_TMPDIR/h1-full" fast_mark="$BATS_TEST_TMPDIR/h1-fast"
+  git init -q --bare -b feat/slice-1-contracts "$bare"
+  git -C "$REPO" remote add origin "$bare"
+  git -C "$REPO" branch -m feat/slice-1-contracts
+
+  # Install real run-all + check-tests + stubs into $REPO/.claude/skills/process-gate
+  local pg="$REPO/.claude/skills/process-gate"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/run-all.sh" "$pg/scripts/run-all.sh"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/check-tests.sh" "$pg/scripts/check-tests.sh"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/lib/common.sh" "$pg/scripts/lib/common.sh"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/lib/docs-policy.py" "$pg/scripts/lib/docs-policy.py"
+  for stub in check-pr.sh check-secrets.sh check-bypass.sh check-docs.sh check-security-diff.sh check-analyze.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$pg/scripts/$stub"
+    chmod +x "$pg/scripts/$stub"
+  done
+  printf '#!/usr/bin/env bash\necho "info Anti-slop: n/a"\nexit 0\n' > "$pg/scripts/check-slop.sh"
+  chmod +x "$pg/scripts/check-slop.sh"
+
+  mkdir -p "$REPO/.claude/skills/process-gate-local"
+  cat > "$REPO/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_FAST_TEST_CMD="touch '$fast_mark'"
+EOF
+  printf '/.claude/skills/process-gate/\n' > "$REPO/.git/info/exclude"
+  git -C "$REPO" add .claude/skills/process-gate-local
+  git -C "$REPO" commit -qm "chore: split on base"
+  local old new
+  old="$(git -C "$REPO" rev-parse HEAD)"
+  git -C "$REPO" push -q origin feat/slice-1-contracts
+  git -C "$bare" symbolic-ref HEAD refs/heads/feat/slice-1-contracts
+  new="$(snap next)"
+
+  # P1: origin/HEAD unset locally -> push to non-main default does NOT get fast profile (runs full gate, no timer).
+  git -C "$REPO" update-ref -d refs/remotes/origin/HEAD 2>/dev/null || true
+  check_p1() {
+    rm -f "$full_mark" "$fast_mark"
+    printf '%s\n' "refs/heads/feat/slice-1-contracts $new refs/heads/feat/slice-1-contracts $old" > "$BATS_TEST_TMPDIR/refs"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+      sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]]
+  }
+  for_each_hook check_p1
+
+  # P2: push by URL ($1 is the URL, not a configured remote name) -> does NOT get fast profile.
+  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feat/slice-1-contracts
+  check_p2() {
+    rm -f "$full_mark" "$fast_mark"
+    printf '%s\n' "refs/heads/feat/slice-1-contracts $new refs/heads/feat/slice-1-contracts $old" > "$BATS_TEST_TMPDIR/refs"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+      sh -c 'cd "$1" && sh "$2" "$3" "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]]
+  }
+  for_each_hook check_p2
+
+  # P3: stale or spoofed local origin/HEAD pointing at origin/main while live remote HEAD is recovery/desktop -> does NOT get fast profile!
+  git -C "$REPO" update-ref refs/remotes/origin/main "$old"
+  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  git -C "$REPO" branch -m recovery/desktop
+  git -C "$REPO" push -q origin "recovery/desktop:refs/heads/recovery/desktop"
+  git -C "$REPO" update-ref refs/remotes/origin/recovery/desktop "$old"
+  git -C "$bare" symbolic-ref HEAD refs/heads/recovery/desktop
+  check_p3() {
+    rm -f "$full_mark" "$fast_mark"
+    printf '%s\n' "refs/heads/recovery/desktop $new refs/heads/recovery/desktop $old" > "$BATS_TEST_TMPDIR/refs"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+      sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]]
+  }
+  for_each_hook check_p3
+
+  # Control: once origin/HEAD agrees with live remote HEAD (recovery/desktop) and we push a feature branch, fast profile activates!
+  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/recovery/desktop
+  check_ok() {
+    rm -f "$full_mark" "$fast_mark"
+    printf '%s\n' "refs/heads/feat/work $new refs/heads/feat/work $old" > "$BATS_TEST_TMPDIR/refs"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+      sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -f "$fast_mark" ] && [ ! -f "$full_mark" ] && [[ "$output" == *'push-check-timing:'* ]]
+  }
+  for_each_hook check_ok
 }

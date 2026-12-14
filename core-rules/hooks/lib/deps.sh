@@ -70,6 +70,128 @@ _se_repo_root() {
   ( cd "${common}/.." 2>/dev/null && pwd ) || printf '%s' "$dir"
 }
 
+# --- Per-branch context log (spec 087 W10/T35) ---
+# _se_context_log_hash8 <raw-name>
+#   - first 8 hex of SHA-256 of the UNSANITISED name (no trailing newline),
+#     so two branch names that sanitise alike never share a file. Fails
+#     (prints nothing) when no sha256 tool answers with 64 lowercase hex.
+_se_context_log_hash8() {
+  local raw="$1" sum=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum=$(printf '%s' "$raw" | sha256sum 2>/dev/null) || sum=""
+    sum=${sum%%[[:space:]]*}
+    case "$sum" in *[!0-9a-f]*) sum="" ;; esac
+    [ "${#sum}" -eq 64 ] || sum=""
+  fi
+  if [ -z "$sum" ] && command -v shasum >/dev/null 2>&1; then
+    sum=$(printf '%s' "$raw" | shasum -a 256 2>/dev/null) || sum=""
+    sum=${sum#"${sum%%[![:space:]]*}"}
+    sum=${sum%%[[:space:]]*}
+    case "$sum" in *[!0-9a-f]*) sum="" ;; esac
+    [ "${#sum}" -eq 64 ] || sum=""
+  fi
+  [ -n "$sum" ] || return 1
+  printf '%s' "${sum:0:8}"
+}
+
+# _se_context_log_raw_name <project-dir>
+#   - the current branch name, or for a detached HEAD the worktree directory
+#     basename, or outside a repo the project directory basename. Never the
+#     literal "HEAD" of a detached checkout.
+_se_context_log_raw_name() {
+  local dir="$1" branch="" top=""
+  if command -v git >/dev/null 2>&1; then
+    branch=$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch=""
+    if [ -n "$branch" ] && [ "$branch" != "HEAD" ]; then
+      printf '%s' "$branch"
+      return 0
+    fi
+    top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || top=""
+    [ -n "$top" ] && dir="$top"
+  fi
+  while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+  printf '%s' "${dir##*/}"
+}
+
+# _se_context_log_filename <raw-name>
+#   - "<sanitised>-<hash8>.md": every byte outside [A-Za-z0-9._-] becomes
+#     '-', then the hash of the unsanitised name disambiguates collisions.
+_se_context_log_filename() {
+  local raw="$1" sanitised hash8=""
+  sanitised=$(printf '%s' "$raw" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+  [ -n "$sanitised" ] || sanitised="worktree"
+  hash8=$(_se_context_log_hash8 "$raw") || hash8="00000000"
+  printf '%s-%s.md' "$sanitised" "$hash8"
+}
+
+# _se_context_log_path <canonical-root> <project-dir>
+#   - the per-branch log under the canonical root:
+#     <root>/.claude/context-log/<branch>-<hash8>.md. Under the canonical
+#     root (not the worktree) so removing a worktree does not delete it.
+_se_context_log_path() {
+  printf '%s/.claude/context-log/%s' "$1" "$(_se_context_log_filename "$(_se_context_log_raw_name "$2")")"
+}
+
+# _se_context_log_is_main <project-dir>
+#   - true when the checkout is the main worktree (git dir == common dir),
+#     or outside a git repo (no other checkout exists to fold into).
+_se_context_log_is_main() {
+  local dir="$1" gd="" common="" canon_gd canon_common
+  command -v git >/dev/null 2>&1 || return 0
+  gd=$(git -C "$dir" rev-parse --git-dir 2>/dev/null) || return 0
+  common=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null) || return 0
+  [ -n "$gd" ] && [ -n "$common" ] || return 0
+  case "$gd" in /*) ;; *) gd="$dir/$gd" ;; esac
+  case "$common" in /*) ;; *) common="$dir/$common" ;; esac
+  canon_gd=$(CDPATH='' cd "$gd" 2>/dev/null && pwd -P) || return 0
+  canon_common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || return 0
+  [ "$canon_gd" = "$canon_common" ]
+}
+
+# _se_context_log_legacy_branch <file>
+#   - prints the branch recorded in a legacy log's ## Branch section, or
+#     nothing when the file has none (its writer always emitted one inside
+#     a work tree, so a missing line means the writer branch is unproven).
+_se_context_log_legacy_branch() {
+  awk '/^## Branch$/{getline; print; exit}' "$1" 2>/dev/null
+}
+
+# _se_context_log_read_path <canonical-root> <project-dir>
+#   - the per-branch log for this checkout when it exists; else the legacy
+#     root context-log.md, but only on the main checkout AND only when the
+#     legacy file's recorded ## Branch equals this checkout's raw name
+#     (a branch-less legacy file qualifies only outside a work tree, where
+#     the writer emits no Branch section), so switching branches in the
+#     main checkout never injects another branch's legacy log (and a
+#     mixed-release 1.6.x writer rewriting the root file cannot feed a
+#     foreign log either); else the per-branch
+#     path (which does not exist yet). Always prints a path and returns 0;
+#     callers stat it.
+_se_context_log_read_path() {
+  local root="$1" dir="$2" candidate
+  candidate=$(_se_context_log_path "$root" "$dir")
+  if [ -f "$candidate" ]; then
+    printf '%s' "$candidate"
+    return 0
+  fi
+  if _se_context_log_is_main "$dir" && [ -f "$root/context-log.md" ]; then
+    local legacy_branch
+    legacy_branch=$(_se_context_log_legacy_branch "$root/context-log.md")
+    if [ "$legacy_branch" = "$(_se_context_log_raw_name "$dir")" ]; then
+      printf '%s' "$root/context-log.md"
+      return 0
+    fi
+    # Outside a work tree the writer emits no ## Branch section, so a
+    # branch-less legacy log there is this directory's own and may fall
+    # back; inside a work tree a missing branch line proves nothing.
+    if [ -z "$legacy_branch" ] && ! git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      printf '%s' "$root/context-log.md"
+      return 0
+    fi
+  fi
+  printf '%s' "$candidate"
+}
+
 # _se_state_key <transcript_path> <session_id>
 #   - prints the 16-hex state key for the re-read guard's per-session state
 #     files, or prints NOTHING (empty) on any failure (caller fails-open).
@@ -192,25 +314,17 @@ _se_normpath() {
   '
 }
 
-# --- Turn-entry baseline (C01) ------------------------------------------------
-# turn-baseline.sh (UserPromptSubmit) appends one line per prompt to
-# <state>/<harness>.<KEY>:
-#   trellis-turn-baseline v2 <nonce> <head|unborn> <sha256>
-# and logs "<harness>.<KEY> <nonce>" to <state>/nonces.log. stop-verify consumes
-# both at Stop and, when Stop passes (never after a block), writes the end
-# state as a carry line for the next turn (trellis-turn-carry v2 ...), so a
-# turn that starts without a prompt (a background notification) still has a
-# baseline. Prompt lines take precedence
-# over carry lines. A turn is "same" only when every line is well formed, every
-# nonce is in the log, and the tree still matches every line in force; anything
-# it cannot read, parse, match or recompute is "unknown". Same-uid files cannot be
-# made unforgeable: an agent that deliberately rewrites both can still suppress
-# the demand (accepted residual, hooks.md § stop-verify).
+# --- Stop state ----------------------------------------------------------------
+# Stop compares the tree with its last recorded decision in
+# <git-dir>/trellis-local/last-verified.json (deps-heavy.sh). Same-uid files
+# cannot be made unforgeable: an agent that deliberately rewrites the record
+# can still suppress the demand (accepted residual, hooks.md § stop-verify);
+# the push gate re-checks what it reads.
 
-# _se_turn_sha256 — hash stdin in the selected utility's native output format.
+# _se_stop_sha256 — hash stdin in the selected utility's native output format.
 # Prefer existing shasum (macOS); select before reading stdin, never retry a
 # failed command against an already-consumed stream.
-_se_turn_sha256() {
+_se_stop_sha256() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256
   elif command -v sha256sum >/dev/null 2>&1; then
@@ -220,12 +334,13 @@ _se_turn_sha256() {
   fi
 }
 
-# _se_turn_state_dir <dir>
-#   - prints <TRELLIS_HOME|~/.trellis>/state/turn-baseline/<16 hex of the
-#     worktree's physical path>, outside any worktree, so recording a baseline
-#     never dirties the tree it measures and linked worktrees stay separate.
-#     Fails outside a git worktree or without TRELLIS_HOME/HOME. Creates nothing.
-_se_turn_state_dir() {
+# _se_stop_state_dir <dir>
+#   - prints <TRELLIS_HOME|~/.trellis>/state/stop-verify/<16 hex of the
+#     worktree's physical path>, outside any worktree, so Stop's fingerprint
+#     cache never dirties the tree it measures and linked worktrees stay
+#     separate. Fails outside a git worktree or without TRELLIS_HOME/HOME.
+#     Creates nothing.
+_se_stop_state_dir() {
   local home top sum
   if [ -n "${TRELLIS_HOME:-}" ]; then
     home="$TRELLIS_HOME"
@@ -236,10 +351,10 @@ _se_turn_state_dir() {
   fi
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] || return 1
   top=$(CDPATH='' cd -P "$top" 2>/dev/null && pwd -P) || return 1
-  sum=$({ printf '%s' "$top" | _se_turn_sha256; } 2>/dev/null) || return 1
+  sum=$({ printf '%s' "$top" | _se_stop_sha256; } 2>/dev/null) || return 1
   sum=${sum%% *}
   [ "${#sum}" -eq 64 ] || return 1
-  printf '%s/state/turn-baseline/%s' "$home" "${sum:0:16}"
+  printf '%s/state/stop-verify/%s' "$home" "${sum:0:16}"
 }
 
 # Release-store ACL listing semantics, restricted to the exact trusted paths:
@@ -297,13 +412,6 @@ _se_load_heavy() {
 # Sourcing this file again replaces any loaded definitions with these stubs, so
 # the loaded flag is cleared with them; otherwise a stub would call itself.
 unset __se_heavy_loaded
-_se_turn_confirm_non_git() { _se_load_heavy || exit 70; _se_turn_confirm_non_git "$@"; }
-_se_turn_quote() { _se_load_heavy || exit 70; _se_turn_quote "$@"; }
-_se_turn_json_strict() { _se_load_heavy || exit 70; _se_turn_json_strict "$@"; }
-_se_turn_json_strict_each() { _se_load_heavy || exit 70; _se_turn_json_strict_each "$@"; }
-_se_turn_directory_inspectable() { _se_load_heavy || exit 70; _se_turn_directory_inspectable "$@"; }
-_se_turn_baseline_arming() { _se_load_heavy || exit 70; _se_turn_baseline_arming "$@"; }
-_se_turn_baseline_armed() { _se_load_heavy || exit 70; _se_turn_baseline_armed "$@"; }
 _se_fp_classify() { _se_load_heavy || exit 70; _se_fp_classify "$@"; }
 _se_hook_state_git() { _se_load_heavy || exit 70; _se_hook_state_git "$@"; }
 _se_flagged_candidates() { _se_load_heavy || exit 70; _se_flagged_candidates "$@"; }
@@ -312,27 +420,7 @@ _se_unmasked_index() { _se_load_heavy || exit 70; _se_unmasked_index "$@"; }
 _se_flagged_changed_files() { _se_load_heavy || exit 70; _se_flagged_changed_files "$@"; }
 _se_flagged_changed_lines() { _se_load_heavy || exit 70; _se_flagged_changed_lines "$@"; }
 _se_tree_fingerprint() { _se_load_heavy || exit 70; _se_tree_fingerprint "$@"; }
-_se_state_lock_try() { _se_load_heavy || exit 70; _se_state_lock_try "$@"; }
-_se_turn_lock() { _se_load_heavy || exit 70; _se_turn_lock "$@"; }
-_se_turn_unlock() { _se_load_heavy || exit 70; _se_turn_unlock "$@"; }
-_se_turn_poison() { _se_load_heavy || exit 70; _se_turn_poison "$@"; }
-_se_turn_is_poisoned() { _se_load_heavy || exit 70; _se_turn_is_poisoned "$@"; }
-_se_turn_clear_poison() { _se_load_heavy || exit 70; _se_turn_clear_poison "$@"; }
-_se_turn_generation_read() { _se_load_heavy || exit 70; _se_turn_generation_read "$@"; }
-_se_turn_generation_bump() { _se_load_heavy || exit 70; _se_turn_generation_bump "$@"; }
-_se_turn_nonce() { _se_load_heavy || exit 70; _se_turn_nonce "$@"; }
-_se_turn_start_append() { _se_load_heavy || exit 70; _se_turn_start_append "$@"; }
-_se_turn_baseline_publish() { _se_load_heavy || exit 70; _se_turn_baseline_publish "$@"; }
-_se_turn_carry_write() { _se_load_heavy || exit 70; _se_turn_carry_write "$@"; }
-_se_turn_baseline_select() { _se_load_heavy || exit 70; _se_turn_baseline_select "$@"; }
-_se_turn_baseline_state() { _se_load_heavy || exit 70; _se_turn_baseline_state "$@"; }
-_se_ui_baseline_append() { _se_load_heavy || exit 70; _se_ui_baseline_append "$@"; }
-_se_ui_baseline_load() { _se_load_heavy || exit 70; _se_ui_baseline_load "$@"; }
-_se_turn_nonce_take_locked() { _se_load_heavy || exit 70; _se_turn_nonce_take_locked "$@"; }
-_se_turn_consume() { _se_load_heavy || exit 70; _se_turn_consume "$@"; }
-_se_turn_observe_unarmed() { _se_load_heavy || exit 70; _se_turn_observe_unarmed "$@"; }
-_se_turn_discard_reentrant() { _se_load_heavy || exit 70; _se_turn_discard_reentrant "$@"; }
-_se_turn_range_files() { _se_load_heavy || exit 70; _se_turn_range_files "$@"; }
+_se_lv_range_files() { _se_load_heavy || exit 70; _se_lv_range_files "$@"; }
 _se_nul_lines() { _se_load_heavy || exit 70; _se_nul_lines "$@"; }
 _se_stat_lines() { _se_load_heavy || exit 70; _se_stat_lines "$@"; }
 _se_find_eslint_config() { _se_load_heavy || exit 70; _se_find_eslint_config "$@"; }
@@ -352,9 +440,11 @@ _se_prepare_toolchain_shims() { _se_load_heavy || exit 70; _se_prepare_toolchain
 _se_find_js_linter() { _se_load_heavy || exit 70; _se_find_js_linter "$@"; }
 _se_last_verified_file() { _se_load_heavy || exit 70; _se_last_verified_file "$@"; }
 _se_last_verified_match() { _se_load_heavy || exit 70; _se_last_verified_match "$@"; }
+_se_last_verified_read() { _se_load_heavy || exit 70; _se_last_verified_read "$@"; }
 _se_last_verified_write() { _se_load_heavy || exit 70; _se_last_verified_write "$@"; }
 _se_last_verified_put() { _se_load_heavy || exit 70; _se_last_verified_put "$@"; }
 _se_last_verified_write_deferred() { _se_load_heavy || exit 70; _se_last_verified_write_deferred "$@"; }
+_se_last_verified_write_escaped() { _se_load_heavy || exit 70; _se_last_verified_write_escaped "$@"; }
 
 _se_review_merge_base() {
   local root="${1:-$PWD}" deps_dir candidate resolver="" sha=""

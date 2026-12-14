@@ -1,12 +1,18 @@
 {
   "schema": "openusage.limits.v1",
   "providers": {
-    "codex": {
+    "google-ai-ultra": {
       "resources": {
         "weekly": {"kind": "consumption", "limit": 100, "remaining": 60},
-        "spark": {"kind": "consumption", "limit": 100, "remaining": 20}
+        "daily": {"kind": "consumption", "limit": 100, "remaining": 20}
       },
       "expiresAt": "2026-09-03T01:00:00Z"
+    },
+    "codex@previous-login": {
+      "resources": {
+        "weekly": {"kind": "consumption", "limit": 100, "remaining": 50}
+      },
+      "expiresAt": "2026-09-03T01:30:00Z"
     },
     "antigravity@previous-login": {
       "resources": {

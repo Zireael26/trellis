@@ -224,15 +224,14 @@ PY
   [ "$status" -eq 0 ] || { printf '%s\n' "$output" >&2; return 1; }
 }
 
-@test "SC13 sealed fixture refuses any change outside the four pinned gate stubs" {
+@test "SC13 sealed fixture refuses any change outside the pinned gate stubs" {
   run python3 -I - "$BENCH" <<'PY'
 import copy, hashlib, runpy, sys
 G = runpy.run_path(sys.argv[1])['main'].__globals__
 assert 'sc13_compare_release_trees' in G, 'missing sealed-fixture tree verifier'
 verify = G['sc13_compare_release_trees']
 stubs = G['SC13_GATE_STUBS']
-assert set(stubs) == {'core-rules/hooks/spec-gate.sh', 'core-rules/codex/hooks/spec-gate.sh',
-                      'core-rules/hooks/lib/aeo-gate-warn.sh',
+assert set(stubs) == {'core-rules/hooks/lib/aeo-gate-warn.sh',
                       'core-rules/skills/process-gate/scripts/run-all.sh'}
 def oid(data): return hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
 base = {path: {'mode': '100755', 'oid': 'a' * 40} for path in stubs}
@@ -289,7 +288,7 @@ PY
   [ "$status" -eq 0 ] || { printf '%s\n' "$output" >&2; return 1; }
 }
 
-@test "SC13 ordinary sample requires exact update range, three stub executions and unchanged assets" {
+@test "SC13 ordinary sample requires exact update range, two stub executions and unchanged assets" {
   run python3 -I - "$BENCH" "$BATS_TEST_TMPDIR" <<'PY'
 import hashlib, runpy, sys
 from pathlib import Path
@@ -305,7 +304,6 @@ proof = {'assets': [{'path': str(asset), 'sha256': sha}],
          'gate_links': [{'path': str(link), 'target': str(asset)}],
          'predecessor': str(root / 'no-predecessor'), 'samples': []}
 output = ('[pre-push] Trellis verification starting (mode=push)...\n'
-          'SC13-STUB:spec --gate --ref refs/heads/bench-sc13 --head ' + head + ' --range ' + base + '..' + head + '\n'
           'SC13-STUB:aeo ' + base + '..' + head + '\n'
           'SC13-STUB:run-all --mode=push --range=' + base + '..' + head + '\n'
           '[pre-push] process-gate ok\n')
@@ -322,7 +320,7 @@ for description in ('retargeted gate link', 'introduced predecessor'):
     try: ready(sb, broken, 0, base, head)
     except G['BenchError']: pass
     else: raise AssertionError('accepted ' + description)
-for description, changed in [('missing spec', output.replace('SC13-STUB:spec', 'missing:spec')),
+for description, changed in [('missing aeo', output.replace('SC13-STUB:aeo', 'missing:aeo')),
                               ('deletion', output + '[pre-push] no new commits to gate (deletes only).\n'),
                               ('wrong range', output.replace(base + '..' + head, head + '..' + base)),
                               ('duplicate gate', output + 'SC13-STUB:run-all duplicate\n')]:

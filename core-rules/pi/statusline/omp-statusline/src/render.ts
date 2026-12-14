@@ -521,7 +521,6 @@ export function truncateModel(
 export function shortenModel(model: string): string {
 	return model
 		.replace(/^claude-/, "")
-		.replace(/^gpt-/, "gpt ")
 		.replace(/-20\d{6}$/, "")
 		.replace(/-latest$/, "");
 }

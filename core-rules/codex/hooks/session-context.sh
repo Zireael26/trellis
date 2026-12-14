@@ -8,20 +8,17 @@ dir=$(unset CDPATH; cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 rt=$(unset CDPATH; [ -n "${TRELLIS_ROOT:-}" ] && cd -P -- "$TRELLIS_ROOT" 2>/dev/null && pwd -P)
 
 deps="$dir/lib/deps.sh"
-autonomy="$dir/lib/autonomy.sh"
 # Mapped copies use siblings. Only the declared runtime may fall back (R1.1).
 core="$dir/lib/session-context-core.sh"
 if [ ! -f "$core" ] && [ -n "$rt" ] && [ "$dir" = "$rt/core-rules/codex/hooks" ]; then
   core="$dir/../../hooks/lib/session-context-core.sh"
 fi
-for lib in "$deps" "$autonomy" "$core"; do
+for lib in "$deps" "$core"; do
   [ -f "$lib" ] || { echo "session-context: missing sibling lib at $lib — re-run sync-codex-hooks" >&2; exit 1; }
 done
 # shellcheck source=lib/deps.sh disable=SC1091
 . "$deps"
 _se_require_jq "session-context"
-# shellcheck source=lib/autonomy.sh disable=SC1091
-. "$autonomy"
 # shellcheck source=../../hooks/lib/session-context-core.sh disable=SC1091
 . "$core" || exit 1
 

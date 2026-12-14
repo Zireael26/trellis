@@ -1,11 +1,12 @@
 // Shared policy oracle: every parity-cases.json row, including legacy envelopes
 // Pi cannot emit. Native malformed-target/content/override policy is stricter.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { loadGuardRules, destructiveMatches, rereadBudget, rereadDecision, responseFailed, recordReadTargets } from '../extensions/trellis.ts';
+import { execFileSync } from 'node:child_process';
+import { loadGuardRules, destructiveMatches, rereadDecision, responseFailed, recordReadTargets, unquotedText, looseText } from '../extensions/trellis.ts';
 import { deliveredFixture } from './delivered-fixture.mjs';
 import { normalizeStep, tableFixture } from './table-adapter.mjs';
 
@@ -55,6 +56,35 @@ test('shared rule parity: ASCII fold and exact line anchors', () => {
   }
 });
 
+// The unquoted and loose views are one function in each guard: the bash
+// guards' must give the same text as the pi extension's, under /bin/bash (3.2
+// on macOS) as well as the bash on PATH.
+test('shared rule parity: unquoted and loose text agree with the bash guard', () => {
+  const corpus = [...table.destructive.map(row => row.command),
+    "a\\\nb", "a\\\\\nb", "'x\\y'", "tab\there  and\n\nnewlines", "  lead and trail  ", "$'\\x67'\"q\"", "\\", "\\\\\n"];
+  let seed = 7;
+  const alphabet = ["a", "g", "h", " ", "  ", "'", '"', "\\", "$", "\n", "\t", "x", "#", "(", "é",
+    "6", "7", "u", "U", "0", "F", "{", "}", "-", ":", "!", "?", "+", "=", "%", "4", "/", ".", "G"];
+  for (let n = 0; n < 40; n++) {
+    let text = "";
+    while (text.length < 1500) text += alphabet[(seed = (seed * 1103515245 + 12345) % 2147483648) % alphabet.length];
+    corpus.push(text);
+  }
+  const lib = resolve(hooks, 'lib/guard-rules.sh');
+  const script = `set -u; . "$1"; while IFS= read -r -d '' t; do _gr_unquoted "$t"; _gr_loose_done=''; _gr_loose_of "$t"; printf 'g%s\\0%s\\0' "$_gr_unq" "$_gr_loose"; done`;
+  for (const shell of ['bash', ...(existsSync('/bin/bash') ? ['/bin/bash'] : [])]) {
+    const out = execFileSync(shell, ['-c', script, 'bash', lib],
+      { input: corpus.map(text => text + '\0').join(''), env: { PATH: process.env.PATH, LC_ALL: 'C' } }).toString('utf8').split('\0');
+    out.pop();
+    assert.equal(out.length, corpus.length * 2, shell);
+    corpus.forEach((text, index) => {
+      // _gr_unquoted leaves a text without g empty: no unquoted rule can fire on it.
+      assert.equal(out[2 * index], 'g' + (/[Gg]/.test(text) ? unquotedText(text) : ''), `${shell} unquoted ${JSON.stringify(text)}`);
+      assert.equal(out[2 * index + 1], looseText(text), `${shell} loose ${JSON.stringify(text)}`);
+    });
+  }
+});
+
 test('shared rule parity: reread', async t => {
   const checked = [];
   for (const row of table.reread) await t.test(row.id, child => {
@@ -64,14 +94,7 @@ test('shared rule parity: reread', async t => {
       const action = normalizeStep(step, f.project), events = [];
       if (action) {
         const state = f.stateFor(action);
-        let budget;
-        try {
-          budget = rereadBudget(f.project, rules);
-        } catch (error) {
-          assert.equal(error.code, 'EISDIR', 'fixture must fail at the policy read');
-          steps.push('error:autonomy-policy');
-          continue;
-        }
+        const budget = rules.reread.warn_budget.default;
         for (const target of action.targets.filter(target => target.operation !== 'read')) {
           const path = resolve(action.cwd, target.path);
           const decision = rereadDecision(rules, path, state, budget, row.env?.TRELLIS_REREAD_OVERRIDE === '1');

@@ -448,6 +448,94 @@ dj_cache_is_stale() {
 }
 
 # ===========================================================================
+# per-branch context logs (spec 087 W10/T37)
+# ===========================================================================
+
+# dj_context_log_filename <raw-name>
+# Same rule as the hooks: sanitise every byte outside [A-Za-z0-9._-] to
+# '-', append '-' + first 8 hex of SHA-256 of the unsanitised name.
+dj_context_log_filename() {
+  local raw="$1" sanitised hash8=""
+  sanitised=$(printf '%s' "$raw" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+  [ -n "$sanitised" ] || sanitised="worktree"
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash8=$(printf '%s' "$raw" | sha256sum 2>/dev/null) || hash8=""
+  fi
+  if [ -z "$hash8" ] && command -v shasum >/dev/null 2>&1; then
+    hash8=$(printf '%s' "$raw" | shasum -a 256 2>/dev/null) || hash8=""
+  fi
+  hash8=${hash8#"${hash8%%[![:space:]]*}"}
+  hash8=${hash8%%[[:space:]]*}
+  case "$hash8" in *[!0-9a-f]*|'') hash8="00000000" ;; esac
+  printf '%s-%s.md' "$sanitised" "${hash8:0:8}"
+}
+
+# dj_context_log_candidates <canonical_root> <ttl_days> <now_epoch>
+# Emit TSV rows: <path>\t<bytes>\t<branch-or-HEAD>\t<mtime> for a log under
+# <root>/.claude/context-log/ whose branch is gone and which is older than
+# ttl_days. "Gone" is proven against the live filename set built from every
+# local branch, every remote-tracking branch (short name), and every
+# detached worktree's directory basename. A named-branch file must also
+# hash-match the branch named in its own ## Branch section, so a foreign
+# or tampered file is never a candidate. Symlinks and subdirectories are
+# never candidates. Prints nothing when the directory or repo is absent.
+dj_context_log_candidates() {
+  local root="$1" ttl_days="${2:-14}" now="$3" dir=""
+  local live="" branch short wt_path head_sha wt_branch is_main prunable
+  dir="$root/.claude/context-log"
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+  case "$ttl_days" in ''|*[!0-9]*) ttl_days=14 ;; esac
+  case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
+  while IFS= read -r branch; do
+    [ -n "$branch" ] || continue
+    live="$live$(dj_context_log_filename "$branch")
+"
+  done <<EOF
+$(git -C "$root" for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null || true)
+EOF
+  while IFS= read -r short; do
+    [ -n "$short" ] || continue
+    case "$short" in */*) branch="${short#*/}" ;; *) branch="$short" ;; esac
+    live="$live$(dj_context_log_filename "$branch")
+"
+  done <<EOF
+$(git -C "$root" for-each-ref --format='%(refname:short)' refs/remotes/ 2>/dev/null || true)
+EOF
+  while IFS="$(printf '\t')" read -r wt_path head_sha wt_branch is_main prunable; do
+    [ -n "$wt_path" ] || continue
+    case "$wt_branch" in detached|HEAD)
+      live="$live$(dj_context_log_filename "${wt_path##*/}")
+"
+      ;;
+    esac
+  done <<EOF
+$(dj_list_worktrees "$root" 2>/dev/null || true)
+EOF
+  local file base content_branch bytes mtime
+  for file in "$dir"/*.md; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    base="${file##*/}"
+    case "$live" in
+      *"$base"$'\n'*) continue ;;
+    esac
+    content_branch="$(awk '/^## Branch$/{getline; print; exit}' "$file" 2>/dev/null)"
+    if [ -n "$content_branch" ] && [ "$content_branch" != "HEAD" ]; then
+      [ "$(dj_context_log_filename "$content_branch")" = "$base" ] || continue
+    elif [ "$content_branch" != "HEAD" ]; then
+      continue
+    fi
+    mtime="$(dj_mtime "$file")"
+    dj_cache_is_stale "$mtime" "$ttl_days" "$now" || continue
+    # GNU first: BSD stat has no -c, while GNU stat -f is --file-system and
+    # would print file-system data for the format (see dj_mtime).
+    bytes="$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file" 2>/dev/null || echo 0)"
+    case "$bytes" in ''|*[!0-9]*) bytes=0 ;; esac
+    printf '%s\t%s\t%s\t%s\n' "$file" "$bytes" "${content_branch:-HEAD}" "$mtime"
+  done
+  return 0
+}
+
+# ===========================================================================
 # scope A guard: build active (INJECTABLE for tests)
 # ===========================================================================
 

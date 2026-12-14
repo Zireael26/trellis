@@ -138,9 +138,13 @@ EOF
         "$PAYLOAD/core-rules/codex/hooks/lib/deps.sh"
       cp "$REPO_ROOT/core-rules/codex/hooks/lib/autonomy.sh" \
         "$PAYLOAD/core-rules/codex/hooks/lib/autonomy.sh"
+      cp "$REPO_ROOT/core-rules/hooks/lib/resource-signals.sh" \
+        "$PAYLOAD/core-rules/hooks/lib/resource-signals.sh"
+      cp "$REPO_ROOT/core-rules/hooks/lib/resource-signals.sh" \
+        "$PAYLOAD/core-rules/codex/hooks/lib/resource-signals.sh"
       printf '{"autonomy_default":4}\n' > "$PAYLOAD/trellis.config.json"
       ;;
-    native-session|native-session-stubs|native-session-custom|native-session-deps|native-session-heavy)
+    native-session|native-session-stubs|native-session-custom|native-session-deps|native-session-heavy|native-session-signals)
       # T24: the real dispatcher chain under a warm-capable snapshot.
       mkdir -p "$PAYLOAD/core-rules/hooks" "$PAYLOAD/core-rules/codex/hooks" "$PAYLOAD/scripts/lib"
       printf '# trellis-payload-capability: exec-snapshot\n' > "$PAYLOAD/scripts/lib/trellis-home.sh"
@@ -159,6 +163,9 @@ EOF
         # The lazily loaded heavy lib binds like deps.sh: a byte of difference
         # keeps the complete shell route.
         [ "$fixture" != native-session-heavy ] || printf '\n# custom heavy bytes\n' >> "$PAYLOAD/$dir/lib/deps-heavy.sh"
+        # The resource-signals lib binds the same way (codex uses the claude copy).
+        [ "$fixture" != native-session-signals ] || [ "$dir" != core-rules/hooks ] ||
+          printf '\n# custom signals bytes\n' >> "$PAYLOAD/$dir/lib/resource-signals.sh"
         [ "$fixture" != native-session ] || continue
         # Members that expose how the dispatcher judged them. Behaviour is read
         # at run time from $SANDBOX/member-mode so one sealed release serves all.
@@ -1182,8 +1189,9 @@ launcher_verified_ssh_auth_sock"
   [ ! -e "$SOURCE_POISON_MARKER" ]
   [ "$(cat "$ATTACH_PATH_LOG")" = "$expected_path" ]
   # Spec 055 R2.5: every operator route that can attach forwards the caller
-  # PATH; any other route does not.
-  for route in onboard worktree doctor; do
+  # PATH; any other route does not. Spec 087 W15: `merge` needs the caller's
+  # gh, jq and toolchains too.
+  for route in onboard worktree doctor merge; do
     rm -f "$ATTACH_PATH_LOG"
     run_launcher "$route"
     [ "$status" -eq 3 ] || { echo "$route: $output"; false; }
@@ -1400,7 +1408,7 @@ EOF
 
       [ "$status" -eq 0 ] || { echo "$route $harness: $output"; false; }
       [[ "$output" == *"verified payload project context"* ]] || { echo "$route $harness: $output"; false; }
-      [[ "$output" == *"Level: L4"* ]] || { echo "$route $harness: $output"; false; }
+      [[ "$output" != *"--- Autonomy ---"* ]] || { echo "$route $harness: $output"; false; }
       [ ! -e "$PROJECT_RUNTIME_MARKER" ]
     done
   done
@@ -1470,6 +1478,30 @@ EOF
 
   # The project's own runtime is never the thing that ran, in any of the three.
   [ ! -e "$PROJECT_RUNTIME_MARKER" ]
+}
+
+# The launcher re-execs under env -i, so TRELLIS_LONG_RUN / spent / start
+# epoch set in a caller's environment never reach session-start. The run
+# starter's state file under TRELLIS_HOME/state/run is the channel that
+# survives; this runs the rendered dispatcher command under env -i (via
+# run_rendered_codex_session_start) and fails if signals read env only.
+@test "long-run resource signals reach session-start through the launcher env via the run-state file" {
+  make_release 1.2.3 session-context
+  make_poisoned_project_runtime
+  local key now state_dir
+  key="$(printf '%s' "$(CDPATH='' cd -P "$PROJECT" && pwd -P)" | shasum -a 256 | cut -c1-16)"
+  state_dir="$TRELLIS_HOME/state/run"
+  mkdir -p "$state_dir"
+  chmod 700 "$TRELLIS_HOME/state" "$state_dir"
+  now="$(date +%s)"
+  jq -n --argjson start $((now - 10800)) \
+    '{start_epoch: $start, spent_usd: 900, budget_ceiling_usd: 1000, long_run: true}' \
+    > "$state_dir"/"$key".json
+  run_rendered_codex_session_start "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Resource signals:"*"elapsed=3h00m"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"budget=90% (900/1000 USD)"* ]] || { echo "$output"; false; }
+  [ ! -e "$PROJECT_RUNTIME_MARKER" ] || { echo "project runtime ran"; false; }
 }
 
 # `$PWD` is where the session started, which for a Codex session is routinely a
@@ -2442,7 +2474,9 @@ warm_native_session() {
   PROJECT="$SANDBOX/projects/session project"
   mkdir -p "$PROJECT/.trellis/runtime" "$PROJECT/sub dir" "$PROJECT/.claude/primers"
   git init -q "$PROJECT"
-  printf '# Context log\nbranch: main, last step é\n' > "$PROJECT/context-log.md"
+  # The legacy root log falls back only when its ## Branch is this checkout's
+  # raw name; an unborn repo's is the directory basename.
+  printf '# Context log\n## Branch\nsession project\nbranch: main, last step é\n' > "$PROJECT/context-log.md"
   printf '%s\n' '- [alpha](./alpha.md) — alpha primer' > "$PROJECT/.claude/primers/INDEX.md"
   # The first call is a cold stamp miss on the complete canonical route.
   printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
@@ -2466,6 +2500,30 @@ warm_native_session() {
   if grep -q 'alpha\|## Primers' "$SANDBOX/native-out"; then
     cat "$SANDBOX/native-out"; false
   fi
+}
+
+# H2 parity (spec 087 fix round 1): the byte-for-byte parity above covers
+# only no-trip runs. With a tripped resource signal (elapsed >2h and budget
+# >80% via the run-state file), the native fast path and the shell route
+# must still agree byte for byte AND carry the signal line. Dropping the
+# signal block from run_session_start (launcher.rs) fails the cmp here;
+# dropping it from session-start.sh fails the greps.
+@test "T24 native session-start parity holds when a resource signal trips" {
+  make_release 1.2.3 native-session
+  warm_native_session
+  local key now
+  key="$(printf '%s' "$(CDPATH='' cd -P "$PROJECT" && pwd -P)" | shasum -a 256 | cut -c1-16)"
+  mkdir -p "$TRELLIS_HOME/state/run"
+  chmod 700 "$TRELLIS_HOME/state" "$TRELLIS_HOME/state/run"
+  now="$(date +%s)"
+  jq -n --argjson start $((now - 10800)) \
+    '{start_epoch: $start, spent_usd: 900, budget_ceiling_usd: 1000, long_run: true}' \
+    > "$TRELLIS_HOME/state/run/$key.json"
+  session_pair claude "$PROJECT" '{"source":"startup"}'
+  grep -q 'Resource signals:' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
+  grep -q 'budget=90%' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
+  session_pair codex "$PROJECT" '{"source":"startup"}'
+  grep -q 'Resource signals:' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
 }
 
 @test "T24 native session-start runs members in process and judges them like the shell dispatcher" {
@@ -2533,6 +2591,19 @@ warm_native_session() {
     printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
       "$LAUNCHER" hook session-start "$harness" "$PROJECT" > /dev/null
     [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "$harness: changed heavy lib ran natively"; false; }
+  done
+}
+
+@test "T24 a changed sealed resource-signals.sh keeps the complete shell route" {
+  make_release 1.2.3 native-session-signals
+  warm_native_session
+  printf ok > "$SANDBOX/member-mode"
+  local harness
+  for harness in claude codex; do
+    rm -f "$SANDBOX/member-parent"
+    printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
+      "$LAUNCHER" hook session-start "$harness" "$PROJECT" > /dev/null
+    [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "$harness: changed signals lib ran natively"; false; }
   done
 }
 

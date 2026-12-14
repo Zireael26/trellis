@@ -121,7 +121,7 @@ run_guard_with_home() {
   local deployed="$PROJECT_DIR/.claude/hooks"
   mkdir -p "$deployed/lib"
   cp "$GUARD" "$deployed/"
-  cp "$HOOKS_DIR/lib/"{deps,autonomy,guard-rules}.sh "$deployed/lib/"
+  cp "$HOOKS_DIR/lib/"{deps,guard-rules}.sh "$deployed/lib/"
 
   GUARD="$deployed/reread-guard.sh" run_guard "$PROJECT_DIR/target.txt"
   [ "$status" -eq 2 ]
@@ -146,7 +146,7 @@ run_guard_with_home() {
 # stale unread existing file warns then BLOCKS after the budget
 # (drive past budget by repeated guard calls with NO intervening record)
 # =============================================================================
-@test "stale-existing: L3 budget 2 → warn, warn, then BLOCK (never an immediate block)" {
+@test "stale-existing: flat budget 2 → warn, warn, then BLOCK (never an immediate block)" {
   set_turn_epoch 1000           # no reads recorded → T is stale
   f="$PROJECT_DIR/stale.txt"; echo "old" > "$f"
 
@@ -175,32 +175,53 @@ run_guard_with_home() {
 }
 
 # =============================================================================
-# warn-then-block fires at L5 too (budget 1 → exactly one warn then block;
-# NEVER an immediate block at any level)
+# The warn budget is flat (1.7.0): legacy per-level policy inputs, including a
+# session-autonomy override, no longer change it. Two warns, then BLOCK.
 # =============================================================================
-@test "L5: budget 1 → exactly one warn, then BLOCK (no immediate block)" {
+@test "flat budget: legacy session-autonomy=5 is ignored (warn 1/2, warn 2/2, BLOCK)" {
+  mkdir -p "$PROJECT_DIR/.claude"
   printf '5\n' > "$PROJECT_DIR/.claude/session-autonomy"
   set_turn_epoch 1000
   f="$PROJECT_DIR/l5.txt"; echo "old" > "$f"
 
-  # Call 1 — single warn, NOT a block (the L5 warn is never skipped).
   run_guard "$f"
   [ "$status" -eq 0 ]
   [[ "$output" != *deny* ]] || { echo "$output"; false; }
-  [[ "$stderr" == *"warn 1/1"* ]] || { echo "$stderr"; false; }
+  [[ "$stderr" == *"warn 1/2"* ]] || { echo "$stderr"; false; }
   [ "$(warn_rows "$f" 1000)" -eq 1 ]
 
-  # Call 2 — block.
+  run_guard "$f"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *deny* ]] || { echo "$output"; false; }
+  [[ "$stderr" == *"warn 2/2"* ]] || { echo "$stderr"; false; }
+  [ "$(warn_rows "$f" 1000)" -eq 2 ]
+
   run_guard "$f"
   [ "$status" -eq 0 ]
   [[ "$output" == *deny* ]] || false
 }
 
+@test "deployed guard without a sibling autonomy lib still warns flat (no shim source)" {
+  local deployed="$PROJECT_DIR/.claude/hooks"
+  mkdir -p "$deployed/lib"
+  cp "$GUARD" "$deployed/"
+  cp "$HOOKS_DIR/lib/"{deps,reread-guard-core,guard-rules}.sh "$deployed/lib/"
+  [ ! -e "$deployed/lib/autonomy.sh" ]
+  set_turn_epoch 1000
+  f="$PROJECT_DIR/no-shim.txt"; echo "old" > "$f"
+
+  GUARD="$deployed/reread-guard.sh" run_guard "$f"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *deny* ]] || { echo "$output"; false; }
+  [[ "$stderr" == *"warn 1/2"* ]] || { echo "$stderr"; false; }
+}
+
 # =============================================================================
-# Policy resolution is centralized in lib/autonomy.sh. The guards only consume
-# its resolved AUTONOMY_LEVEL to choose a warn budget.
+# Legacy policy keys (runtime autonomy_default, legacy .trellis.config.json,
+# canonical .trellis.json autonomy) are accepted and ignored: every source
+# that used to win precedence now leaves the flat budget untouched.
 # =============================================================================
-@test "policy precedence: canonical project policy gives Claude L5 budget and deny JSON" {
+@test "legacy keys ignored: canonical autonomy 5 still gets the flat budget and deny JSON" {
   attach_runtime
   write_runtime_autonomy 2
   write_legacy_autonomy 4
@@ -211,7 +232,12 @@ run_guard_with_home() {
   run_guard "$f"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  [[ "$stderr" == *"warn 1/1"* ]] || { echo "$stderr"; false; }
+  [[ "$stderr" == *"warn 1/2"* ]] || { echo "$stderr"; false; }
+
+  run_guard "$f"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"warn 2/2"* ]] || { echo "$stderr"; false; }
 
   run_guard "$f"
   [ "$status" -eq 0 ]
@@ -221,20 +247,7 @@ run_guard_with_home() {
   [[ "$output" == *"$f"* ]] || false
 }
 
-@test "policy precedence: legacy project policy falls back ahead of attached runtime" {
-  attach_runtime
-  write_runtime_autonomy 3
-  write_legacy_autonomy 4
-  set_turn_epoch 1000
-  f="$PROJECT_DIR/legacy.txt"; echo "old" > "$f"
-
-  run_guard "$f"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [[ "$stderr" == *"warn 1/1"* ]] || false
-}
-
-@test "policy precedence: attached immutable runtime supplies Codex fallback and block contract" {
+@test "legacy keys ignored: attached runtime autonomy_default 5 keeps Codex flat budget and block contract" {
   attach_runtime
   write_runtime_autonomy 5
   set_codex_turn_epoch 1000
@@ -243,7 +256,12 @@ run_guard_with_home() {
   run_codex_guard "$f"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  [[ "$stderr" == *"warn 1/1"* ]] || { echo "$stderr"; false; }
+  [[ "$stderr" == *"warn 1/2"* ]] || { echo "$stderr"; false; }
+
+  run_codex_guard "$f"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"warn 2/2"* ]] || { echo "$stderr"; false; }
 
   run_codex_guard "$f"
   [ "$status" -eq 2 ]
@@ -252,7 +270,7 @@ run_guard_with_home() {
   [[ "$output" == *"$f"* ]] || false
 }
 
-@test "policy resolution: absent attachment ignores machine and source fallback" {
+@test "flat budget: absent attachment and legacy machine fallback still warn 1/2" {
   fake_home="$PROJECT_DIR/fake-home"
   mkdir -p "$fake_home/.trellis"
   printf '{"autonomy_default":5}\n' > "$fake_home/.trellis/config.json"

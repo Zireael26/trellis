@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Gate 1: PR hygiene — branch name, commit format, and PR title.
-# Usage: check-pr.sh [--range=<gitspec>] [--mode=push|merge] [--pr-title=<title>]
+# Gate 1: PR hygiene — branch name, commit format, PR title and body, and no
+# AI attribution.
+# Usage: check-pr.sh [--range=<gitspec>] [--mode=push|merge] [--pr-title=<title>] [--branch=<name>]
 
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/common.sh
 . "$SKILL_DIR/scripts/lib/common.sh"
+# shellcheck source=lib/pr.sh
+. "$SKILL_DIR/scripts/lib/pr.sh"
 
 pr_title_arg=""
 pr_title_set=0
@@ -43,79 +46,12 @@ fi
 pg_load_config "$@" || exit 1
 RANGE="$(pg_parse_range "$@")"
 
-# Return 0 iff <url> targets github.com (or ssh.github.com / $GH_HOST).
-pg_is_github_remote() {
-  local url="$1" url_lc="" rest="" host="" before_colon="" gh_host=""
-  case "$url" in
-    ''|*$'\n'*|*$'\r'*) return 1 ;;
+explicit_branch=""
+for arg in "$@"; do
+  case "$arg" in
+    --branch=*) explicit_branch="${arg#--branch=}" ;;
   esac
-  url_lc="$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')"
-  case "$url_lc" in
-    https://*|http://*|ssh://*|git+ssh://*|git://*)
-      rest="${url_lc#*://}"
-      host="${rest%%/*}"
-      if [ "$host" = "$rest" ] || [ -z "${rest#*/}" ]; then
-        return 1
-      fi
-      case "$host" in *@*) host="${host##*@}" ;; esac
-      case "$host" in *:*) host="${host%%:*}" ;; esac
-      ;;
-    *@*:*)
-      before_colon="${url_lc%%:*}"
-      case "$before_colon" in */*) return 1 ;; *@*) ;; *) return 1 ;; esac
-      if [ -z "${url_lc#*:}" ]; then
-        return 1
-      fi
-      host="${before_colon##*@}"
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-  if [ "$host" = "github.com" ] || [ "$host" = "ssh.github.com" ]; then
-    return 0
-  fi
-  if [ -n "${GH_HOST:-}" ]; then
-    gh_host="$(printf '%s' "$GH_HOST" | tr '[:upper:]' '[:lower:]')"
-    if [ -n "$gh_host" ] && [ "$host" = "$gh_host" ]; then
-      return 0
-    fi
-  fi
-  return 1
-}
-
-# Bound gh network calls so a blackholed connection cannot hang the gate.
-pg_run_gh_bounded() {
-  local secs="${PROCESS_GATE_GH_TIMEOUT:-10}"
-  case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
-  secs="${secs#"${secs%%[!0]*}"}"
-  if [ -z "$secs" ] || [ "${#secs}" -gt 9 ]; then secs=10; fi
-  secs=$((10#$secs))
-  if [ "$secs" -le 0 ]; then secs=10; fi
-  if command -v timeout >/dev/null 2>&1; then
-    env GH_HTTP_TIMEOUT="${GH_HTTP_TIMEOUT:-${secs}s}" timeout "$secs" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then
-    env GH_HTTP_TIMEOUT="${GH_HTTP_TIMEOUT:-${secs}s}" gtimeout "$secs" "$@"
-  elif command -v perl >/dev/null 2>&1; then
-    env GH_HTTP_TIMEOUT="${GH_HTTP_TIMEOUT:-${secs}s}" perl -e '
-      use POSIX ();
-      my $secs = shift @ARGV;
-      my $pid = fork();
-      exit 125 if !defined $pid;
-      if ($pid == 0) { POSIX::setsid(); exec @ARGV or POSIX::_exit(127); }
-      $SIG{ALRM} = sub {
-        kill("TERM", -$pid); select(undef, undef, undef, 0.3);
-        kill("KILL", -$pid); waitpid($pid, 0); exit(142);
-      };
-      alarm $secs;
-      waitpid($pid, 0);
-      my $st = $?;
-      exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
-    ' "$secs" "$@"
-  else
-    env GH_HTTP_TIMEOUT="${GH_HTTP_TIMEOUT:-${secs}s}" "$@"
-  fi
-}
+done
 
 worst="pass"
 findings=()
@@ -123,21 +59,28 @@ SUBJECT_RE='^(pi-agent|codex|feat|fix|refactor|chore|docs|style|test|perf|build|
 
 # --- Branch name -----------------------------------------------------------
 branch=""
-if ! branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; then
+if [ -n "$explicit_branch" ]; then
+  branch="$explicit_branch"
+elif ! branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; then
   findings+=("branch: unable to determine current branch")
   worst="fail"
-elif [ "$branch" = "HEAD" ] || [ -z "$branch" ]; then
-  pg_log info "detached HEAD; skipping branch-name check"
-elif [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
-  pg_log info "on $branch; branch-name check is N/A"
-else
-  # Invariant: allowed branches are `pi-agent-*` (producer @tintinweb/pi-subagents worktree.js:70)
-  # and `<type>/<kebab-slug>` where type ∈ {codex, feature, feat, fix, chore, docs, refactor, test, perf, build, ci, revert}.
-  # Producer contract: spec/SKILL.md:37,58,83; plan/SKILL.md:28; tasks/SKILL.md:26 mandate `feature/<slug>`.
-  if ! printf "%s" "$branch" | grep -qE '^(pi-agent-[a-z0-9][a-z0-9-]*|(codex|feature|feat|fix|chore|docs|refactor|test|perf|build|ci|revert)/[a-z0-9][a-z0-9-]*)$'; then
-    findings+=("branch:$branch — does not match <type>/<kebab-slug>")
-    if [ "$worst" = "pass" ]; then
-      worst="warn"
+fi
+
+if [ "$worst" != "fail" ]; then
+  if [ "$branch" = "HEAD" ] || [ -z "$branch" ]; then
+    pg_log info "detached HEAD; skipping branch-name check"
+  elif [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+    pg_log info "on $branch; branch-name check is N/A"
+  else
+    # Invariant: allowed branches are `pi-agent-*` (producer @tintinweb/pi-subagents worktree.js:70)
+    # and `<type>/<kebab-slug>` where type ∈ {codex, feature, feat, fix, chore, docs, refactor, test, perf, build, ci, revert}.
+    # Producer contract: `feature/<slug>` is the conventional feature-branch
+    # prefix; the spec skill creates no branch.
+    if ! printf "%s" "$branch" | grep -qE '^(pi-agent-[a-z0-9][a-z0-9-]*|(codex|feature|feat|fix|chore|docs|refactor|test|perf|build|ci|revert)/[a-z0-9][a-z0-9-]*)$'; then
+      findings+=("branch:$branch — does not match <type>/<kebab-slug>")
+      if [ "$worst" = "pass" ]; then
+        worst="warn"
+      fi
     fi
   fi
 fi
@@ -195,66 +138,49 @@ if [ "${#long_subjects[@]}" -gt 0 ]; then
   fi
 fi
 
-# --- PR title --------------------------------------------------------------
+# --- PR text: title, body sections and AI attribution ----------------------
+# Merge mode reads the one open PR whose head is the gated head SHA through gh
+# (one bounded call for title and body) and fails closed when gh is missing or
+# fails, when the search may be truncated, or when not exactly one open PR has
+# that head. The body must carry Testing, Risk and How to revert sections
+# (missing fails, empty warns), and neither title nor body may carry AI
+# attribution. Push mode makes no gh call: it checks only an explicit
+# --pr-title, and AI attribution there or in the range's commit messages fails
+# the push too (run-all never downgrades it), because merge never re-reads
+# commits: reviewed history is not rewritten. An origin that is not GitHub has
+# no PR to read, so the lookup is skipped there.
 declare -a pr_titles=()
-if [ "$pr_title_set" -eq 1 ]; then
-  pr_titles+=("$pr_title_arg")
-elif [ "$effective_mode" != "push" ]; then
+declare -a ai_lines=()
+pr_found=0
+pr_number=""
+pr_body=""
+[ "$pr_title_set" -eq 0 ] || pr_titles+=("$pr_title_arg")
+
+pr_fail() {
+  findings+=("$1")
+  worst="fail"
+}
+
+if [ "$effective_mode" != "push" ]; then
   origin_url="$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null || true)"
   if pg_is_github_remote "$origin_url"; then
-    if ! command -v gh >/dev/null 2>&1; then
-      findings+=("pr-title: unable to look up open PR (gh not found on PATH); pass --pr-title=<title> to verify")
-      if [ "$worst" = "pass" ]; then
-        worst="warn"
+    range_head="$(pg_range_head "$PROJECT_DIR" "$RANGE" 2>/dev/null || true)"
+    case "$range_head" in
+      ''|*[!0-9a-fA-F]*) range_head="" ;;
+    esac
+    if [ -z "$range_head" ]; then
+      pr_fail "pr: unable to resolve the head of $RANGE; merge reads the open PR at that head"
+    elif pg_open_pr_at_head "$range_head"; then
+      pr_found=1
+      pr_number="$PG_PR_NUMBER"
+      pr_body="$PG_PR_BODY"
+      if [ "$PG_PR_TITLE_MULTILINE" -eq 1 ]; then
+        pr_titles+=("$PG_PR_TITLE"$'\n')
+      else
+        pr_titles+=("$PG_PR_TITLE")
       fi
     else
-      range_head="$(pg_range_head "$PROJECT_DIR" "$RANGE" 2>/dev/null || true)"
-      case "$range_head" in
-        ''|*[!0-9a-fA-F]*) range_head="" ;;
-      esac
-      if [ -n "$range_head" ]; then
-        gh_rc=0
-        pr_title_lines="$(cd "$PROJECT_DIR" && pg_run_gh_bounded gh pr list --state open --search "$range_head" --limit 100 \
-          --json headRefOid,state,title \
-          --jq 'if ([.[] | select(.headRefOid == "'"$range_head"'" and .state == "OPEN" and (.title | type == "string"))] | length) > 0 then .[] | select(.headRefOid == "'"$range_head"'" and .state == "OPEN" and (.title | type == "string")) | if (.title | (contains("\n") or contains("\r"))) then "multiline:" + (.title | split("\n")[0] | split("\r")[0]) else "title:" + .title end elif length >= 100 then "truncated:" + (length | tostring) else empty end' \
-          2>/dev/null)" || gh_rc=$?
-        if [ "$gh_rc" -ne 0 ]; then
-          findings+=("pr-title: unable to look up open PR via gh (offline/unauthenticated, exit $gh_rc); pass --pr-title=<title> to verify")
-          if [ "$worst" = "pass" ]; then
-            worst="warn"
-          fi
-        elif [ -n "$pr_title_lines" ]; then
-          while IFS= read -r t; do
-            case "$t" in
-              multiline:*)
-                pr_titles+=("${t#multiline:}"$'\n')
-                ;;
-              title:*)
-                pr_titles+=("${t#title:}")
-                ;;
-              truncated:*)
-                trunc_count="${t#truncated:}"
-                case "$trunc_count" in
-                  ''|*[!0-9]*)
-                    findings+=("pr-title: $t")
-                    worst="fail"
-                    ;;
-                  *)
-                    findings+=("pr-title: open-PR search returned $trunc_count results and may be truncated; pass --pr-title=<title> to verify")
-                    if [ "$worst" = "pass" ]; then
-                      worst="warn"
-                    fi
-                    ;;
-                esac
-                ;;
-              *)
-                findings+=("pr-title: $t")
-                worst="fail"
-                ;;
-            esac
-          done <<< "$pr_title_lines"
-        fi
-      fi
+      pr_fail "pr: $PG_PR_REASON"
     fi
   fi
 fi
@@ -275,7 +201,66 @@ if [ "${#pr_titles[@]}" -gt 0 ]; then
       findings+=("pr-title: $t  (>72 chars)")
       worst="fail"
     fi
+    hit="$(printf '%s\n' "$t" | pg_ai_attribution_line)"
+    [ -z "$hit" ] || ai_lines+=("ai-attribution: PR title: $hit")
   done
+fi
+
+# Required body sections (pg_md_section): a section is empty when nothing but
+# blank lines and HTML comments sits under its heading.
+pr_section_state() {
+  local section line rest in_comment=0
+  section="$(pg_md_section "$1" <<< "$2")" || { printf 'missing'; return 0; }
+  while IFS= read -r line; do
+    rest="$line"
+    while [ -n "$rest" ]; do
+      if [ "$in_comment" -eq 1 ]; then
+        case "$rest" in
+          *'-->'*) rest="${rest#*-->}"; in_comment=0 ;;
+          *) rest="" ;;
+        esac
+      else
+        case "${rest%%<!--*}" in
+          *[![:space:]]*) printf 'present'; return 0 ;;
+        esac
+        case "$rest" in
+          *'<!--'*) rest="${rest#*<!--}"; in_comment=1 ;;
+          *) rest="" ;;
+        esac
+      fi
+    done
+  done <<< "$section"
+  printf 'empty'
+}
+
+if [ "$pr_found" -eq 1 ]; then
+  for section in Testing Risk 'How to revert'; do
+    case "$(pr_section_state "$section" "$pr_body")" in
+      missing) pr_fail "pr-body: PR #$pr_number has no \"$section\" section" ;;
+      empty)
+        findings+=("pr-body: PR #$pr_number has an empty \"$section\" section")
+        [ "$worst" != "pass" ] || worst="warn"
+        ;;
+    esac
+  done
+  hit="$(printf '%s' "$pr_body" | pg_ai_attribution_line)"
+  [ -z "$hit" ] || ai_lines+=("ai-attribution: PR #$pr_number body: $hit")
+fi
+
+if [ "$effective_mode" = "push" ] && [ -n "$commit_subjects" ]; then
+  while IFS= read -r record; do
+    [ -n "$record" ] || continue
+    commit="${record%%$'\t'*}"
+    hit="$(git show -s --format=%B "$commit" 2>/dev/null | pg_ai_attribution_line)"
+    [ -z "$hit" ] || ai_lines+=("ai-attribution: commit ${commit:0:12}: $hit")
+  done <<< "$commit_subjects"
+fi
+
+# AI attribution fails in every mode: a commit made with the commit-msg hook
+# bypassed still cannot reach the remote.
+if [ "${#ai_lines[@]}" -gt 0 ]; then
+  for s in "${ai_lines[@]}"; do findings+=("$s"); done
+  worst="fail"
 fi
 
 # --- Output ----------------------------------------------------------------

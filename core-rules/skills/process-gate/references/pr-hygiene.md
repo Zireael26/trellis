@@ -11,10 +11,17 @@ Authoritative source: `engineering-process.md` §6 (Git workflow) and §7 (Defin
 
 ## Commit messages
 
-- Conventional Commits, imperative mood. Enforced by Tier-3 `commit-msg` hook (commitlint), but this gate also checks the PR commit range.
+- Conventional Commits, imperative mood. Enforced at commit time by the Tier-3 `commit-msg` hook (the header shape and the 72-character limit, commitlint or not), and this gate also checks the PR commit range.
 - Subject: `<type>(<scope>): <subject>` — ≤ 72 characters, no trailing period.
 - Body: optional. Blank line between subject and body. Use the body for *why*, not *what* (the diff is the *what*).
-- Footers: `BREAKING CHANGE:`, `Refs: #123`, `Co-authored-by:`.
+- Footers: `BREAKING CHANGE:`, `Refs: #123`, and `Co-authored-by:` for a human co-author only.
+
+## No AI attribution
+
+No commit message, PR title or PR body carries AI attribution: a `Co-authored-by:` naming an AI or a bot (Claude, Anthropic, Codex, OpenAI, Gemini, Google AI, Copilot, Cursor, Muse, Meta AI, any `[bot]`, any `@anthropic.com` or `@openai.com` address), a `Claude-Session:` or other agent session line, a "Generated with/by" or "written by" line naming an AI or an agent, or a robot-emoji footer. Each form counts only where it opens a line (after any bullet, emoji or punctuation), so prose that names the rule passes, and a human `Co-authored-by:` passes. Lines are normalised before matching: NFKC (so fullwidth letters count), zero-width and other format characters dropped, Unicode dashes folded, inline HTML tags such as `<sub>` and Markdown wrappers (`**`, backticks, quotes, brackets) removed, whitespace collapsed, case folded. Vendor words may come between "generated with" and the name ("Generated with GitHub Copilot"), and versioned or compound names count (`Claude3.5`, `GPT4`, `ClaudeCode`, `CursorBot`). Without python3 a sed pass handles the ASCII part only.
+
+- `commit-msg` rejects it at commit time. Comment lines are checked too, because `git commit -m` keeps them; only Git's own verbose scissors block (the scissors line followed by "Do not modify or remove the line above.") ends the message.
+- `check-pr.sh` fails it in the PR title or body at merge. At push it warns, on an explicit `--pr-title` and on the range's commit messages, so an unpublished commit can still be reworded; merge does not re-read commits, because reviewed history is never rewritten.
 
 Allowed types: `feat`, `fix`, `refactor`, `chore`, `docs`, `style`, `test`, `perf`, `build`, `ci`, `revert`.
 
@@ -22,13 +29,17 @@ Scopes are optional. If the project declares a scope allowlist (e.g., monorepo p
 
 In a reviewed range, a `Merge ` subject is accepted only on a commit with at least two parents; a standard `Revert "…"` is accepted only with a `This reverts commit <sha>.` body naming an existing commit. Autosquash and `Applying ` subjects must not land in a reviewed range. The local commit-message hooks separately allow verified active Git merges, reverts and `git am`, and autosquash subjects whose target exists on the branch; the text alone is not an exemption.
 
-Violations: **fail** (except commit subjects over 72 characters that otherwise conform to Conventional Commits, which **warn**).
+Violations: **fail** (except commit subjects over 72 characters that otherwise conform to Conventional Commits, which **warn** at push and merge; the `commit-msg` hook already refused them at commit time unless the commit came from elsewhere).
 
 ## PR title
 
 - Conventional Commits format (`<type>(<scope>): <subject>`), ≤ 72 characters.
-- Checked when `--pr-title=<title>` is passed to `check-pr.sh` or when `origin` is a GitHub remote and an open PR matches the gated range head (skipped in `push` mode via `--mode=push` or `PG_MODE=push`).
-- Violations (including titles > 72 characters): **fail**. If `gh` cannot query open PRs on a GitHub remote (missing, offline, unauthenticated, timed out, or truncated at 100 search results): **warn** (pass `--pr-title=<title>` to verify explicitly).
+- Checked when `--pr-title=<title>` is passed to `check-pr.sh`, and in merge mode on the open PR whose head is the gated range head when `origin` is a GitHub remote. Push mode (`--mode=push` or `PG_MODE=push`) makes no `gh` call.
+- Violations (including titles > 72 characters): **fail**.
+
+## Reading the PR at merge
+
+In merge mode on a GitHub `origin`, `check-pr.sh` reads the title and body of the single open PR whose head is the gated head SHA with one bounded `gh pr list` call (`PROCESS_GATE_GH_TIMEOUT`, default 10 s). It **fails closed** when `gh` is missing, fails or times out, when no open PR or more than one has that head, or when a search with no match returned 100 results (it may be truncated). An origin that is not GitHub has no PR, so the step is skipped there.
 
 ## PR description checklist
 
@@ -36,9 +47,9 @@ Every PR must include these sections in this order:
 
 1. **Why** — 1–3 sentences on motivation.
 2. **What changed** — bullet list, user-visible first, implementation second.
-3. **Test plan** — what CI covers, what was tested locally.
-4. **Receipts** — verification command(s) run with exit codes (per `engineering-process.md` §7).
-5. **Rollout / rollback** — how to revert this change.
+3. **Testing** — what ran, where, with exit codes.
+4. **Risk** — the computed review tier (`review-tiers.md`), what could break, and any flag or staged rollout.
+5. **How to revert** — the revert command or steps, and any data or settings a revert does not undo.
 
 Optional sections (when applicable):
 
@@ -47,7 +58,7 @@ Optional sections (when applicable):
 - **ADRs / design docs** — sections touched, or "none".
 - **Breaking changes** — what callers must change.
 
-Missing required section: **fail**. Empty required section: **warn**.
+`check-pr.sh` checks Testing, Risk and How to revert at merge: a heading at any level whose text is the section name (case-insensitive, a trailing colon allowed). A section runs to the next heading of the same or a higher level. Missing required section: **fail**. Empty required section (nothing but blank lines and HTML comments): **warn**. A PR opened before its project adopted 1.7.0 needs its body edited; no commit is needed.
 
 ## Review requirements
 
@@ -55,7 +66,8 @@ Trellis defaults:
 
 - Direct push to `main`: **forbidden** at three layers (Tier-3 `pre-push` hook, GitHub branch protection, this gate).
 - All changes go through a PR.
-- Self-review discipline: write the PR description as if explaining to a stranger; wait at least one session before merging; non-trivial changes get a code-review subagent pass.
+- Review follows the tier the merge gate computes from the changed paths (`review-tiers.md`): **high** needs a cross-family `APPROVE` and the owner's `owner-approved: <head sha>`; **ordinary** needs one fresh-context verdict from any family and a green gate. Every verdict and approval names the exact head, so a new push lapses them; PR text cannot lower a tier.
+- Self-review discipline: write the PR description as if explaining to a stranger.
 - Merge style: **merge commit** by default — preserve the full per-commit history of every PR. Do **not** squash-merge, and do not rebase-merge unless the branch's commit history is intentionally clean and linear and the user has explicitly approved that mode for the PR. Squash-merge is forbidden because it discards intermediate review state, agent attribution, and bisect resolution.
 
 Sole-maintainer projects: GitHub branch protection blocks self-approval, so "required reviewers" cannot be set without making the project undeployable. The functional gate is the local `pre-push` guard + CI + the PR window.
@@ -64,9 +76,9 @@ Multi-maintainer projects: declare reviewer requirements in the project's own `C
 
 ## Agent-authored PRs
 
-PRs authored end-to-end by an agent must include an **Agent review** section containing the verdict block produced by a *different* agent (not the author) running this skill against the PR.
+Each verdict is a line `review: <tier> <family>/<model> <APPROVE|CHANGES|DEGRADED> <head sha>` posted as a PR comment or review (never in the PR body, which the author edits) by a reviewer whose context did not author the change (`review-tiers.md`). A Claude reviewer of Claude-produced work writes `DEGRADED`.
 
-Self-reviewed agent PRs: **fail**.
+A PR with no verdict for its head: **fail**. Only the owner writes `owner-approved:` or `gate-config-approved:`; an agent never posts, applies or scripts either line.
 
 ## History preservation
 

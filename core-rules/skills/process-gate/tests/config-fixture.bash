@@ -18,6 +18,10 @@ config_fixture_setup() {
   cp "$REAL_SCRIPTS/run-all.sh"    "$STUB/scripts/run-all.sh"
   cp "$REAL_SCRIPTS/lib/common.sh" "$STUB/scripts/lib/common.sh"
   cp "$REAL_SCRIPTS/lib/diff-base.sh" "$STUB/scripts/lib/diff-base.sh"
+  cp "$REAL_SCRIPTS/lib/pr.sh" "$STUB/scripts/lib/pr.sh"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$STUB/scripts/check-review.sh"
+  chmod +x "$STUB/scripts/check-review.sh"
   if [ -f "$REAL_SCRIPTS/lib/docs-policy.py" ]; then
     cp "$REAL_SCRIPTS/lib/docs-policy.py" "$STUB/scripts/lib/docs-policy.py"
   fi
@@ -28,7 +32,7 @@ config_fixture_setup() {
 
   local name
   for name in check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh \
-    check-docs.sh check-security-diff.sh check-analyze.sh; do
+    check-docs.sh check-security-diff.sh; do
     printf '#!/usr/bin/env bash\necho "[stub:%s] ran"\nexit 0\n' "$name" > "$STUB/scripts/$name"
     chmod +x "$STUB/scripts/$name"
   done

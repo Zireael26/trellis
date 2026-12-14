@@ -46,8 +46,8 @@ LIVE_CANON="$(CDPATH= cd "$REPO_ROOT" && pwd -P)"
 
 # The full canonical inheritance surface a healthy project carries. Kept in
 # lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in health-checks.sh.
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -88,9 +88,7 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical documents the hook-recorded receipt (Tier-0
-  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
-  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
+  printf '# Parent engineering rules\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -277,7 +275,7 @@ EOF
   printf '# fixture rules\n' > "$PORTABLE_RELEASE_PAYLOAD/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" \
       > "$PORTABLE_RELEASE_PAYLOAD/core-rules/commands/$command_name.md"
   done
@@ -907,6 +905,27 @@ EOF
   [[ "$output" == *"git hook authority: core.hooksPath matches the Trellis managed dispatcher at $expected"* ]] ||
     { echo "$output"; false; }
 }
+@test "portable doctor fails a managed dir whose commit-msg shim lacks the Trellis check" {
+  local managed plain
+  build_portable_doctor_home
+  prepare_portable_attachment
+  managed="$PORTABLE_HOME/state/git-hooks/$PORTABLE_CHECKOUT_ID"
+  grep -Fxq 'trellis_commit_msg_check "$@"' "$managed/commit-msg"
+  run_portable_doctor --project portable-fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  plain="$(bash --noprofile --norc -c '. "$1/scripts/lib/attachment.sh" >/dev/null 2>&1 && _attachment_hooks_default_passthrough_shim_body commit-msg plain' _ "$REPO_ROOT")"
+  [ -n "$plain" ]
+  printf '%s\n' "$plain" > "$managed/commit-msg"
+  run_portable_doctor --project portable-fixture
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"✗ attachment ownership: the required managed hook authority is missing, disabled, modified, or escapes its recorded state"* ]] ||
+    { echo "$output"; false; }
+  rm "$managed/commit-msg"
+  run_portable_doctor --project portable-fixture
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"✗ attachment ownership: the required managed hook authority is missing"* ]] || { echo "$output"; false; }
+}
+
 @test "portable doctor accepts foreign bytes outside the managed exclude block" {
   local exclude foreign_before foreign_after with_foreign duplicate_block
   build_portable_doctor_home

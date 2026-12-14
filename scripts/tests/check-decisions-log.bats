@@ -209,6 +209,19 @@ assert_trailing_summary() {
   assert_trailing_summary "$fixture: candidates=1 valid=1 kinds_ok=true surfaced=0/0 verdict=PASS"
 }
 
+@test "level-free 1.7.0 entries and legacy [L<n>] entries both validate" {
+  local file="$BATS_TEST_TMPDIR/level-free.log"
+  printf '%s\n%s\n' \
+    '- 2026-12-11T10:00:00Z [scope] new entry. Reasoning: r. Alternatives considered: a.' \
+    '- 2026-12-10T10:00:00Z [L4] [scope] legacy entry. Reasoning: r. Alternatives considered: a.' \
+    > "$file"
+
+  run_validator "$file"
+
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  assert_trailing_summary "$file: candidates=2 valid=2 kinds_ok=true surfaced=0/0 verdict=PASS"
+}
+
 @test "empty-file passes with a note" {
   local fixture="$FIXTURE_ROOT/empty.log"
 

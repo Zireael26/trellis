@@ -56,7 +56,7 @@ BEGIN = 77
 # SURFACE_PLAN_STATE_EXCLUDES (surface-plan.sh): a partial detach keeps the ones
 # the original managed block carried.
 STATE_EXCLUDES = ("/.claude/.fail-counter", "/.claude/.reread-state/", "/.claude/session-autonomy",
-                  "/.claude/session-surgical", "/.pi/.reread-state/", "/context-log.md.tmp.*")
+                  "/.claude/session-surgical", "/.claude/context-log/", "/.pi/.reread-state/", "/context-log.md.tmp.*")
 
 
 class Refused(Stop):

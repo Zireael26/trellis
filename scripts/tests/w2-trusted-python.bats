@@ -2,7 +2,9 @@
 # Missing-path probes must use the trusted interpreter, not caller PATH shims.
 REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 REGISTRY="$REPO_ROOT/scripts/registry.sh"
-INSTALLER="$REPO_ROOT/scripts/install-pi-web-search.sh"
+# 1.7.0 runs the commit-msg check in every attached project (owner, 11 Dec), so
+# the expected shim names always carry commit-msg beside the prior hooks found.
+EXPECTED_WITH_PRE_COMMIT=$'commit-msg\npre-commit'
 
 setup() {
   SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/w2-trusted-python.XXXXXX")"
@@ -23,30 +25,13 @@ register_project() {
   cp "$TRELLIS_HOME/registry.json" "$SANDBOX/registry-before"
 }
 
-@test "pi removal ignores a caller PATH python shim" {
-  run env PATH="$SANDBOX/fakebin:$PATH" TRELLIS_PYTHON="$FAKE" TRELLIS_PYTHON_CANDIDATES="$FAKE" "$INSTALLER" remove
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ ! -e "$MARKER" ] || { echo 'caller python shim was executed'; false; }
-}
-
-@test "pi removal still permits a definitely missing directory with exported builtin" {
-  run env FAKE="$FAKE" bash -c '
-    builtin() { return 0; }
-    export -f builtin
-    exec "$1" remove
-  ' _ "$INSTALLER"
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *'after: none'* ]] || false
-  [ ! -e "$MARKER" ]
-}
-
 @test "previous-hook enumeration ignores a caller PATH python shim" {
   mkdir -p "$SANDBOX/project/.previous"
   printf '#!/bin/sh\nexit 0\n' > "$SANDBOX/project/.previous/pre-commit"
   chmod 700 "$SANDBOX/project/.previous/pre-commit"
   run env PATH="$SANDBOX/fakebin:$PATH" TRELLIS_PYTHON="$FAKE" TRELLIS_PYTHON_CANDIDATES="$FAKE" bash -c '. "$1"; _attachment_hooks_expected_passthrough_names "$2" .previous' _ "$REPO_ROOT/scripts/lib/attachment.sh" "$SANDBOX/project"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$output" = pre-commit ] || { echo "expected hook was dropped: $output"; false; }
+  [ "$output" = "$EXPECTED_WITH_PRE_COMMIT" ] || { echo "expected hook was dropped: $output"; false; }
   [ ! -e "$MARKER" ]
 }
 
@@ -61,7 +46,7 @@ register_project() {
     _attachment_hooks_expected_passthrough_names "$2" .previous
   ' _ "$REPO_ROOT/scripts/lib/attachment.sh" "$SANDBOX/project"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$output" = pre-commit ] || { echo "$output"; false; }
+  [ "$output" = "$EXPECTED_WITH_PRE_COMMIT" ] || { echo "$output"; false; }
 }
 
 @test "readable empty hook directories require a successful slow scan" {
@@ -74,7 +59,7 @@ register_project() {
   [ "$status" -eq 3 ] && [[ "$output" == *scanner-started* ]] || { echo "$output"; false; }
   run bash -c '. "$1"; _attachment_hooks_expected_passthrough_names "$2" .previous' \
     _ "$REPO_ROOT/scripts/lib/attachment.sh" "$SANDBOX/project"
-  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] && [ "$output" = commit-msg ] || { echo "$output"; false; }
 }
 
 @test "a readable but unsearchable hook directory refuses instead of dropping hooks" {
@@ -105,15 +90,6 @@ register_project() {
   cmp "$SANDBOX/registry-before" "$TRELLIS_HOME/registry.json"
 }
 
-@test "pi removal names missing trusted python and the unclassified path" {
-  mkdir -p "$SANDBOX/repo/scripts/lib"
-  cp "$INSTALLER" "$SANDBOX/repo/scripts/install-pi-web-search.sh"
-  printf '%s\n' 'trellis_python_trusted() { return 1; }' > "$SANDBOX/repo/scripts/lib/trellis-python.sh"
-  run "$SANDBOX/repo/scripts/install-pi-web-search.sh" remove
-  [ "$status" -ne 0 ] || { echo "missing interpreter accepted: $output"; false; }
-  [[ "$output" == *python3* && "$output" == *"$HOME/.pi/agent/extensions"* ]] || { echo "$output"; false; }
-}
-
 @test "hook enumeration names missing trusted python and the unclassified path" {
   mkdir -p "$SANDBOX/project/.previous" "$SANDBOX/copied"
   cp -R "$REPO_ROOT/scripts/lib" "$SANDBOX/copied/lib"
@@ -142,7 +118,7 @@ register_project() {
   chmod 700 "$SANDBOX/project/.previous/pre-commit"
   run env TRELLIS_LIBS_PRELOADED=1 TRELLIS_VERIFIED_PAYLOAD="$REPO_ROOT" PATH="$SANDBOX/fakebin:$PATH" TRELLIS_PYTHON="$FAKE" TRELLIS_PYTHON_CANDIDATES="$FAKE" bash -c '. "$1"; _attachment_hooks_expected_passthrough_names "$2" .previous' _ "$REPO_ROOT/scripts/lib/attachment.sh" "$SANDBOX/project"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$output" = pre-commit ]
+  [ "$output" = "$EXPECTED_WITH_PRE_COMMIT" ]
   [ ! -e "$MARKER" ]
 }
 
@@ -190,35 +166,6 @@ PY
   chmod 700 "$SANDBOX/project/.previous"
   [ "$rc" -eq 3 ] || { echo "exported builtin forged attachment resolver: $output"; false; }
   [[ "$output" == *python3* && "$output" == *"$SANDBOX/project/.previous"* ]] || { echo "$output"; false; }
-  [ ! -e "$MARKER" ]
-}
-
-@test "old pi helper cannot inherit a forged trusted resolver" {
-  mkdir -p "$SANDBOX/copied/scripts/lib"
-  cp "$INSTALLER" "$SANDBOX/copied/scripts/install-pi-web-search.sh"
-  make_old_helper "$SANDBOX/copied/scripts/lib/trellis-python.sh"
-  run env FAKE="$FAKE" bash -c '
-    trellis_python_trusted() { TRELLIS_PYTHON="$FAKE"; export TRELLIS_PYTHON; return 0; }
-    export -f trellis_python_trusted
-    exec "$1" remove
-  ' _ "$SANDBOX/copied/scripts/install-pi-web-search.sh"
-  [ "$status" -eq 4 ] || { echo "old helper accepted an inherited resolver: $output"; false; }
-  [[ "$output" == *python3* && "$output" == *"$HOME/.pi/agent/extensions"* ]] || { echo "$output"; false; }
-  [ ! -e "$MARKER" ]
-}
-
-@test "exported builtin cannot forge the pi resolver" {
-  mkdir -p "$SANDBOX/copied/scripts/lib"
-  cp "$INSTALLER" "$SANDBOX/copied/scripts/install-pi-web-search.sh"
-  make_old_helper "$SANDBOX/copied/scripts/lib/trellis-python.sh"
-  run env FAKE="$FAKE" bash -c '
-    builtin() { return 0; }
-    trellis_python_trusted() { TRELLIS_PYTHON="$FAKE"; export TRELLIS_PYTHON; return 0; }
-    export -f builtin trellis_python_trusted
-    exec "$1" remove
-  ' _ "$SANDBOX/copied/scripts/install-pi-web-search.sh"
-  [ "$status" -eq 4 ] || { echo "exported builtin forged pi resolver: $output"; false; }
-  [[ "$output" == *python3* && "$output" == *"$HOME/.pi/agent/extensions"* ]] || { echo "$output"; false; }
   [ ! -e "$MARKER" ]
 }
 

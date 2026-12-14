@@ -26,7 +26,7 @@ below are the soft guard, and the skill is invoked by name.
 ## When to use
 
 - After a change or session, when the human wants to genuinely understand what was built
-  and *why* — especially after autonomous (L4/L5) work, where they were deliberately less
+  and *why* — especially after autonomous work done on the human's behalf, where they were deliberately less
   in the loop while it happened.
 - To onboard a teammate onto a specific change or pull request.
 

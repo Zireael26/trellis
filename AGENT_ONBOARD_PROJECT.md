@@ -2,7 +2,7 @@
 
 > **For the human:** complete [local machine setup](AGENT_SETUP.md) first. Open an agent in the Trellis policy source clone if convenient, but give it the installed launcher path, the existing Git worktree path, the local fleet, the exact installed release version, and permission to create or migrate the project's tracked `.trellis.json`. Then paste everything below the `--- BEGIN PROMPT ---` line.
 >
-> This is local opt-in onboarding. It never adds a project to a tracked central registry, never assumes a common projects root, and never makes a source checkout the project's runtime. It attaches Claude Code, Codex, and Pi from a verified immutable release. A contributor who only clones the project and does not attach it remains inert.
+> This is local opt-in onboarding. It never adds a project to a tracked central registry, never assumes a common projects root, and never makes a source checkout the project's runtime. It attaches Claude Code, Codex, Pi, and antigravity from a verified immutable release. A contributor who only clones the project and does not attach it remains inert.
 
 For the architecture, migration decision record, and release rollback policy, use the local-fleet documents maintained alongside this runbook: [`docs/UPGRADING.md`](docs/UPGRADING.md) and [`docs/adr/2026-08-12-local-fleets-immutable-releases.md`](docs/adr/2026-08-12-local-fleets-immutable-releases.md).
 
@@ -40,7 +40,9 @@ git -C "$PROJECT_ROOT" status --short
 
 `TRELLIS_HOME` holds machine state: local machine configuration, local registry rows, immutable release payloads, attachment ownership, and recovery journals. It is not committed. The only normal tracked Trellis footprint in the project is `.trellis.json`, which contains portable project identity and policy only. It must not contain a home path, a fleet, a release payload path, or live harness artifacts. `core-rules/templates/project.trellis.json.example` in the release payload shows the minimum shape — `$schema`, `schema_version`, `project_id` — which is exactly what onboarding writes when the manifest is absent.
 
-Trellis does not configure credentials, model/provider choices, or harness trust stores. Do not omit a supported surface merely because its host application is not open; this runbook explicitly attaches `claude`, `codex`, and `omp`.
+Trellis does not configure credentials, model/provider choices, or harness trust stores. Do not omit a supported surface merely because its host application is not open; this runbook explicitly attaches `claude`, `codex`, `pi`, and `antigravity`.
+
+`--harness antigravity` (the `agy` CLI) renders no links of its own. Through the shared `.agents` surface it links `.agents/AGENTS.md`, `.agents/skills/`, and the `.agents/workflows/` leaves whose manifest consumers include `antigravity`, renders `.agents/primers/INDEX.md`, and antigravity's own render writes `.agents/hooks.json` (mode `0600`, explicit-json merge) registering the `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop` hooks, so the same guards and Stop receipts run under antigravity as under the other harnesses.
 
 ### 2. Preflight the immutable release and project layout
 
@@ -71,7 +73,7 @@ Do not manufacture a `CLAUDE.md` `@` import, copy hooks or settings into the pro
 
 #### New portable project
 
-For a project with no legacy Trellis artifacts and no manifest, run portable onboarding. It creates the inert tracked manifest and performs one explicit three-harness attachment from the already verified release:
+For a project with no legacy Trellis artifacts and no manifest, run portable onboarding. It creates the inert tracked manifest and performs one explicit four-harness attachment from the already verified release:
 
 ```bash
 "$TRELLIS_CLI" onboard \
@@ -82,6 +84,7 @@ For a project with no legacy Trellis artifacts and no manifest, run portable onb
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$PROJECT_ROOT"
 ```
 
@@ -99,6 +102,7 @@ For a fresh clone or detached checkout that already contains a valid `.trellis.j
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$PROJECT_ROOT"
 ```
 
@@ -113,7 +117,7 @@ For legacy links, imports, copied harness state, or a legacy project policy, pre
   "$PROJECT_ROOT"
 ```
 
-The command prints both `snapshot: ...` and the exact rollback command. Record that path as `SNAPSHOT`, then attach all three harnesses only after the migration result is understood:
+The command prints both `snapshot: ...` and the exact rollback command. Record that path as `SNAPSHOT`, then attach all four harnesses only after the migration result is understood:
 
 ```bash
 "$TRELLIS_CLI" attach \
@@ -123,6 +127,7 @@ The command prints both `snapshot: ...` and the exact rollback command. Record t
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$PROJECT_ROOT"
 ```
 
@@ -136,7 +141,7 @@ If migration must be reverted before any further project change, use only the em
 
 Show the project owner the new or changed `.trellis.json` and have them review it as a normal project change. It is the portable, inert declaration that can be committed. Do not stage or commit local attachment leaves, runtime anchors, generated harness surfaces, local hooks, local exclusions, `$TRELLIS_HOME`, or registry data.
 
-A project clone containing only the committed `.trellis.json` has no active Trellis behavior: it does not require Trellis to be installed and must not trigger Claude Code, Codex, or OMP discovery failures. Local behavior begins only after this explicit attachment command on the operator's machine.
+A project clone containing only the committed `.trellis.json` has no active Trellis behavior: it does not require Trellis to be installed and must not trigger Claude Code, Codex, Pi, or antigravity discovery failures. Local behavior begins only after this explicit attachment command on the operator's machine.
 
 ### 5. Verify the local attachment
 
@@ -190,6 +195,7 @@ To relocate a project checkout, detach before moving it and attach at its new ex
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$NEW_PROJECT_ROOT"
 ```
 
@@ -214,7 +220,7 @@ For rollback, replace `TARGET_RELEASE` with a previously installed and verified 
 
 Report only observed facts:
 
-1. Project root, project ID, local fleet, exact verified release, and the three attached harnesses.
+1. Project root, project ID, local fleet, exact verified release, and the four attached harnesses.
 2. Whether `.trellis.json` was created, already present, or migrated; its review/commit remains the project owner's tracked change.
 3. The local verification commands and their results, including any unavailable registry row or recovery journal.
 4. The migration snapshot path, if one was created, and the rollback command it printed.

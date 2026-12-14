@@ -36,10 +36,10 @@ write_valid_roster() {
     "verdict_host": true
   },
   "routes": {
-    "sol": [
+    "ultra-neon-high": [
       {
         "harness": "pi",
-        "provider": "openai-codex",
+        "provider": "google-ai-ultra",
         "metered": "unmetered"
       }
     ]
@@ -159,11 +159,11 @@ run_resolver() {
     "hostname": "studio"
   },
   "routes": {
-    "sol": [
+    "ultra-neon-high": [
       {
         "harness": "pi",
-        "provider": "openai-codex",
-        "model": "gpt-6.2-sol"
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-neon"
       }
     ]
   },
@@ -189,7 +189,7 @@ JSON
   for expected_path in \
     'roster.extra_note' \
     'roster.machine.hostname' \
-    'roster.routes.sol[0].model' \
+    'roster.routes.ultra-neon-high[0].model' \
     'roster.pools.opencode-go.members[0].tag'; do
     [[ "$output" == *"$expected_path"* ]] || { echo "doctor missing path $expected_path: $output"; false; }
   done
@@ -200,7 +200,7 @@ JSON
   for expected_path in \
     'roster.extra_note' \
     'roster.machine.hostname' \
-    'roster.routes.sol[0].model' \
+    'roster.routes.ultra-neon-high[0].model' \
     'roster.pools.opencode-go.members[0].tag'; do
     [[ "$output" == *"$expected_path"* ]] || { echo "resolver missing path $expected_path: $output"; false; }
   done
@@ -215,22 +215,22 @@ JSON
     "label": "test-host"
   },
   "routes": {
-    "sol": [
+    "ultra-neon-high": [
       {
         "harness": "pi",
-        "provider": "openai-codex"
+        "provider": "google-ai-ultra"
       }
     ],
     "mystery-alpha": [
       {
         "harness": "pi",
-        "provider": "openai-codex"
+        "provider": "google-ai-ultra"
       }
     ],
     "mystery-beta": [
       {
         "harness": "pi",
-        "provider": "openai-codex"
+        "provider": "google-ai-ultra"
       }
     ]
   },
@@ -278,17 +278,17 @@ JSON
     "label": "test-host"
   },
   "routes": {
-    "sol": [
+    "ultra-neon-high": [
       {
         "harness": "pi",
-        "provider": "openai-codex",
+        "provider": "google-ai-ultra",
         "extra_flag": true
       }
     ],
     "typo-seat": [
       {
         "harness": "pi",
-        "provider": "openai-codex"
+        "provider": "google-ai-ultra"
       }
     ]
   }
@@ -301,7 +301,7 @@ JSON
   [ "$status" -eq 1 ] || { echo "expected ERROR (1), got $status: $output"; false; }
   [[ "$output" == *'0644'* ]] || { echo "missing 0644: $output"; false; }
   [[ "$output" == *'0600'* ]] || { echo "missing 0600: $output"; false; }
-  [[ "$output" == *'roster.routes.sol[0].extra_flag'* ]] || { echo "missing unknown field path: $output"; false; }
+  [[ "$output" == *'roster.routes.ultra-neon-high[0].extra_flag'* ]] || { echo "missing unknown field path: $output"; false; }
   [[ "$output" == *'roster.routes.typo-seat'* ]] || { echo "missing unknown seat path: $output"; false; }
   [ "$(file_mode "$ROSTER")" = "0644" ]
   [ "$(file_sha "$ROSTER")" = "$before_sha" ]
@@ -369,10 +369,10 @@ JSON
     "verdict_host": true
   },
   "routes": {
-    "sol": [
+    "ultra-neon-high": [
       {
         "harness": "pi",
-        "provider": "openai-codex",
+        "provider": "google-ai-ultra",
         "metered": "unmetered"
       }
     ],
@@ -561,7 +561,7 @@ SH
     "unknown-seat": [
       {
         "harness": "pi",
-        "provider": "openai-codex"
+        "provider": "google-ai-ultra"
       }
     ]
   }

@@ -8,6 +8,14 @@
 
 load release-store-common
 load helpers/native-render-fixture
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
+
+teardown() {
+  trusted_stub_bin_remove "$TRUSTED_STUB_BIN"
+  release_store_fixture_teardown
+}
 
 LIB="$REPO_ROOT/scripts/lib"
 
@@ -469,8 +477,9 @@ locate_logged() {
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
-  # The fixture release carries no autonomy resolver, so show-config's exit is
-  # nonzero even here; the verified lines are what this case is about.
+  # 1.7.0 show-config no longer resolves autonomy, so a fixture release
+  # without an autonomy resolver is unremarkable here; the verified lines
+  # are what this case is about.
   show_attachment_config "$project"
   [[ "$output" == *'(verified immutable installed payload)'* ]] || { echo "$output"; false; }
   [[ "$output" == *'valid strict local attachment'* ]] || { echo "$output"; false; }
@@ -903,11 +912,13 @@ logged_show_config() {
 # A modern Claude only on the caller PATH, never the launcher's control PATH.
 # Log version calls outside TRELLIS_HOME so hook routes can prove they make none.
 use_modern_claude_fixture() {
-  mkdir -p "$SANDBOX/claude-bin"
+  # The stub must sit in a trusted directory (see the helper): the attach
+  # probe refuses a stub under the temp sandbox.
+  TRUSTED_STUB_BIN="$(trusted_stub_bin_create)"
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %q\nprintf "2.1.300 (Claude Code)\\n"\n' \
-    "$SANDBOX/claude-version.log" > "$SANDBOX/claude-bin/claude"
-  chmod 755 "$SANDBOX/claude-bin/claude"
-  export PATH="$SANDBOX/claude-bin:$PATH"
+    "$SANDBOX/claude-version.log" > "$TRUSTED_STUB_BIN/claude"
+  chmod 755 "$TRUSTED_STUB_BIN/claude"
+  export PATH="$TRUSTED_STUB_BIN:$PATH"
 }
 
 @test "T12 show-config refuses corrupt registry identity and typed rendered key drift" {

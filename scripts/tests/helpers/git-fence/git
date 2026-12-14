@@ -674,6 +674,11 @@ case "$SUBCOMMAND" in
     # This does not move a ref, but it does persist a tree in the object store.
     require_fenced_repo "git write-tree"
     ;;
+  merge-tree)
+    # --write-tree (the review gate's OQ-4 carry check) persists the merged
+    # tree in the object store, so it needs the same proof as write-tree.
+    require_fenced_repo "git merge-tree"
+    ;;
   symbolic-ref)
     symbolic_positionals=0
     for symbolic_arg in ${SUBCOMMAND_ARGS[@]+"${SUBCOMMAND_ARGS[@]}"}; do

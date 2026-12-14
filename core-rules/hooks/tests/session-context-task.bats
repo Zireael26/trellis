@@ -19,7 +19,7 @@ setup() {
   PROJECT_DIR="$(cd "$WORK/project" && pwd -P)"
   (
     cd "$PROJECT_DIR" || exit 1
-    git init -q
+    git init -q -b main
     git -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -q -m init
   )
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
@@ -117,6 +117,11 @@ big_git_history() {
       commit --allow-empty -q -m "${subject}-${n}"
   done
 }
+
+# The per-branch context-log guard (spec 087 W10) reads a legacy root log
+# only when its ## Branch line names this checkout's branch, so the cap
+# fixtures stamp the logs they write with the setup-pinned branch.
+context_log_header() { printf '# Context log\n## Branch\nmain\n'; }
 
 autonomy_l4_with_decisions() {
   mkdir -p "$PROJECT_DIR/.claude"
@@ -241,12 +246,12 @@ EOF
 
 # --- reserved cap ---------------------------------------------------------
 
-@test "cap: Claude keeps autonomy L4 AND the whole task summary under 2000 bytes" {
+@test "cap: Claude keeps the whole task summary under 2000 bytes" {
   list_tasks "$PROJECT_DIR"
   capture "$PROJECT_DIR"
   autonomy_l4_with_decisions
   big_git_history
-  printf '%*s' 1300 '' | tr ' ' c > "$PROJECT_DIR/context-log.md"
+  { context_log_header; printf '%*s' 1300 '' | tr ' ' c; } > "$PROJECT_DIR/context-log.md"
   run bash "$CLAUDE_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
   # The cap covers everything but the roster, so trimming spends the whole
@@ -255,17 +260,17 @@ EOF
   [ "$(roster_bytes)" -gt 0 ] && [ "$(roster_bytes)" -le 700 ] || { echo "roster=$(roster_bytes)"; false; }
   [ "$(ctx | awk 'NF{l=$0} END{print l}')" = "$(roster_section | tail -n 1)" ] || { ctx | tail -n 3; false; }
   ctx | grep -q '\.\.\.\[trimmed\]'
-  ctx | grep -q 'Level: L4 (Initiative)'
+  [ "$(ctx | grep -c 'Level: L')" -eq 0 ] || { ctx; false; }
   ctx | grep -q 'task-context v1: status=available documents=1 foreign_records=0 checked=2 pending=3'
   ctx | grep -qE '^- "?tasks\.md"?: current checked=2 pending=3$'
 }
 
-@test "cap: Codex keeps autonomy L4 AND the whole task summary under 2000 bytes" {
+@test "cap: Codex keeps the whole task summary under 2000 bytes" {
   list_tasks "$PROJECT_DIR"
   capture "$PROJECT_DIR"
   autonomy_l4_with_decisions
   big_git_history
-  printf '%*s' 1300 '' | tr ' ' c > "$PROJECT_DIR/context-log.md"
+  { context_log_header; printf '%*s' 1300 '' | tr ' ' c; } > "$PROJECT_DIR/context-log.md"
   run bash "$CODEX_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
   # The cap covers everything but the roster, so trimming spends the whole
@@ -274,7 +279,7 @@ EOF
   [ "$(roster_bytes)" -gt 0 ] && [ "$(roster_bytes)" -le 700 ] || { echo "roster=$(roster_bytes)"; false; }
   [ "$(ctx | awk 'NF{l=$0} END{print l}')" = "$(roster_section | tail -n 1)" ] || { ctx | tail -n 3; false; }
   ctx | grep -q '\.\.\.\[trimmed\]'
-  ctx | grep -q 'Level: L4 (Initiative)'
+  [ "$(ctx | grep -c 'Level: L')" -eq 0 ] || { ctx; false; }
   ctx | grep -q 'task-context v1: status=available documents=1 foreign_records=0 checked=2 pending=3'
   ctx | grep -qE '^- "?tasks\.md"?: current checked=2 pending=3$'
 }
@@ -286,6 +291,7 @@ EOF
   autonomy_l4_with_decisions
   big_git_history
   {
+    context_log_header
     printf 'x'
     n=0
     while [ "$n" -lt 2000 ]; do printf '\342\200\246'; n=$((n + 1)); done
@@ -295,7 +301,7 @@ EOF
   [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ]
   replacement="$(printf '\357\277\275')"
   [[ "$(ctx)" != *"$replacement"* ]] || { ctx | od -c | tail -20; false; }
-  ctx | grep -q 'Level: L4 (Initiative)'
+  [ "$(ctx | grep -c 'Level: L')" -eq 0 ] || { ctx; false; }
   ctx | grep -qE '^- "?tasks\.md"?: current checked=2 pending=3$'
 }
 
@@ -306,6 +312,7 @@ EOF
   autonomy_l4_with_decisions
   big_git_history
   {
+    context_log_header
     printf 'x'
     n=0
     while [ "$n" -lt 2000 ]; do printf '\342\200\246'; n=$((n + 1)); done

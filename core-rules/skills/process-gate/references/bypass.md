@@ -6,7 +6,7 @@ The regime is fail-closed for the checks it runs. This gate scans for bypass mar
 
 ## Threat model
 
-`check-bypass` detects accidental or negligent bypass by trusted operators and agents: stripped or stale hook registrations, a missing, replaced or retargeted owner-recorded `.trellis/runtime` for any attached harness (Claude, Codex or Pi), and hooks disabled by persistent config drift. Managed pre-push resolves `run-all.sh` from the dispatcher's `release-payload` sidecar, not the project's runtime links, so an accidental retarget to a previously installed release still runs the current checker. For an owner with `git_hooks.enabled == true`, exactly one local `core.hooksPath` must literally match `git_hooks.managed_hooks_path`, including in projects with `package.json`. Git identity discovery ignores `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE`; a supplied root must match the owner-recorded worktree path, so an unattached nested Git repository cannot hide an attached ancestor.
+`check-bypass` detects accidental or negligent bypass by trusted operators and agents: stripped or stale hook registrations, a missing, replaced or retargeted owner-recorded `.trellis/runtime` for any attached harness (Claude, Codex, Pi or antigravity), and hooks disabled by persistent config drift. Managed pre-push resolves `run-all.sh` from the dispatcher's `release-payload` sidecar, not the project's runtime links, so an accidental retarget to a previously installed release still runs the current checker. For an owner with `git_hooks.enabled == true`, exactly one local `core.hooksPath` must literally match `git_hooks.managed_hooks_path`, including in projects with `package.json`. Git identity discovery ignores `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE`; a supplied root must match the owner-recorded worktree path, so an unattached nested Git repository cannot hide an attached ancestor.
 
 It is not a defence against a deliberately malicious same-user project. The attached payload and `TRELLIS_HOME` are same-user writable. Project `local.config.sh` is read from the range base and parsed as data, so a range cannot change the config it is gated with (see SKILL.md, "Gate config is read from the range base, as data"). This is the same-user trust boundary, not cryptographic attestation (Spec 062 §5 and `gotchas.md` G7). The apex ruling of 2026-10-02 disposes deliberate same-user Grok round-2 residuals as out of model; round 4 corrects B2's scope and fixes the accidental paths:
 
@@ -59,7 +59,7 @@ Repeated use without documentation: **fail** (escalates to a process-gap report)
 ## What this gate does NOT cover
 
 - Whether CI status checks were green when the merge happened — `engineering-process.md` §7 plus GitHub branch protection cover that.
-- Whether code review was actually performed — `code-review-subagent` hook covers in-session; PR reviewer requirements (see `pr-hygiene.md`) cover GitHub-side.
+- Whether code review was actually performed — one fresh-context review per change at the final commit (re-review only new commits; three rounds then reconsider) covers in-session; PR reviewer requirements (see `pr-hygiene.md`) cover GitHub-side.
 - Whether secrets were leaked — see `secrets.md`.
 
 ## Remediation

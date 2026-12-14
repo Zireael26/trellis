@@ -376,7 +376,7 @@ def apply_native_batch(batch):
 
 # T64a: Pi completion runs only through the trusted native Stop core. There is
 # no sequential fallback: an unavailable or malformed core denies completion.
-COMPLETION_MEMBERS = ('spec-gate', 'stop-verify', 'ui-verify', 'stamp-turn')
+COMPLETION_MEMBERS = ('stop-verify', 'ui-verify', 'stamp-turn')
 completion = None
 
 
@@ -388,16 +388,6 @@ def native_completion(companion):
                    stop_hook_active=event.get('stop_hook_active'))
     if isinstance(event.get('session_file'), str):
         request['session_file'] = event['session_file']
-    # Keep the 1.5.0 closed completion envelope. An old but verified native
-    # companion forwards turn_id to the proven shell unchanged, so a reserved
-    # prefix can only make that shell re-verify; it never authorizes a skip.
-    if 'allow_turn_baseline' in event:
-        if type(event['allow_turn_baseline']) is not bool:
-            return None, 'invalid Pi baseline safety flag'
-        if not event['allow_turn_baseline']:
-            if not isinstance(request['turn_id'], str) or not request['turn_id']:
-                return None, 'invalid Pi completion turn identity'
-            request['turn_id'] = 'trellis-baseline-untrusted:' + request['turn_id']
     completed = subprocess.run([companion, 'event', 'pi', 'agent_before_settle', cwd],
                                input=json.dumps(request, ensure_ascii=False).encode('utf-8'),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=native_env, close_fds=True)
@@ -424,14 +414,7 @@ def native_completion(companion):
 # T34: Pi lifecycle events run as ONE native call when the companion
 # verifies (T52b's rule); otherwise the labelled sequential route below.
 def native_lifecycle(companion, phase):
-    sid = event.get('session_id')
-    if phase == 'before_agent_start':
-        # Preserve identity exactly: normalizing control characters here could
-        # publish into another session's baseline namespace.
-        if not isinstance(sid, str) or not sid or any(c in sid for c in ('\0', '\r', '\n')):
-            return None, 'invalid Pi prompt session identity'
-    else:
-        sid = string_value(default(sid, ''))
+    sid = string_value(default(event.get('session_id'), ''))
     request = dict(schema_version=1, harness='pi', phase=phase, cwd=cwd, session_id=sid)
     if isinstance(event.get('session_file'), str):
         request['session_file'] = event['session_file']
@@ -557,26 +540,6 @@ elif phase == 'post_action' and native == 'tool_result':
     else:
         capability = 'unsupported'
         unsupported('post_action/' + family, 'checks skipped due to failed result' if family == 'file_mutation' and status == 'failed' else 'no post-action handler')
-elif phase == 'lifecycle' and native == 'before_agent_start':
-    # A prompt must use the proof-bound native publisher. No legacy fallback:
-    # an unavailable or malformed result cannot make an old carry look fresh.
-    capability = 'unknown'
-    companion, why = native_companion()
-    batch = None
-    if companion:
-        batch, why = native_lifecycle(companion, native)
-    try:
-        row = batch['members'][0]
-        valid = (len(batch['members']) == 1 and batch['decision'] == 'allow'
-                 and row['member'] == 'turn-baseline' and row['result']['status'] == 'allow'
-                 and row['result'].get('exit_code') == 0 and row['result'].get('error_class') is None)
-    except (TypeError, KeyError, IndexError):
-        valid = False
-    if valid:
-        capability = 'enforced'
-    else:
-        decision = 'deny'
-        messages.append('turn-baseline: unavailable — ' + (why or 'native prompt did not publish a baseline'))
 elif phase == 'lifecycle' and native in ('session_start', 'session_compact'):
     capability = 'advisory'
     if native == 'session_start':
@@ -597,7 +560,7 @@ elif phase == 'agent_before_settle':
     # Completion members whose errors the native policy opens to a warning
     # (event.rs members()/result_decision); every other error denies.
     COMPLETION_OPEN_ERRORS = {'ui-verify': ('review_infrastructure',), 'stamp-turn': 'any'}
-    # T64a: spec-gate, stop-verify and ui-verify run or deny; stamp-turn runs
+    # T64a: stop-verify and ui-verify run or deny; stamp-turn runs
     # only after the native batch accepts the turn.
     capability = 'enforced'
     companion, why = native_companion()
@@ -610,6 +573,11 @@ elif phase == 'agent_before_settle':
         for row in completion['batch']['members']:
             name, outcome = row['member'], row['result']
             reason = outcome['reason'].replace('\0', '').rstrip('\n')
+            context = outcome['context'].replace('\0', '').rstrip('\n')
+            # An accepted completion's advice (stop-verify's B-ESC escape says
+            # the work is unverified) must reach the user, as on Claude and Codex.
+            if outcome['status'] == 'advice' and context:
+                contexts.append(context)
             if outcome['status'] == 'deny':
                 messages.append(name + ': ' + reason)
             elif outcome['status'] == 'error':
@@ -625,8 +593,7 @@ elif phase == 'lifecycle' and native == 'agent_settled':
     # Diagnostics only. Final verification and stamp-turn belong to
     # agent_before_settle (T64a); settling never stamps a turn.
     capability = 'advisory'
-    lifecycle('agent_settled', lambda: [run_hook(name) for name in
-              ('spec-gate.sh', 'ui-verify.sh')])
+    lifecycle('agent_settled', lambda: [run_hook('ui-verify.sh')])
     for name, why in (('save-context-log.sh', 'portable recovery is not wired'),
                       ('stop-verify.sh', 'final verification runs only at agent_before_settle')):
         unsupported(name, why)

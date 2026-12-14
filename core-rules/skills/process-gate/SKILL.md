@@ -1,6 +1,6 @@
 ---
 name: process-gate
-description: Pre-PR enforcement gate for any registered Trellis project. Use before opening a PR, as the first pass when reviewing someone else's PR, and whenever an agent is unsure whether a change is mergeable. Checks PR hygiene, secrets, bypass markers, tests and coverage, docs discipline, stack-specific gates, security diff, analyze, and anti-slop. Returns a single verdict block (pass/warn/fail per category, overall MERGEABLE/NEEDS CHANGES/BLOCKED). Mandatory before merging to `main`.
+description: Pre-PR enforcement gate for any registered Trellis project. Use before opening a PR, as the first pass when reviewing someone else's PR, and whenever an agent is unsure whether a change is mergeable. Checks PR hygiene, secrets, bypass markers, tests and coverage, docs discipline, stack-specific gates, security diff, and anti-slop. Returns a single verdict block (pass/warn/fail per category, overall MERGEABLE/NEEDS CHANGES/BLOCKED). Mandatory before merging to `main`.
 ---
 
 # process-gate
@@ -24,7 +24,7 @@ When in doubt, those documents win. If a rule here contradicts either, fix the r
 
 ## Gate categories
 
-Nine canonical gates, all harness-agnostic. Each has a reference file, a validator, and a `pass / warn / fail` posture.
+Eight canonical gates, all harness-agnostic. Each has a reference file, a validator, and a `pass / warn / fail` posture.
 
 | # | Gate | Reference | Validator |
 |---|---|---|---|
@@ -35,8 +35,9 @@ Nine canonical gates, all harness-agnostic. Each has a reference file, a validat
 | 5 | Docs discipline (CHANGELOG, gotchas, ADRs) | [`references/docs.md`](references/docs.md) | [`scripts/check-docs.sh`](scripts/check-docs.sh) |
 | 6 | Stack-specific gates (design tokens, a11y, forbidden phrases, etc.) | [`references/stack-profiles.md`](references/stack-profiles.md) | project-local — loaded from `local.config.sh` |
 | 7 | Security (diff) | [`../security-gate/SKILL.md`](../security-gate/SKILL.md) | [`../security-gate/scripts/run-diff.sh`](../security-gate/scripts/run-diff.sh) |
-| 8 | Analyze | [`../analyze/SKILL.md`](../analyze/SKILL.md) | orchestrated by [`scripts/run-all.sh`](scripts/run-all.sh) |
-| 9 | Anti-slop (evidence doctrine in added lines; opt-in per project) | [`references/anti-slop-gate.md`](references/anti-slop-gate.md) | [`scripts/check-slop.sh`](scripts/check-slop.sh) |
+| 8 | Anti-slop (evidence doctrine in added lines; opt-in per project) | [`references/anti-slop-gate.md`](references/anti-slop-gate.md) | [`scripts/check-slop.sh`](scripts/check-slop.sh) |
+
+Merge mode adds a **Review** row: the review tier computed from the changed paths, and the verdicts (PR comments or reviews, never the body) and owner approval that tier needs for the exact head ([`references/review-tiers.md`](references/review-tiers.md), [`scripts/check-review.sh`](scripts/check-review.sh)). The Security row also gets its own `Security:` verdict line beside `Overall:`, so it is a separate merge-blocking result that green tests never stand in for.
 
 The Security adapter runs only the security-gate sibling of the executing
 process-gate payload. A missing or project-directed sibling fails with its
@@ -49,15 +50,16 @@ A passing bypass row does not prove commit hooks ran: Git reflog does not record
 
 ## Where this sits in the verification chain
 
-The gate is the last of four checks on a change, not the only one. In order:
-**(1)** the `code-review-subagent` fires per edit-heavy turn against the diff
-(`core-rules/hooks.md`); **(2)** `execute` runs the same review core in-body per task,
-advisory, before each tick (`../execute/references/verification-step.md`);
-**(3)** this gate runs the nine categories pre-PR and emits the verdict; **(4)**
-`pre-push` re-runs the security diff and the 006 spec gate at the git boundary. Each
-layer assumes the ones before it ran — if you are invoking this gate directly on a
-diff no reviewer has seen, say so in the verdict, because Gate 4 and Gate 7 are the
-only two categories that re-derive their own evidence.
+The gate is the last of three checks on a change, not the only one. In order:
+**(1)** one fresh-context review per change at the final commit
+(re-review only new commits; three rounds then reconsider)
+(`core-rules/loop-safety.md` § Review loops and the three-round cap), with
+`stop-verify` and `ui-verify` checking turn-level static health and UI diffs
+(`core-rules/hooks.md`); **(2)** this gate runs the eight categories pre-PR and
+emits the verdict; **(3)** `pre-push` runs this gate at the Git boundary.
+Each layer assumes the ones before it ran — if you are invoking this gate
+directly on a diff no reviewer has seen, say so in the verdict, because Gate 4
+and Gate 7 are the only two categories that re-derive their own evidence.
 
 ## Project-local configuration
 
@@ -67,7 +69,7 @@ beside the harness symlink. Claude Code uses
 `<project>/.agents/skills/process-gate-local/local.config.sh`. If both exist,
 the active harness's config wins. This is where each project declares
 stack-specific commands, thresholds, and stack-profile validators that don't fit
-the canonical nine.
+the canonical eight.
 
 Minimal `local.config.sh`:
 
@@ -77,7 +79,7 @@ PROCESS_GATE_TEST_CMD="pnpm test"             # used by check-tests.sh
 PROCESS_GATE_TYPECHECK_CMD="pnpm typecheck"   # used by check-tests.sh
 PROCESS_GATE_LINT_CMD="pnpm lint"             # used by check-tests.sh
 
-# Stack-profile validators (run after the canonical nine).
+# Stack-profile validators (run alongside the canonical eight).
 PROCESS_GATE_STACK_VALIDATORS=(
   "scripts/check-tokens.sh"          # project-local, e.g. design-tokens guard
   "scripts/check-a11y.sh"            # project-local
@@ -219,11 +221,23 @@ The rules by context:
 
 There is no override.
 
+## Merging
+
+Agents merge only with `trellis merge <pr>`; `destructive.json` denies
+`gh pr merge`, `gh api` on merge, ref, status and check-run endpoints, the
+GraphQL merge mutations, and agent-written `gate-config-approved:` or
+`owner-approved:` lines (`core-rules/hooks.md`, Agent merge path). With `PROCESS_GATE_SPLIT=1` at the default tip the
+command queues the PR: the laptop queue builds the default tip plus the head as
+a `--no-ff` merge commit, runs `--mode=review` and `--mode=checks` on it, and
+fast-forwards the default branch to that tested commit. With the split off it
+runs `--mode=merge` in a clean worktree and merges through the REST endpoint
+with `merge_method=merge` and the head SHA. Squash is never used.
+
 ## The standard run
 
 When invoked, the skill:
 
-1. Reads each of the nine gate references so its advice reflects current rules (not stale training data).
+1. Reads each of the eight gate references so its advice reflects current rules (not stale training data).
 2. Reads `local.config.sh` (if present) as data from the range base — see above.
 3. Inspects the working tree (or the diff range provided) and runs the cheap rows before Tests & coverage, preserving the verdict's category order. In push mode, an always-hard cheap failure skips Tests: that row renders `➖ n/a` with an explicit `Tests: not run` notice and the overall verdict remains `BLOCKED`. Merge mode always runs every row; warnings and push-downgraded PR-shape failures never skip Tests.
 4. Emits a verdict section in this exact shape:
@@ -238,10 +252,14 @@ Tests & coverage:  ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a (push already BLO
 Docs discipline:   ✅ pass | ⚠️ warn | ❌ fail
 Stack profile:     ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
 Security (diff):   ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
-Analyze:           ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
 Anti-slop:         ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
+Review:            ✅ pass | ⚠️ warn | ❌ fail   (merge mode only)
 
 Overall: MERGEABLE | NEEDS CHANGES | BLOCKED
+
+Tests: <scope>
+
+Security: MERGEABLE | NEEDS CHANGES | BLOCKED | not run
 ```
 
 `Anti-slop` renders `➖ n/a` in any project that has not declared
@@ -277,13 +295,13 @@ bash "$SKILL_DIR/scripts/run-all.sh" --base=main
 
 Output goes into the PR description's "process-gate" section, pasted verbatim. Accepted warnings carry a one-line justification.
 
-### Autonomy-aware review (L4/L5)
+### Decisions-log review
 
-When the active autonomy level is L4 or L5 (resolved per `core-rules/autonomy.md`), agent-invoked review carries an additional clause:
+Every review verifies `decisions-log.md` completeness against the diff (bright line 5 in `core-rules/autonomy.md`). The review carries this clause:
 
-> Additionally: read `<canonical-root>/decisions-log.md`'s entries for this session. The diff under review must be consistent with the logged decisions. If you see implicit decisions in the diff that are NOT in the log (e.g., a non-obvious choice between two valid implementations, a pattern divergence, an interpretation of an ambiguous requirement), flag each as a missing-decision-log finding. Treat omission as a code-review finding; an incomplete decision log undermines the audit trail that L4/L5 depends on.
+> Additionally: read `<canonical-root>/decisions-log.md`'s entries for this session. The diff under review must be consistent with the logged decisions. If you see implicit decisions in the diff that are NOT in the log (e.g., a non-obvious choice between two valid implementations, a pattern divergence, an interpretation of an ambiguous requirement), flag each as a missing-decision-log finding. Treat omission as a code-review finding; an incomplete decision log undermines the audit trail this review depends on.
 
-At L1–L3 the `decisions-log.md` file is not expected and this clause is skipped. All standard `check-*.sh` scripts run identically at every level.
+All standard `check-*.sh` scripts run identically on every review.
 
 ## Stack-profile carve-outs
 
@@ -293,7 +311,7 @@ Some projects don't fit the web-default assumptions baked into the canonical scr
 - `PROCESS_GATE_STACK_PROFILE="native-other"` — generic native stack. Project supplies validators.
 - `PROCESS_GATE_STACK_PROFILE="n-a"` — explicitly opt out of stack profile (gate emits `➖ n/a` for the row). Use sparingly; document in project `gotchas.md`.
 
-The canonical nine gates apply regardless of stack profile.
+The canonical eight gates apply regardless of stack profile.
 
 ## Scope boundaries
 

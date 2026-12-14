@@ -92,6 +92,8 @@ bash core-rules/skills/security-gate/scripts/run-diff.sh [<project-dir>] [--rang
 
 Wired into `core-rules/husky/pre-push` through process-gate, which passes `--mode` (and `--target=main` for a push that targets main/master). There is no skip: process-gate reports `SECURITY_GATE_SKIP=1` as BLOCKED in every mode, because a scan that did not run is not a verdict. Missing baseline JSON in the range base BLOCKS (exit `1`), including attached projects and pre-push. The repo owner runs `run-baseline.sh` and commits the generated baseline JSON so clones and worktrees see it.
 
+The diff verdict is its own merge-blocking result, separate from the test suites: process-gate prints it as a `Security:` line beside `Overall:`, and with the gate split it is the separate `trellis/security` status (spec 087 W6). Tests green and security red is not mergeable. The fast push check keeps the cheap secrets scan, so a secret is still refused before it reaches the remote. On a high-tier change (`../process-gate/references/review-tiers.md`), the triage review uses a reviewer from a family other than the author's.
+
 Wall-clock: under 2 min on typical pushes.
 
 ### Mode 3 — Red-team

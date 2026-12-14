@@ -94,18 +94,6 @@ run_inplace() {
 
 # --- A1.1: each hook resolves its core in place ------------------------------
 
-@test "A1.1 in-place spec-gate --gate blocks the state the Claude gate blocks" {
-  blocking_branch
-  run bash -c 'cd "$1" && TRELLIS_ROOT="$2" "$3" --gate' _ "$PROJECT" "$RUNTIME" "$RUNTIME/core-rules/codex/hooks/spec-gate.sh"
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"BLOCKED"* ]] || { echo "$output"; false; }
-  [[ "$output" != *"No such file"* ]] || { echo "$output"; false; }
-  [[ "$output" != *"degraded"* ]] || { echo "$output"; false; }
-  # Same verdict as the Claude gate on the same state.
-  run bash -c 'cd "$1" && TRELLIS_ROOT="$2" "$3" --gate' _ "$PROJECT" "$RUNTIME" "$RUNTIME/core-rules/hooks/spec-gate.sh"
-  [ "$status" -eq 1 ]
-}
-
 @test "A1.1 in-place Stop uses its real core only with the bound runtime" {
   export HOME="$TMP/home" TRELLIS_HOME="$TMP/home/.trellis"
   mkdir -p "$HOME" "$PROJECT/.codex"
@@ -189,7 +177,8 @@ run_inplace() {
 
   run_inplace "$hook/save-context-log.sh" '{}' TRELLIS_ROOT="$RUNTIME"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  grep -qx '# Context log' "$PROJECT/context-log.md"
+  # Per-branch log (spec 087 W10) on branch main, under the canonical root.
+  grep -qx '# Context log' "$PROJECT"/.claude/context-log/main-*.md
 
   run_inplace "$hook/post-compact-context.sh" '{"source":"compact"}' TRELLIS_ROOT="$RUNTIME"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -242,7 +231,7 @@ run_inplace() {
   local spoof="$PROJECT/vendor/core-rules/codex/hooks" hook core
   mkdir -p "$spoof/lib"
   cp "$INPLACE"/lib/*.sh "$spoof/lib/"
-  local hooks=(spec-gate ui-verify slop-tripwire
+  local hooks=(ui-verify slop-tripwire
     post-compact-context pr-gate-shiftleft save-context-log session-context stop-verify track-read)
   for hook in "${hooks[@]}"; do
     cp "$INPLACE/$hook.sh" "$spoof/$hook.sh"
@@ -258,9 +247,6 @@ run_inplace() {
       "$PROJECT" "$PAYLOAD" "$spoof/$hook"
     [ ! -e "$MARK" ] || { echo "$hook sourced $(cat "$MARK")"; false; }
   done
-  run bash -c 'cd "$1" && TRELLIS_ROOT="$2" "$3" --gate' _ "$PROJECT" "$PAYLOAD" "$spoof/spec-gate.sh"
-  [ "$status" -eq 1 ]
-  [ ! -e "$MARK" ]
 
   # Even with a sibling Stop core, the optional receipt library must not fall
   # back from a suffix lookalike.
@@ -292,35 +278,22 @@ run_inplace() {
 
 @test "A1.2 TRELLIS_ROOT both ways: unset fails closed, set resolves the core" {
   passing_branch
-  run bash -c 'cd "$1" && unset TRELLIS_ROOT && "$2" --gate' _ "$PROJECT" "$INPLACE/spec-gate.sh"
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"degraded"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"run trellis doctor in $PROJECT"* ]] || { echo "$output"; false; }
-  run bash -c 'cd "$1" && TRELLIS_ROOT="$2" "$3" --gate' _ "$PROJECT" "$PAYLOAD" "$INPLACE/spec-gate.sh"
+  run bash -c 'cd "$1" && unset TRELLIS_ROOT && printf "{}" | CODEX_PROJECT_DIR="$1" "$2"' _ "$PROJECT" "$INPLACE/ui-verify.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" != *"degraded"* ]] || { echo "$output"; false; }
+  [[ "$output" == *'"decision":"block"'* ]] || { echo "$output"; false; }
+  [[ "$output" == *"run trellis doctor in $PROJECT"* ]] || { echo "$output"; false; }
+  run bash -c 'cd "$1" && TRELLIS_ROOT="$2" && printf "{}" | CODEX_PROJECT_DIR="$1" TRELLIS_ROOT="$2" "$3"' _ "$PROJECT" "$PAYLOAD" "$INPLACE/ui-verify.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'"decision":"block"'* ]] || { echo "$output"; false; }
 }
 
 # --- A1.3: a missing core fails closed in the blocking gates -----------------
 
-@test "A1.3 missing spec-gate core: --gate exits 1 in both harness copies" {
-  local gate
-  passing_branch
-  mv "$PAYLOAD/core-rules/hooks/lib/spec-gate-core.sh" "$TMP/spec-gate-core.sh.aside"
-  for gate in "$RUNTIME/core-rules/codex/hooks/spec-gate.sh" "$RUNTIME/core-rules/hooks/spec-gate.sh"; do
-    run bash -c 'cd "$1" && TRELLIS_ROOT="$2" "$3" --gate' _ "$PROJECT" "$RUNTIME" "$gate"
-    [ "$status" -eq 1 ] || { echo "$gate: $output"; false; }
-    [[ "$output" == *"spec-gate-core.sh"* ]] || { echo "$output"; false; }
-    [[ "$output" == *"run trellis doctor in $PROJECT"* ]] || { echo "$output"; false; }
-  done
-}
-
-@test "A1.3 missing cores: both Stop gates block with the repair line in both copies" {
+@test "A1.3 missing cores: Stop gate blocks with the repair line in both copies" {
   local hook
   passing_branch
-  mv "$PAYLOAD/core-rules/hooks/lib/spec-gate-core.sh" "$TMP/spec-gate-core.sh.aside"
   mv "$PAYLOAD/core-rules/hooks/lib/ui-verify-core.sh" "$TMP/ui-verify-core.sh.aside"
-  for hook in codex/hooks/spec-gate.sh hooks/spec-gate.sh codex/hooks/ui-verify.sh hooks/ui-verify.sh; do
+  for hook in codex/hooks/ui-verify.sh hooks/ui-verify.sh; do
     run bash -c 'cd "$1" && printf "{}" | env CODEX_PROJECT_DIR="$1" TRELLIS_ROOT="$2" "$3"' _ \
       "$PROJECT" "$RUNTIME" "$RUNTIME/core-rules/$hook"
     # Block contracts differ by harness: Claude JSON + exit 2, Codex stdout JSON on

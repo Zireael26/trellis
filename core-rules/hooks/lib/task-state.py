@@ -172,7 +172,6 @@ def parse(raw):
             raise Unavailable("unsupported_task_row")
         if task:
             require(text(task["text"], 2048) and (task["id"] is None or text(task["id"], 2048)), "task_text_bound_or_control")
-            require("<!-- dod-receipt" not in task["text"] and "<!-- dod-receipt" not in (task["id"] or ""), "receipt_not_task_data")
             tasks.append(task)
             require(len(tasks) <= 1000, "task_count_bound")
     require(tasks, "no_checkboxes")

@@ -14,9 +14,9 @@
       ]
     },
     {
-      "after_sha256": "a2c8777d533f5db17e510d10c12f1e29ca14165e08e5b691b400d86db06965e9",
+      "after_sha256": "c4062af2ab96d0c7fd3bec16badd91d8e9b13923aa74cd2a3e4f81f01c1b6163",
       "before_sha256": "f9dc6aa7fd125e9f78b754199f801bde9da173f28ca6289753d66c9d09fcfa2a",
-      "description": "1.6.2 N-REG: unregister retired PostToolUse advisory.",
+      "description": "1.6.2 N-REG: unregister retired PostToolUse advisory. 1.7.0 N-RG: unregister track-read.",
       "file": "claude-settings.local.json",
       "id": "162-claude-post",
       "json_path": [
@@ -25,9 +25,9 @@
       ]
     },
     {
-      "after_sha256": "09fc6d1f7d39d6aa6b66a1cfd40f4939d679cc30977f001be5a1756b6ab7ae86",
+      "after_sha256": "5da30c54148da715c84e878415fe7ad064549cad0a0c5af282ebed13d43281b0",
       "before_sha256": "a53ad0eaa2d76465a1023b159d7e86b0e6a5827fff79e7ba709421cc4d7d1568",
-      "description": "1.6.2 N-REG: unregister retired Stop members.",
+      "description": "1.6.2 N-REG: unregister retired Stop members. 1.7.0 T12: unregister spec-gate.",
       "file": "claude-settings.local.json",
       "id": "162-claude-stop",
       "json_path": [
@@ -47,14 +47,47 @@
       ]
     },
     {
-      "after_sha256": "44ab26ca98d82337e3c2d59c32193ab1fa303c2566fe61baf8dc05635bf7e38b",
+      "after_sha256": "9c1bef1f35bfb994fbf12b0f37fe02aaed6fdf7c43049f280a7917139cb07df0",
       "before_sha256": "b803fee0ebb288ef0e3b1376b3c1041b6f53ae9bea3785e3647fc59c10e54495",
-      "description": "1.6.2 N-REG: unregister retired Stop members.",
+      "description": "1.6.2 N-REG: unregister retired Stop members. 1.7.0 T12: unregister spec-gate.",
       "file": "codex-hooks.local.json",
       "id": "162-codex-stop",
       "json_path": [
         "hooks",
         "Stop"
+      ]
+    },
+    {
+      "after_sha256": "f43c96d454dac576f7eaa3e4e09fa90b451b3d0aa99235680788c753470db2ed",
+      "before_sha256": "e5ba64aaa173eb8fb62d411c1f5a14146b09cd0c5c63e167a41ea06efaa71fdd",
+      "description": "1.7.0 N-RG: state-guard replaces reread-guard on Edit|MultiEdit|Write.",
+      "file": "claude-settings.local.json",
+      "id": "170-claude-pre",
+      "json_path": [
+        "hooks",
+        "PreToolUse"
+      ]
+    },
+    {
+      "after_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "before_sha256": "652f704afc70f410f25e897062a6e90e0c0eb5b58b30806c8fa9559b480dd620",
+      "description": "1.7.0 N-TB: unregister turn-baseline (UserPromptSubmit); Stop compares with last-verified.json.",
+      "file": "claude-settings.local.json",
+      "id": "170-claude-prompt",
+      "json_path": [
+        "hooks",
+        "UserPromptSubmit"
+      ]
+    },
+    {
+      "after_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "before_sha256": "1723fcc39110a1c5a74275d75b60fbfd63bcbc3fb2b380acfc4223b21a5eb059",
+      "description": "1.7.0 N-TB: unregister turn-baseline (UserPromptSubmit); Stop compares with last-verified.json.",
+      "file": "codex-hooks.local.json",
+      "id": "170-codex-prompt",
+      "json_path": [
+        "hooks",
+        "UserPromptSubmit"
       ]
     }
   ],

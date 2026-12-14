@@ -132,7 +132,8 @@ for (const item of cases) {
     registryPath: '/private/tasks/personal/conductor/snapshot.json',
     autoSpecTopN: 1,
     autoExecuteTopN: 1,
-    authorAgent: 'sol',
+    // GPT is retired (spec 087 W17); the author is the google-ai-ultra Carbon seat.
+    authorAgent: 'ultra-carbon-medium',
     reviewerAgent: 'deepseek',
     __agentOutputByLabel: {
       'refresh-refs': { complete: true, refs: [{ project: 'repo', repo_path: '/tmp/repo', main_sha: sha }], notes: 'ok' },
@@ -147,9 +148,9 @@ for (const item of cases) {
   const rev = run.prompts.find((p) => p.opts.label === 'review:alpha')
   const exe = run.prompts.find((p) => p.opts.label === 'execute:alpha')
   if (!spec || !rev || !exe) fail('conductor routed auto-execution did not dispatch spec+review+execute', run)
-  if (spec.opts.agentType !== 'sol') fail('conductor spec must carry author agentType sol when autoExecute', run)
+  if (spec.opts.agentType !== 'ultra-carbon-medium') fail('conductor spec must carry author agentType ultra-carbon-medium when autoExecute', run)
   if (rev.opts.agentType !== 'deepseek') fail('conductor review must carry reviewer agentType deepseek', run)
-  if (exe.opts.agentType !== 'sol') fail('conductor execute must carry author agentType sol', run)
+  if (exe.opts.agentType !== 'ultra-carbon-medium') fail('conductor execute must carry author agentType ultra-carbon-medium', run)
   if (hasOwn(spec.opts, 'agent') || hasOwn(rev.opts, 'agent') || hasOwn(exe.opts, 'agent')) fail('conductor routed stages must use agentType only, not agent', run)
   if (run.result.routing_status !== 'routed' || run.result.auto_execute_hold !== false) fail('conductor routed run must be routing_status routed and not held', run)
 }

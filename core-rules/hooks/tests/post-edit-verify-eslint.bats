@@ -211,7 +211,7 @@ EOF
     [ -z "$output" ]
     [ "$(cat "$PROJECT/src/a.ts")" = "formatted-by-npx-prettier" ]
     [ "$(sed -n 1p "$CALLS")" = "npx --no-install prettier --version" ]
-    [[ "$(sed -n 2p "$CALLS")" == "npx --no-install prettier --write "*src/a.ts ]]
+    [[ "$(sed -n 2p "$CALLS")" == "npx --no-install prettier --write "*src/a.ts ]] || false
   done
 }
 

@@ -170,10 +170,14 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"unique"* ]] || false
   cp "$HOOKS_DIR/rules/destructive.json" "$ROOT/core-rules/hooks/rules/destructive.json"
-  jq '.warn_budget.by_level["4"] = 0' "$HOOKS_DIR/rules/reread.json" > "$ROOT/core-rules/hooks/rules/reread.json"
+  jq '.warn_budget.default = 0' "$HOOKS_DIR/rules/reread.json" > "$ROOT/core-rules/hooks/rules/reread.json"
   run python3 -I "$GEN" --check --root "$ROOT"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"budgets of at least 1"* ]] || false
+  [[ "$output" == *"flat budget of at least 1"* ]] || false
+  jq '.warn_budget.by_level = {"4": 1}' "$HOOKS_DIR/rules/reread.json" > "$ROOT/core-rules/hooks/rules/reread.json"
+  run python3 -I "$GEN" --check --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warn_budget"* ]] || false
   jq '.messages.block = "blocked {file}"' "$HOOKS_DIR/rules/reread.json" > "$ROOT/core-rules/hooks/rules/reread.json"
   run python3 -I "$GEN" --check --root "$ROOT"
   [ "$status" -eq 1 ]

@@ -764,7 +764,8 @@ def copy_installed_release(sb: Sandbox, timings: Dict[str, float]) -> Dict[str, 
     t0 = time.perf_counter()
     releases = os.path.join(sb.trellis_home, "releases")
     os.makedirs(releases)
-    os.chmod(releases, 0o700)
+    # 0o700 is owner-only, matching the real releases dir mode.
+    os.chmod(releases, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     # copytree applies each directory's (read-only) mode after filling it.
     shutil.copytree(os.path.join(home, "releases", version), os.path.join(releases, version), symlinks=True)
     record = json.loads(Path(releases, version, "release.json").read_text(encoding="utf-8"))
@@ -797,14 +798,16 @@ def _build_sandbox(base: str, source: Optional[str], rev: str, allocated: list) 
     for path in (sb.home, sb.trellis_home, sb.tmp, os.path.dirname(sb.launcher), str(sb.scratch)):
         os.makedirs(path, exist_ok=True)
     for path in (sb.home, sb.trellis_home, sb.tmp):
-        os.chmod(path, 0o700)
+        # 0o700 is owner-only, the most restrictive usable mode for the sandbox dirs.
+        os.chmod(path, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     Path(sb.transcript).write_text(TRANSCRIPT, encoding="utf-8")
     timings: Dict[str, float] = {}
     if source is not None:
         release = install_from_checkout(sb, source, rev, timings)
     else:
         release = copy_installed_release(sb, timings)
-    os.chmod(sb.launcher, 0o755)
+    # Sandbox launcher must be executable: 0o755 inside a private 0o700 sandbox.
+    os.chmod(sb.launcher, 0o755)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     launcher_mode = install_launcher_pair(sb, release["version"], timings)
     projects = os.path.dirname(sb.project)
     os.makedirs(projects, exist_ok=True)
@@ -962,7 +965,8 @@ def remove_tree(root: str) -> bool:
             except OSError:
                 pass
     try:
-        os.chmod(root, 0o700)
+        # 0o700 is owner-only, the most restrictive usable mode for a private sandbox root.
+        os.chmod(root, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     except OSError:
         pass
     shutil.rmtree(root, ignore_errors=True)
@@ -1012,18 +1016,16 @@ def if_matches(rule: str, tool: Optional[str], payload_bytes: Optional[bytes]) -
 # it replaced, read from the release's pinned legacy provider; this table is
 # the bound they must stay within.
 T34_FUSED: Dict[Tuple[str, str], Tuple[str, ...]] = {
-    ("claude", "PreToolUse"): ("block-destructive", "pr-gate-shiftleft", "skill-preload-guard", "reread-guard"),
+    ("claude", "PreToolUse"): ("block-destructive", "pr-gate-shiftleft", "skill-preload-guard", "state-guard"),
     ("claude", "UserPromptExpansion"): ("skill-slash-guard",),
-    ("claude", "UserPromptSubmit"): ("turn-baseline",),
-    ("claude", "PostToolUse"): ("slop-tripwire", "track-read", "hookspath-guard"),
+    ("claude", "PostToolUse"): ("slop-tripwire", "hookspath-guard"),
     ("claude", "PreCompact"): ("save-context-log",),
-    ("claude", "Stop"): ("spec-gate", "stop-verify", "ui-verify", "stamp-turn"),
+    ("claude", "Stop"): ("stop-verify", "ui-verify", "stamp-turn"),
     ("claude", "WorktreeCreate"): ("trellis-worktree-create",),
     ("claude", "WorktreeRemove"): ("trellis-worktree-remove",),
     ("codex", "PreToolUse"): ("block-destructive", "pr-gate-shiftleft", "reread-guard"),
-    ("codex", "UserPromptSubmit"): ("turn-baseline",),
     ("codex", "PostToolUse"): ("post-edit-verify", "slop-tripwire", "track-read", "hookspath-guard"),
-    ("codex", "Stop"): ("spec-gate", "save-context-log", "stop-verify", "ui-verify", "stamp-turn"),
+    ("codex", "Stop"): ("save-context-log", "stop-verify", "ui-verify", "stamp-turn"),
 }
 NATIVE_ADAPTER = re.compile(r"trellis-hooks '([^']*/bin/native/[^']*/trellis-hooks)' '(claude|codex)' '([A-Za-z]+)'")
 # T34b user worktree callbacks: a shell-form `env -i ... <companion> event-client`.
@@ -1100,6 +1102,41 @@ def wanted(case_id: str, pattern: Optional[str]) -> bool:
     return pattern is None or re.search(pattern, case_id) is not None
 
 
+def claude_render(sb: Sandbox, form: str, format_on_save: bool = False) -> Dict[str, Any]:
+    """The release's own render of the Claude template in form R1 or R2.
+
+    With format_on_save the project's .trellis.json opts in for the render
+    only, so the async post-edit-verify registration is included (B-PEV).
+    """
+    manifest = Path(sb.project, ".trellis.json")
+    original = manifest.read_bytes() if format_on_save and manifest.is_file() else None
+    if original is not None:
+        doc = json.loads(original)
+        doc.setdefault("post_edit", {})["format_on_save"] = True
+        manifest.write_text(json.dumps(doc) + "\n")
+    try:
+        return _claude_render(sb, form)
+    finally:
+        if original is not None:
+            manifest.write_bytes(original)
+
+
+def _claude_render(sb: Sandbox, form: str) -> Dict[str, Any]:
+    script = ('. "$1/scripts/lib/attachment.sh" || exit $?; '
+              'context=$(attachment_contextual_render_context "$TRELLIS_HOME") || exit $?; '
+              'attachment_claude_on_failure_supported() { return "$selection"; }; '
+              'attachment_contextual_template_render "$1/core-rules/templates/claude-settings.local.json" '
+              'core-rules/templates/claude-settings.local.json "$context" "$2"')
+    runtime = os.path.join(sb.project, ".trellis", "runtime")
+    # Native registrations name the project root (T34), as the attach render does.
+    proc = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", script, "bench-render", runtime, sb.project],
+                          env=sb.env(selection="0" if form == "R1" else "1"), cwd=sb.project, capture_output=True,
+                          timeout=COMMAND_TIMEOUT, text=True)
+    if proc.returncode != 0:
+        raise BenchError("Claude {} rendering failed: {}".format(form, proc.stderr[-800:]))
+    return json.loads(proc.stdout)
+
+
 def claude_forms(sb: Sandbox) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
     """Render both paths with the RELEASE'S renderer, never translate argv by hand.
 
@@ -1118,29 +1155,21 @@ def claude_forms(sb: Sandbox) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]
             version, version_exit = probe.stdout.strip(), probe.returncode
         except subprocess.TimeoutExpired:
             version, version_exit = "version probe timed out", 124
-    runtime = os.path.join(sb.project, ".trellis", "runtime")
     actual = load_hooks(os.path.join(sb.project, ".claude", "settings.local.json"))
     selected = "R1" if any("args" in hook for groups in actual.values() for group in groups
                                       for hook in group.get("hooks", [])) else "R2"
     metadata = {"claude_version": version, "claude_version_exit": version_exit,
                 "historical_140_form": "R2", "minimum_r1_version": "2.1.295"}
     forms = [("claude", actual, dict(metadata, registration_form=selected, render_selection="attached"))]
-    script = ('. "$1/scripts/lib/attachment.sh" || exit $?; '
-              'context=$(attachment_contextual_render_context "$TRELLIS_HOME") || exit $?; '
-              'attachment_claude_on_failure_supported() { return "$selection"; }; '
-              'attachment_contextual_template_render "$1/core-rules/templates/claude-settings.local.json" '
-              'core-rules/templates/claude-settings.local.json "$context" "$2"')
-    for form, selection in (("R1", "0"), ("R2", "1")):
-        # Native registrations name the project root (T34), as the attach render does.
-        proc = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", script, "bench-render", runtime, sb.project],
-                              env=sb.env(selection=selection), cwd=sb.project, capture_output=True,
-                              timeout=COMMAND_TIMEOUT, text=True)
-        if proc.returncode != 0:
-            raise BenchError("Claude {} rendering failed: {}".format(form, proc.stderr[-800:]))
-        rendered = json.loads(proc.stdout)
+    # Each surface's render with post_edit.format_on_save on, for the
+    # active-python fixture, which opts the project in (B-PEV).
+    sb._claude_opted_in = {"claude": claude_render(sb, selected, format_on_save=True)["hooks"]}
+    for form in ("R1", "R2"):
+        rendered = claude_render(sb, form)
         (sb.scratch / ("claude-" + form + ".json")).write_text(json.dumps(rendered, indent=2) + "\n")
         forms.append(("claude " + form, rendered["hooks"], dict(metadata, registration_form=form,
                       render_selection="forced-renderer-fixture", primary_sc5=form == "R1")))
+        sb._claude_opted_in["claude " + form] = claude_render(sb, form, format_on_save=True)["hooks"]
     sb._claude_forms = forms
     return forms
 
@@ -1316,13 +1345,24 @@ def bench_hook_harness(harness: str, sb: Sandbox, args, results: List[Dict[str, 
                 results.append(unmeasured(case_id, "no hook selected by the rendered conditional matcher", **extra))
                 continue
             active = active_python_fixture(sb, event, env) if fixture == "active-python" else None
+            opted_in = getattr(sb, "_claude_opted_in", {}).get(surface)
+            if active and opted_in is not None and event == "PostToolUse":
+                # 1.6.2 B-PEV: Claude formats only through the async
+                # post-edit-verify registration, rendered only for a project
+                # that opts in. The fixture has just opted in, so its members
+                # come from that render.
+                members = matched_hooks(opted_in, event, tool, sb.project, stdin)
             if active:
                 extra.update(timing_claim_eligible=False, fixture_toolchain="instrumented AST adapter / real Python unittest via host fast-suite config",
                              reviewer="not exercised; below review threshold", functional_proofs=[])
                 stdin = patch_payload(stdin, {"tool_input": {"file_path": sb.project + "/src/b.py"}}, sb) if event != "Stop" else patch_payload(
-                    stdin, {"last_assistant_message": 'Fixture structural receipt input only: <!-- dod-receipt cmd="fixture unittest" exit=0 diff="+1/-0 (1 files)" --> <!-- follow-ups: none -->'}, sb)
+                    stdin, {"last_assistant_message": 'Done.'}, sb)
             run_env = active[4] if active else missing_jq_env(sb, env) if fixture == "missing-jq" else env
             expectation = variant["decision"] if variant else "allow"
+            # Spec 087 N-RG: Claude's Edit member is state-guard, which keeps no
+            # read state, so an unread or repeated edit is allowed there.
+            if harness == "claude" and fixture in ("reread-warn", "reread-block"):
+                expectation = "allow"
             if variant:
                 extra["expected_exit_codes"] = variant["expected_exit_codes"]
             extra.update(registered=len(members), expected_decision=expectation, readiness_kind="no-denial")
@@ -1511,7 +1551,8 @@ def pi_event_files(sb: Sandbox, name: str, data: Optional[bytes] = None):
 
     def before(_iteration: int) -> None:
         directory = tempfile.mkdtemp(prefix="trellis-pi-event-", dir=sb.tmp)
-        os.chmod(directory, 0o700)
+        # 0o700 is owner-only, the most restrictive usable mode for a private temp dir.
+        os.chmod(directory, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         event = os.path.join(directory, "event.json")
         fd = os.open(event, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as handle:
@@ -2062,7 +2103,8 @@ def prepush_trace_fixture(sb: Sandbox, dispatcher: Path) -> Tuple[Path, Dict[str
     fd, name = tempfile.mkstemp(prefix=".bench-pre-push-trace-", dir=str(dispatcher.parent))
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(instrumented)
-    os.chmod(name, 0o700)
+    # Owner-only executable script inside the private bench sandbox.
+    os.chmod(name, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     proof = {"kind": "private-dispatcher-xtrace", "sc13_eligible": False,
              "installed_sources": fingerprints, "diagnostic_dispatcher": fingerprint(Path(name)),
              "instrumentation": "xtrace only in dispatcher body and two payload interpreter seams",
@@ -2143,8 +2185,6 @@ def prepush_trace_ready(sb: Sandbox, proof: Dict[str, Any], iteration: int) -> b
 # stand-ins. The dispatcher, carrier, postjob and diff-base resolver remain the
 # verified candidate bytes; no installed entrypoint is replaced or traced.
 SC13_GATE_STUBS = {
-    "core-rules/hooks/spec-gate.sh": b'#!/bin/sh\nprintf "SC13-STUB:spec %s\\n" "$*"\n',
-    "core-rules/codex/hooks/spec-gate.sh": b'#!/bin/sh\nprintf "SC13-STUB:spec %s\\n" "$*"\n',
     "core-rules/hooks/lib/aeo-gate-warn.sh": b'#!/bin/sh\nprintf "SC13-STUB:aeo %s\\n" "$AEO_GATE_RANGE"\n',
     "core-rules/skills/process-gate/scripts/run-all.sh": (
         b'#!/bin/sh\nprintf "SC13-STUB:run-all %s\\n" "$*"\n'
@@ -2160,7 +2200,8 @@ def sc13_compare_release_trees(base: Dict[str, Any], fixture: Dict[str, Any]) ->
         new = fixture[path]
         if path in SC13_GATE_STUBS:
             data = SC13_GATE_STUBS[path]
-            oid = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+            # Git blob object id (git uses SHA-1 for object names), not a security hash.
+            oid = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
             if new != {"mode": old["mode"], "oid": oid} or old == new:
                 raise BenchError("SC13 fixture gate stub identity mismatch: " + path)
         elif old != new:
@@ -2223,7 +2264,8 @@ def sc13_fixture(sb: Sandbox) -> Dict[str, Any]:
                  ["tag", "-a", "v" + version, "-m", "SC13 sealed fixture"]):
         case.git(argv, str(source), hooks=False)
     shutil.copyfile(source / "scripts/trellis-launcher.sh", case.launcher)
-    os.chmod(case.launcher, 0o755)
+    # Sandbox launcher must be executable: 0o755 inside a private 0o700 sandbox.
+    os.chmod(case.launcher, 0o755)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     proc = subprocess.run(["/bin/bash", "-c", '. "$1" || exit $?; release_store_install "$2" "$3" ""',
                            "sc13-install", str(SCRIPT_DIR.parent / "lib/release-store.sh"), version, str(source)],
                           cwd=case.root, env=case.env(), capture_output=True, timeout=COMMAND_TIMEOUT)
@@ -2281,8 +2323,7 @@ def sc13_fixture(sb: Sandbox) -> Dict[str, Any]:
     if predecessor.exists() or predecessor.is_symlink():
         raise BenchError("SC13 fixture has a predecessor pre-push hook")
     gate_links = []
-    for project_path, release_path in ((".claude/hooks/spec-gate.sh", "core-rules/hooks/spec-gate.sh"),
-                                       (".claude/hooks/lib/aeo-gate-warn.sh", "core-rules/hooks/lib/aeo-gate-warn.sh")):
+    for project_path, release_path in ((".claude/hooks/lib/aeo-gate-warn.sh", "core-rules/hooks/lib/aeo-gate-warn.sh"),):
         link, target = Path(case.project, project_path), payload_root / release_path
         if canonical(str(link)) != canonical(str(target)):
             raise BenchError("SC13 fixture gate link does not resolve to its sealed stub: " + project_path)
@@ -2325,8 +2366,7 @@ def sc13_assets_unchanged(proof: Dict[str, Any]) -> bool:
 def sc13_sample_ready(sb: Sandbox, proof: Dict[str, Any], iteration: int, base: str, head: str) -> bool:
     output = (sb.scratch / "m0.out").read_text(encoding="utf-8")
     lines = output.splitlines()
-    expected = ["SC13-STUB:spec --gate --ref refs/heads/bench-sc13 --head {} --range {}..{}".format(head, base, head),
-                "SC13-STUB:aeo {}..{}".format(base, head),
+    expected = ["SC13-STUB:aeo {}..{}".format(base, head),
                 "SC13-STUB:run-all --mode=push --range={}..{}".format(base, head)]
     unchanged = sc13_assets_unchanged(proof)
     markers = [line for line in lines if line.startswith("SC13-STUB:")]

@@ -12,21 +12,20 @@ import re
 import sys
 
 
-ENTRY = r"^- (?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) \[L(?P<lvl>[1-5])\] \[(?P<kind>interpretation|pattern|scope|architectural)\] (?P<what>.+?)\. Reasoning: (?P<why>.+?)\. Alternatives considered: (?P<alt>.+?)\.(?P<surfaced> SURFACED INLINE)?$"
+# Canonical 1.7.0 grammar carries no autonomy level; the optional [L1-L5]
+# slot accepts pre-1.7.0 entries already archived in fleet logs.
+ENTRY = r"^- (?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?:\[L[1-5]\] )?\[(?P<kind>interpretation|pattern|scope|architectural)\] (?P<what>.+?)\. Reasoning: (?P<why>.+?)\. Alternatives considered: (?P<alt>.+?)\.(?P<surfaced> SURFACED INLINE)?$"
 
 ENTRY_RE = re.compile(ENTRY)
 # This probe is deliberately separate from ENTRY: it lets us name a kind that
 # ENTRY rejects, while retaining the supplied ENTRY expression verbatim.
 KIND_PROBE_RE = re.compile(
-    r"^-?\s*\d{4}-\d{2}-\d{2}T\S*\s+\[L[^\]]+\]\s*\[([^\]]+)\]"
+    r"^-?\s*\d{4}-\d{2}-\d{2}T\S*\s+(?:\[L[^\]]+\]\s*)?\[([^\]]+)\]"
 )
 TIMESTAMP_RE = re.compile(r"^- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ")
-LEVEL_RE = re.compile(
-    r"^- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z \[L[1-5]\] "
-)
 KIND_SLOT_RE = re.compile(
     r"^- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z "
-    r"\[L[1-5]\] \[([^\]]+)\] "
+    r"(?:\[L[1-5]\] )?\[([^\]]+)\] "
 )
 ALLOWED_KINDS = {"interpretation", "pattern", "scope", "architectural"}
 
@@ -72,8 +71,6 @@ def first_failure(line: str) -> str:
         return 'missing leading "- " (annotations must use a # heading, HTML comment, or fenced block)'
     if TIMESTAMP_RE.match(line) is None:
         return "timestamp not ISO-8601 Z"
-    if LEVEL_RE.match(line) is None:
-        return "missing or invalid autonomy level [L1-L5]"
 
     kind_match = KIND_SLOT_RE.match(line)
     if kind_match is None:

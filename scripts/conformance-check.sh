@@ -226,6 +226,8 @@ for doc in "${SPEC_DOCS[@]}"; do
         "engineering-process.md:tools/local-infra-preflight.sh") continue ;;
         "docs/local-development-infrastructure.md:tools/local-infra-preflight.sh") continue ;;
         "AGENT_ONBOARD_PROJECT.md:tools/local-infra-preflight.sh") continue ;;
+        "docs/UPGRADING.md:core-rules/hooks/spec-gate.sh") continue ;;
+        "docs/UPGRADING.md:core-rules/codex/hooks/spec-gate.sh") continue ;;
       esac
       ref_count=$((ref_count + 1))
       # Try repo-root resolution first; fall back to doc-relative for

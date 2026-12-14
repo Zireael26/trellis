@@ -42,20 +42,29 @@ for (const tool of ['edit', 'write']) {
   });
 }
 
-test('L5 reread budget is one; immutable preset ceiling restores L3 budget', async t => {
-  const f = await deliveredFixture(t);
-  writeFileSync(resolve(f.cwd, 'file'), 'x');
-  writeFileSync(resolve(f.cwd, '.trellis.json'), '{"autonomy":5}');
-  assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-  assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
-  mkdirSync(resolve(f.runtime, 'core-rules/presets'), { recursive: true });
-  writeFileSync(resolve(f.runtime, 'core-rules/presets/safe.md'), '---\nautonomy_ceiling: 3\n---\n');
-  writeFileSync(resolve(f.cwd, '.trellis.json'), '{"autonomy":5,"presets":["safe"]}');
-  f.fire('before_agent_start', { systemPrompt: 'parent' });
-  assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-  assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-  assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
-});
+// 1.7.0: one flat warn budget (reread.json warn_budget.default, 2). Legacy
+// autonomy keys, presets and session overrides are accepted and ignored, and
+// an unreadable policy file no longer denies.
+for (const [name, setup] of [
+  ['legacy L5 project autonomy', f => writeFileSync(resolve(f.cwd, '.trellis.json'), '{"autonomy":5}')],
+  ['legacy L1 project autonomy', f => writeFileSync(resolve(f.cwd, '.trellis.json'), '{"autonomy":1}')],
+  ['legacy runtime default', f => writeFileSync(resolve(f.runtime, 'trellis.config.json'), '{"autonomy_default":5}')],
+  ['legacy preset ceiling', f => {
+    mkdirSync(resolve(f.runtime, 'core-rules/presets'), { recursive: true });
+    writeFileSync(resolve(f.runtime, 'core-rules/presets/safe.md'), '---\nautonomy_ceiling: 1\nautonomy_default: 5\n---\n');
+    writeFileSync(resolve(f.cwd, '.trellis.json'), '{"autonomy":5,"presets":["safe"]}');
+  }],
+  ['legacy session override', f => { mkdirSync(resolve(f.cwd, '.claude')); writeFileSync(resolve(f.cwd, '.claude/session-autonomy'), '5\n'); }],
+  ['malformed project policy', f => writeFileSync(resolve(f.cwd, '.trellis.json'), '{')],
+]) {
+  test(`flat reread budget of two ignores ${name}`, async t => {
+    const f = await deliveredFixture(t);
+    setup(f);
+    writeFileSync(resolve(f.cwd, 'file'), 'x');
+    for (let i = 0; i < 2; i++) assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
+    assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
+  });
+}
 
 test('successful normalized read permits overwrite; failed reads never earn credit', async t => {
   const f = await deliveredFixture(t);
@@ -102,13 +111,10 @@ for (const path of [undefined, '', 42, 'bad\nfile', 'bad\tfile', 'bad\0file']) {
   });
 }
 
-test('dangling symlink and unreadable autonomy state deny, not create exemption', async t => {
+test('dangling symlink denies, not create exemption', async t => {
   const f = await deliveredFixture(t);
   symlinkSync(resolve(f.cwd, 'absent'), resolve(f.cwd, 'link'));
   assert.equal((await blocked(f, 'write', { path: 'link' })).block, true);
-  writeFileSync(resolve(f.cwd, 'file'), 'x');
-  writeFileSync(resolve(f.cwd, '.trellis.json'), '{');
-  assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
 });
 
 for (const native of ['tool_call', 'user_bash']) {
@@ -444,92 +450,6 @@ test('M6 ambient reread override cannot bypass in-process block', async t => {
   assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
   assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
 });
-
-for (const [name, runtime, canonical, legacy, session, budget] of [
-  ['runtime default', { autonomy_default: 4 }, {}, {}, undefined, 1],
-  ['canonical beats legacy', {}, { autonomy: 5 }, { autonomy: 1 }, undefined, 1],
-  ['legacy absent-field fallback', {}, {}, { autonomy: 4 }, undefined, 1],
-  ['invalid canonical suppresses legacy', { autonomy_default: 2 }, { autonomy: 'invalid' }, { autonomy: 5 }, undefined, 2],
-  ['session override', {}, { autonomy: 5 }, {}, '1', 2],
-  ['quoted numeric parity', {}, { autonomy: '5' }, {}, undefined, 1],
-  ['invalid session does not lower L5', {}, { autonomy: 5 }, {}, '01', 1],
-]) {
-  test(`M6 autonomy precedence ${name}`, async t => {
-    const f = await deliveredFixture(t);
-    writeFileSync(resolve(f.runtime, 'trellis.config.json'), JSON.stringify(runtime));
-    writeFileSync(resolve(f.cwd, '.trellis.json'), JSON.stringify(canonical));
-    writeFileSync(resolve(f.cwd, '.trellis.config.json'), JSON.stringify(legacy));
-    if (session) { mkdirSync(resolve(f.cwd, '.claude')); writeFileSync(resolve(f.cwd, '.claude/session-autonomy'), session); }
-    writeFileSync(resolve(f.cwd, 'file'), 'x');
-    for (let i = 0; i < budget; i++) assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-    assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
-  });
-}
-
-test('M6 malformed preset ceiling cannot silently lower the L5 warn budget', async t => {
-  const f = await deliveredFixture(t);
-  mkdirSync(resolve(f.runtime, 'core-rules/presets'), { recursive: true });
-  writeFileSync(resolve(f.runtime, 'core-rules/presets/invalid.md'), '---\nautonomy_ceiling: 01\n---\n');
-  writeFileSync(resolve(f.cwd, '.trellis.json'), '{"autonomy":5,"presets":["invalid"]}');
-  writeFileSync(resolve(f.cwd, 'file'), 'x');
-  assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-  assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
-});
-
-for (const [name, raw, runtime, budget] of [
-  ['decimal token is invalid', '{"autonomy":3.0}', '{"autonomy_default":5}', 1],
-  ['trailing string newline matches shell', '{"autonomy":"5\\n"}', '{}', 1],
-]) {
-  test(`R2 F2 ${name}`, async t => {
-    const f = await deliveredFixture(t);
-    writeFileSync(resolve(f.runtime, 'trellis.config.json'), runtime);
-    writeFileSync(resolve(f.cwd, '.trellis.json'), raw);
-    writeFileSync(resolve(f.cwd, 'file'), 'x');
-    for (let i = 0; i < budget; i++) assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-    assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
-  });
-}
-
-test('R2 F2 CRLF preset fields and POSIX session whitespace preserve shell parity', async t => {
-  const f = await deliveredFixture(t);
-  mkdirSync(resolve(f.runtime, 'core-rules/presets'), { recursive: true });
-  writeFileSync(resolve(f.runtime, 'core-rules/presets/strict.md'), '---\r\nautonomy_default: 5\r\n---\r\n');
-  writeFileSync(resolve(f.cwd, '.trellis.json'), '{"presets":["strict"]}');
-  mkdirSync(resolve(f.cwd, '.claude'));
-  writeFileSync(resolve(f.cwd, '.claude/session-autonomy'), '\u00a01');
-  writeFileSync(resolve(f.cwd, 'file'), 'x');
-  assert.equal(await blocked(f, 'write', { path: 'file' }), undefined);
-  assert.equal((await blocked(f, 'write', { path: 'file' })).block, true);
-});
-
-for (const kind of ['session', 'project']) {
-  test(`R2 F1 linked worktree uses canonical ${kind} autonomy`, async t => {
-    const f = await deliveredFixture(t);
-    const main = resolve(f.base, 'main'), work = resolve(f.base, 'work');
-    mkdirSync(main);
-    const git = (args, input) => {
-      const r = spawnSync('git', args, { cwd: main, input, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: f.cwd,
-        GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' } });
-      assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
-    };
-    git(['init', '-q']);
-    const blob = git(['hash-object', '-w', '--stdin'], 'fixture');
-    const tree = git(['mktree'], `100644 blob ${blob}\tfile\n`);
-    const head = git(['commit-tree', tree], 'fixture root');
-    git(['worktree', 'add', '--detach', '--no-checkout', work, head]);
-    mkdirSync(resolve(work, '.trellis'));
-    symlinkSync(f.runtime, resolve(work, '.trellis/runtime'));
-    mkdirSync(resolve(work, '.agents/rules'), { recursive: true });
-    writeFileSync(resolve(work, '.agents/rules/trellis.md'), 'fixture worktree policy');
-    writeFileSync(resolve(work, '.trellis.json'), '{"autonomy":1}');
-    if (kind === 'project') writeFileSync(resolve(main, '.trellis.json'), '{"autonomy":5}');
-    else { mkdirSync(resolve(main, '.claude')); writeFileSync(resolve(main, '.claude/session-autonomy'), '5'); }
-    writeFileSync(resolve(work, 'file'), 'x');
-    const ctx = { ...f.ctx, cwd: work };
-    assert.equal(await f.fire('tool_call', f.call('write', { path: 'file' }), ctx), undefined);
-    assert.equal((await f.fire('tool_call', f.call('write', { path: 'file' }), ctx)).block, true);
-  });
-}
 
 test('R2 F3 case-variant manifest cannot hide preload budget on case-insensitive volumes', async t => {
   const f = await deliveredFixture(t);

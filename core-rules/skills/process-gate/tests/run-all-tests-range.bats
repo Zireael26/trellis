@@ -10,9 +10,12 @@ setup() {
   SKILL="$BATS_TEST_TMPDIR/skill"
   mkdir -p "$SKILL/scripts/lib"
   cp "$real/run-all.sh" "$real/check-tests.sh" "$SKILL/scripts/"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$SKILL/scripts/check-review.sh"
+  chmod +x "$SKILL/scripts/check-review.sh"
   cp "$real/lib/common.sh" "$real/lib/diff-base.sh" "$real/lib/docs-policy.py" "$SKILL/scripts/lib/"
   local row
-  for row in pr secrets bypass docs security-diff analyze slop; do
+  for row in pr secrets bypass docs security-diff slop; do
     printf '#!/usr/bin/env bash\necho "pass fixture"\n' > "$SKILL/scripts/check-$row.sh"
   done
   export PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher"
@@ -328,4 +331,16 @@ SH
     [ "$status" -eq 0 ]
     [ "$(< "$SEEN")" = "$(printf 'unset\nunset\nunset')" ]
   done
+}
+
+@test "accept parser takes a Review row only as pass or n/a" {
+  gate merge
+  [ "$status" -eq 0 ]
+  local verdict="$output"
+  output="$(printf '%s\n' "$verdict" | sed 's/^Review: .*/Review:            ❌ fail/')"
+  parse_merge_verdict
+  [[ "$output" == *$'\nreject' ]] || { echo "$output"; false; }
+  output="$(printf '%s\n' "$verdict" | sed 's/^Review: .*/Review:            ➖ n\/a/')"
+  parse_merge_verdict
+  [ "$output" = accept ] || { echo "$output"; false; }
 }

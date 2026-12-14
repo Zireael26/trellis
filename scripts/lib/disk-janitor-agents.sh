@@ -67,12 +67,12 @@ dj_agent_expected() {
   )
   case "$label" in
     "$DJ_AGENT_REPORT_LABEL")
-      DJ_AGENT_EXPECTED_ARGV+=("$user_home/.local/bin/trellis" disk-janitor --report --scopes "caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts")
+      DJ_AGENT_EXPECTED_ARGV+=("$user_home/.local/bin/trellis" disk-janitor --report --scopes "caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs")
       DJ_AGENT_EXPECTED_HOUR=3
       DJ_AGENT_EXPECTED_MINUTE=30
       ;;
     "$DJ_AGENT_APPLY_LABEL")
-      DJ_AGENT_EXPECTED_ARGV+=("$user_home/.local/bin/trellis" disk-janitor --apply --yes --safe-only --dehydrate --scopes "worktrees,caches,docker,releases,release-tmp,pi,tmp")
+      DJ_AGENT_EXPECTED_ARGV+=("$user_home/.local/bin/trellis" disk-janitor --apply --yes --safe-only --dehydrate --scopes "worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs")
       DJ_AGENT_EXPECTED_HOUR=4
       DJ_AGENT_EXPECTED_MINUTE=0
       ;;
@@ -82,6 +82,17 @@ dj_agent_expected() {
       )
       DJ_AGENT_EXPECTED_INTERVAL=60
       ;;
+    *) return 1 ;;
+  esac
+}
+
+# dj_agent_previous_scopes LABEL — the --scopes value the previous release
+# rendered for LABEL (before context-logs joined the nightly scopes).
+# Prints nothing and returns 1 for any other label.
+dj_agent_previous_scopes() {
+  case "$1" in
+    "$DJ_AGENT_REPORT_LABEL") printf '%s' 'caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts' ;;
+    "$DJ_AGENT_APPLY_LABEL") printf '%s' 'worktrees,caches,docker,releases,release-tmp,pi,tmp' ;;
     *) return 1 ;;
   esac
 }
@@ -110,9 +121,10 @@ dj_agent_has() {
 # Otherwise return 1 with DJ_AGENT_DETAIL naming every difference found.
 dj_agent_matches() {
   local plist="$1" label="$2" user_home="$3" trellis_home="$4"
-  local count i expected actual keys
+  local count i expected actual keys previous_scopes stale_scope=0
   local -a found=() details=()
   DJ_AGENT_DETAIL=""
+  DJ_AGENT_PREVIOUS_RELEASE=0
   if [ ! -x "$DJ_AGENT_PLUTIL" ]; then
     DJ_AGENT_DETAIL="cannot verify: $DJ_AGENT_PLUTIL is unavailable"
     return 1
@@ -161,6 +173,14 @@ dj_agent_matches() {
     while [ "$i" -lt "$count" ] && [ "$i" -lt "${#DJ_AGENT_EXPECTED_ARGV[@]}" ]; do
       expected="${DJ_AGENT_EXPECTED_ARGV[$i]}"
       if [ "${found[$i]}" != "$expected" ]; then
+        # A scopes-only diff against the previous release's scopes is a
+        # stale (known-good, pre-context-logs) agent, not a tampered one.
+        if [ "$i" -eq $((${#DJ_AGENT_EXPECTED_ARGV[@]} - 1)) ]; then
+          previous_scopes="$(dj_agent_previous_scopes "$label" || true)"
+          if [ -n "$previous_scopes" ] && [ "${found[$i]}" = "$previous_scopes" ]; then
+            stale_scope=1
+          fi
+        fi
         details+=("ProgramArguments[$i] is '${found[$i]}', expected '$expected'")
         break
       fi
@@ -211,6 +231,10 @@ dj_agent_matches() {
   fi
 
   [ "${#details[@]}" -eq 0 ] && return 0
+  # Previous-release agent: the scopes value is the ONLY difference.
+  if [ "$stale_scope" -eq 1 ] && [ "${#details[@]}" -eq 1 ]; then
+    DJ_AGENT_PREVIOUS_RELEASE=1
+  fi
   DJ_AGENT_DETAIL="${details[0]}"
   i=1
   while [ "$i" -lt "${#details[@]}" ]; do
@@ -231,6 +255,8 @@ dj_agent_matches() {
 # PATH shell-quoted (printf %q) so any file name stays one field and pastes
 # into a shell as one word:
 #   match     a .plist equal to the installer's expected agent
+#   stale     a .plist equal except its --scopes value is the previous
+#             release's (predates context-logs): known-good, re-render it
 #   mismatch  a .plist that differs in any way (launchd loads it)
 #   disabled  any name not ending in .plist (renamed aside, never loaded)
 #   unreadable  the directory exists but cannot be enumerated
@@ -264,7 +290,7 @@ dj_agent_scan() {
         local dry_run_rc=0 dry_run_out=""
         if [ -n "$dj_script" ] && [ -x "$dj_script" ]; then
           dry_run_out="$(/usr/bin/env -u TRELLIS_LIBS_PRELOADED TRELLIS_HOME="$trellis_home" HOME="$user_home" \
-            "$dj_script" --apply --yes --safe-only --dehydrate --scopes "worktrees,caches,docker,releases,release-tmp,pi,tmp" --dry-run 2>&1)" || dry_run_rc=$?
+            "$dj_script" --apply --yes --safe-only --dehydrate --scopes "worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs" --dry-run 2>&1)" || dry_run_rc=$?
         else
           dry_run_rc=126
           dry_run_out="janitor script is missing or not executable: ${dj_script:-not found}"
@@ -280,6 +306,12 @@ dj_agent_scan() {
         fi
       fi
       printf 'match\t%q\t\n' "$entry"
+    elif [ "${DJ_AGENT_PREVIOUS_RELEASE:-0}" = 1 ]; then
+      local remedy_cmd='trellis launchd'
+      if [ "${name%.plist}" = "$DJ_AGENT_APPLY_LABEL" ]; then
+        remedy_cmd='trellis launchd --with-apply'
+      fi
+      printf 'stale\t%q\t%s\n' "$entry" "installed by an earlier release (scopes predate context-logs); re-render with: $remedy_cmd"
     else
       printf 'mismatch\t%q\t%s\n' "$entry" "$DJ_AGENT_DETAIL"
     fi

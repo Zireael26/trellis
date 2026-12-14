@@ -1298,7 +1298,9 @@ done')"
   cat "$SANDBOX/owner.json" > "$OWNER"
   printf '%s\n' "$prior" > "$MANAGED/previous-hooks-path"
   (umask 077 && payload_lib 'printf "%s\n" "$(_attachment_hooks_passthrough_shim_body pre-commit)"' > "$MANAGED/pre-commit")
-  chmod 700 "$MANAGED/pre-commit"
+  # The commit-msg check shim is always there, in the recorded-predecessor form.
+  (umask 077 && payload_lib 'printf "%s\n" "$(_attachment_hooks_passthrough_shim_body commit-msg)"' > "$MANAGED/commit-msg")
+  chmod 700 "$MANAGED/pre-commit" "$MANAGED/commit-msg"
   cp -p "$MANAGED/pre-commit" "$SANDBOX/pre-commit"
   owner_verifier
   assert_fast
@@ -1317,9 +1319,9 @@ done')"
   assert_full
   chmod 755 "$prior/pre-commit"
 
-  # A predecessor hook with no shim yet.
-  printf '#!/bin/sh\nexit 0\n' > "$prior/commit-msg"
-  chmod 755 "$prior/commit-msg"
+  # A predecessor hook with no shim yet (commit-msg always has one).
+  printf '#!/bin/sh\nexit 0\n' > "$prior/post-merge"
+  chmod 755 "$prior/post-merge"
   run owner_verifier
   [ "$status" -ne 0 ] && [ "$status" -ne 9 ]
   assert_full
@@ -1334,7 +1336,9 @@ done')"
   cat "$SANDBOX/owner.json" > "$OWNER"
   printf '%s\n' "$prior" > "$MANAGED/previous-hooks-path"
   (umask 077 && payload_lib 'printf "%s\n" "$(_attachment_hooks_passthrough_shim_body pre-commit)"' > "$MANAGED/pre-commit")
-  chmod 700 "$MANAGED/pre-commit"
+  # The commit-msg check shim is always there, in the recorded-predecessor form.
+  (umask 077 && payload_lib 'printf "%s\n" "$(_attachment_hooks_passthrough_shim_body commit-msg)"' > "$MANAGED/commit-msg")
+  chmod 700 "$MANAGED/pre-commit" "$MANAGED/commit-msg"
   memo="$(hook_memo)"
   cp -p "$memo" "$SANDBOX/memo-complete.json"
   owner_verifier

@@ -55,6 +55,45 @@ codex_hook() { printf '%s' "$RT/core-rules/codex/hooks/$1.sh"; }
   [ "$status" -eq 0 ]
 }
 
+# 1.7.0 N-RG: Claude routes state-guard, not reread-guard. Every reread case,
+# stale edits included, is an allow with no warning and no state written,
+# except the ones state-guard cannot match safely (an unparsable event, a
+# control character in the path), which it denies; a Write into either state
+# store is denied with the reread-guard reason.
+@test "parity: Claude state-guard allows the whole reread table and denies the state stores" {
+  local hook id index expect steps n wrong=() target want reason before
+  hook="$(claude_hook state-guard)"
+  while IFS= read -r -d '' id && IFS= read -r -d '' index && IFS= read -r -d '' expect; do
+    parity_reset_state claude "$index" reread
+    steps=$(jq -r --argjson i "$index" '.reread[$i] | (.steps // [.]) | length' "$PARITY_CASES")
+    before=$(find "$PARITY_PROJECT/.claude" -type f -exec cksum {} + 2>/dev/null | sort)
+    for ((n = 0; n < steps; n++)); do
+      parity_step_input "$index" "$n" reread
+      parity_exec claude "$hook" < "$PARITY_TMP/stdin"
+      if ! jq -se 'length == 1 and (.[0] | type == "object")
+          and (.[0].tool_input | . == null or type == "object")
+          and (.[0].tool_input.file_path | . == null or (type == "string" and (explode | all(. >= 32 and . != 127))))' \
+          "$PARITY_TMP/stdin" >/dev/null 2>&1; then
+        [ "$PARITY_RC" -eq 0 ] && [[ "$(printf '%s' "$PARITY_OUT" | jq -r '.hookSpecificOutput.permissionDecision' 2>/dev/null)" = deny ]] ||
+          wrong+=("$id step $n: expected deny, rc=$PARITY_RC out=$PARITY_OUT")
+      else
+        [ "$PARITY_RC" -eq 0 ] && [ -z "$PARITY_OUT" ] && [[ "$PARITY_ERR" != *guard:* ]] || wrong+=("$id step $n: rc=$PARITY_RC out=$PARITY_OUT err=$PARITY_ERR")
+      fi
+    done
+    [ "$(find "$PARITY_PROJECT/.claude" -type f -exec cksum {} + 2>/dev/null | sort)" = "$before" ] || wrong+=("$id: reread state changed")
+  done < <(parity_expectations reread claude)
+  mkdir -p "$TRELLIS_HOME/state/gate-verdicts" "$TRELLIS_HOME/state/reread-overrides"
+  for target in "$TRELLIS_HOME/state/gate-verdicts/verdicts/k.json" "$TRELLIS_HOME/state/reread-overrides/k"; do
+    want="written only by the process gate"
+    [[ "$target" != *reread-overrides* ]] || want="written only by trellis reread override"
+    jq -nc --arg t "$target" '{session_id: "parity-session", tool_name: "Write", tool_input: {file_path: $t, content: "{}"}}' > "$PARITY_TMP/stdin"
+    parity_exec claude "$hook" < "$PARITY_TMP/stdin"
+    reason=$(printf '%s' "$PARITY_OUT" | jq -r '.hookSpecificOutput | select(.permissionDecision == "deny") | .permissionDecisionReason' 2>/dev/null)
+    [ "$PARITY_RC" -eq 0 ] && [[ "$reason" == "state-guard: BLOCKED edit of $target"*"$want"* ]] || wrong+=("$target: rc=$PARITY_RC out=$PARITY_OUT")
+  done
+  [ "${#wrong[@]}" -eq 0 ] || { printf 'wrong: %s\n' "${wrong[@]}"; false; }
+}
+
 @test "parity: reread table through the Codex guard" {
   run parity_reread_run codex "$(codex_hook reread-guard)"
   echo "$output"
@@ -193,11 +232,11 @@ mutate_rules() {
 }
 
 @test "parity: a reread warn budget raised by one fails the escalation cases" {
-  mutate_rules reread.json '.warn_budget.default += 1 | .warn_budget.by_level |= map_values(. + 1)'
+  mutate_rules reread.json '.warn_budget.default += 1'
   run parity_reread_run claude "$(claude_hook reread-guard)"
   [ "$status" -ne 0 ]
   [[ "$output" == *"unread-escalates: expected"* ]] || false
-  [[ "$output" == *"autonomy-4: expected"* ]] || false
+  [[ "$output" == *"legacy-autonomy-4-flat: expected"* ]] || false
   run parity_reread_run codex "$(codex_hook reread-guard)"
   [ "$status" -ne 0 ]
   [[ "$output" == *"unread-escalates: expected"* ]] || false

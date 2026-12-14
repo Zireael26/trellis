@@ -17,12 +17,37 @@ root-scoped, and they silently break skills, lint, and typecheck.
 - Never run `git clean -fd`, `git checkout .`, or `git commit --amend` against
   shared or canonical state without attributing every untracked or staged
   entry — files you do not recognize are almost certainly another worktree's
-  in-progress work. *(observed across 4 projects)*
+  in-progress work. *(observed across 4 projects)* On Claude the common
+  force forms of `git clean` (named flag clusters carrying `f`, plus
+  `--force`), `git checkout .` and its `HEAD`/`--` equivalents, the
+  worktree-touching `git restore .` forms, `git commit --amend` and the
+  `gh pr merge` squash forms (`--squash`, `-s` and combined clusters such as
+  `-ds`/`-sd`) are also denied by the release settings
+  (`core-rules/templates/claude-settings.local.json` `permissions.deny`,
+  1.6.2 map A8 / F9) — attribution by dry run first (`git clean -nd`) stays
+  available, including a scoped dry run whose path or `-e` pattern contains
+  an `f` (`git clean -nd frontend/`, `git clean -n -e .fx`): the rules name
+  whole `f` clusters, not any later `f` in the command. A dry run whose own
+  cluster carries `f` (for example `git clean -fdn`) is still denied, so
+  spell it `-nd` or `--dry-run`. Index-only `git restore --staged .` (or
+  `-S .`) is not denied. The settings glob cannot tell a mid-command
+  `--amend` from a commit message that mentions `--amend`, so
+  `git commit <args> --amend <more args>` is not settings-denied (this prose
+  still forbids amending) and messages naming `--amend` stay committable;
+  the short `gh` clusters are anchored to a flag position (start, end, or
+  before another flag), so merge-message text naming `-s` after `--body` or
+  `-t` stays committable too.
+  Native guard parity on every harness is still pending (N6); until it
+  lands, the settings deny is the Claude-side backstop and this prose
+  carries the rest.
 - Never undo a probe with `git checkout -- <file>` (it discards every unstaged
   edit in the file, not just the probe) or `git stash -u` in a live or shared
   worktree (`-u` sweeps up other agents' untracked files, and every worktree of
   a repo shares one stash stack). Remove the probe by hand or copy the file
   aside first; if you must stash, record the stash commit SHA and restore by it.
+  Neither form is settings-denied: the hazard is the live/shared-worktree
+  condition, which a command glob cannot see, so both stay prose until the
+  native guard (N6) can condition on checkout state.
   *(3 projects, 2026-08-27 to 2026-11-19)*
 - In a pnpm workspace, pin `enableGlobalVirtualStore: false` in
   `pnpm-workspace.yaml`. A machine-global `true` reaches the gate too, and its

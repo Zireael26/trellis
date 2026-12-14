@@ -10,20 +10,32 @@
       ]
     },
     {
-      "provider": "openai-codex",
+      "provider": "google-ai-ultra",
       "limits": [
         {
-          "id": "terra-window",
+          "id": "carbon-window",
           "status": "exhausted",
           "scope": {
-            "modelId": "gpt-6.1-terra"
+            "modelId": "gemini-4-carbon"
           }
         },
         {
-          "id": "sol-window",
+          "id": "neon-window",
           "status": "exhausted",
           "scope": {
-            "modelId": "gpt-6.2-sol"
+            "modelId": "gemini-4-neon"
+          }
+        }
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "limits": [
+        {
+          "id": "opus-window",
+          "status": "exhausted",
+          "scope": {
+            "modelId": "claude-opus-5-5"
           }
         }
       ]

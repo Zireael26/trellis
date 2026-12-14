@@ -215,9 +215,9 @@ no_jq_path() {
   assert_quick
 }
 
-@test "claude reread-guard: a slow sourced dependency is denied at the deadline" {
+@test "claude state-guard: a slow sourced dependency is denied at the deadline" {
   slow_lib core-rules/hooks/lib/deps.sh
-  run_registered "$CLAUDE_TEMPLATE" reread-guard "$(edit_event)"
+  run_registered "$CLAUDE_TEMPLATE" state-guard "$(edit_event)"
   assert_claude_deny "$TIMED_OUT"
   assert_quick
 }
@@ -260,10 +260,10 @@ no_jq_path() {
   local path degrade guard event
   path="$(no_jq_path)"
   for degrade in 0 1; do
-    for guard in block-destructive reread-guard skill-preload-guard; do
+    for guard in block-destructive state-guard skill-preload-guard; do
       case "$guard" in
         block-destructive) event="$RM_EVENT" ;;
-        reread-guard) event="$(edit_event)" ;;
+        state-guard) event="$(edit_event)" ;;
         *) event="$SKILL_EVENT" ;;
       esac
       EXTRA_ENV="PATH=$path TRELLIS_NO_JQ_DEGRADE=$degrade" run_registered "$CLAUDE_TEMPLATE" "$guard" "$event"
@@ -312,7 +312,7 @@ no_jq_path() {
 
 @test "no perl on PATH: every rendered registration denies instead of erroring" {
   local guard
-  for guard in block-destructive reread-guard skill-preload-guard; do
+  for guard in block-destructive state-guard skill-preload-guard; do
     EXTRA_ENV="PATH=$BATS_TEST_TMPDIR/empty-bin" run_registered "$CLAUDE_TEMPLATE" "$guard" "$BASH_EVENT"
     assert_claude_deny 'guard supervisor failed \(status 127\); refusing$' || { echo "$guard"; return 1; }
   done
@@ -708,7 +708,7 @@ run_supervisor_masked() {
 core-rules/legacy-hooks/codex-hooks.local.json|codex|block-destructive|"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.trellis/runtime/core-rules/hooks/lib/guard-supervise.pl" codex block-destructive "${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.trellis/runtime/core-rules/codex/hooks/block-destructive.sh"
 core-rules/legacy-hooks/codex-hooks.local.json|codex|reread-guard|"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.trellis/runtime/core-rules/hooks/lib/guard-supervise.pl" codex reread-guard "${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.trellis/runtime/core-rules/codex/hooks/reread-guard.sh"
 core-rules/templates/claude-settings.json|claude|block-destructive|"$CLAUDE_PROJECT_DIR/.claude/hooks/lib/guard-supervise.pl" claude block-destructive "$CLAUDE_PROJECT_DIR/.claude/hooks/block-destructive.sh"
-core-rules/templates/claude-settings.json|claude|reread-guard|"$CLAUDE_PROJECT_DIR/.claude/hooks/lib/guard-supervise.pl" claude reread-guard "$CLAUDE_PROJECT_DIR/.claude/hooks/reread-guard.sh"
+core-rules/templates/claude-settings.json|claude|state-guard|"$CLAUDE_PROJECT_DIR/.claude/hooks/lib/guard-supervise.pl" claude state-guard "$CLAUDE_PROJECT_DIR/.claude/hooks/state-guard.sh"
 core-rules/templates/claude-settings.json|claude|skill-preload-guard|"$CLAUDE_PROJECT_DIR/.claude/hooks/lib/guard-supervise.pl" claude skill-preload-guard "$CLAUDE_PROJECT_DIR/.claude/hooks/skill-preload-guard.sh"
 core-rules/templates/claude-settings.json|claude-expansion|skill-slash-guard|"$CLAUDE_PROJECT_DIR/.claude/hooks/lib/guard-supervise.pl" claude-expansion skill-slash-guard "$CLAUDE_PROJECT_DIR/.claude/hooks/skill-slash-guard.sh"
 core-rules/codex/hooks.json|codex|block-destructive|"${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/lib/guard-supervise.pl" codex block-destructive /bin/bash "${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}/.codex/hooks/block-destructive.sh"
@@ -721,7 +721,7 @@ EOF
 # block so a guard that cannot start, times out or exits oddly still blocks.
 @test "the legacy Claude local template starts each bright-line guard in exec form with onFailure block at 30s" {
   local guard harness rt='${CLAUDE_PROJECT_DIR}/.trellis/runtime'
-  for guard in block-destructive reread-guard skill-preload-guard skill-slash-guard; do
+  for guard in block-destructive state-guard skill-preload-guard skill-slash-guard; do
     harness=claude
     [ "$guard" = skill-slash-guard ] && harness=claude-expansion
     jq -e --arg g "$guard" --arg h "$harness" --arg rt "$rt" --arg sanitize "$SANITIZE" --argjson timeout "$CLIENT_TIMEOUT" '
@@ -873,7 +873,7 @@ native_event() {
     and all($pre[].hooks[]; .command == "__TRELLIS_LAUNCHER__" and .timeout == 30 and (has("onFailure") | not))' \
     "$REPO/$NATIVE_CODEX" >/dev/null || { echo "codex native guard registrations"; return 1; }
   for template in "$NATIVE_CLAUDE" "$NATIVE_CODEX"; do
-    ! grep -Eq 'guard-supervise|block-destructive\.sh|reread-guard\.sh|skill-preload-guard\.sh|skill-slash-guard\.sh' \
+    ! grep -Eq 'guard-supervise|block-destructive\.sh|reread-guard\.sh|state-guard\.sh|skill-preload-guard\.sh|skill-slash-guard\.sh' \
       "$REPO/$template" || { echo "$template still registers a legacy guard beside the native entry"; return 1; }
   done
 }
@@ -881,8 +881,8 @@ native_event() {
 @test "T34 every legacy bright-line guard is a member of the native event that replaces it" {
   native_companion
   local row harness event tool guard
-  for row in claude:PreToolUse:Bash:block-destructive claude:PreToolUse:Edit:reread-guard \
-    claude:PreToolUse:MultiEdit:reread-guard claude:PreToolUse:Write:reread-guard \
+  for row in claude:PreToolUse:Bash:block-destructive claude:PreToolUse:Edit:state-guard \
+    claude:PreToolUse:MultiEdit:state-guard claude:PreToolUse:Write:state-guard \
     claude:PreToolUse:Skill:skill-preload-guard claude:UserPromptExpansion::skill-slash-guard \
     codex:PreToolUse:Bash:block-destructive codex:PreToolUse:Edit:reread-guard codex:PreToolUse:apply_patch:reread-guard; do
     IFS=: read -r harness event tool guard <<<"$row"

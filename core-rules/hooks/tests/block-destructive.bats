@@ -614,6 +614,25 @@ EOF
   skip "known gap: argv-parse backlog (N2)"
 }
 
+@test "N6: wrapped and chained single-incident Git commands are denied by both hooks" {
+  local cmd
+  for cmd in 'git -C ../other clean -xdf' 'cd sub && git checkout -- .' 'sudo git commit --amend --no-edit' \
+    'env HUSKY=0 git push --no-verify origin topic'; do
+    out="$(run_with_cmd "$cmd")"
+    [[ "$out" == *deny* ]] || { echo "claude allowed: $cmd"; false; }
+    set +e
+    out="$(run_codex_with_cmd "$cmd")"
+    rc=$?
+    set -e
+    [ "$rc" -eq 2 ] && [[ "$out" == *'"decision":"block"'* ]] || { echo "codex allowed: $cmd"; false; }
+  done
+  # Dry runs and index-only restores stay allowed.
+  for cmd in 'git clean -nd frontend/' 'git restore --staged .'; do
+    out="$(run_with_cmd "$cmd")"
+    [[ "$out" != *deny* ]] || { echo "claude denied: $cmd"; false; }
+  done
+}
+
 @test "N2 known gap: secrets reader opens the quote" {
   # bash -c 'cat config/secrets/token'
   skip "known gap: argv-parse backlog (N2)"

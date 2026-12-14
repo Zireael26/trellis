@@ -2,20 +2,25 @@
 
 PROMPT="$BATS_TEST_DIRNAME/../../scheduled-tasks/fleet-process-audit/prompt.md"
 
-@test "silent high autonomy requires evidence of a consequential decision and verified absence of its log entry" {
+@test "unlogged owner-side decision requires evidence of a consequential decision and verified absence of its log entry" {
   local filter cases
   filter=$(awk '/^```$/ { code=0 } code; /^```jq$/ { code=1 }' "$PROMPT")
   cases='[
-    {"level":4,"recent_commits":2,"decisions":[]},
-    {"level":4,"decisions":[{"evidence":"abc123 changes rollback ownership","logged":false}]},
-    {"level":"L4","decisions":[{"evidence":"abc123 changes rollback ownership","logged":false}]},
-    {"level":4,"decisions":[{"evidence":"abc123 changes rollback ownership","logged":true}]},
-    {"level":4,"decisions":[{"evidence":"abc123 changes rollback ownership","logged":null}]},
-    {"level":3,"decisions":[{"evidence":"abc123 changes rollback ownership","logged":false}]}
+    {"recent_commits":2,"decisions":[]},
+    {"decisions":[{"evidence":"abc123 changes rollback ownership","logged":false}]},
+    {"decisions":[{"evidence":"abc123 changes rollback ownership","logged":true}]},
+    {"decisions":[{"evidence":"abc123 changes rollback ownership","logged":null}]},
+    {"decisions":[{"evidence":"","logged":false}]}
   ]'
   run jq -c "map($filter)" <<< "$cases"
   [ "$status" -eq 0 ]
-  [ "$output" = '[false,true,true,false,false,false]' ]
+  [ "$output" = '[false,true,false,false,false]' ]
+}
+
+@test "prompt defines one-file spec drift and contains no retired autonomy levels" {
+  grep -Fq '### 2. One-file spec drift' "$PROMPT"
+  grep -Fq '### 4. Unlogged owner-side decision' "$PROMPT"
+  ! grep -Eq 'L[1-5]|spec-gate-audit\.log' "$PROMPT"
 }
 
 @test "the template declares a full loop-safety stanza" {

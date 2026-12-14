@@ -50,13 +50,16 @@ jq_missing_fixture() {
   ENGINE="$BATS_TEST_TMPDIR/security-gate/scripts/lib/engine.sh"
   mkdir -p "$STUB/scripts/lib" "$PROJECT" "${ENGINE%/*}"
   cp "$REAL_SCRIPTS/run-all.sh" "$STUB/scripts/run-all.sh"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$STUB/scripts/check-review.sh"
+  chmod +x "$STUB/scripts/check-review.sh"
   cp "$REAL_SCRIPTS/check-slop.sh" "$STUB/scripts/check-slop.sh"
   cp "$REAL_SCRIPTS/lib/common.sh" "$STUB/scripts/lib/common.sh"
   cp "$REAL_SCRIPTS/lib/diff-base.sh" "$STUB/scripts/lib/diff-base.sh"
   cp "$REAL_SCRIPTS/../../security-gate/scripts/lib/engine.sh" "$ENGINE"
   local checker utility
   for checker in check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh \
-    check-docs.sh check-security-diff.sh check-analyze.sh; do
+    check-docs.sh check-security-diff.sh; do
     printf '#!/bin/bash\nexit 0\n' > "$STUB/scripts/$checker"
   done
   git -C "$PROJECT" init -q -b main

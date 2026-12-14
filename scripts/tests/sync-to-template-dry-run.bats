@@ -151,11 +151,10 @@ AGENT
   printf 'process.exit(0);\n' \
     > "$SOURCE/core-rules/pi/patches/tests/fixture-patch.test.mjs"
   printf '# Fixture patch notes\n' > "$SOURCE/core-rules/pi/patches/FIXTURE.md"
-  # Specs 053 C7 and 056: the web-search extension and its tests, the guide that
-  # installs it, and the parity tooling that proves the guide. All of them are
-  # real payload paths.
-  printf '// Reviewed web-search extension fixture\n' \
-    > "$SOURCE/core-rules/pi/extensions/trellis-web-search.ts"
+  # The pi extension and its tests, the guide that installs it, and the
+  # parity tooling that proves the guide. All of them are real payload paths.
+  printf '// Reviewed pi extension fixture\n' \
+    > "$SOURCE/core-rules/pi/extensions/trellis-bash-guard.ts"
   mkdir -p "$SOURCE/core-rules/pi/extensions/tests"
   printf '#!/usr/bin/env bash\n# Extension gate fixture\nexit 0\n' \
     > "$SOURCE/core-rules/pi/extensions/tests/run.sh"
@@ -871,15 +870,15 @@ EOF
   [ "$(cat "$MIRROR/AGENT_PI_SETUP.md")" = '# Updated pi guide fixture' ]
   [ "$(cat "$MIRROR/docs/PI-COMPUTER-USE.md")" = '# Portable Pi computer-use setup' ]
   [ "$(cat "$MIRROR/docs/PI-COMPUTER-USE-UPGRADE-PROMPT.md")" = '# Portable Pi upgrade prompt' ]
-  # The guide never names an unpublished extension (spec 056 section 11).
-  [ -f "$MIRROR/core-rules/pi/extensions/trellis-web-search.ts" ]
+  # The guide never names an unpublished extension.
+  [ -f "$MIRROR/core-rules/pi/extensions/trellis-bash-guard.ts" ]
 }
 
-@test "056: the reviewed web-search extension publishes and its tests stay held" {
+@test "the reviewed pi extension publishes and its tests stay held" {
   # Seed stale copies of both, so publication is proved by replaced bytes and
   # the held tests by a prune rather than by an absence that could be vacuous.
   mkdir -p "$MIRROR/core-rules/pi/extensions/tests"
-  printf '// Stale published extension\n' > "$MIRROR/core-rules/pi/extensions/trellis-web-search.ts"
+  printf '// Stale published extension\n' > "$MIRROR/core-rules/pi/extensions/trellis-bash-guard.ts"
   printf 'stale\n' > "$MIRROR/core-rules/pi/extensions/tests/run.sh"
   git -C "$MIRROR" add -A
   git -C "$MIRROR" commit -qm seed
@@ -887,24 +886,10 @@ EOF
   run_sync --apply
 
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(git -C "$SOURCE" rev-parse HEAD:core-rules/pi/extensions/trellis-web-search.ts)" = \
-    "$(git hash-object --no-filters "$MIRROR/core-rules/pi/extensions/trellis-web-search.ts")" ]
+  [ "$(git -C "$SOURCE" rev-parse HEAD:core-rules/pi/extensions/trellis-bash-guard.ts)" = \
+    "$(git hash-object --no-filters "$MIRROR/core-rules/pi/extensions/trellis-bash-guard.ts")" ]
   [ ! -e "$MIRROR/core-rules/pi/extensions/tests" ]
   [ -f "$MIRROR/core-rules/pi/extensions/trellis.ts" ]
-}
-
-# The hold is gone, so nothing in the publisher stands between the tracked
-# extension and the public mirror. What keeps the pre-056 build (spec 053 C7
-# BLOCK) out is that the tracked file is never that build. Read the real tree.
-@test "056: the extension the mirror publishes is never a blocked build" {
-  local list="$REPO_ROOT/core-rules/pi/extensions/trellis-web-search.blocked.sha256"
-  local tracked
-  tracked="$(shasum -a 256 "$REPO_ROOT/core-rules/pi/extensions/trellis-web-search.ts" | cut -d ' ' -f 1)"
-  # Vacuity guard: the list must name the pre-056 build, or a missing or
-  # emptied list would pass this test.
-  grep -qi '^a1fbe3c94fd5e84df0e29c857668deb76c410d1769f5a96af9672f276342bb93 ' "$list"
-  run grep -qi "^$tracked " "$list"
-  [ "$status" -eq 1 ] || { echo "tracked extension $tracked is on the block list"; false; }
 }
 
 @test "053 C7: the computer-use doc and prompt replace their published bytes" {

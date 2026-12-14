@@ -792,6 +792,13 @@ SH
       grep -Fq "{{OUTPUT_ROOT}}" "$prompt"
     done
     grep -Eq "\`auto_spec_top_n\` \| (\*\*)?0(\*\*)? \|" "$1/conductor/targets.md"
+    grep -Fq "receive a one-file \`spec.md\`" "$1/conductor/targets.md"
+    grep -Fq "Executor for the one-file spec" "$1/conductor/targets.md"
+    if grep -Fq "spec -> plan -> tasks" "$1/conductor/targets.md" || \
+       grep -Fq "Executor for spec/plan/tasks" "$1/conductor/targets.md"; then
+      echo "stale triad wording remains in conductor targets" >&2
+      exit 1
+    fi
     grep -Eq "\`INCLUDE_DEV_DEPS\`: \`true\`" "$1/dep-vulnerabilities/targets.md"
     grep -Eq "\`MAJOR_GRACE_DAYS\`: \`14\`" "$1/dep-currency/targets.md"
     grep -Fq "STALE_AFTER_DAYS = 180" "$1/gotchas-rollup/targets.md"

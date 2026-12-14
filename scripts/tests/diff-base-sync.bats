@@ -131,7 +131,7 @@ branch.feature/b.trellisprcheckedat 2026-10-07T12:34:56Z' ] || return 1
 @test "the no-sync grep detects a sourced helper call" {
   # RED: remove the db_sync arm from SYNC_CALL_RE.
   mkdir -p "$T/core-rules/hooks" "$T/scripts" || return 1
-  printf 'db_sync\n' > "$T/core-rules/hooks/spec-gate.sh"
+  printf 'db_sync\n' > "$T/core-rules/hooks/ui-verify.sh"
   run sync_calls "$T"
   [ "$status" -eq 0 ] || return 1
 }

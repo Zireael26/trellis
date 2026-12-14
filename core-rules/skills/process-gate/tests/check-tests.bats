@@ -7,7 +7,7 @@
 # still BLOCK; the warn downgrade is only for absent/couldn't-run.
 #
 # Approach mirrors the sibling process-gate bats (check-secrets.bats /
-# check-analyze.bats / check-security-diff.bats): a throwaway fixture dir under
+# check-security-diff.bats): a throwaway fixture dir under
 # mktemp -d, CLAUDE_PROJECT_DIR pointed at it, and the script invoked via
 # `run bash -c "cd ... && SCRIPT --range=HEAD~1..HEAD"`. The range feeds the
 # mutation spot-check and names the base gate config loads from, so the fixture
@@ -73,6 +73,8 @@ run_gate() {
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   cat > "$BATS_TEST_TMPDIR/bin/timeout" <<'SH'
 #!/bin/sh
+# The bounded runner passes a kill-after grace (-k N) before the limit.
+[ "$1" != -k ] || shift 2
 printf '%s\n' "$1" >> "$PG_TIMEOUT_LOG"
 shift
 exec "$@"
@@ -2041,6 +2043,85 @@ BATS
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+@test "a release tag refuses while the quarantine list at the tagged commit has an expired entry (Spec 087 W15)" {
+  local attachment="$PROJECT_DIR/.claude/skills/process-gate-local"
+  mkdir -p "$attachment"
+  printf '%s\n' PROCESS_GATE_TYPECHECK_CMD=: PROCESS_GATE_LINT_CMD=: PROCESS_GATE_TEST_CMD=: > "$attachment/local.config.sh"
+  # Dates relative to the system clock, which is the only date the gate reads.
+  day() { python3 -I -c 'import datetime, sys; print(datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=int(sys.argv[1])))' "$1"; }
+  printf 'tests/a.bats::slow test\ttiming\t%s\t%s\n' "$(day -5)" "$(day 5)" > "$attachment/quarantine.tsv"
+  fixture_commit
+  echo change > "$PROJECT_DIR/notes.txt"
+  fixture_commit
+  run_gate --range=HEAD~1..HEAD --tag-push
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  printf 'tests/a.bats::slow test\ttiming\t%s\t%s\n' "$(day -10)" "$(day -1)" > "$attachment/quarantine.tsv"
+  fixture_commit
+  echo change2 > "$PROJECT_DIR/notes.txt"
+  fixture_commit
+  # A caller-supplied date cannot move the clock back past the expiry.
+  TRELLIS_TODAY=2000-01-01 run_gate --range=HEAD~1..HEAD --tag-push
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"quarantine list .claude/skills/process-gate-local/quarantine.tsv blocks the release tag: expired: tests/a.bats::slow test ($(day -1))"* ]] || { echo "$output"; false; }
+  # An ordinary push is not a release: the list does not block it.
+  run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "the quarantine gate fails closed on a range it cannot resolve, except on a plain push (Spec 087 W15)" {
+  local attachment="$PROJECT_DIR/.claude/skills/process-gate-local" mode
+  mkdir -p "$attachment"
+  printf '%s\n' PROCESS_GATE_TYPECHECK_CMD=: PROCESS_GATE_LINT_CMD=: PROCESS_GATE_TEST_CMD=: > "$attachment/local.config.sh"
+  day() { python3 -I -c 'import datetime, sys; print(datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=int(sys.argv[1])))' "$1"; }
+  printf 'tests/a.bats::slow test\ttiming\t%s\t%s\n' "$(day -10)" "$(day -1)" > "$attachment/quarantine.tsv"
+  fixture_commit
+  # Merge and checks need the base to see what changed: an unresolvable one fails.
+  for mode in merge checks; do
+    run_gate --range=missing-base..HEAD --mode=$mode
+    [ "$status" -eq 1 ] && [[ "$output" == *"quarantine list: cannot resolve the base of missing-base..HEAD"* ]] || { echo "$mode: $output"; false; }
+  done
+  # An unresolvable head fails, whatever else resolves.
+  run_gate --range=HEAD..missing-head --mode=merge
+  [ "$status" -eq 1 ] && [[ "$output" == *"quarantine list: cannot resolve the head of HEAD..missing-head"* ]] || { echo "$output"; false; }
+  # A release tag judges the list at the head even when the base is unknown.
+  run_gate --range=missing-base..HEAD --tag-push
+  [ "$status" -eq 1 ] && [[ "$output" == *"blocks the release tag: expired: tests/a.bats::slow test"* ]] || { echo "$output"; false; }
+  # A plain push is not protected: the row's own notice makes it a warning.
+  run_gate --range=missing-base..HEAD --mode=push
+  [ "$status" -eq 2 ] && [[ "$output" != *"quarantine list"* ]] || { echo "$output"; false; }
+}
+
+@test "merge mode: the quarantine list changes only alone, and its 2% cap counts the suite this run ran (Spec 087 W15)" {
+  local attachment="$PROJECT_DIR/.claude/skills/process-gate-local"
+  mkdir -p "$attachment"
+  day() { python3 -I -c 'import datetime, sys; print(datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=int(sys.argv[1])))' "$1"; }
+  # A 100-test TAP suite: the cap is 2 entries.
+  printf 'echo 1..100\nfor i in $(seq 100); do echo "ok $i t$i"; done\n' > "$PROJECT_DIR/tap.sh"
+  printf '%s\n' PROCESS_GATE_TYPECHECK_CMD=: PROCESS_GATE_LINT_CMD=: "PROCESS_GATE_TEST_CMD='bash tap.sh'" \
+    > "$attachment/local.config.sh"
+  fixture_commit
+  entry() { printf 'tests/a.bats::t%s\ttiming\t%s\t%s\n' "$1" "$(day -1)" "$(day 5)"; }
+  # Alone, two entries: fine.
+  { entry 1; entry 2; } > "$attachment/quarantine.tsv"
+  fixture_commit
+  run_gate --range=HEAD~1..HEAD --mode=merge
+  [[ "$output" != *"quarantine list"* ]] || { echo "$output"; false; }
+  # Alone, three entries in a 100-test suite: over the 2% cap.
+  entry 3 >> "$attachment/quarantine.tsv"
+  fixture_commit
+  run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 1 ] && [[ "$output" == *"quarantine list .claude/skills/process-gate-local/quarantine.tsv is invalid: 3 entries exceed the cap of 2"* ]] || { echo "$output"; false; }
+  # With another file in the same change.
+  : > "$attachment/quarantine.tsv"
+  echo code > "$PROJECT_DIR/code.txt"
+  fixture_commit
+  run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 1 ] && [[ "$output" == *"quarantine list must change in its own PR"* ]] || { echo "$output"; false; }
+  # A push is not judged on it.
+  run_gate --range=HEAD~1..HEAD --mode=push
+  [[ "$output" != *"quarantine list must change"* ]] || { echo "$output"; false; }
+}
+
 @test "large +9000 test diff passes without any budget finding and ignores legacy budget config and env" {
   mkdir -p "$PROJECT_DIR/tests"
   local attachment="$PROJECT_DIR/.claude/skills/process-gate-local"
@@ -2125,6 +2206,81 @@ seed_stop_deferral() {
   cat "$BATS_TEST_TMPDIR/lv.json" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
   run_gate
   [ "$status" -eq 2 ] && [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+}
+
+# seed_stop_escape <tree_clean> <head> — the escaped record stop-verify writes
+# on a second consecutive block of the same file set (B-ESC, deps-heavy.sh).
+seed_stop_escape() {
+  local dir="$PROJECT_DIR/.git/trellis-local"
+  mkdir -p "$dir" && chmod 700 "$dir"
+  jq -nc --arg head "$2" --argjson clean "$1" '
+    {schema_version: 1, head: $head, tree_fingerprint: ($head + " " + ("0" * 64)), stop_key: "", checks_run: 0,
+     commands: [], harness: "claude", verified_at: "", unverified: "escaped after 2 blocks",
+     block_reason: "typecheck (tsc): error TS1005", tree_clean: $clean}' > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+}
+
+@test "stop escape guard: a push of a head an escaped record speaks for is refused before any check runs" {
+  local head base ran="$BATS_TEST_TMPDIR/ran"
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)" base="$(git -C "$PROJECT_DIR" rev-parse HEAD~1)"
+  seed_stop_escape true "$head"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD="touch '$ran'" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"tests: stop escape: the last Stop on ${head:0:12} recorded unverified status 'escaped after 2 blocks'"* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: not run'* ]] || { echo "$output"; false; }
+  [ ! -e "$ran" ] || { echo "tests ran despite the escape"; false; }
+  # Merge mode does not read the author's Stop record.
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] || { echo "$output"; false; }
+  # A Stop that saw uncommitted changes, or a record for another head, does
+  # not speak for the pushed commit.
+  seed_stop_escape false "$head"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] || { echo "$output"; false; }
+  seed_stop_escape true "$base"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] || { echo "$output"; false; }
+  # A later verified Stop replaces the record and lifts the refusal.
+  jq -c '{schema_version: 1, head: .head, tree_fingerprint: .tree_fingerprint, stop_key: "k", checks_run: 2, commands: ["a", "b"], harness: "claude", verified_at: ""}' \
+    <(jq -nc --arg head "$head" '{head: $head, tree_fingerprint: ($head + " x")}') > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] || { echo "$output"; false; }
+  # An unreadable record fails closed.
+  printf '{corrupt\n' > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'tests: stop escape:'*'unreadable last-verified.json'* ]] || { echo "$output"; false; }
+}
+
+@test "stop escape guard: a non-object record or a trellis-local that is not a real directory refuses the push" {
+  local value no_py="$BATS_TEST_TMPDIR/no-py" dir="$PROJECT_DIR/.git/trellis-local"
+  mkdir -p "$no_py" "$dir" && chmod 700 "$dir"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+  # Valid JSON that is not an object is as unreadable as corrupt JSON, read by
+  # python3 or, without it, by jq.
+  for value in '[]' 'null' '"ok"' '123'; do
+    printf '%s\n' "$value" > "$dir/last-verified.json"
+    PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+    [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'*'unreadable last-verified.json'* ]] || { echo "python $value: $output"; false; }
+    PATH="$no_py:$PATH" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+    [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'*'unreadable last-verified.json'* ]] || { echo "jq $value: $output"; false; }
+  done
+  # A trellis-local that is a regular file, or a symlink (even to an empty
+  # directory), hides the Stop's record: refuse instead of reading it as absent.
+  rm -rf "$dir"
+  : > "$dir"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'*'unreadable trellis-local directory'* ]] || { echo "file: $output"; false; }
+  rm -f "$dir"
+  mkdir -p "$BATS_TEST_TMPDIR/empty-local"
+  ln -s "$BATS_TEST_TMPDIR/empty-local" "$dir"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'*'unreadable trellis-local directory'* ]] || { echo "symlink: $output"; false; }
+  # With no trellis-local at all there is no record and nothing to refuse.
+  rm -f "$dir"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] || { echo "absent: $output"; false; }
 }
 
 @test "stop deferral guard: a deferred typecheck or lint needs that stage to run, and a malformed record binds as a generic deferral" {
@@ -2225,13 +2381,11 @@ SH
 }
 
 @test "stop deferral guard: Go multi-package and manifest deferrals admit push without golangci-lint and require lint when installed" {
-  local core_root trellis_root tb shim_go shim_lint stop_claude stop_codex baseline_claude baseline_codex cmd src head h hook sid
+  local core_root trellis_root tb shim_go shim_lint stop_claude stop_codex cmd src head h hook sid record="$BATS_TEST_TMPDIR/lv-before.json"
   core_root="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd -P)"
   trellis_root="$(cd "$core_root/.." && pwd -P)"
   stop_claude="$core_root/hooks/stop-verify.sh"
   stop_codex="$core_root/codex/hooks/stop-verify.sh"
-  baseline_claude="$core_root/hooks/turn-baseline.sh"
-  baseline_codex="$core_root/codex/hooks/turn-baseline.sh"
   tb="$BATS_TEST_TMPDIR/go-tb"
   shim_go="$BATS_TEST_TMPDIR/go-shim"
   shim_lint="$BATS_TEST_TMPDIR/golangci-shim"
@@ -2255,8 +2409,6 @@ SH
   mkdir -p "$PROJECT_DIR/pkg/a" "$PROJECT_DIR/pkg/b" "$PROJECT_DIR/.claude" "$PROJECT_DIR/.codex"
   printf '[]\n' > "$PROJECT_DIR/.claude/todos.json"
   printf '[]\n' > "$PROJECT_DIR/.codex/todos.json"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$PROJECT_DIR/.claude/settings.local.json"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$PROJECT_DIR/.codex/hooks.json"
   printf '/.claude/\n/.codex/\n' >> "$PROJECT_DIR/.git/info/exclude"
   printf 'module example.invalid/fx\n\ngo 1.22\n' > "$PROJECT_DIR/go.mod"
   printf 'package a\n' > "$PROJECT_DIR/pkg/a/a.go"
@@ -2266,16 +2418,23 @@ SH
   git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
     -c commit.gpgsign=false commit -qm go-base
 
+  # record_before — the last recorded Stop saw the tree as it is now; each
+  # Stop below starts from that record, so the commits after it are known.
+  record_before() {
+    rm -rf "$PROJECT_DIR/.git/trellis-local"
+    bash -c 'source "$1"; fp=$(_se_tree_fingerprint "$2" "") && _se_last_verified_write "$2" "$fp" claude 1 "" "" "go vet"' \
+      _ "$core_root/hooks/lib/deps.sh" "$PROJECT_DIR"
+    cp "$PROJECT_DIR/.git/trellis-local/last-verified.json" "$record"
+  }
+  restore_record() {
+    rm -rf "$PROJECT_DIR/.git/trellis-local"
+    mkdir -m 700 "$PROJECT_DIR/.git/trellis-local"
+    cp "$record" "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+    chmod 600 "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  }
+
   # 1) Multi-package Go edit committed cleanly in a turn.
-  # Publish one baseline per Stop run (each Stop consumes its session's baseline).
-  for sid in s-multi-claude-absent s-multi-claude-present; do
-    run env PATH="$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
-      bash "$baseline_claude" <<<"$(jq -nc --arg sid "$sid" --arg cwd "$PROJECT_DIR" '{session_id:$sid,cwd:$cwd,hook_event_name:"UserPromptSubmit",prompt:"go"}')"
-    [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "baseline $sid: status=$status output=$output"; false; }
-  done
-  run env PATH="$shim_go:$tb" TRELLIS_ROOT="$trellis_root" CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
-    bash "$baseline_codex" <<<"$(jq -nc --arg cwd "$PROJECT_DIR" '{session_id:"s-multi-codex-absent",cwd:$cwd,hook_event_name:"UserPromptSubmit",prompt:"go"}')"
-  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "baseline codex: status=$status output=$output"; false; }
+  record_before
   printf '\nconst A = 1\n' >> "$PROJECT_DIR/pkg/a/a.go"
   printf '\nconst B = 2\n' >> "$PROJECT_DIR/pkg/b/b.go"
   git -C "$PROJECT_DIR" add pkg
@@ -2285,7 +2444,7 @@ SH
 
   # With golangci-lint ABSENT: Stop records typecheck (go vet) (both adapters) and push gate admits when vet + tests pass.
   for h in claude codex; do
-    rm -rf "$PROJECT_DIR/.git/trellis-local"
+    restore_record
     if [ "$h" = claude ]; then hook="$stop_claude"; sid="s-multi-claude-absent"; else hook="$stop_codex"; sid="s-multi-codex-absent"; fi
     run env PATH="$shim_go:$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
       TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$hook" <<<"$(jq -nc --arg sid "$sid" '{session_id:$sid}')"
@@ -2307,7 +2466,7 @@ SH
   [ "$(printf '%s\n' "$output" | grep -c 'tests: stop deferral:')" -eq 1 ] || { echo "$output"; false; }
 
   # With golangci-lint PRESENT: Stop records Go vet and golangci-lint; lint is still required at push.
-  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  restore_record
   run env PATH="$shim_lint:$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
     bash "$stop_claude" <<<'{"session_id":"s-multi-claude-present"}'
   [ "$status" -eq 0 ] || { echo "present multi: $output"; false; }
@@ -2325,18 +2484,14 @@ SH
   [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
 
   # 2) go.mod manifest edit committed cleanly in a turn (pins the GO_MANIFEST branch).
-  for sid in s-mod-absent s-mod-present; do
-    run env PATH="$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
-      bash "$baseline_claude" <<<"$(jq -nc --arg sid "$sid" --arg cwd "$PROJECT_DIR" '{session_id:$sid,cwd:$cwd,hook_event_name:"UserPromptSubmit",prompt:"go.mod"}')"
-    [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "baseline $sid: status=$status output=$output"; false; }
-  done
+  record_before
   printf 'module example.invalid/fx\n\ngo 1.23\n' > "$PROJECT_DIR/go.mod"
   git -C "$PROJECT_DIR" add go.mod
   git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
     -c commit.gpgsign=false commit -qm go-mod
   head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
 
-  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  restore_record
   run env PATH="$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
     bash "$stop_claude" <<<'{"session_id":"s-mod-absent"}'
   [ "$status" -eq 0 ] || { echo "absent mod: $output"; false; }
@@ -2347,7 +2502,7 @@ SH
   [ "$status" -eq 2 ] || { echo "absent mod push gate refused: status=$status output=$output"; false; }
   [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
 
-  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  restore_record
   run env PATH="$shim_lint:$shim_go:$tb" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
     bash "$stop_claude" <<<'{"session_id":"s-mod-present"}'
   [ "$status" -eq 0 ] || { echo "present mod: $output"; false; }

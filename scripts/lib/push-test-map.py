@@ -16,7 +16,7 @@ import sys
 CORE = {"scripts/tests/" + name + ".bats" for name in (
     "posix-bootstrap-prologue", "suite-coverage", "push-test-map", "release-tag-consumers",
     "check-process-liveness", "test-fencing", "release-payload-commit", "live-model-roster",
-    "gpt6-roster-sweep", "diff-base-sync",
+    "no-openai-routes", "diff-base-sync",
     # 1.5.1: refuses bare [[ ]] in any Bats suite or helper, which bash 3.2
     # errexit ignores; a narrowed push that edits a suite must still run it.
     "bats-conditionals-lint",
@@ -25,10 +25,12 @@ CORE = {"scripts/tests/" + name + ".bats" for name in (
     "native-hooks-delivery",
     # Its lint greps every tracked product shell file for a BSD stat -f probe
     # chained into GNU stat -c, so a push editing any shell source must run it.
-    "attach-verdict-stat-dialect")}
+    "attach-verdict-stat-dialect",
+    # Spec 087 T61/SC-21: git grep of the whole tree for receipt and
+    # Follow-ups markers, so a push adding one anywhere must run it.
+    "no-receipt-markers")}
 LEAVES = {
     "check-decisions-log": ("check-decisions-log",),
-    "install-pi-web-search": ("install-pi-web-search",),
     "pi-guide-parity": ("pi-guide-parity", "sync-to-template-dry-run"),
     "lint-recipe-routing": ("lint-recipe-routing", "commit-hooks", "workflow-stage-integrity"),
     "pi-spill-watchdog": ("pi-spill-watchdog", "disk-janitor-agents", "install-disk-janitor-launchd"),

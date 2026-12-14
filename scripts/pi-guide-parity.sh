@@ -91,7 +91,6 @@ failures = []
 # Paths the guide must write. A tag that disappears is a failure, not a skip.
 EXPECTED = [
     "~/.pi/agent/settings.json",
-    "~/.pi/agent/extensions/trellis-web-search.ts",
     "~/.pi/agent/extensions/trellis-bash-guard.ts",
     "~/.pi/agent/extensions/omp-statusline/",
     "~/.pi/agent/subagents.json",
@@ -100,7 +99,6 @@ EXPECTED = [
 ]
 # Files the guide copies from this repository, with their tracked source.
 COPIES = {
-    "~/.pi/agent/extensions/trellis-web-search.ts": "core-rules/pi/extensions/trellis-web-search.ts",
     "~/.pi/agent/extensions/trellis-bash-guard.ts": "core-rules/pi/extensions/trellis-bash-guard.ts",
     "~/.pi/agent/extensions/omp-statusline/": "core-rules/pi/statusline/omp-statusline",
 }
@@ -109,7 +107,6 @@ LIVE_FILES = [
     ".pi/agent/settings.json",
     ".pi/agent/subagents.json",
     ".pi/agent/pi-statusline.json",
-    ".pi/agent/extensions/trellis-web-search.ts",
     ".pi/agent/extensions/trellis-bash-guard.ts",
 ]
 # Only for naming untagged blocks in the skipped list; replay safety comes from
@@ -353,9 +350,32 @@ for path in sorted(home.rglob("*")):
     text = path.read_bytes().decode("utf-8", errors="replace")
     if path.suffix == ".json":
         try:
-            json.loads(text)
+            parsed_json = json.loads(text)
         except ValueError as exc:
             failures.append(f"{rel}: JSON does not parse: {exc}")
+            parsed_json = None
+        if rel == "~/.pi/agent/settings.json" and isinstance(parsed_json, dict):
+            if parsed_json.get("defaultProvider") != "google-ai-ultra":
+                failures.append("~/.pi/agent/settings.json: defaultProvider must be google-ai-ultra")
+            if parsed_json.get("defaultModel") != "gemini-4-carbon":
+                failures.append("~/.pi/agent/settings.json: defaultModel must be gemini-4-carbon")
+            pkgs = parsed_json.get("packages")
+            if pkgs != ["npm:@tintinweb/pi-subagents"]:
+                failures.append(f"~/.pi/agent/settings.json: unexpected packages {pkgs!r}")
+            levels = parsed_json.get("modelThinkingLevels")
+            if not isinstance(levels, dict) or not levels:
+                failures.append("~/.pi/agent/settings.json: modelThinkingLevels must be a non-empty object")
+            else:
+                if levels.get("google-ai-ultra/gemini-4-carbon") != "medium":
+                    failures.append("~/.pi/agent/settings.json: gemini-4-carbon thinking level must be medium")
+                if levels.get("meta/muse-ember-1.1") != "max":
+                    failures.append("~/.pi/agent/settings.json: muse-ember-1.1 thinking level must be max")
+                bad_keys = [
+                    k for k in levels
+                    if any(tok in k.casefold() for tok in ("openai", "codex", "gpt", "sol", "terra", "astra", "antigravity"))
+                ]
+                if bad_keys:
+                    failures.append(f"~/.pi/agent/settings.json: retired routes in modelThinkingLevels: {bad_keys}")
     for label, rx in SECRET_PATTERNS:
         if rx.search(text):
             failures.append(f"{rel}: looks like a secret value ({label})")

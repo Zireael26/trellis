@@ -11,9 +11,10 @@ none of it, and Trellis no longer ships the adapter patch.
 Route a unit that needs a browser page or a native desktop app to a harness that
 has computer use:
 
-- **Codex CLI in Herdr**, as an hc sub-agent:
-  `hc run --bg --name <name> --cwd <dir> codex --no-daemon --search "<task>"`.
 - **Claude Code**, with its own computer-use and browser tools.
+
+Pi also carries no web-search tool. A unit that needs live web search routes to
+the apex Claude session, which uses its own WebSearch tool.
 
 The `trellis-computer-use` skill still links into `~/.pi/agent/skills` from the
 active release. From this release on, it holds only that routing rule, so a Pi

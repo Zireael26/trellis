@@ -104,6 +104,15 @@ run_stop() {
   stderr="$(cat "$err")"
 }
 
+# Spec 087 N-TB: a fixture Stop has no last-verified.json, so the commits since
+# the last recorded Stop are unknown and the block reason ends with that
+# deferral. The check's own output still leads the reason, byte for byte.
+NTB_DEFERRAL='stop-verify: checks for committed paths deferred to the gate (the commits since the last recorded Stop are unknown).'
+block_reason_is() {
+  [ "$(printf '%s' "$output" | jq -r '.reason')" = "$1"$'\n'"$NTB_DEFERRAL" ] ||
+    { printf 'reason: %s\n' "$(printf '%s' "$output" | jq -r '.reason')"; false; }
+}
+
 run_session() {
   local hook="$1"; shift
   local err="$BATS_TEST_TMPDIR/session.stderr"
@@ -182,7 +191,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
   [ "$(printf '%s' "$output" | jq -r '.decision')" = "block" ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): boom" ]
+  block_reason_is "lint (oxlint): boom"
 
   local r; r="$(one_receipt)"
   [ "$(jq -r '.exit_status' "$r")" = "3" ]
@@ -271,7 +280,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
   [ "$(printf '%s' "$output" | jq -r '.decision')" = "block" ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): bad Python" ]
+  block_reason_is "lint (ruff): bad Python"
 
   local r; r="$(one_receipt)"
   [ "$(jq -r '.exit_status' "$r")" = "4" ]
@@ -530,7 +539,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   # The check ran, and its failure still blocks with the unchanged reason.
   [ "$(call_count)" -eq 1 ]
   [ "$status" -eq 2 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): still failing" ]
+  block_reason_is "lint (oxlint): still failing"
   # The recording failure is stated on its own channel, not folded into the
   # block reason and not hidden in output the caller discards.
   printf '%s\n' "$stderr" | grep -q 'durable evidence unavailable'
@@ -547,7 +556,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 2 ]
   [ "$(call_count)" -eq 1 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): real failure" ]
+  block_reason_is "lint (oxlint): real failure"
   printf '%s\n' "$stderr" | grep -q 'missing sibling lib'
   [ "$(receipt_count)" -eq 0 ]
 
@@ -565,7 +574,7 @@ file_mode() { python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.
   run_stop "$hooks/stop-verify.sh"
   [ "$status" -eq 0 ]
   [ "$(call_count)" -eq 1 ]
-  [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (oxlint): real failure" ]
+  block_reason_is "lint (oxlint): real failure"
   printf '%s\n' "$stderr" | grep -q 'missing sibling lib'
 
   run_session "$hooks/session-context.sh"

@@ -66,3 +66,31 @@ setup_deployed_hook() {
   # Defensive: ensure no stray Claude precedence leaks in from the env.
   unset CLAUDE_PROJECT_DIR
 }
+
+# Same as hooks/tests/helpers.bash.
+# seed_last_verified [project] — when the project has no last-verified.json,
+# write one that stands for an earlier verified Stop at HEAD. Its tree
+# fingerprint (HEAD and 64 zeros) matches no tree, so nothing is reused, and no
+# commit follows it, so the next Stop is an ordinary one that checks the
+# uncommitted changes. With no record at all, a Stop in a repository with a
+# commit defers the committed paths to the push gate; tests about that stay
+# unseeded.
+seed_last_verified() {
+  local project="${1:-$PROJECT_DIR}" dir head
+  dir="$(git -C "$project" rev-parse --absolute-git-dir)/trellis-local" || return 1
+  [ ! -e "$dir/last-verified.json" ] || return 0
+  head="$(git -C "$project" rev-parse HEAD)" || return 1
+  ( umask 077 && mkdir -p "$dir" ) && chmod 700 "$dir" || return 1
+  jq -nc --arg head "$head" --arg zeros "$(printf '%064d' 0)" '{schema_version: 1, head: $head,
+    tree_fingerprint: ($head + " " + $zeros), stop_key: "", checks_run: 1, commands: [],
+    harness: "claude", verified_at: "2026-01-01T00:00:00Z"}' > "$dir/last-verified.json" \
+    && chmod 600 "$dir/last-verified.json"
+}
+
+# seed_record_intact [project] — the record is still the seed: no Stop wrote one.
+seed_record_intact() {
+  local project="${1:-$PROJECT_DIR}" lv
+  lv="$(git -C "$project" rev-parse --absolute-git-dir)/trellis-local/last-verified.json"
+  jq -e --arg zeros "$(printf '%064d' 0)" '.checks_run == 1 and .commands == [] and (.tree_fingerprint | endswith(" " + $zeros))' "$lv" >/dev/null \
+    || { echo "a Stop replaced the seeded record: $(cat "$lv" 2>/dev/null)"; return 1; }
+}

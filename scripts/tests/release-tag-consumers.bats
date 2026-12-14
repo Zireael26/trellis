@@ -48,28 +48,43 @@ scripts/lib/tag_push_reuse.py|1|4b7a5022032454fa|T31: validates the explicit pus
 scripts/tests/test_tag_push_reuse.py|2|bf6d6c6fae0f6146|T31 fixtures: one valid explicit release tag and one VERSION-mismatched tag
 scripts/tests/test_full_trace.py|2|6dd620a2450f57ea|T32 fixtures: captured fd and relative tag-path operands; no tag discovery or release choice
 core-rules/hooks/trellis-worktree-remove.sh|1|b1520ea92ca3ed9c|worktree remove gate: merged-branch check between HEAD and a commit, never walks tags
-core-rules/hooks/lib/spec-gate-core.sh|6|c8e100318c515c7a|spec-gate range validation: ancestry between push-range base/head, integrated merge commit, recorded diff-base and declaring commit; never reads a tag
 core-rules/skills/herdr-foreman/scripts/accept-branch.sh|1|abcaa62ca08b5f1f|is-ancestor between two branch SHAs, no tag involved
 core-rules/skills/process-gate/scripts/lib/diff-base.sh|1|f2894e8dac5d879b|is-ancestor between two commits for base refinement, no tag involved
+core-rules/skills/process-gate/scripts/check-review.sh|1|49ba45153e14d466|review gate: merge-base --is-ancestor between the second parent of a merge head and the default tip; never reads a tag
+core-rules/hooks/lib/deps-heavy.sh|1|896189ac90e3fceb|N-TB Stop: is-ancestor between the last-verified record HEAD and HEAD now to list committed paths; no tag involved
+core-rules/codex/hooks/lib/deps-heavy.sh|1|37c5ec62be693d7e|Codex twin of the N-TB Stop range: is-ancestor between the record HEAD and HEAD now; no tag involved
+core-rules/hooks/ui-verify.sh|1|d47c4121a27633e3|ui-verify: is-ancestor between the last-verified record HEAD and HEAD now for committed UI paths; no tag involved
+core-rules/codex/hooks/ui-verify.sh|1|dee092747a45a41c|Codex twin of ui-verify: the same record-HEAD ancestry check; no tag involved
+core-rules/skills/process-gate/scripts/lib/default-branch.sh|4|0932da79aa207e00|W15 default-branch helper: ls-remote --symref origin HEAD names the default branch and tip; never lists tags
+core-rules/skills/process-gate/scripts/run-all.sh|3|8a12f06fb0a7e8c9|gate: ls-remote --symref <remote> HEAD reads the default branch, plus help and comment prose; never lists tags
+scripts/merge-check-watch.sh|1|2d509146d203baad|merge watcher: is-ancestor between the default tip and a PR head to mark it behind; no tag involved
+scripts/merge-check.sh|2|4af3d9ad7701608c|merge check: is-ancestor between the default tip and the requested head, and its receipt label; no tag involved
+scripts/merge-queue.sh|2|81892579e0bb54a4|merge queue: ls-remote of one refs/heads/<default> ref to re-read the tip; never lists tags
+scripts/nightly-suite.sh|1|dd2b7bbeed44051f|nightly suite: is-ancestor between the last green commit and the default tip for bisect; no tag involved
+scripts/trellis-merge.sh|2|d00c37e455013c74|trellis merge: is-ancestor between the default tip and the head, and ls-remote of one refs/heads/<default> ref for the pre-merge re-check; never lists tags
+scripts/tests/helpers/fake-gh-merge.bash|1|78cdc63427bf6444|fake gh: is-ancestor between a PR head and the fixture default tip; no tag involved
+scripts/tests/merge-check.bats|2|0b80320d1cf7f434|fixtures: ls-remote of one refs/pull/<n>/head ref and a test name about the default-branch helper; no tag involved
+scripts/revert-rate.py|2|6d980867b1940e57|revert-rate analytics: ancestry between commits from the default-branch log, plus a docstring naming the planned shared ls-remote helper; no tag discovery
 scripts/verify-conductor-spec-inventory.mjs|2|b24ec11275dc1812|is-ancestor between main refs, no tag involved
 scripts/tests/helpers/git-fence/git|4|37ec6942f05001b9|test fence: parses --depth and ls-remote as argv shapes, fetches nothing
 scripts/tests/helpers/payload-fixture.bash|3|638b0793f379ead0|fixture: pushes fixture tags by explicit refspec; checks refs/tags/v1.3.6 exists before git show
 scripts/tests/helpers/historical-releases.bash|1|e545ee0acc6ff758|historical fixture key: resolves only the five explicitly listed old version tags; never discovers a latest release
-scripts/tests/pre-push-range.bats|12|82a791dac3bda4db|fixtures: simulated tag ref updates exercise per-tag ranges, branch containment, fail-closed underivable ranges and the unsupported-ref refusal in both carriers
-scripts/tests/pre-push-diff-base.bats|3|2d82a0e5e490f878|fixtures: simulated tag ref updates prove a tag-only push skips spec-gate and a branch+tag push hands spec-gate the branch, never the tag
+scripts/tests/pre-push-range.bats|13|75b38c4bfd66c324|fixtures: simulated tag ref updates exercise per-tag ranges, branch containment, fail-closed underivable ranges and the unsupported-ref refusal in both carriers; the W15 fast-push case name mentions the live ls-remote match
+scripts/tests/pre-push-diff-base.bats|3|2d82a0e5e490f878|fixtures: simulated tag ref updates prove a tag-only push gates each tag range and a branch+tag push gates the branch, never the tag
 scripts/tests/sync-to-template-dry-run.bats|2|8fbb38a541f590d7|fixture: pushes a fixture tag by explicit refspec
 scripts/tests/release-payload-commit.bats|1|652b7a5664ff9f9c|fixture: points the fixture tag ref at a hand-built tag object so --verify-tag reads its header
 scripts/tests/user-surface.bats|1|506af448a3090479|fixture: checks the v1.3.9 release tag exists before archiving its shipped runtime
 .github/workflows/bats.yml|3|20ea70a0780aba49|CI: fetches the v1.3.6 and v1.3.9 tags by explicit refspec, depth 1, for old-runtime probes; the T41 native-stage decision fetches the range-base commit with --no-tags, never a tag
-CHANGELOG.md|2|1ce69640c1afdd81|prose: the 1.3.11 pre-push notes name the refs/heads/* and refs/tags/* refusal, and the 1.4.0 notes name the T32 trace tools; no consumer
+CHANGELOG.md|3|68bf1ca89d2d6cc0|prose: the 1.3.11 pre-push notes name the refs/heads/* and refs/tags/* refusal, the 1.4.0 notes name the T32 trace tools, and the 1.7.0 gate-split notes name the ls-remote --symref default check; no consumer
 docs/UPGRADING.md|3|b6deba7648e8cf62|prose: tag refs classify push ranges, not release discovery; git describe on main no longer names the newest release, which is cosmetic; the 1.3.11 unsupported-ref refusal names refs/tags/*
 AGENT_PI_SETUP.md|1|d115d46558230798|npm list --depth=0, not git
 specs/043-pi-harness-adoption/guide/SETUP.md|1|cba8efcdb8435007|npm list --depth=0, not git
 specs/019-claude-5-alignment/audit/E-rollout-surface.md|1|5d5738a672fdf831|audit prose: an ls-remote run once by hand
-specs/035-repository-debloat/dod-receipt.json|2|0433c9efd3446694|recorded receipt: is-ancestor between two fixed SHAs
+specs/035-repository-debloat/dod''-receipt.json|2|0433c9efd3446694|recorded receipt: is-ancestor between two fixed SHAs
 specs/074-fast-hooks/evidence/t1-tick-receipt.md|2|49ced95c6b205601|recorded T1 tick receipt: is-ancestor between two fixed SHAs and HEAD, nothing discovers a tag
 specs/047-session-efficiency-cost-transparency/|31|b69fdc0eb6c65f91|spec 047 records: captured URLs and prose about published tags, nothing executed
 specs/055-routed-defects/|9|fd1a5e0fc66683eb|this spec: the audit and the pattern list themselves
+specs/087-simplify-170/spec.md|7|7b1cc93cf05f0a6b|spec 087 prose: default-branch helper design and merge ancestry checks; nothing executed, no release discovery
 core-rules/skills/process-gate/tests/check-tests-docs-only.bats|3|9ea5906ea8335fb7|fixtures: tests that tag pushes and shallow clones force full tests; never discovers a release
 core-rules/references/gotchas-operational.md|1|0e7e164a9a48a3e7|prose: confirm a push landed by reading one refs/heads/<branch> ref with ls-remote; no tag discovery or release choice'
 

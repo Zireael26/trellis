@@ -290,7 +290,7 @@ When the second polyglot project onboards:
    - Run `trellis doctor --fleet` to verify release-owned manifest integrity across all three adopters.
 4. Track candidate validators in `core-rules/deferred.md` so they are not forgotten between project onboardings.
 
-Canonical eight gates (PR hygiene, secrets, bypass, tests, docs, stack profile, security diff, analyze) apply unchanged in the meantime.
+Canonical eight gates (PR hygiene, secrets, bypass, tests, docs, stack profile, security diff, anti-slop) apply unchanged in the meantime.
 
 ## 12. Worked example
 

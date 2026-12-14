@@ -542,7 +542,6 @@ sync_paths=(
   'AGENT_PI_SETUP.md'
   'docs/PI-COMPUTER-USE.md'
   'docs/PI-COMPUTER-USE-UPGRADE-PROMPT.md'
-  'docs/pi-web-search.md'
   'CHANGELOG.md'
   'dependency-baseline.json'
   'audits/fleet-remediation-ledger.json'
@@ -629,9 +628,8 @@ payload_no_publish=(
   'scripts/tests/usage-federation.bats'
   'scripts/tests/test_usage_store_open.py'
   'scripts/tests/test_receipt_diagnostics.py'
-  # Spec 056 lifted the hold on the pi web-search extension itself in 1.3.12,
-  # after the spec 053 C7 cross-family re-review. Its tests stay withheld
-  # because they carry synthetic /Users/ sentinels that mirror lint rejects.
+  # The pi extensions' tests stay withheld because they carry synthetic
+  # /Users/ sentinels that mirror lint rejects.
   'core-rules/pi/extensions/tests'
   # The guide-parity script publishes with the guide, which names it. Its bats
   # suite stays withheld: its synthetic /Users/ paths fail the mirror lint.
@@ -649,6 +647,14 @@ payload_no_publish=(
   # The paired runner pins this instance's seat and consumes the private corpus.
   'scripts/ablate-layer.py'
   'scripts/tests/test_ablate_layer.py'
+  # Reviewer eval tooling pins this operator's live reviewer route and reads
+  # a private fleet corpus (fleet project names in the code and the data
+  # under core-rules/evals, already in core_rules_no_sync). Shipping the
+  # runner without its data would break its own committed-set test.
+  'scripts/collect-reviewer-cases.py'
+  'scripts/run-reviewer-eval.py'
+  'scripts/reviewer_eval_common.py'
+  'scripts/tests/reviewer-eval.bats'
 )
 
 # Paths removed from an existing mirror. These are public-tree relative and
@@ -663,6 +669,10 @@ payload_no_publish=(
 delist_prune=(
   'scripts/ablate-layer.py'
   'scripts/tests/test_ablate_layer.py'
+  'scripts/collect-reviewer-cases.py'
+  'scripts/run-reviewer-eval.py'
+  'scripts/reviewer_eval_common.py'
+  'scripts/tests/reviewer-eval.bats'
   'scripts/tests/fixtures/qualification'
   'scripts/tests/qualification-check.bats'
   'scripts/tests/qualification-record.bats'

@@ -8,7 +8,7 @@
 # docs-only case (base legacy docs-only path). The full-battery case is expected
 # green on base; it guards against over-narrowing.
 
-EXPECT_NARROWED="--test-file=scripts/tests/attach-verdict-stat-dialect.bats --test-file=scripts/tests/bats-conditionals-lint.bats --test-file=scripts/tests/check-decisions-log.bats --test-file=scripts/tests/check-process-liveness.bats --test-file=scripts/tests/diff-base-sync.bats --test-file=scripts/tests/gpt6-roster-sweep.bats --test-file=scripts/tests/live-model-roster.bats --test-file=scripts/tests/native-hooks-delivery.bats --test-file=scripts/tests/posix-bootstrap-prologue.bats --test-file=scripts/tests/push-test-map.bats --test-file=scripts/tests/release-payload-commit.bats --test-file=scripts/tests/release-tag-consumers.bats --test-file=scripts/tests/suite-coverage.bats --test-file=scripts/tests/test-fencing.bats"
+EXPECT_NARROWED="--test-file=scripts/tests/attach-verdict-stat-dialect.bats --test-file=scripts/tests/bats-conditionals-lint.bats --test-file=scripts/tests/check-decisions-log.bats --test-file=scripts/tests/check-process-liveness.bats --test-file=scripts/tests/diff-base-sync.bats --test-file=scripts/tests/live-model-roster.bats --test-file=scripts/tests/native-hooks-delivery.bats --test-file=scripts/tests/no-openai-routes.bats --test-file=scripts/tests/no-receipt-markers.bats --test-file=scripts/tests/posix-bootstrap-prologue.bats --test-file=scripts/tests/push-test-map.bats --test-file=scripts/tests/release-payload-commit.bats --test-file=scripts/tests/release-tag-consumers.bats --test-file=scripts/tests/suite-coverage.bats --test-file=scripts/tests/test-fencing.bats"
 
 setup() {
   export HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis"
@@ -25,9 +25,12 @@ setup() {
   SKILL="$BATS_TEST_TMPDIR/skill"
   mkdir -p "$SKILL/scripts/lib"
   cp "$real/run-all.sh" "$real/check-tests.sh" "$SKILL/scripts/"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$SKILL/scripts/check-review.sh"
+  chmod +x "$SKILL/scripts/check-review.sh"
   cp "$real/lib/common.sh" "$real/lib/diff-base.sh" "$real/lib/docs-policy.py" "$SKILL/scripts/lib/"
   local row
-  for row in pr secrets bypass docs security-diff analyze slop; do
+  for row in pr secrets bypass docs security-diff slop; do
     printf '#!/usr/bin/env bash\necho "pass fixture"\n' > "$SKILL/scripts/check-$row.sh"
   done
   printf '#!/usr/bin/env bash\necho "info API contract: n/a — profile undeclared"\n' > "$SKILL/scripts/check-api-contract.sh"
@@ -52,8 +55,8 @@ setup() {
     > "$dir/.claude/skills/process-gate-local/local.config.sh"
   cp "$BATS_TEST_DIRNAME/../../../../scripts/lib/push-test-map.py" "$dir/scripts/lib/push-test-map.py"
   local suite
-  for suite in attach-verdict-stat-dialect bats-conditionals-lint check-decisions-log check-process-liveness diff-base-sync gpt6-roster-sweep \
-    live-model-roster native-hooks-delivery posix-bootstrap-prologue push-test-map release-payload-commit \
+  for suite in attach-verdict-stat-dialect bats-conditionals-lint check-decisions-log check-process-liveness diff-base-sync \
+    live-model-roster native-hooks-delivery no-openai-routes no-receipt-markers posix-bootstrap-prologue push-test-map release-payload-commit \
     release-tag-consumers suite-coverage test-fencing; do
     printf '# fixture suite\n' > "$dir/scripts/tests/$suite.bats"
   done
@@ -123,7 +126,7 @@ accept_verdict() {
   gate_dir="$TRELLIS_HOME/releases/9.9.9/payload/core-rules/skills/process-gate/scripts"
   mkdir -p "$gate_dir/lib"
   for v in checker-preflight.sh check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh \
-    check-docs.sh check-security-diff.sh check-analyze.sh check-slop.sh check-api-contract.sh lib/api-contract.py; do
+    check-docs.sh check-security-diff.sh check-slop.sh check-api-contract.sh lib/api-contract.py; do
     printf '#!/bin/bash\nexit 0\n' > "$gate_dir/$v"
   done
   cp "$BATS_TEST_DIRNAME/../scripts/lib/diff-base.sh" "$gate_dir/lib/"
@@ -148,7 +151,7 @@ accept_verdict() {
   local row
   row="$(printf '%s\n' "$output" | grep -F 'Tests & coverage:')"
   [[ "$row" == *✅* ]] || false
-  assert_tests_row "narrowed: 14 selected"
+  assert_tests_row "narrowed: 15 selected"
   accept_verdict
 }
 

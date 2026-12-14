@@ -121,9 +121,11 @@ prepare_managed_with_shims() {
   # Absolute previous paths enumerate the same set.
   absolute="$(_attachment_hooks_expected_passthrough_names "$PROJECT" "$PREVIOUS")"
   [ "$absolute" = "$names" ]
-  # Empty or missing previous dirs yield no shims.
-  [ -z "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "")" ]
-  [ -z "$(_attachment_hooks_expected_passthrough_names "$PROJECT" ".no-such-dir")" ]
+  # Empty or missing previous dirs yield only the commit-msg check shim, which
+  # every attached project gets.
+  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "")" = commit-msg ]
+  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" ".no-such-dir")" = commit-msg ]
+  [ -z "$(_attachment_hooks_expected_prior_names "$PROJECT" ".no-such-dir")" ]
   mkdir -p "$MANAGED"
   chmod 700 "$MANAGED"
   for core in post-checkout pre-push previous-hooks-path release-payload pre-push-source; do
@@ -326,6 +328,11 @@ write_released_shims() {
     # The allowlist names are safe shell words and include every supported hook.
     # shellcheck disable=SC2046
     write_released_shims "$version" $(_attachment_hooks_passthrough_names)
+    # A released commit-msg shim predates the commit-msg check: strict
+    # verification wants the check, so it is legacy, never current.
+    run _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
+    [ "$status" -eq 3 ] || { echo "$version released commit-msg accepted: $output"; false; }
+    printf '%s\n' "$(_attachment_hooks_passthrough_shim_body commit-msg)" > "$MANAGED/commit-msg"
     run _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
     [ "$status" -eq 0 ] || { echo "$version strict verification: $output"; false; }
   done
@@ -346,8 +353,9 @@ write_released_shims() {
   for version in v135 v142; do
     # shellcheck disable=SC2086
     write_released_shims "$version" $husky_names
+    # Only the released commit-msg shim fails strict verification (no check).
     run _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
     run attach_hooks_recreate_missing_dispatchers "$MANAGED" ".previous-hooks" "$PAYLOAD" "core-rules/githooks/pre-push" "$manifest" "$PROJECT"
     [ "$status" -eq 0 ] || { echo "$version recreation: $output"; false; }
     for name in $husky_names; do
@@ -421,14 +429,16 @@ prepare_managed_without_default_shims() {
   chmod 644 "$PROJECT/.git/hooks/commit-msg"
   printf '#!/bin/sh\nexit 0\n' > "$PROJECT/.git/hooks/my-tool"
   chmod 755 "$PROJECT/.git/hooks/my-tool"
-  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "")" = pre-commit ]
+  [ "$(_attachment_hooks_expected_prior_names "$PROJECT" "")" = pre-commit ]
+  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "")" = "$(printf 'commit-msg\npre-commit')" ]
   git -C "$PROJECT" commit -q --allow-empty -m initial
   git -C "$PROJECT" worktree add -q "$linked"
-  [ "$(_attachment_hooks_expected_passthrough_names "$linked" "")" = pre-commit ]
+  [ "$(_attachment_hooks_expected_prior_names "$linked" "")" = pre-commit ]
   # A symlinked hooks dir is never followed.
   mv "$PROJECT/.git/hooks" "$ROOT/real-hooks"
   ln -s "$ROOT/real-hooks" "$PROJECT/.git/hooks"
-  [ -z "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "")" ]
+  [ -z "$(_attachment_hooks_expected_prior_names "$PROJECT" "")" ]
+  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "")" = commit-msg ]
   # Outside a repository there is no default hooks dir to read.
   run _attachment_hooks_expected_passthrough_names "$ROOT/home" ""
   [ "$status" -ne 0 ]
@@ -463,14 +473,17 @@ prepare_managed_without_default_shims() {
   owner="$(cat "$OWNER")"
   run _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
   [ "$status" -eq 3 ]
-  # A payload whose library lacks the capability marker predates default
-  # shims: it expects none, and refuses one.
+  # A payload whose library lacks both capability markers predates default
+  # shims and the commit-msg check: it expects none, and refuses one.
   mkdir -p "$old/scripts/lib"
-  grep -vFx '# trellis-capability: default-hooks-dir-shims' "$REPO_ROOT/scripts/lib/attachment.sh" > "$old/scripts/lib/attachment.sh"
+  grep -vFx -e '# trellis-capability: default-hooks-dir-shims' -e '# trellis-capability: commit-msg-check' \
+    "$REPO_ROOT/scripts/lib/attachment.sh" > "$old/scripts/lib/attachment.sh"
   _attachment_hooks_verify_passthrough_shims "$MANAGED" "$PROJECT" "" "$old"
   [ -z "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "" "$old")" ]
   cp "$REPO_ROOT/scripts/lib/attachment.sh" "$old/scripts/lib/attachment.sh"
-  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "" "$old")" = pre-commit ]
+  [ "$(_attachment_hooks_expected_passthrough_names "$PROJECT" "" "$old")" = "$(printf 'commit-msg\npre-commit')" ]
+  printf '%s\n' "$(_attachment_hooks_default_passthrough_shim_body commit-msg)" > "$MANAGED/commit-msg"
+  chmod 700 "$MANAGED/commit-msg"
   # A recorded predecessor's shim never stands in for the default one.
   printf '%s\n' "$(_attachment_hooks_passthrough_shim_body pre-commit)" > "$MANAGED/pre-commit"
   chmod 700 "$MANAGED/pre-commit"
@@ -481,10 +494,144 @@ prepare_managed_without_default_shims() {
   printf '%s\n' "$(_attachment_hooks_default_passthrough_shim_body pre-commit)" > "$MANAGED/pre-commit"
   _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
   _attachment_hooks_present_shims_match "$MANAGED"
-  grep -vFx '# trellis-capability: default-hooks-dir-shims' "$REPO_ROOT/scripts/lib/attachment.sh" > "$old/scripts/lib/attachment.sh"
+  grep -vFx -e '# trellis-capability: default-hooks-dir-shims' -e '# trellis-capability: commit-msg-check' \
+    "$REPO_ROOT/scripts/lib/attachment.sh" > "$old/scripts/lib/attachment.sh"
   run _attachment_hooks_verify_passthrough_shims "$MANAGED" "$PROJECT" "" "$old"
   [ "$status" -eq 3 ]
   printf '#!/bin/sh\nexit 1\n' > "$MANAGED/pre-commit"
   run _attachment_hooks_present_shims_match "$MANAGED"
   [ "$status" -eq 3 ]
+}
+
+# Owner order (1.7.0): no AI attribution in any attached project's commits.
+# The commit-msg shim runs core-rules/githooks/commit-msg first, then chains
+# to the prior commit-msg, so husky or project hooks keep running.
+commit_msg_file() {
+  printf '%s\n' "$@" > "$ROOT/msg"
+  printf '%s\n' "$ROOT/msg"
+}
+
+@test "the commit-msg shim runs the Trellis check before the prior commit-msg" {
+  local msg
+  make_previous_hooks
+  mkdir -p "$MANAGED"
+  printf '%s\n' ".previous-hooks" > "$MANAGED/previous-hooks-path"
+  printf '%s\n' "$(_attachment_hooks_passthrough_shim_body commit-msg)" > "$MANAGED/commit-msg"
+  chmod 700 "$MANAGED/commit-msg"
+  msg="$(commit_msg_file 'fix: thing' '' 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>')"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"[commit-msg] AI attribution found"* ]] || { echo "$output"; false; }
+  [[ "$output" != *COMMIT_MSG_RAN* ]] || { echo "prior hook ran after a refusal: $output"; false; }
+  msg="$(commit_msg_file 'not conventional')"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"not a conventional commit"* ]] || { echo "$output"; false; }
+  msg="$(commit_msg_file 'fix: thing' '' 'Co-authored-by: Alice <alice@example.invalid>')"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = COMMIT_MSG_RAN ] || { echo "prior hook did not run: $output"; false; }
+  # A failing prior hook still blocks, with its own status.
+  printf '#!/bin/sh\nexit 4\n' > "$PREVIOUS/commit-msg"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 4 ] || { echo "$output"; false; }
+  # Control: the pre-check (plain) shim lets the same attribution through.
+  printf '#!/bin/sh\nexit 0\n' > "$PREVIOUS/commit-msg"
+  printf '%s\n' "$(_attachment_hooks_passthrough_shim_body commit-msg plain)" > "$MANAGED/commit-msg"
+  msg="$(commit_msg_file 'fix: thing' '' 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>')"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "the default commit-msg shim checks with no prior hook at all" {
+  local msg
+  mkdir -p "$MANAGED"
+  printf '%s\n' "$(_attachment_hooks_default_passthrough_shim_body commit-msg)" > "$MANAGED/commit-msg"
+  chmod 700 "$MANAGED/commit-msg"
+  [ ! -e "$PROJECT/.git/hooks/commit-msg" ]
+  msg="$(commit_msg_file 'feat: x' '' 'Generated with Claude Code')"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  msg="$(commit_msg_file 'feat: x')"
+  run bash -c 'cd "$1" && "$2" "$3"' _ "$PROJECT" "$MANAGED/commit-msg" "$msg"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a pre-check commit-msg shim fails strict verification and attach recreation replaces it" {
+  local owner manifest old="$ROOT/old-payload" plain
+  prepare_managed_with_shims
+  owner="$(< "$OWNER")"
+  manifest="$(_attachment_hooks_release_manifest_sha256 "$PAYLOAD")"
+  run _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  plain="$(_attachment_hooks_passthrough_shim_body commit-msg plain)"
+  for variant in recorded released; do
+    if [ "$variant" = recorded ]; then
+      printf '%s\n' "$plain" > "$MANAGED/commit-msg"
+    else
+      (
+        . "$REPO_ROOT/scripts/tests/fixtures/released-hook-shims/v142-generator.sh"
+        _attachment_hooks_passthrough_shim_body commit-msg
+      ) > "$MANAGED/commit-msg"
+    fi
+    chmod 700 "$MANAGED/commit-msg"
+    run _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
+    [ "$status" -eq 3 ] || { echo "$variant: pre-check shim accepted: $output"; false; }
+    # Detach's content check still accepts it, so detach never strands it.
+    _attachment_hooks_present_shims_match "$MANAGED"
+    run attach_hooks_recreate_missing_dispatchers "$MANAGED" ".previous-hooks" "$PAYLOAD" "core-rules/githooks/pre-push" "$manifest" "$PROJECT"
+    [ "$status" -eq 0 ] || { echo "$variant recreation: $output"; false; }
+    _attachment_hooks_file_matches "$MANAGED/commit-msg" "$(_attachment_hooks_passthrough_shim_body commit-msg)" 700
+    _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
+  done
+  # A modified commit-msg shim is foreign: recreation refuses it.
+  printf '# modified\n' >> "$MANAGED/commit-msg"
+  run attach_hooks_recreate_missing_dispatchers "$MANAGED" ".previous-hooks" "$PAYLOAD" "core-rules/githooks/pre-push" "$manifest" "$PROJECT"
+  [ "$status" -eq "$TRELLIS_EX_CONFLICT" ] || { echo "$output"; false; }
+  # A payload from before the check expects the plain shim, never the check.
+  mkdir -p "$old/scripts/lib"
+  grep -vFx '# trellis-capability: commit-msg-check' "$REPO_ROOT/scripts/lib/attachment.sh" > "$old/scripts/lib/attachment.sh"
+  printf '%s\n' "$plain" > "$MANAGED/commit-msg"
+  _attachment_hooks_verify_passthrough_shims "$MANAGED" "$PROJECT" ".previous-hooks" "$old"
+  [ "$(_attachment_hooks_shim_body_for commit-msg .previous-hooks "$old")" = "$plain" ]
+  printf '%s\n' "$(_attachment_hooks_passthrough_shim_body commit-msg)" > "$MANAGED/commit-msg"
+  run _attachment_hooks_verify_passthrough_shims "$MANAGED" "$PROJECT" ".previous-hooks" "$old"
+  [ "$status" -eq 3 ]
+}
+
+@test "the commit-msg check the shim embeds is core-rules/githooks/commit-msg byte for byte" {
+  local embedded canonical
+  embedded="$(_attachment_hooks_commit_msg_check_function | sed '1d;$d')"
+  canonical="$(sed '1d' "$REPO_ROOT/core-rules/githooks/commit-msg")"
+  [ "$embedded" = "$canonical" ] || { diff <(printf '%s\n' "$canonical") <(printf '%s\n' "$embedded"); false; }
+  [ "$(_attachment_hooks_commit_msg_check_function | sed -n '1p;$p')" = "$(printf 'trellis_commit_msg_check() (\n)')" ]
+  _attachment_hooks_passthrough_shim_body commit-msg | grep -Fxq 'trellis_commit_msg_check "$@"'
+  _attachment_hooks_default_passthrough_shim_body commit-msg | grep -Fxq 'trellis_commit_msg_check "$@"'
+  ! _attachment_hooks_passthrough_shim_body pre-commit | grep -Fq trellis_commit_msg_check
+}
+
+# L2 (u170-final review): the legacy commit-msg shim is replaced by one rename
+# swap. A replacement that fails part way leaves the legacy hook in place,
+# never a managed dir without commit-msg.
+@test "a failed legacy commit-msg replacement never leaves the hook missing" {
+  local owner manifest plain
+  prepare_managed_with_shims
+  owner="$(< "$OWNER")"
+  manifest="$(_attachment_hooks_release_manifest_sha256 "$PAYLOAD")"
+  plain="$(_attachment_hooks_passthrough_shim_body commit-msg plain)"
+  printf '%s\n' "$plain" > "$MANAGED/commit-msg"
+  chmod 700 "$MANAGED/commit-msg"
+  release_store_rename_swap() { return 75; }
+  attach_hooks_write_file() { return 75; }
+  run attach_hooks_recreate_missing_dispatchers "$MANAGED" ".previous-hooks" "$PAYLOAD" "core-rules/githooks/pre-push" "$manifest" "$PROJECT"
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  _attachment_hooks_file_matches "$MANAGED/commit-msg" "$plain" 700
+  [ -z "$(find "$MANAGED" -name '.trellis-shim-upgrade.*')" ]
+  unset -f release_store_rename_swap attach_hooks_write_file
+  source "$REPO_ROOT/scripts/attach-project.sh"
+  set +u
+  run attach_hooks_recreate_missing_dispatchers "$MANAGED" ".previous-hooks" "$PAYLOAD" "core-rules/githooks/pre-push" "$manifest" "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  _attachment_hooks_file_matches "$MANAGED/commit-msg" "$(_attachment_hooks_passthrough_shim_body commit-msg)" 700
+  _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
 }

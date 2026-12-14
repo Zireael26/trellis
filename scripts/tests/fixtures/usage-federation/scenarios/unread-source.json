@@ -28,7 +28,7 @@
     },
     "lanes": [
       {
-        "lane_id": "openai-codex",
+        "lane_id": "google-ai-ultra",
         "spend": {
           "real_nanos": {
             "status": "not_supported",

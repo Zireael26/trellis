@@ -22,22 +22,13 @@ setup() {
 teardown() { teardown_project_dir; }
 
 assert_active_block() {
-  local step="$1" diagnostic="$2" harness hook reason hooks settings sid state key baseline
+  local step="$1" diagnostic="$2" harness hook reason hooks sid
   for harness in claude codex; do
-    hooks="$HOOKS_DIR"; settings="$PROJECT_DIR/.claude/settings.local.json"
-    if [ "$harness" = codex ]; then hooks="$CODEX_HOOKS_DIR"; settings="$PROJECT_DIR/.codex/hooks.json"; fi
-    mkdir -p "${settings%/*}"
-    printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$settings"
-    printf '/%s\n' "${settings#"$PROJECT_DIR"/}" >> "$PROJECT_DIR/.git/info/exclude"
+    hooks="$HOOKS_DIR"
+    if [ "$harness" = codex ]; then hooks="$CODEX_HOOKS_DIR"; fi
     sid="t28-active-$harness"
-    run env TRELLIS_ROOT="$HOOKS_DIR/../.." bash "$hooks/turn-baseline.sh" <<<"{\"session_id\":\"$sid\"}"
-    [ "$status" -eq 0 ] || { echo "$harness: prompt failed: $output"; return 1; }
-    state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
-    key="$(bash -c 'source "$1"; _se_state_key "" "$2"' _ "$hooks/lib/deps.sh" "$sid")"
-    baseline="$state/$harness.$key"
-    [ -f "$baseline" ] || { echo "$harness: real prompt did not publish baseline"; return 1; }
-    # Change a non-doc input after the prompt, so Stop must actually execute
-    # the failing tool rather than taking its unchanged-turn shortcut.
+    # Change a non-doc input, so Stop must actually execute the failing tool
+    # rather than taking its unchanged-tree shortcut.
     printf '%s\n' "$harness" > "$PROJECT_DIR/.t28-active-trigger"
     hook="$hooks/stop-verify.sh"
     run bash "$hook" <<<"{\"session_id\":\"$sid\"}"
@@ -51,7 +42,6 @@ assert_active_block() {
     }
     case "$reason" in "$step"*) ;; *) echo "$harness: wrong check: $reason"; return 1 ;; esac
     [[ "$reason" == *"$diagnostic"* ]] || { echo "$harness: missing real tool diagnostic $diagnostic: $reason"; return 1; }
-    [ ! -e "$baseline" ] || { echo "$harness: failing active check published a carry"; return 1; }
     [ -z "$(find "$TRELLIS_HOME/state/stop-receipts" -type f -name "*.$harness" 2>/dev/null)" ] || {
       echo "$harness: failing active check published a reusable pass receipt"; return 1;
     }

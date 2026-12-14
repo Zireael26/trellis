@@ -741,6 +741,326 @@ attachment_contextual_posix_shell_quote() {
   printf "%s'" "$output"
 }
 
+# --- Trusted harness-binary resolution (doctor probes and attach) --------
+# A version probe must never execute a binary merely because an untrusted
+# or project-controlled PATH entry names it: under the launcher the caller
+# PATH arrives as TRELLIS_ATTACH_CALLER_PATH, and a clone can steer it
+# (direnv, a committed .envrc, `PATH="$PWD/node_modules/.bin:$PATH"`). One
+# contract governs every harness probe — attachment_claude_code_version
+# here and the hc_*_version checks in health-checks.sh:
+#
+#   * only absolute PATH entries, canonicalized (realpath);
+#   * the canonical directory and each ancestor owned by the user or root
+#     and not writable by others (the _attachment_launcher_dir_trusted
+#     contract below), except directories under the standard
+#     package-manager prefixes trellis-merge.sh trusts by name
+#     (/opt/homebrew is admin-group-writable throughout on a stock Mac),
+#     which still refuse world-writable directories and foreign-owned
+#     components;
+#   * never a directory under TMPDIR (or /tmp, /var/tmp), inside an
+#     enclosing Git worktree of the caller's working directory, or
+#     inside a registered project checkout or worktree (roots read from
+#     $TRELLIS_HOME/registry.json, default ~/.trellis/registry.json) —
+#     a project checkout is same-user writable by definition. The bare
+#     working directory is NOT a refused root: a caller in $HOME or /
+#     (the shell default, launchd, cron) is inside no project, and
+#     refusing it hides every harness under $HOME/.local/bin. No
+#     refused root may be /, $HOME, or an ancestor of $HOME either, or
+#     a ~/.git dotfiles repository would refuse the whole home tree;
+#   * a resolved binary (symlinks followed) must pass the same zone and
+#     directory checks on its own path, be owned by the user or root,
+#     and not be group- or world-writable.
+#
+# _attachment_refused_roots prints the shell-computed zone roots (every
+# enclosing Git top found by walking up, canonical temp roots), one per
+# line; the checker adds the registry roots. _attachment_trust_python
+# is the single checker: `sanitize` prints a colon PATH's trusted
+# entries, `target` answers whether one binary target is trusted, and
+# `resolve` answers every harness name plus the sanitized PATH in one
+# process. _attachment_resolve_harness memoizes that answer in globals
+# keyed by cwd/HOME/TMPDIR/TRELLIS_HOME and both PATHs, so a doctor run
+# pays one python3 start and one trusted-dir verdict per directory
+# instead of three per harness; a command-substitution subshell
+# inherits the memo. _attachment_trusted_harness_bin resolves a name in
+# TRELLIS_ATTACH_CALLER_PATH then PATH; _attachment_trusted_probe_path
+# is the sanitized PATH a version probe hands its child, so a
+# `#!/usr/bin/env …` harness finds its runtime only in trusted entries.
+# Splitting is by slicing, never word-splitting: no glob expansion and no
+# mutation of the caller's IFS (safe under set -u with IFS unset).
+_attachment_refused_roots() {
+  local dir top tmp home="" CDPATH=''
+  dir="$(cd -- "${PWD:-.}" 2>/dev/null && pwd -P)" || dir="$(pwd -P)" || return 1
+  if [ -n "${HOME:-}" ]; then
+    home="$(cd -- "$HOME" 2>/dev/null && pwd -P)" || home=""
+  fi
+  top="$dir"
+  while :; do
+    if [ -e "$top/.git" ] || [ -L "$top/.git" ]; then
+      # Never /, $HOME, or an ancestor of $HOME: a dotfiles repo at (or
+      # above) home would otherwise refuse every binary under home.
+      case "$top" in
+        /) ;;
+        *)
+          if [ -n "$home" ]; then
+            case "$home" in
+              "$top"|"$top"/*) ;;
+              *) printf '%s\n' "$top" ;;
+            esac
+          else
+            printf '%s\n' "$top"
+          fi
+          ;;
+      esac
+    fi
+    [ "$top" = / ] && break
+    top="${top%/*}"
+    [ -n "$top" ] || top=/
+  done
+  for tmp in "${TMPDIR:-}" /tmp /private/tmp /var/tmp /private/var/tmp; do
+    [ -n "$tmp" ] || continue
+    tmp="$(cd -- "$tmp" 2>/dev/null && pwd -P)" || continue
+    case "$tmp" in
+      /) continue ;;
+    esac
+    if [ -n "$home" ]; then
+      case "$home" in
+        "$tmp"|"$tmp"/*) continue ;;
+      esac
+    fi
+    printf '%s\n' "$tmp"
+  done
+}
+
+# The registry whose checkout roots join the refused zone: the local
+# registry under $TRELLIS_HOME (doctor and attach export the resolved
+# home there), else the default ~/.trellis. Adding every registered
+# checkout and worktree root refuses a stale caller PATH naming another
+# project's node_modules/.bin even when the caller runs outside that
+# checkout; a missing or unreadable registry adds nothing and the
+# enclosing-Git rule still covers the caller's own project. The read
+# is one JSON parse per resolve memo, never per harness.
+_attachment_registry_for_trust() {
+  if [ -n "${TRELLIS_HOME:-}" ]; then
+    printf '%s\n' "${TRELLIS_HOME%/}/registry.json"
+  elif [ -n "${HOME:-}" ]; then
+    printf '%s\n' "${HOME%/}/.trellis/registry.json"
+  fi
+}
+
+_attachment_trust_python() {
+  python3 -I - "$@" <<'PY'
+import json
+import os
+import stat
+import sys
+
+mode = sys.argv[1]
+roots = [r for r in sys.argv[2].split("\n") if r]
+registry = sys.argv[3]
+home = sys.argv[4]
+euid = os.geteuid()
+package_prefixes = ("/opt/homebrew", "/usr/local", "/home" + "/linuxbrew/.linuxbrew")
+real_home = os.path.realpath(home) if home.startswith("/") else ""
+
+def excludable(root):
+    if root == "/":
+        return True
+    return bool(real_home) and (root == real_home or real_home.startswith(root.rstrip("/") + "/"))
+
+def registry_roots(path):
+    if not path:
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+        return []
+    out = []
+    for project in data["projects"].values():
+        if not isinstance(project, dict) or not isinstance(project.get("checkouts"), dict):
+            continue
+        for checkout in project["checkouts"].values():
+            if not isinstance(checkout, dict):
+                continue
+            candidates = [checkout.get("root")]
+            worktrees = checkout.get("worktrees")
+            if isinstance(worktrees, dict):
+                for worktree in worktrees.values():
+                    if isinstance(worktree, dict):
+                        candidates.append(worktree.get("root"))
+            for candidate in candidates:
+                if isinstance(candidate, str) and candidate.startswith("/"):
+                    root = os.path.realpath(candidate)
+                    if not excludable(root) and root not in out:
+                        out.append(root)
+    return out
+
+roots += [r for r in registry_roots(registry) if r not in roots]
+
+def refused(path):
+    return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+_dir_verdicts = {}
+
+def dir_trusted(path):
+    if path not in _dir_verdicts:
+        _dir_verdicts[path] = _dir_trusted(path)
+    return _dir_verdicts[path]
+
+def _dir_trusted(path):
+    p, leaf = path, True
+    while True:
+        try:
+            info = os.lstat(p)
+        except OSError:
+            return False
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (euid, 0):
+            return False
+        bad = info.st_mode & 0o002
+        if not any(p == pre or p.startswith(pre + "/") for pre in package_prefixes):
+            bad |= info.st_mode & 0o020
+        if bad and (leaf or not info.st_mode & stat.S_ISVTX):
+            return False
+        if p == "/":
+            return True
+        p, leaf = os.path.dirname(p), False
+
+def sanitize(raw):
+    out = []
+    for entry in raw.split(":"):
+        if not entry.startswith("/"):
+            continue
+        if any(ord(c) < 32 or ord(c) == 127 for c in entry):
+            continue
+        real = os.path.realpath(entry)
+        if not os.path.isdir(real) or refused(real) or not dir_trusted(real):
+            continue
+        if real not in out:
+            out.append(real)
+    return out
+
+def target_trusted(candidate):
+    real = os.path.realpath(candidate)
+    try:
+        info = os.stat(real)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (euid, 0) or info.st_mode & 0o022:
+        return False
+    return not refused(real) and dir_trusted(os.path.dirname(real))
+
+if mode == "sanitize":
+    out = sanitize(sys.argv[5])
+    if not out:
+        sys.exit(1)
+    sys.stdout.write(":".join(out))
+elif mode == "target":
+    sys.exit(0 if target_trusted(sys.argv[5]) else 1)
+elif mode == "resolve":
+    dirs = sanitize(sys.argv[5])
+    sys.stdout.write(":".join(dirs) + "\n")
+    for name in sys.argv[6:]:
+        found = ""
+        for directory in dirs:
+            candidate = directory + "/" + name
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK) and target_trusted(candidate):
+                found = candidate
+                break
+        sys.stdout.write(name + "\t" + found + "\n")
+else:
+    sys.exit(2)
+PY
+}
+
+_attachment_sanitized_path() {
+  _attachment_trust_python sanitize "$(_attachment_refused_roots)" "$(_attachment_registry_for_trust)" "${HOME:-}" "$1"
+}
+
+_attachment_binary_target_trusted() {
+  _attachment_trust_python target "$(_attachment_refused_roots)" "$(_attachment_registry_for_trust)" "${HOME:-}" "$1"
+}
+
+# One resolve pass per process environment: the memo key covers every
+# input that can change the verdict (cwd, HOME, TMPDIR, TRELLIS_HOME
+# and both PATHs), so repeated probes in one doctor run share the
+# sanitized PATH and the per-directory verdicts instead of paying a
+# python3 start per harness per check. It assumes harness installs do
+# not change mid-run; a binary deleted since the memo was taken is
+# still rechecked by _attachment_resolve_harness and reads as absent.
+_attachment_trust_refresh() {
+  local key="" roots="" registry="" raw="" out=""
+  key="${PWD:-}|${HOME:-}|${TMPDIR:-}|${TRELLIS_HOME:-}|${TRELLIS_ATTACH_CALLER_PATH:-}|${PATH:-}"
+  if [ "${_ATTACHMENT_TRUST_CACHE_SET:-}" = 1 ] && [ "${_ATTACHMENT_TRUST_CACHE_KEY:-}" = "$key" ]; then
+    return 0
+  fi
+  roots="$(_attachment_refused_roots)" || roots=""
+  registry="$(_attachment_registry_for_trust)"
+  raw="${TRELLIS_ATTACH_CALLER_PATH:+$TRELLIS_ATTACH_CALLER_PATH:}${PATH:-}"
+  out="$(_attachment_trust_python resolve "$roots" "$registry" "${HOME:-}" "$raw" claude pi agy opencode codex)" || out=""
+  _ATTACHMENT_TRUST_CACHE_KEY="$key"
+  _ATTACHMENT_TRUST_CACHE_SET=1
+  _ATTACHMENT_TRUST_CACHE_PROBE=""
+  _ATTACHMENT_TRUST_CACHE_LINES=""
+  if [ -n "$out" ]; then
+    case "$out" in
+      *$'\n'*)
+        _ATTACHMENT_TRUST_CACHE_PROBE="${out%%$'\n'*}"
+        _ATTACHMENT_TRUST_CACHE_LINES="${out#*$'\n'}"
+        ;;
+      *) _ATTACHMENT_TRUST_CACHE_PROBE="$out" ;;
+    esac
+  fi
+  return 0
+}
+
+# Sets _ATTACHMENT_TRUST_BIN to the resolved absolute path; status 1
+# when the name is absent from every trusted directory. Call it
+# directly, not in $(), so the memo above persists in the caller.
+_attachment_resolve_harness() {
+  local name="$1" rest="" line="" bin=""
+  _ATTACHMENT_TRUST_BIN=""
+  case "$name" in ''|*/*) return 1 ;; esac
+  _attachment_trust_refresh || return 1
+  rest="${_ATTACHMENT_TRUST_CACHE_LINES:-}"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *$'\n'*)
+        line="${rest%%$'\n'*}"
+        rest="${rest#*$'\n'}"
+        ;;
+      *)
+        line="$rest"
+        rest=""
+        ;;
+    esac
+    case "$line" in
+      "$name"$'\t'*)
+        bin="${line#*$'\t'}"
+        break
+        ;;
+    esac
+  done
+  [ -n "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] || return 1
+  _ATTACHMENT_TRUST_BIN="$bin"
+  return 0
+}
+
+_attachment_trusted_harness_bin() {
+  _attachment_resolve_harness "$1" || return 1
+  printf '%s\n' "$_ATTACHMENT_TRUST_BIN"
+}
+
+_attachment_trusted_probe_path() {
+  _attachment_trust_refresh || true
+  if [ -n "${_ATTACHMENT_TRUST_CACHE_PROBE:-}" ]; then
+    printf '%s\n' "$_ATTACHMENT_TRUST_CACHE_PROBE"
+    return 0
+  fi
+  printf '%s\n' "/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
 # The resolved launcher directory and each of its ancestors must be owned by
 # the user or root. None may be group- or world-writable, except a sticky
 # ancestor such as /tmp, whose entries others cannot rename. The directory
@@ -879,30 +1199,27 @@ JSON
 }
 
 # The installed Claude Code version: X.Y.Z, nothing when `claude --version`
-# gives none, status 1 when no claude is found. The launcher runs attach and
-# doctor under the control PATH and forwards the caller's PATH as
-# TRELLIS_ATTACH_CALLER_PATH, so that is searched first.
+# gives none, status 1 when no claude is found. Resolution and the child's
+# PATH go through the one trusted-directory contract above (caller PATH
+# first, then PATH), shared with the doctor harness probes: a claude in a
+# relative, project-local, temp or writable-by-others directory is never
+# executed.
 attachment_claude_code_version() {
-  local dir claude="" saved_ifs="$IFS" version
-  IFS=:
-  for dir in ${TRELLIS_ATTACH_CALLER_PATH:-} ${PATH:-}; do
-    case "$dir" in /*) ;; *) continue ;; esac
-    if [ -f "$dir/claude" ] && [ -x "$dir/claude" ]; then
-      claude="$dir/claude"
-      break
-    fi
-  done
-  IFS="$saved_ifs"
-  [ -n "$claude" ] || return 1
-  # perl comes from the control PATH; the CLI gets the caller's, so a
-  # `#!/usr/bin/env node` claude finds the runtime installed beside it.
+  local claude="" probe_path="" version
+  _attachment_resolve_harness claude || return 1
+  claude="$_ATTACHMENT_TRUST_BIN"
+  # perl comes from the control PATH; the CLI gets the trusted caller PATH,
+  # so a `#!/usr/bin/env node` claude finds the runtime installed beside
+  # trusted entries only.
+  probe_path="${_ATTACHMENT_TRUST_CACHE_PROBE:-}"
+  [ -n "$probe_path" ] || probe_path="/usr/bin:/bin:/usr/sbin:/sbin"
   # The first line must open with a canonical X.Y.Z (no leading zeros, no
   # fourth part, no prerelease) followed by whitespace or its end; anything
   # else is no version. Read it whatever the pipeline's status: a CLI may
   # print its version and then exit nonzero, and under pipefail that status
   # is the CLI's (r152-t13-code F3).
   version="$(perl -e '$ENV{PATH} = shift; alarm shift; exec @ARGV' \
-    "${TRELLIS_ATTACH_CALLER_PATH:-$PATH}" 10 "$claude" --version </dev/null 2>/dev/null |
+    "$probe_path" 10 "$claude" --version </dev/null 2>/dev/null |
     head -n 1 |
     sed -nE 's/^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))([[:space:]].*)?$/\1/p')" || :
   # A claude that is present but gives no version is undecided, not old.
@@ -994,6 +1311,7 @@ try:
         pinned={
             '4714e988215571784c6eaacffbff30259e17065dc0aade6c14a785c21122e99e', # 1.5.x-1.6.1
             '4cf13b459cbb9f3a49773fe2323799695d25c4135f842b6ccd508027c2ee8c2f', # 1.6.2 N-REG
+            '469c01d7d25362c891ada88cc72b0a51130c7ef9e48872a1dd132e92c95aeaf0', # 1.7.0 N-RG, T12, N-TB
         }
         assert hashlib.sha256(raw).hexdigest() in pinned, 'legacy provider manifest digest mismatch'
         manifest=json.loads(raw)
@@ -1679,8 +1997,8 @@ _attachment_hooks_digest_memo_write() {
   fi
   for name in $(_attachment_hooks_passthrough_names); do
     [ "$rc" -eq 0 ] || break
-    body="$(_attachment_hooks_passthrough_shim_body "$name")" && printf '%s\n' "$body" > "$work/shims/$name" &&
-      body="$(_attachment_hooks_default_passthrough_shim_body "$name")" &&
+    body="$(_attachment_hooks_shim_body_for "$name" recorded "$payload")" && printf '%s\n' "$body" > "$work/shims/$name" &&
+      body="$(_attachment_hooks_shim_body_for "$name" "" "$payload")" &&
       printf '%s\n' "$body" > "$work/default-shims/$name" || rc=1
   done
   if [ "$rc" -eq 0 ] && ! _attachment_hooks_payload_shims_default "$payload"; then
@@ -1699,7 +2017,7 @@ _attachment_hooks_digest_memo_write() {
 # hook. A missing or non-executable previous hook exits 0 so a removed project
 # hook never blocks the git operation.
 _attachment_hooks_passthrough_shim_body() {
-  local name=${1:-} body
+  local name=${1:-} variant=${2:-} body
   _attachment_hooks_is_passthrough_name "$name" || return 1
   body=$(cat <<'SHIM_EOF'
 #!/bin/sh
@@ -1749,6 +2067,9 @@ SHIM_EOF
 $(_attachment_hooks_passthrough_shim_delegation)" || return 1
   body=${body//@TRELLIS_RPAREN@/)}
   body=${body//@TRELLIS_HOOK_NAME@/$name}
+  if [ "$name" = commit-msg ] && [ "$variant" != plain ]; then
+    body=$(_attachment_hooks_commit_msg_shim "$body") || return 1
+  fi
   printf '%s\n' "$body"
 }
 
@@ -1761,7 +2082,7 @@ $(_attachment_hooks_passthrough_shim_delegation)" || return 1
 # resolves it the way the managed dispatchers do and delegates as above. Only a
 # regular executable file in a real directory runs; a symlink is never followed.
 _attachment_hooks_default_passthrough_shim_body() {
-  local name=${1:-} body
+  local name=${1:-} variant=${2:-} body
   _attachment_hooks_is_passthrough_name "$name" || return 1
   body=$(cat <<'SHIM_EOF'
 #!/bin/sh
@@ -1783,7 +2104,225 @@ SHIM_EOF
 $(_attachment_hooks_passthrough_shim_delegation)" || return 1
   body=${body//@TRELLIS_RPAREN@/)}
   body=${body//@TRELLIS_HOOK_NAME@/$name}
+  if [ "$name" = commit-msg ] && [ "$variant" != plain ]; then
+    body=$(_attachment_hooks_commit_msg_shim "$body") || return 1
+  fi
   printf '%s\n' "$body"
+}
+
+# trellis-capability: commit-msg-check
+# Other releases read the line above from a payload's bundled library to learn
+# that its commit-msg shim runs the Trellis commit-msg check; never remove or
+# reword it.
+#
+# The commit-msg shim runs core-rules/githooks/commit-msg (carried verbatim
+# below as a subshell function, so the generator reads no other payload file;
+# hook-passthrough-shims.bats keeps the two byte-identical) before it
+# delegates, so every attached
+# project checks its commit messages, AI attribution included, whether or not
+# it has a commit-msg hook of its own. A refusal stops the commit before the
+# prior hook runs. The shim is installed even with no prior commit-msg; its
+# delegation then finds nothing and exits 0.
+_attachment_hooks_commit_msg_check_function() {
+  cat <<'TRELLIS_COMMIT_MSG_CHECK_EOF'
+trellis_commit_msg_check() (
+# Trellis canonical commit-msg — native, no Node required.
+#
+# Why this exists: the husky variant shells out to ./node_modules/.bin/commitlint and prints
+# "skipping" when it is absent. Across the fleet that absence is the common case, not the edge
+# case — most registered projects have no commitlint installed, and every non-Node project
+# (native .githooks/) never could. The result was a hook that reported success while checking
+# nothing. This enforces the same shape commitlint's config-conventional would.
+#
+# Deliberately narrower than commitlint: it validates the header only. Body/footer rules stay with
+# commitlint where it is installed. A check that runs everywhere and catches the common mistake
+# beats a thorough check that runs nowhere.
+
+set -e
+
+MSG_FILE="$1"
+[ -n "$MSG_FILE" ] && [ -f "$MSG_FILE" ] || exit 0
+
+# First line that is neither blank nor a comment is the header.
+HEADER="$(grep -vE '^[[:space:]]*#' "$MSG_FILE" | grep -vE '^[[:space:]]*$' | head -n 1)"
+
+# Nothing to check — git will reject an empty message itself.
+[ -n "$HEADER" ] || exit 0
+
+# No AI attribution (owner rule). The whole message is checked, comment lines
+# included: `git commit -m` keeps "#" lines (cleanup=whitespace). Only Git's
+# own verbose scissors block (the scissors line followed by "Do not modify or
+# remove the line above.") ends the message.
+# AI attribution, normalised first: NFKC, format characters (zero-width and
+# the like) dropped, Unicode dashes folded to "-", inline HTML tags and the
+# Markdown wrappers (asterisk, underscore, tilde, backtick, quotes, brackets,
+# parentheses) turned into spaces, whitespace collapsed, casefolded. python3
+# does this; without it a sed pass handles the ASCII part only. The forms then
+# match where they open a line (after any bullet, emoji or punctuation): a
+# Co-authored-by naming an AI or a bot, an AI or agent session line,
+# "Generated/written/... with/by <AI or agent>" (vendor words such as github
+# or google may come between), or a robot-emoji footer. Names match as whole
+# words, with an optional version or code/bot/agent suffix (claude3.5, gpt4,
+# claudecode, cursorbot).
+AI_NORM_PY='
+import re, sys, unicodedata
+dash = dict.fromkeys(map(ord, "‐‑‒–—―−﹘﹣－"), "-")
+tag = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(\s[^<>@]*)?/?>")
+wrap = re.compile(r"[*_~\x60\x22\x27()\[\]]")
+for raw in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    text = unicodedata.normalize("NFKC", raw)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf").translate(dash)
+    text = wrap.sub(" ", tag.sub(" ", text))
+    print(re.sub(r"\s+", " ", text).strip().casefold())
+'
+AI_LEAD='^[^[:alnum:]]*'
+AI_NAME='(claude|anthropic|codex|openai|chatgpt|gpt|gemini|google[ -]?ai|copilot|cursor|cursoragent|muse|meta[ -]?ai|llama|aider|windsurf|codeium|amazon[ -]?q)(code|bot|agent|[0-9][0-9.]*)?'
+AI_RE="${AI_LEAD}co[ -]?authored[ -]?by ?:(.*[^[:alnum:]])?(${AI_NAME}|bot|ai[ -]?(agent|assistant))([^[:alnum:]]|$)"
+AI_RE="${AI_RE}|${AI_LEAD}co[ -]?authored[ -]?by ?:.*@(anthropic|openai)\.com"
+AI_RE="${AI_RE}|${AI_LEAD}(${AI_NAME}|ai|agent)[ -]?session ?:"
+AI_RE="${AI_RE}|${AI_LEAD}(generated|written|created|authored|produced|coded|drafted|built|made)( [a-z]+ly)? (with|by|using|via) ((the|an?|help|of|github|google|anthropic|openai|meta|amazon|microsoft|my|our|s) )*[^[:alnum:]]*(${AI_NAME}|ai|llm|agent|bot)([^[:alnum:]]|$)"
+AI_RE="${AI_RE}|${AI_LEAD}🤖"
+AI_TEXT="$(awk '{ l[NR] = $0 } END { for (i = 1; i <= NR; i++) { if (l[i] == "# ------------------------ >8 ------------------------" && l[i + 1] == "# Do not modify or remove the line above.") break; print l[i] } }' "$MSG_FILE")"
+if command -v python3 >/dev/null 2>&1; then
+  AI_NORM="$(printf '%s\n' "$AI_TEXT" | python3 -I -c "$AI_NORM_PY")"
+else
+  AI_NORM="$(printf '%s\n' "$AI_TEXT" | sed -E -e 's#</?[A-Za-z][A-Za-z0-9-]*([[:space:]][^<>@]*)?/?>#  #g' | tr -d '\r' | tr '*_~"()\133\135\140\047\t' ' ' | tr -s ' ' | sed -e 's/^ //' -e 's/ $//' | tr '[:upper:]' '[:lower:]')"
+fi
+AI_HIT="$(printf '%s\n' "$AI_NORM" | grep -nE -- "$AI_RE" || true)"
+if [ -n "$AI_HIT" ]; then
+  AI_HIT="$(printf '%s\n' "$AI_HIT" | head -n 1)"
+  echo "[commit-msg] AI attribution found; Trellis commits carry none (no AI or bot Co-authored-by, session line, Generated/written-by-AI line or robot-emoji footer)." >&2
+  echo "  line: $(printf '%s\n' "$AI_TEXT" | sed -n "${AI_HIT%%:*}p")" >&2
+  exit 1
+fi
+
+# Git-shaped subjects are exempt only with corresponding repository evidence.
+# This is kept in sync with scripts/check-commit-message.sh and the husky template.
+git_operation_marker() (
+  marker="$(git rev-parse --git-path "$1" 2>/dev/null)" || return 1
+  [ -f "$marker" ]
+)
+
+generated_header_allowed() (
+  git rev-parse --git-dir >/dev/null 2>&1 || return 1
+  case "$HEADER" in
+    "Merge "*)
+      git_operation_marker MERGE_HEAD || return 1
+      marker="$(git rev-parse --git-path MERGE_MSG 2>/dev/null)" || return 1
+      [ -f "$marker" ] || return 1
+      generated=""
+      IFS= read -r generated < "$marker" || [ -n "$generated" ] || return 1
+      [ "$HEADER" = "$generated" ] ;;
+    'Revert "'*'"')
+      git_operation_marker REVERT_HEAD && return 0
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+          'This reverts commit '*)
+            sha="${line#This reverts commit }"
+            case "$sha" in *.) sha="${sha%.}" ;; *) continue ;; esac
+            case "$sha" in ''|*[!0-9a-fA-F]*) continue ;; esac
+            [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 64 ] || continue
+            git cat-file -e "${sha}^{commit}" 2>/dev/null && return 0 ;;
+        esac
+      done < "$MSG_FILE"
+      return 1 ;;
+    'fixup! '*|'squash! '*|'amend! '*)
+      target="${HEADER#*! }"
+      [ -n "$target" ] || return 1
+      git log --format='%s' HEAD 2>/dev/null | grep -Fx -- "$target" >/dev/null ;;
+    'Applying '*)
+      [ -n "${HEADER#Applying }" ] && git_operation_marker rebase-apply/applying ;;
+    *) return 1 ;;
+  esac
+)
+
+case "$HEADER" in
+  'Merge '*|'Revert '*|'fixup!'*|'squash!'*|'amend!'*|'Applying '*)
+    if generated_header_allowed; then exit 0; fi ;;
+esac
+
+TYPES='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test|draft|merge'
+
+fail() {
+  echo "[commit-msg] $1" >&2
+  echo >&2
+  echo "  header: $HEADER" >&2
+  echo >&2
+  echo "  Expected: <type>[(scope)][!]: <description>" >&2
+  echo "  Types:    $(echo "$TYPES" | tr '|' ' ')" >&2
+  echo >&2
+  echo "  e.g.  feat(baseline): track HRV on the log scale" >&2
+  echo "        fix!: reject out-of-range nights instead of clamping" >&2
+  exit 1
+}
+
+echo "$HEADER" | grep -qE "^($TYPES)(\([a-z0-9._/-]+\))?!?: .+" \
+  || fail "not a conventional commit."
+
+# Trellis subjects stay within 72 characters (merge and generated headers are
+# exempt above); push and merge only warn on long subjects.
+[ "${#HEADER}" -le 72 ] \
+  || fail "header is ${#HEADER} chars; the limit is 72."
+
+# subject-empty / subject-full-stop, the two that actually get tripped.
+SUBJECT="${HEADER#*: }"
+[ -n "$SUBJECT" ] || fail "description is empty."
+case "$SUBJECT" in
+  *.) fail "description must not end with a period." ;;
+esac
+
+exit 0
+)
+TRELLIS_COMMIT_MSG_CHECK_EOF
+}
+
+# <shim body> with the check after its marker line; the shim's own exit
+# status is the check's when it refuses.
+_attachment_hooks_commit_msg_shim() {
+  local body=${1:-} first second check
+  check="$(_attachment_hooks_commit_msg_check_function)" || return 1
+  first=${body%%$'\n'*}
+  body=${body#*$'\n'}
+  second=${body%%$'\n'*}
+  body=${body#*$'\n'}
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$first" "$second" "$check" \
+    'trellis_commit_msg_check "$@"' \
+    'trellis_commit_msg_status=$?' \
+    '[ "$trellis_commit_msg_status" -eq 0 ] || exit "$trellis_commit_msg_status"' \
+    "$body"
+}
+
+# True when <payload> runs the Trellis commit-msg check in its commit-msg
+# shim: no payload (this library), the payload running this library, a
+# provisional payload without a bundled generator, or one whose bundled
+# library carries the capability marker. Older payloads expect the plain
+# shim, and only where a prior commit-msg exists.
+_attachment_hooks_payload_checks_commit_msg() {
+  local payload=${1:-} running="" generator
+  [ -n "$payload" ] || return 0
+  running="$(_attachment_hooks_running_payload 2>/dev/null)" || running=""
+  [ -z "$running" ] || [ "$payload" != "$running" ] || return 0
+  generator="$payload/scripts/lib/attachment.sh"
+  if [ -e "$generator" ] || [ -L "$generator" ]; then
+    _attachment_canonical_file "$generator" || return 1
+    grep -Fqx '# trellis-capability: commit-msg-check' "$generator"
+    return
+  fi
+  ! _attachment_hooks_payload_declares_generator "$payload"
+}
+
+# A commit-msg shim from before the check: the plain body of either kind, or
+# digest-pinned released bytes. <previous> picks the kind: a recorded
+# predecessor's (or released) shim when set, the default hooks dir's when
+# empty, and any of them when it is "any".
+_attachment_hooks_legacy_commit_msg_shim_matches() {
+  local path=$1 previous=${2:-}
+  if [ -n "$previous" ]; then
+    { _attachment_hooks_file_matches "$path" "$(_attachment_hooks_passthrough_shim_body commit-msg plain)" 700 ||
+      _attachment_hooks_released_shim_matches "$path" commit-msg; } && return 0
+    [ "$previous" = any ] || return 1
+  fi
+  _attachment_hooks_file_matches "$path" "$(_attachment_hooks_default_passthrough_shim_body commit-msg plain)" 700
 }
 
 # True when <payload>'s own library shims the default hooks dir, as this one
@@ -1809,10 +2348,12 @@ _attachment_hooks_payload_shims_default() {
 # The shim body strict verification expects for <name> under <previous>: the
 # recorded predecessor's shim, or the default hooks dir's when none is recorded.
 _attachment_hooks_shim_body_for() {
+  local variant=""
+  [ -z "${3:-}" ] || _attachment_hooks_payload_checks_commit_msg "$3" || variant=plain
   if [ -n "${2:-}" ]; then
-    _attachment_hooks_passthrough_shim_body "$1"
+    _attachment_hooks_passthrough_shim_body "$1" "$variant"
   else
-    _attachment_hooks_default_passthrough_shim_body "$1"
+    _attachment_hooks_default_passthrough_shim_body "$1" "$variant"
   fi
 }
 
@@ -1882,6 +2423,19 @@ _attachment_hooks_default_hooks_dir() {
 # file in a real directory counts, and none at all for a [payload] whose
 # library predates default shims.
 _attachment_hooks_expected_passthrough_names() {
+  local names=""
+  names=$(_attachment_hooks_expected_prior_names "$@") || return "$?"
+  # The commit-msg shim carries the Trellis check, so it is expected even
+  # when no prior commit-msg exists.
+  if _attachment_hooks_payload_checks_commit_msg "${3:-}"; then
+    names=$(printf '%s\ncommit-msg\n' "$names" | /usr/bin/env LC_ALL=C sort -u) || return "$?"
+    names=${names#$'\n'}
+  fi
+  [ -z "$names" ] || printf '%s\n' "$names"
+}
+
+# The shim names the previous hooks dir alone implies (see above).
+_attachment_hooks_expected_prior_names() {
   local root=${1:-} previous=${2:-} payload=${3:-} dir="" entry base regular=false seen=false
   local -a names=()
   case "$previous" in
@@ -2027,14 +2581,20 @@ _attachment_hooks_released_shim_matches() {
 _attachment_hooks_known_shim_matches() {
   local path=$1 name=$2 body
   body=$(_attachment_hooks_passthrough_shim_body "$name") || return 1
-  _attachment_hooks_file_matches "$path" "$body" 700 ||
-    _attachment_hooks_released_shim_matches "$path" "$name"
+  _attachment_hooks_file_matches "$path" "$body" 700 && return 0
+  # Released commit-msg shims predate the check: legacy, never current.
+  [ "$name" != commit-msg ] || return 1
+  _attachment_hooks_released_shim_matches "$path" "$name"
 }
 
 # <path> is a shim for <name> under <previous>: a recorded predecessor's
 # current or released shim, or, with none recorded, the default hooks dir's
 # current shim. Default shims were never released, so no digest pins apply.
 _attachment_hooks_shim_matches_for() {
+  if [ "${2:-}" = commit-msg ] && [ -n "${4:-}" ] && ! _attachment_hooks_payload_checks_commit_msg "$4"; then
+    _attachment_hooks_legacy_commit_msg_shim_matches "$1" "${3:-}"
+    return
+  fi
   if [ -n "${3:-}" ]; then
     _attachment_hooks_known_shim_matches "$1" "$2"
   else
@@ -2057,6 +2617,7 @@ _attachment_hooks_present_shims_match() {
     _attachment_hooks_is_passthrough_name "$base" || return 3
     _attachment_hooks_known_shim_matches "$entry" "$base" ||
       _attachment_hooks_file_matches "$entry" "$(_attachment_hooks_default_passthrough_shim_body "$base")" 700 ||
+      { [ "$base" = commit-msg ] && _attachment_hooks_legacy_commit_msg_shim_matches "$entry" any; } ||
       return 3
   done
   return 0
@@ -2070,7 +2631,7 @@ _attachment_hooks_verify_passthrough_shims() {
   expected=$(_attachment_hooks_expected_passthrough_names "$root" "$previous" "$payload") || return 3
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    _attachment_hooks_shim_matches_for "$managed/$name" "$name" "$previous" || return 3
+    _attachment_hooks_shim_matches_for "$managed/$name" "$name" "$previous" "$payload" || return 3
   done <<<"$expected"
   nl=$(printf '\nx')
   nl=${nl%x}
@@ -4353,6 +4914,9 @@ if os.path.isdir(folder) and (links or not os.path.islink(folder)):
         if (name in shims and (os.path.isfile(entry) or os.path.islink(entry)) and os.access(entry, os.X_OK)
                 and (links or not os.path.islink(entry))):
             wanted[name] = shims[name]
+# The commit-msg shim carries the Trellis check: present with or without a
+# prior commit-msg.
+wanted["commit-msg"] = shims["commit-msg"]
 sidecars = ("previous-hooks-path", "release-payload", "pre-push-source")
 if set(os.listdir(managed)) != set(wanted) | set(sidecars):
     sys.exit(1)
@@ -7795,7 +8359,7 @@ try:
         raise SystemExit(2)
     # SURFACE_PLAN_STATE_EXCLUDES (surface-plan.sh), kept as the original block has them.
     state_excludes = ("/.claude/.fail-counter", "/.claude/.reread-state/", "/.claude/session-autonomy",
-                      "/.claude/session-surgical", "/.pi/.reread-state/", "/context-log.md.tmp.*")
+                      "/.claude/session-surgical", "/.claude/context-log/", "/.pi/.reread-state/", "/context-log.md.tmp.*")
     orig_lines = orig_block.decode("utf-8").split("\n")
     entries = sorted(set(["/.trellis/runtime"] + [
         "/" + a["path"] for a in next_owner["artifacts"] if a["kind"] != "parent"

@@ -5,8 +5,8 @@
 #
 # The receipt is what stop-verify itself records, on every harness (Claude,
 # Codex, pi, antigravity): checks it ran and passed on this Stop, or
-# <git-dir>/trellis-local/last-verified.json matching the tree. dod-receipt and
-# follow-ups markers in chat are inert. A code change in a repo with no checks
+# <git-dir>/trellis-local/last-verified.json matching the tree. Chat text
+# never satisfies it. A code change in a repo with no checks
 # configured passes with an "unverified" receipt (owner ruling 2026-12-07);
 # checks that exist but cannot run (dependencies missing, tool missing) still
 # block with step "receipts". A test suite, a Cargo build or a check Stop
@@ -79,14 +79,6 @@ make_checks_deferred() {
   printf 'node_modules/\npackage.json\n' >> "$PROJECT_DIR/.git/info/exclude"
 }
 
-# A filled dod-receipt plus follow-ups marker, the text that used to satisfy
-# the gate.
-MARKER_MSG='Done. <!-- dod-receipt cmd="npm test" exit=0 diff="+1/-0 (1 files)" --> <!-- follow-ups: none -->'
-
-write_transcript_with_marker() {
-  jq -nc --arg m "$MARKER_MSG" '{type:"user",message:{role:"user",content:"please implement add()"}}, {type:"assistant",message:{role:"assistant",content:$m}}' > "$1"
-}
-
 assert_143_stop_block() {
   if [ "$1" = "$HOOKS_DIR/stop-verify.sh" ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
   printf '%s' "$output" | jq -e --arg prefix "$2" '.decision == "block" and (.reason | startswith($prefix))' >/dev/null
@@ -109,6 +101,30 @@ run_harness() {
 
 LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
 
+# A repeated block on the same file set escapes (B-ESC, fail-counter.bats).
+# Tests that block more than once on one set clear the counters in between.
+reset_fail_counters() { rm -f "$PROJECT_DIR"/.claude/.fail-counter "$PROJECT_DIR"/.codex/.fail-counter "$PROJECT_DIR"/.agents/.fail-counter; }
+
+# write_record <head> [verified|unverified] — a last-verified.json for the
+# tree as it is now, its HEAD replaced by <head> ("" keeps HEAD). Stop
+# compares the tree and HEAD with this record, the last recorded decision.
+write_record() {
+  bash -c '
+    source "$1/lib/deps.sh"
+    fp=$(_se_tree_fingerprint "$2" "") || exit 1
+    [ -z "$3" ] || fp="$3 ${fp#* }"
+    if [ "$4" = unverified ]; then _se_last_verified_write "$2" "$fp" claude 0 "" ""
+    else _se_last_verified_write "$2" "$fp" claude 1 "" "" "npm test"; fi
+  ' _ "$HOOKS_DIR" "$PROJECT_DIR" "$1" "${2:-verified}"
+  [ -f "$(LV)" ]
+}
+
+# off_history_commit — a commit that is not an ancestor of HEAD, as a record
+# left behind by a rebase or a reset names.
+off_history_commit() {
+  git -C "$PROJECT_DIR" commit-tree -m orphan "$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null)"
+}
+
 @test "R2 L1: non-Git Stop policy is documented accurately and remains fail-closed" {
   local candidate outside="$BATS_TEST_TMPDIR/not-a-worktree"
   mkdir -p "$outside"
@@ -120,7 +136,7 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
       return 1
     fi
     run env CLAUDE_PROJECT_DIR="$outside" CODEX_PROJECT_DIR="$outside" bash "$candidate" \
-      <<<'{"last_assistant_message":"Done. <!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
+      <<<'{"last_assistant_message":"Done."}'
     assert_143_stop_block "$candidate" 'git changed files:'
     run env CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$candidate" <<<'{}'
     [ "$status" -eq 0 ]; [[ "$output" != *'"decision":"block"'* ]]
@@ -161,6 +177,7 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   printf '# notes\n' > "$project/docs/old.md"
   git -C "$project" add .
   git -C "$project" commit -qm seed
+  seed_last_verified "$project"
   make_checks_unrunnable "$project"
   export CLAUDE_PROJECT_DIR="$project" CODEX_PROJECT_DIR="$project"
   git -C "$project" mv docs/old.md docs/new.md
@@ -176,7 +193,7 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   done
 }
 
-@test "143-stop unreadable git changed files cannot waive a receipt, and a marker cannot either" {
+@test "143-stop unreadable git changed files cannot waive a receipt" {
   local bin="$BATS_TEST_TMPDIR/no-git" candidate
   mkdir -p "$bin"
   printf '#!/bin/sh\nexit 127\n' > "$bin/git"
@@ -187,24 +204,21 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     run env PATH="$bin:$PATH" bash "$candidate" <<<'{"last_assistant_message":"Done."}'
     assert_143_stop_block "$candidate" 'git changed files:'
-    run bash "$candidate" <<<"$(jq -nc --arg m "$MARKER_MSG" '{last_assistant_message: $m}')"
-    assert_143_stop_block "$candidate" 'receipts:'
   done
 }
 
 # =========================================================================
-# P37 on every harness: hook-executed checks are the receipt; no marker needed.
+# P37 on every harness: hook-executed checks are the receipt.
 # =========================================================================
 
-@test "P37: every harness passes a code change on hook-run checks with no marker and writes last-verified.json" {
+@test "P37: every harness passes a code change on hook-run checks and writes last-verified.json" {
   seed_todos_none
   make_dirty_code
   make_checks_passing
   local h
   for h in claude codex pi antigravity; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
-    # A session id: Pi treats a Stop without one as an untrusted baseline,
-    # whose unknown commits are deferred to the push gate.
+    seed_last_verified
     run_harness "$h" "{\"session_id\":\"s-$h\",\"last_assistant_message\":\"All checks green and ready.\"}"
     [ "$status" -eq 0 ] || { echo "$h: $status $output"; return 1; }
     [ -z "$output" ] || { echo "$h unexpected output: $output"; return 1; }
@@ -245,7 +259,6 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   local h
   for h in claude codex pi antigravity; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
-    # A session id: Pi treats a Stop without one as an untrusted baseline.
     run_harness "$h" "{\"session_id\":\"s-$h\",\"last_assistant_message\":\"All done.\"}"
     assert_no_block
     [[ "$output" == *"receipt recorded as unverified"* ]] || { echo "$h: no unverified advisory: $output"; return 1; }
@@ -260,9 +273,15 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   run_harness claude '{}'
   assert_no_block
   jq -e '.checks_run == 0' "$(LV)" >/dev/null
-  # Same tree, but now a check exists that cannot run: the unverified record
-  # must not satisfy the gate.
+  # A check that cannot run now exists. The same tree passes only by saying
+  # again that it is unverified; the record never stands in for a check.
   make_checks_unrunnable
+  run_harness claude '{}'
+  assert_no_block
+  [[ "$output" == *"recorded this tree as unverified (no checks configured)"* ]] || { echo "$output"; return 1; }
+  jq -e '.checks_run == 0 and .unverified == "no checks configured"' "$(LV)" >/dev/null
+  # Any change since then meets the check that cannot run.
+  echo "// more" >> "$PROJECT_DIR/app.js"
   run_harness claude '{}'
   assert_143_stop_block "$HOOKS_DIR/stop-verify.sh" 'receipts:'
 }
@@ -272,6 +291,7 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   printf '{"name":"fx","scripts":{"test":"node -e \\"process.exit(0)\\""}}\n' > "$PROJECT_DIR/package.json"
   git -C "$PROJECT_DIR" add package.json
   git -C "$PROJECT_DIR" -c user.name=t -c user.email=t@t commit -qm seed
+  seed_last_verified
   make_dirty_code
   printf '{"name":"fx"}\n' > "$PROJECT_DIR/package.json"
   local h
@@ -283,6 +303,9 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   # A new manifest with no checks cannot have removed one: unverified pass.
   git -C "$PROJECT_DIR" rm -q --cached package.json
   git -C "$PROJECT_DIR" -c user.name=t -c user.email=t@t commit -qm drop
+  # A Stop after the drop commit: only the untracked manifest is a change.
+  rm -f "$(LV)"
+  seed_last_verified
   run_harness claude '{}'
   assert_no_block
   [[ "$output" == *"receipt recorded as unverified"* ]] || false
@@ -323,38 +346,27 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
   done
 }
 
-# Arm the project as an attached one: its settings register turn-baseline.sh,
-# so a Stop with no prompt baseline reads the turn as unknown, never as docs.
-arm_project() {
-  mkdir -p "$PROJECT_DIR/.claude"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' \
-    > "$PROJECT_DIR/.claude/settings.local.json"
-  printf '/.claude/settings.local.json\n' >> "$PROJECT_DIR/.git/info/exclude"
-}
-
 @test "no checks configured: commits that could not be inspected do not earn the unverified pass" {
   seed_todos_none
-  arm_project
   printf '{"name":"fx","scripts":{"test":"node -e \\"process.exit(1)\\""}}\n' > "$PROJECT_DIR/package.json"
   git -C "$PROJECT_DIR" add package.json
   git -C "$PROJECT_DIR" -c user.name=t -c user.email=t@t commit -qm seed
-  # With no prompt baseline the turn's commits are unknown; one of them
-  # removed the failing test script.
+  # The last recorded Stop names a HEAD that left the history, so the commits
+  # since are unknown; one of them removed the failing test script.
+  write_record "$(off_history_commit)"
   git -C "$PROJECT_DIR" rm -q package.json
   make_dirty_code
   git -C "$PROJECT_DIR" add app.js
   git -C "$PROJECT_DIR" -c user.name=t -c user.email=t@t commit -qm 'drop the checks'
-  run_harness claude '{"session_id":"s-unknown"}'
-  assert_143_stop_block "$HOOKS_DIR/stop-verify.sh" 'receipts:'
-  [[ "$output" == *"commits could not be inspected"* ]] || { echo "$output"; return 1; }
-  [ ! -e "$(LV)" ]
-  # Pi with no trustworthy session baseline reads its commits as unknown too,
-  # armed or not.
-  git -C "$PROJECT_DIR" rm -q --cached .claude/settings.local.json 2>/dev/null || true
-  rm -f "$PROJECT_DIR/.claude/settings.local.json"
-  run_harness pi '{}'
-  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:")) and (.reason | test("commits could not be inspected"))' >/dev/null \
-    || { echo "pi: $status $output"; return 1; }
+  local h
+  for h in claude pi; do
+    reset_fail_counters
+    run_harness "$h" "{\"session_id\":\"s-unknown-$h\"}"
+    printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))
+      and (.reason | test("the commits since the last recorded Stop could not be inspected"))' >/dev/null \
+      || { echo "$h: $status $output"; return 1; }
+    jq -e '.checks_run == 1' "$(LV)" >/dev/null || { echo "$h: a blocked Stop replaced the record: $(cat "$(LV)")"; return 1; }
+  done
 }
 
 @test "no checks configured: deleting a tracked uv.lock does not earn the unverified pass" {
@@ -362,6 +374,7 @@ arm_project() {
   printf 'version = 1\n' > "$PROJECT_DIR/uv.lock"
   git -C "$PROJECT_DIR" add uv.lock
   git -C "$PROJECT_DIR" -c user.name=t -c user.email=t@t commit -qm seed
+  seed_last_verified
   rm "$PROJECT_DIR/uv.lock"
   make_dirty_code
   run_harness claude '{}'
@@ -369,32 +382,29 @@ arm_project() {
     || { echo "$status $output"; return 1; }
 }
 
-@test "receipts: a tree that changed while the checks ran is neither verified nor carried" {
+@test "receipts: a tree that changed while the checks ran is not verified" {
   seed_todos_none
-  arm_project
   local runs="$BATS_TEST_TMPDIR/runs"
   # The check rewrites app.js while it runs.
   make_checks_passing "printf x >> '$runs'; printf 'BROKEN_UNVERIFIED\\n' > app.js"
   make_dirty_code
+  seed_last_verified
   run_harness claude '{"session_id":"s-moved"}'
   assert_143_stop_block "$HOOKS_DIR/stop-verify.sh" 'receipts:'
   [[ "$output" == *"changed while the checks ran"* ]] || { echo "$output"; return 1; }
   [ "$(cat "$runs")" = x ]
-  [ ! -e "$(LV)" ]
-  # No carry was published for the mutated tree: the next Stop runs the checks
-  # again, and on a tree that now holds still they pass. With no baseline the
-  # armed turn's commits are unknown, so they are deferred to the push gate:
-  # an unverified deferred record, never a verified one.
+  seed_record_intact
+  # Nothing was recorded for the mutated tree: the next Stop runs the checks
+  # again, and on a tree that now holds still they pass and record it.
   run_harness claude '{"session_id":"s-moved"}'
   [ "$(cat "$runs")" = xx ] || { echo "checks not re-run: runs=$(cat "$runs") $output"; return 1; }
   assert_no_block
-  jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and .deferred == ["checks for committed paths"]' "$(LV)" >/dev/null \
+  jq -e '.checks_run == 1 and (has("unverified") | not)' "$(LV)" >/dev/null \
     || { echo "record: $(cat "$(LV)")"; return 1; }
 }
 
-@test "receipts: a change after the checks passed leaves no carry for the next Stop" {
+@test "receipts: a change after the checks passed is checked by the next Stop" {
   seed_todos_none
-  arm_project
   local runs="$BATS_TEST_TMPDIR/runs" once="$BATS_TEST_TMPDIR/late-once"
   make_checks_passing "exec sh node_modules/late.sh"
   # The check passes and exits at once, leaving a detached child that edits
@@ -413,38 +423,10 @@ EOF
   local i=0
   until [ "$(cat "$PROJECT_DIR/app.js")" = LATE ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i+1)); done
   [ "$(cat "$PROJECT_DIR/app.js")" = LATE ]
-  # The carry, if any, names the tree the checks passed on, so the late edit
-  # is a change: the next Stop runs the checks again.
+  # The record names the tree the checks passed on, so the late edit is a
+  # change: the next Stop runs the checks again.
   run_harness claude '{"session_id":"s-late"}'
   [ "$(cat "$runs")" = xx ] || { echo "late edit certified without a re-run: runs=$(cat "$runs") $output"; return 1; }
-}
-
-@test "no checks configured: a degraded deferred Stop stages no receipt, unverified included" {
-  seed_todos_none
-  make_dirty_code
-  local token stage="$BATS_TEST_TMPDIR/stop-tmp" h hooks state key
-  token=$(printf '%032x' 9)
-  for h in claude codex; do
-    hooks="$HOOKS_DIR"; [ "$h" = claude ] || hooks="$CODEX_HOOKS_DIR"
-    rm -rf "$PROJECT_DIR/.git/trellis-local" "$stage" "$BATS_TEST_TMPDIR/th"
-    mkdir -p "$stage" && chmod 700 "$stage"
-    # Unarmed repo whose turn state exists but is poisoned for this session:
-    # the nonce state is degraded.
-    state="$(TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
-    key="$(bash -c 'source "$1"; _se_state_key "" "$2"' _ "$hooks/lib/deps.sh" s-degraded)"
-    mkdir -p "$state" && chmod 700 "$state"
-    bash -c 'source "$1"; _se_turn_poison "$2" "$3"' _ "$hooks/lib/deps.sh" "$state" "$h.$key"
-    run env CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
-      TRELLIS_NATIVE_STOP_DEFER="$token" TRELLIS_NATIVE_STOP_TMP_ROOT="$stage" bash "$hooks/stop-verify.sh" <<<'{"session_id":"s-degraded"}'
-    assert_no_block
-    [ "$(sed -n 5p "$stage/t30-deferred.$token/binding")" = degraded ] || { echo "$h: not degraded: $(cat "$stage/t30-deferred.$token/binding")"; return 1; }
-    # Native PendingStop accepts a degraded Stop only when it staged exactly
-    # binding and consumed.
-    [ "$(ls -A "$stage/t30-deferred.$token" | sort | tr '\n' ' ')" = "binding consumed " ] \
-      || { echo "$h: degraded Stop staged success state: $(ls -A "$stage/t30-deferred.$token")"; return 1; }
-    [ ! -e "$(LV)" ]
-    [[ "$output" == *"no receipt recorded"* ]] || { echo "$h: $output"; return 1; }
-  done
 }
 
 @test "receipts: PROCESS_GATE_NO_RECEIPTS=1 passes passing checks in a non-Git directory" {
@@ -464,25 +446,15 @@ EOF
   done
 }
 
-@test "receipts: an edit after a last-verified.json match leaves no carry for the next Stop" {
+@test "receipts: an edit after a last-verified.json match is not covered by that record" {
   seed_todos_none
   make_dirty_code
   run_harness claude '{"session_id":"s-match"}'
   assert_no_block
-  arm_project
   # Promote the unverified record into a verified one for this tree, as P37.
   local tmp="$BATS_TEST_TMPDIR/lv.json" shim="$BATS_TEST_TMPDIR/shim" trigger="$BATS_TEST_TMPDIR/edit-once"
   jq '.checks_run = 1 | .commands = ["npm test"] | del(.unverified)' "$(LV)" > "$tmp"
   cat "$tmp" > "$(LV)"
-  # A prompt baseline that differs from this tree (an extra file, removed
-  # again), so the Stop below reads a changed turn whose range it can
-  # inspect. With no baseline an armed Stop defers the unknown commits to the
-  # push gate, and a deferral never matches a record.
-  printf 'x\n' > "$PROJECT_DIR/extra.js"
-  run env CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$HOOKS_DIR/turn-baseline.sh" \
-    <<<"$(jq -nc --arg cwd "$PROJECT_DIR" '{session_id: "s-match", cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "go"}')"
-  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "turn-baseline: $status $output"; return 1; }
-  rm "$PROJECT_DIR/extra.js"
   # The edit lands after the record matched and before the Stop exits: the
   # gate's own rm of the fail counter makes it.
   mkdir -p "$shim"
@@ -501,18 +473,21 @@ EOF
   [ "$status" -eq 0 ] || { echo "$status $output"; return 1; }
   [[ "$output" != *unverified* ]] || { echo "matching record ignored: $output"; return 1; }
   [ ! -e "$trigger" ] && [ "$(cat "$PROJECT_DIR/app.js")" = LATE ] || { echo "edit did not land"; return 1; }
-  # No carry for the edited tree: the next Stop reads the turn as unknown and
-  # the edit, which no record covers, still owes a receipt.
+  # The verified record does not cover the edited tree: with no checks the
+  # next Stop records it unverified, never as verified.
   run_harness claude '{"session_id":"s-match"}'
-  assert_143_stop_block "$HOOKS_DIR/stop-verify.sh" 'receipts:' || { echo "late edit carried as the baseline: $status $output"; return 1; }
+  assert_no_block
+  [[ "$output" == *"receipt recorded as unverified"* ]] || { echo "late edit covered by the verified record: $output"; return 1; }
+  jq -e '.checks_run == 0 and .unverified == "no checks configured"' "$(LV)" >/dev/null || { echo "record: $(cat "$(LV)")"; return 1; }
 }
 
 @test "no checks configured: a doc-only change records no receipt" {
   seed_todos_none
   make_dirty_docs
+  seed_last_verified
   run_harness claude '{}'
   assert_no_block
-  [ ! -e "$(LV)" ]
+  seed_record_intact
 }
 
 # =========================================================================
@@ -536,6 +511,7 @@ assert_deferred_record() {
   local h
   for h in claude codex pi antigravity; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
+    seed_last_verified
     run_harness "$h" "{\"session_id\":\"s-$h\",\"last_assistant_message\":\"All done.\"}"
     assert_no_block || { echo "$h"; return 1; }
     [[ "$output" == *"stop-verify: tests deferred to the push gate, not run at Stop: package test script."* ]] \
@@ -553,14 +529,24 @@ assert_deferred_record() {
   local runs="$BATS_TEST_TMPDIR/runs"
   make_checks_passing "printf x >> '$runs'; exit 0"
   printf '{"name":"p37-fx","scripts":{"test":"node -e \\"process.exit(0)\\""}}\n' > "$PROJECT_DIR/package.json"
+  seed_last_verified
   run_harness claude '{"session_id":"s-both"}'
   assert_no_block
   [ "$(cat "$runs")" = x ]
   [[ "$output" == *"tests deferred to the push gate"* ]] || { echo "$output"; return 1; }
   assert_deferred_record '["package test script"]' false
-  # No pass receipt in the reuse store, so the same tree re-runs its checks.
+  # No pass receipt in the reuse store.
   [ -z "$(ls -A "$BATS_TEST_TMPDIR/th/state/stop-receipts" 2>/dev/null)" ] \
     || { echo "pass receipt written: $(ls -la "$BATS_TEST_TMPDIR/th/state/stop-receipts")"; return 1; }
+  # The same tree passes again only as the unverified tree it was recorded as.
+  run_harness claude '{"session_id":"s-both"}'
+  assert_no_block
+  [[ "$output" == *"recorded this tree as unverified (deferred to the push gate)"* ]] || { echo "$output"; return 1; }
+  # Without the record the same tree re-runs its checks: nothing reusable was
+  # kept. The seed in its place leaves the committed range empty, so a kept
+  # pass receipt would be reused.
+  rm -f "$(LV)"
+  seed_last_verified
   run_harness claude '{"session_id":"s-both"}'
   assert_no_block
   [ "$(cat "$runs")" = xx ] || { echo "checks reused across a deferral: runs=$(cat "$runs")"; return 1; }
@@ -595,7 +581,10 @@ assert_deferred_record() {
     cat "$tmp" > "$(LV)"
     run_harness claude '{"session_id":"s-forged"}'
     assert_no_block
-    [[ "$output" == *"receipt recorded as unverified"* ]] || { echo "matched an unverified record ($field): $output"; return 1; }
+    # Either the record is read as the unverified decision it states, or it is
+    # replaced by a new unverified one: never a verified match.
+    [[ "$output" == *"receipt recorded as unverified"* || "$output" == *"recorded this tree as unverified"* ]] \
+      || { echo "matched an unverified record ($field): $output"; return 1; }
   done
 }
 
@@ -614,22 +603,22 @@ assert_deferred_record() {
   # Dependencies not installed (no node_modules) block the same way.
   rm -rf "$PROJECT_DIR/.oxlintrc.json" "$PROJECT_DIR/node_modules"
   make_checks_unrunnable
+  reset_fail_counters
   run_harness claude '{"session_id":"s-tool"}'
   printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:")) and (.reason | test("dependencies not installed"))' >/dev/null \
     || { echo "$status $output"; return 1; }
   [ ! -e "$(LV)" ]
 }
 
-@test "deferral: a committed turn with unknown commits and deferred tests passes with a clean-tree record" {
+@test "deferral: a commit with no record before it and deferred tests passes with a clean-tree record" {
   seed_todos_none
-  arm_project
   make_checks_deferred
   make_dirty_code
   git -C "$PROJECT_DIR" add app.js
   git -C "$PROJECT_DIR" -c user.name=t -c user.email=t@t commit -qm code
   run_harness claude '{"session_id":"s-commit"}'
   assert_no_block
-  [[ "$output" == *"checks for committed paths deferred to the gate (the turn range is unavailable)"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"checks for committed paths deferred to the gate (the commits since the last recorded Stop are unknown)"* ]] || { echo "$output"; return 1; }
   assert_deferred_record '["checks for committed paths","package test script"]' true
   [ "$(jq -r .head "$(LV)")" = "$(git -C "$PROJECT_DIR" rev-parse HEAD)" ]
 }
@@ -650,6 +639,7 @@ EOF
   chmod +x "$shim/git"
   for h in claude codex; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
+    reset_fail_counters
     hook="$HOOKS_DIR/stop-verify.sh"; [ "$h" = claude ] || hook="$CODEX_HOOKS_DIR/stop-verify.sh"
     run env PATH="$shim:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
       TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$hook" <<<'{"session_id":"s-pytest-unavail"}'
@@ -660,6 +650,7 @@ EOF
   done
   # Even alongside another deferred suite, the unavailable pytest probe still blocks.
   make_checks_deferred
+  reset_fail_counters
   run env PATH="$shim:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
     bash "$HOOKS_DIR/stop-verify.sh" <<<'{"session_id":"s-pytest-unavail-2"}'
   assert_143_stop_block "$HOOKS_DIR/stop-verify.sh" 'receipts:' || { echo "$status $output"; return 1; }
@@ -668,11 +659,7 @@ EOF
 
 @test "deferral: an untracked fail-counter from a prior block does not flip tree_clean to false on a clean commit" {
   seed_todos_none
-  arm_project
-  mkdir -p "$PROJECT_DIR/.codex"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' \
-    > "$PROJECT_DIR/.codex/hooks.json"
-  printf '/.codex/hooks.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+  mkdir -p "$PROJECT_DIR/.claude" "$PROJECT_DIR/.codex"
   make_checks_deferred
   make_dirty_code
   git -C "$PROJECT_DIR" add app.js
@@ -728,6 +715,7 @@ exec '$real_git' "\$@"
 EOF
   chmod +x "$shim/git"
   : > "$log"
+  seed_last_verified
   run env PATH="$shim:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
     bash "$HOOKS_DIR/stop-verify.sh" <<<'{"session_id":"s-no-key"}'
   assert_no_block
@@ -761,6 +749,7 @@ EOF
   printf 'uv.lock\n' >> "$PROJECT_DIR/.git/info/exclude"
   for h in claude codex; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
+    seed_last_verified
     hook="$HOOKS_DIR/stop-verify.sh"; [ "$h" = claude ] || hook="$CODEX_HOOKS_DIR/stop-verify.sh"
     run env PATH="$no_mypy" CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
       TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$hook" <<<'{"session_id":"s-mypy-uv"}'
@@ -779,10 +768,11 @@ EOF
   local h
   for h in claude codex; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
+    seed_last_verified
     run_harness "$h" '{}'
     printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:")) and (.reason | test("changed a check configuration file"))' >/dev/null \
       || { echo "$h root delete: $status $output"; return 1; }
-    [ ! -e "$(LV)" ] || { echo "$h root delete: wrote receipt"; return 1; }
+    seed_record_intact || { echo "$h root delete: wrote receipt"; return 1; }
   done
   # Restore root manifest and delete a nested manifest instead: nested deletion defers.
   git -C "$PROJECT_DIR" checkout -q HEAD -- package.json
@@ -796,41 +786,29 @@ EOF
   rm -f "$PROJECT_DIR/app.js"
   for h in claude codex; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
+    seed_last_verified
     run_harness "$h" '{}'
     assert_no_block || { echo "$h nested delete"; return 1; }
     assert_deferred_record '["checks"]' false || { echo "$h nested delete"; return 1; }
   done
 }
 
-@test "deferral: a deferred native Stop stages the deferred record, a degraded one stages none" {
+@test "deferral: a deferred native Stop stages the deferred record" {
   seed_todos_none
   make_dirty_code
   make_checks_deferred
-  local token stage="$BATS_TEST_TMPDIR/stop-tmp" h hooks state key
+  local token stage="$BATS_TEST_TMPDIR/stop-tmp" h hooks
   for h in claude codex; do
     hooks="$HOOKS_DIR"; [ "$h" = claude ] || hooks="$CODEX_HOOKS_DIR"
     token=$(printf '%032x' 11)
     rm -rf "$PROJECT_DIR/.git/trellis-local" "$stage" "$BATS_TEST_TMPDIR/th"
+    seed_last_verified
     mkdir -p "$stage" && chmod 700 "$stage"
     run env CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
       TRELLIS_NATIVE_STOP_DEFER="$token" TRELLIS_NATIVE_STOP_TMP_ROOT="$stage" bash "$hooks/stop-verify.sh" <<<'{}'
     assert_no_block
-    [ ! -e "$(LV)" ] || { echo "$h: published before the batch was accepted"; return 1; }
+    seed_record_intact || { echo "$h: published before the batch was accepted"; return 1; }
     assert_deferred_record '["package test script"]' false "$stage/t30-deferred.$token/last-verified.json" || { echo "$h"; return 1; }
-    # Degraded nonce state: no success state is staged, deferred included.
-    token=$(printf '%032x' 12)
-    rm -rf "$stage" "$BATS_TEST_TMPDIR/th"
-    mkdir -p "$stage" && chmod 700 "$stage"
-    state="$(TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
-    key="$(bash -c 'source "$1"; _se_state_key "" "$2"' _ "$hooks/lib/deps.sh" s-degraded)"
-    mkdir -p "$state" && chmod 700 "$state"
-    bash -c 'source "$1"; _se_turn_poison "$2" "$3"' _ "$hooks/lib/deps.sh" "$state" "$h.$key"
-    run env CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
-      TRELLIS_NATIVE_STOP_DEFER="$token" TRELLIS_NATIVE_STOP_TMP_ROOT="$stage" bash "$hooks/stop-verify.sh" <<<'{"session_id":"s-degraded"}'
-    assert_no_block
-    [ "$(ls -A "$stage/t30-deferred.$token" | sort | tr '\n' ' ')" = "binding consumed " ] \
-      || { echo "$h: degraded Stop staged success state: $(ls -A "$stage/t30-deferred.$token")"; return 1; }
-    [[ "$output" == *"no receipt recorded"* ]] || { echo "$h: $output"; return 1; }
   done
 }
 
@@ -844,61 +822,23 @@ EOF
   make_checks_unrunnable
   local h
   for h in claude codex pi antigravity; do
+    reset_fail_counters
     run_harness "$h" '{"last_assistant_message":"All done."}'
     if [ "$h" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
     printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:")) and (.reason | test("dependencies not installed"))' >/dev/null \
       || { echo "$h: $status $output"; return 1; }
-    [[ "$output" != *"CLAUDE.md:43"* && "$output" != *"dod-receipt"* ]] || { echo "$h: stale marker text: $output"; return 1; }
+    [[ "$output" != *"CLAUDE.md:43"* ]] || { echo "$h: stale text: $output"; return 1; }
   done
-}
-
-# =========================================================================
-# Markers are inert: neither required nor accepted.
-# =========================================================================
-
-@test "markers inert: a filled marker in last_assistant_message does not satisfy the gate" {
-  seed_todos_none
-  make_dirty_code
-  make_checks_unrunnable
-  local h payload
-  payload=$(jq -nc --arg m "$MARKER_MSG" '{last_assistant_message: $m}')
-  for h in claude codex pi antigravity; do
-    run_harness "$h" "$payload"
-    printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null \
-      || { echo "$h: marker satisfied the gate: $status $output"; return 1; }
-  done
-}
-
-@test "markers inert: a filled marker in the transcript does not satisfy the gate" {
-  seed_todos_none
-  make_dirty_code
-  make_checks_unrunnable
-  local tx="$BATS_TEST_TMPDIR/transcript.jsonl" h payload
-  write_transcript_with_marker "$tx"
-  payload=$(jq -nc --arg t "$tx" --arg m "$MARKER_MSG" '{transcript_path: $t, last_assistant_message: $m}')
-  for h in claude codex; do
-    run_harness "$h" "$payload"
-    printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null \
-      || { echo "$h: transcript marker satisfied the gate: $status $output"; return 1; }
-  done
-}
-
-@test "markers inert: hook-run checks pass with no follow-ups marker and no advisory" {
-  seed_todos_none
-  make_dirty_code
-  make_checks_passing
-  run_harness claude '{"last_assistant_message":"Done, no receipt comment, no follow-ups comment."}'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ] || { echo "unexpected advisory: $output"; return 1; }
 }
 
 # =========================================================================
 # Unchanged waivers.
 # =========================================================================
 
-@test "receipts: clean tree → pass (0), never reaches receipts gate" {
+@test "receipts: clean tree verified at HEAD → pass (0), never reaches receipts gate" {
   seed_todos_none
   make_checks_unrunnable
+  write_record ""
   run bash "$HOOK" <<<'{}'
   assert_no_block
 }
@@ -907,6 +847,7 @@ EOF
   seed_todos_none
   make_dirty_docs
   make_checks_unrunnable
+  seed_last_verified
   run bash "$HOOK" <<<'{}'
   assert_no_block
 }

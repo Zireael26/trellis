@@ -31,9 +31,10 @@ for name in corpus.input_hashes(source):
 # The warn budget lives in the include compiled from core-rules/hooks/rules/reread.json.
 guard = negative / 'core-rules/hooks/lib/guard-rules.sh'
 text = guard.read_text()
-assert text.count('    *) GR_BUDGET=2 ;;') == 1
-guard.write_text(text.replace('    *) GR_BUDGET=2 ;;', '    *) GR_BUDGET=99 ;;'))
-(evidence / 'business-mutation.txt').write_text('Claude actual guard: L3 BUDGET=2 -> BUDGET=99; third attempt must no longer deny.\n')
+# Spec 087 T17: one flat budget, no per-level arms.
+assert text.count('\n  GR_BUDGET=2\n') == 1
+guard.write_text(text.replace('\n  GR_BUDGET=2\n', '\n  GR_BUDGET=99\n'))
+(evidence / 'business-mutation.txt').write_text('Claude actual guard: flat BUDGET=2 -> BUDGET=99; third attempt must no longer deny.\n')
 PY
   # Negative actual-adapter behavior MUST be observed before the first green run.
   run "$PYTHON" "$EVIDENCE/mutated-source/scripts/harness-conformance.py" \

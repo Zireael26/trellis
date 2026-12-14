@@ -4,7 +4,7 @@
 # Output: a single verdict block as defined in SKILL.md.
 #
 # --mode (default merge) controls PR-shape downgrade (DL-P7-02): at push, a
-# FAIL in the PR-shape gates (PR hygiene, Docs discipline, Analyze) is remapped
+# FAIL in the PR-shape gates (PR hygiene, Docs discipline) is remapped
 # to WARN so a WIP push is not blocked on shape. The always-hard gates
 # (Secrets, Bypass markers, Tests, Security) NEVER downgrade at any mode. At
 # merge the verdict is strict — no downgrade. A MISSING --mode resolves to merge
@@ -49,6 +49,8 @@ set -uo pipefail
 unset BASH_ENV ENV
 # Tests scope/receipt inputs are gate-owned, never caller-supplied.
 unset PG_TESTS_BASE PG_TESTS_HEAD PG_TESTS_RECEIPT_FILE
+_pg_fast_eligible_remote="${PG_FAST_PUSH_ELIGIBLE_REMOTE:-}"
+unset PG_FAST_PUSH_ELIGIBLE_REMOTE
 
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/common.sh
@@ -72,30 +74,51 @@ set +e
 # are --range=<gitspec>, --base=<ref> (spec 067), --mode=push|merge and
 # --target=main.
 pg_usage() {
-  printf 'Usage: run-all.sh [--range=<gitspec> | --base=<ref>] [--mode=push|merge] [--target=main]\n'
+  printf 'Usage: run-all.sh [--range=<gitspec> | --base=<ref>] [--mode=push|merge|checks|review] [--branch=<name>] [--target=main]\n'
   printf '\n'
   printf '  --range=<gitspec>  commit range to gate, used verbatim\n'
-  printf '  --base=<ref>       gate merge-base(<ref>, HEAD)..HEAD. Merge mode needs\n'
-  printf '                     --range or --base and takes no default; in push mode\n'
-  printf '                     with neither flag the diff-base resolver\n'
+  printf '  --base=<ref>       gate merge-base(<ref>, HEAD)..HEAD. Merge, checks and\n'
+  printf '                     review modes need --range or --base and take no default;\n'
+  printf '                     in push mode with neither flag the diff-base resolver\n'
   printf '                     (lib/diff-base.sh) picks the base; if it cannot,\n'
   printf '                     every commit not on local main (else master) is\n'
   printf '                     gated, else the run refuses (never HEAD~1..HEAD)\n'
-  printf '  --mode=push|merge  verdict strictness (default merge when the flag is\n'
+  printf '  --mode=push|merge|checks|review\n'
+  printf '                     verdict strictness (default merge when the flag is\n'
   printf '                     absent; any other value is refused, not remapped)\n'
+  printf '  --branch=<name>    branch name forwarded to check-pr.sh on detached checkouts\n'
   printf '  --target=main      the push targets main/master (set by pre-push): a\n'
   printf '                     gate-config change is BLOCKED, approved or not\n'
+  printf '  --fast-eligible=<remote>\n'
+  printf '                     pre-push proved a non-default branch push to <remote>;\n'
+  printf '                     cross-checked live against git ls-remote --symref\n'
+  printf '  --skip-review      render the merge-mode Review row n/a: for pre-PR local\n'
+  printf '                     acceptance (herdr-foreman accept-branch) only; a PR\n'
+  printf '                     merge never passes it\n'
   printf '  --tag-push         full Tests unless a verified release tag can reuse\n'
   printf '  --release-tag=REF:OID  pushed tag identity; reverified by Tests\n'
+  printf '  --config-base=left read gate config from the left side of an a...b range\n'
   printf '  -h, --help         print this and exit without running any gate\n'
 }
-_pg_range=""; _pg_base=""
+_pg_range=""; _pg_base=""; _pg_branch=""
 _pg_tag_args=()
+# --config-base=left: for an a...b range, read gate config from a (the live
+# default tip the merge queue builds on) instead of merge-base(a, b). The diff
+# and the approvals still follow the range. Only the flag sets it.
+unset PG_CONFIG_BASE_SIDE
 for arg in "$@"; do
   case "$arg" in
     -h|--help)
       pg_usage
       exit 0
+      ;;
+    --config-base=left)
+      PG_CONFIG_BASE_SIDE=left
+      export PG_CONFIG_BASE_SIDE
+      ;;
+    --config-base=*)
+      printf 'run-all.sh: unknown --config-base value: %s (supported: left)\n' "${arg#--config-base=}" >&2
+      exit 2
       ;;
     --mode=*)
       # Validate the VALUE, not just the shape. pg_parse_mode resolves any
@@ -103,16 +126,32 @@ for arg in "$@"; do
       # a typo should be reported, not reinterpreted. Supported values are
       # exactly those documented in the usage line and the header comment.
       case "${arg#--mode=}" in
-        push|merge) ;;
+        push|merge|checks|review) ;;
         *)
-          printf 'run-all.sh: unknown --mode value: %s (supported: push, merge)\n' "${arg#--mode=}" >&2
+          printf 'run-all.sh: unknown --mode value: %s (supported: push, merge, checks, review)\n' "${arg#--mode=}" >&2
           pg_usage >&2
           exit 2
           ;;
       esac
       ;;
+    --branch=*)
+      if [ -z "${arg#--branch=}" ]; then
+        printf 'run-all.sh: --branch= requires a branch name\n' >&2
+        pg_usage >&2
+        exit 2
+      fi
+      _pg_branch="${arg#--branch=}"
+      ;;
+    --fast-eligible=*)
+      if [ -z "${arg#--fast-eligible=}" ]; then
+        printf 'run-all.sh: --fast-eligible= requires a remote name\n' >&2
+        pg_usage >&2
+        exit 2
+      fi
+      _pg_fast_eligible_remote="${arg#--fast-eligible=}"
+      ;;
     --tag-push|--release-tag=*) _pg_tag_args+=("$arg") ;;
-    --target=main) ;;
+    --target=main|--skip-review) ;;
     --target=*)
       printf 'run-all.sh: unknown --target value: %s (supported: main)\n' "${arg#--target=}" >&2
       pg_usage >&2
@@ -145,8 +184,10 @@ done
 PG_MODE="$(pg_parse_mode "$@")"
 export PG_MODE
 PG_TARGET_MAIN=false
+PG_SKIP_REVIEW=false
 for arg in "$@"; do
   [ "$arg" != --target=main ] || PG_TARGET_MAIN=true
+  [ "$arg" != --skip-review ] || PG_SKIP_REVIEW=true
 done
 # Coordinator ruling 1.3.11 (fail-closed merge range): merge mode never
 # defaults a range. Without an explicit --range or --base a scratch clone with
@@ -156,8 +197,8 @@ done
 # NEEDS-CHANGES warn, so only 1 fails the push closed. --base satisfies it
 # (spec 067: pr-gate-shiftleft passes --base=<PR base>); any explicit --range
 # is unaffected in either mode.
-if [ "$PG_MODE" = merge ] && [ -z "$_pg_range" ] && [ -z "$_pg_base" ]; then
-  printf 'merge mode requires --range/--base\n' >&2
+if [ "$PG_MODE" != push ] && [ -z "$_pg_range" ] && [ -z "$_pg_base" ]; then
+  printf '%s mode requires --range/--base\n' "$PG_MODE" >&2
   exit 1
 fi
 # Spec 067: resolve once in this shell, so every row and the receipt printed
@@ -193,15 +234,85 @@ fi
 # A refusal that still renders a verdict: callers treat a passing rc without an
 # Overall line as a failure, so every early BLOCKED carries one.
 pg_blocked_verdict() {
-  printf "## process-gate verdict (mode=%s)\n\n%s\n\nOverall: BLOCKED\n\n" "$PG_MODE" "$1"
+  local blocked_label="BLOCKED"
+  case "$PG_MODE" in
+    checks) blocked_label="CHECKS (BLOCKED)" ;;
+    review) blocked_label="REVIEW (BLOCKED)" ;;
+  esac
+  printf "## process-gate verdict (mode=%s)\n\n%s\n\nOverall: %s\n\n" "$PG_MODE" "$1" "$blocked_label"
   exit 1
 }
 
 # Config comes from the range BASE as data, never from the tree under review:
-# a range cannot loosen the gate that judges it.
+# a range cannot loosen the gate that judges it. PROCESS_GATE_SPLIT defaults to
+# 0 and cannot be forced on from the caller's environment.
+unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
 PG_CONFIG_ERROR=""
 pg_load_config --range="$RANGE" >/dev/null ||
   pg_blocked_verdict "${PG_CONFIG_ERROR:-process-gate local config did not load}"
+
+# pg_verify_fast_eligible_remote <dir> <remote>: verify <remote> is a configured
+# remote whose local refs/remotes/<remote>/HEAD symbolic-ref matches live
+# `git ls-remote --symref <remote> HEAD`. Any missing ref, unconfigured URL or
+# mismatch fails closed (returns 1) so the fast push profile cannot activate.
+PG_VERIFY_DEFAULT_COMMIT=""
+pg_verify_fast_eligible_remote() {
+  local dir="$1" remote="$2" local_sym="" local_branch="" ls_out="" live_branch="" live_tip="" line=""
+  PG_VERIFY_DEFAULT_COMMIT=""
+  [ -n "$remote" ] || return 1
+  git -C "$dir" remote get-url "$remote" >/dev/null 2>&1 || return 1
+  local_sym="$(git -C "$dir" symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)" || return 1
+  git -C "$dir" rev-parse -q --verify "${local_sym}^0" >/dev/null 2>&1 || return 1
+  local_branch="${local_sym#"refs/remotes/$remote/"}"
+  [ -n "$local_branch" ] && [ "$local_branch" != "$local_sym" ] || return 1
+  ls_out="$(git -C "$dir" ls-remote --symref "$remote" HEAD 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      'ref: refs/heads/'*$'\tHEAD')
+        live_branch="${line#ref: refs/heads/}"
+        live_branch="${live_branch%$'\tHEAD'}"
+        ;;
+      *$'\tHEAD')
+        live_tip="${line%$'\tHEAD'}"
+        ;;
+    esac
+  done <<< "$ls_out"
+  [ -n "$live_branch" ] && [ "$live_branch" = "$local_branch" ] || return 1
+  if [ -n "$live_tip" ] && git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null; then
+    PG_VERIFY_DEFAULT_COMMIT="$live_tip"
+  else
+    PG_VERIFY_DEFAULT_COMMIT="$(git -C "$dir" rev-parse -q --verify "${local_sym}^{commit}" 2>/dev/null)" || return 1
+  fi
+  [ -n "$PG_VERIFY_DEFAULT_COMMIT" ]
+}
+
+# pg_check_split_at_commit <commit>: return 0 iff local.config.sh at <commit>
+# parses cleanly as data and sets PROCESS_GATE_SPLIT=1.
+pg_check_split_at_commit() {
+  local commit="$1"
+  [ -n "$commit" ] || return 1
+  (
+    unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
+    pg_load_config --range="$commit..$commit" >/dev/null 2>&1 &&
+      [ "${PROCESS_GATE_SPLIT:-0}" = "1" ]
+  )
+}
+
+PG_FAST_PUSH=false
+PG_SPLIT_BASE_COMMIT=""
+if [ "${PROCESS_GATE_SPLIT:-0}" = "1" ] && [ "$PG_MODE" = push ] &&
+   [ "${#_pg_tag_args[@]}" -eq 0 ] && [ "$PG_TARGET_MAIN" = false ] &&
+   pg_verify_fast_eligible_remote "$PROJECT_DIR" "$_pg_fast_eligible_remote" &&
+   pg_check_split_at_commit "$PG_VERIFY_DEFAULT_COMMIT"; then
+  PG_FAST_PUSH=true
+  PG_SPLIT_BASE_COMMIT="$PG_VERIFY_DEFAULT_COMMIT"
+  # Authoritative fast-push settings come from the remote default tip, never
+  # from a PR branch's own earlier push!
+  unset PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
+  pg_load_config --range="$PG_SPLIT_BASE_COMMIT..$PG_SPLIT_BASE_COMMIT" >/dev/null ||
+    pg_blocked_verdict "${PG_CONFIG_ERROR:-process-gate default-tip config did not load}"
+  PG_FAST_PUSH_START="$(python3 -I -c 'import time; print(f"{time.time():.3f}")' 2>/dev/null || date +%s)"
+fi
 
 # pg_audit_dir_values: read a security-gate local config on stdin with the
 # security gate's own data grammar (run-diff.sh parse_config_data): blank and
@@ -285,9 +396,9 @@ unset _rel _rc _content _values _v
 
 # Bash 3.2 compatibility: parallel arrays instead of associative arrays.
 # idx: 0 PR hygiene, 1 Secrets, 2 Bypass markers, 3 Tests & coverage,
-#      4 Docs discipline, 5 Stack profile, 6 Security (diff), 7 Analyze,
-#      8 Anti-slop.
-LABELS=("PR hygiene" "Secrets" "Bypass markers" "Tests & coverage" "Docs discipline" "Stack profile" "Security (diff)" "Analyze" "Anti-slop")
+#      4 Docs discipline, 5 Stack profile, 6 Security (diff),
+#      8 Anti-slop (idx 7 retired with Analyze).
+LABELS=("PR hygiene" "Secrets" "Bypass markers" "Tests & coverage" "Docs discipline" "Stack profile" "Security (diff)" "" "Anti-slop")
 RESULTS=("" "" "" "" "" "" "" "" "")
 FINDINGS=("" "" "" "" "" "" "" "" "")
 
@@ -303,8 +414,8 @@ set_result() {
 # profile (5) is set inline (not via run_gate) and keeps its validator verdict.
 pg_is_pr_shape_idx() {
   case "$1" in
-    0|4|7) return 0 ;;
-    *)     return 1 ;;
+    0|4) return 0 ;;
+    *)   return 1 ;;
   esac
 }
 
@@ -320,8 +431,12 @@ run_gate() {
     *) status="fail" ;;
   esac
   # Mode-aware downgrade: at push, a PR-shape FAIL becomes WARN. Never at merge,
-  # never for the always-hard gates. Keyed on idx membership + PG_MODE only.
-  if [ "$status" = "fail" ] && [ "$PG_MODE" = "push" ] && pg_is_pr_shape_idx "$idx"; then
+  # never for the always-hard gates. Keyed on idx membership + PG_MODE, except
+  # that AI attribution (check-pr's "ai-attribution:" findings) is not PR shape:
+  # it stays a push failure, so a commit made with the commit-msg hook skipped
+  # cannot reach the remote (merge never re-reads commits).
+  if [ "$status" = "fail" ] && [ "$PG_MODE" = "push" ] && pg_is_pr_shape_idx "$idx" &&
+     ! { [ "$idx" = 0 ] && printf '%s\n' "$out" | grep -q '^  ai-attribution: '; }; then
     status="warn"
     out="${out}"$'\n'"  [process-gate] mode=push: PR-shape FAIL downgraded to WARN (would BLOCK at merge)"
   fi
@@ -645,146 +760,15 @@ gate_config_changes() {
 }
 
 # gate_config_approval <head-sha>: the merge-mode approval for a range that
-# changes gate config — a line `gate-config-approved: <head-sha>` in a comment
-# or non-dismissed review on the one open PR whose head is <head-sha>,
-# authored by the repository OWNER, all read via gh. For an ORGANIZATION-owned
-# repo the owner login can never author a comment, so an approval line from an
-# author whose repo permission is admin is accepted instead (looked up live
-# via gh; any lookup failure fails closed). User-owned repos keep the exact
-# owner-login rule. The open-PR search is
-# complete or refused (a full page may be truncated), and the chosen PR's
-# state and head are re-checked when its bodies are read. Only the owner (or
-# an org admin) may post the line; no agent posts or scripts it. Sets
-# APPROVAL_PR, APPROVAL_AUTHOR, APPROVAL_PERMISSION and APPROVAL_LINE, or
-# APPROVAL_REASON on failure. There is
-# no override.
-# approval_repo_permission <nameWithOwner> <login>: print the login's repo
-# permission as reported by gh (empty on any lookup failure); succeed iff
-# the lookup itself worked. Callers compare against admin and fail closed.
-approval_repo_permission() {
-  local perm
-  perm="$(cd "$PROJECT_DIR" && gh api "repos/$1/collaborators/$2/permission" --jq '.permission // empty' 2>/dev/null)" || return 1
-  printf '%s' "$perm"
-}
-
+# changes gate config — `gate-config-approved: <head-sha>` from the repo owner
+# (or an org admin) on the one open PR at that head (pg_owner_approval in
+# lib/common.sh). Sets APPROVAL_PR, APPROVAL_AUTHOR, APPROVAL_PERMISSION and
+# APPROVAL_LINE, or APPROVAL_REASON on failure. There is no override.
 gate_config_approval() {
-  local head="$1" owner otype nwo oinfo rest listing total prs view first lines author line other="" limit=1000 perm
-  local re='^[[:space:]]*gate-config-approved:[[:space:]]*([0-9a-f]+)[[:space:]]*$'
-  local need="gate config changed in range: merge requires gate-config-approved: $head from the repo owner on the PR"
-  if ! command -v gh >/dev/null 2>&1; then
-    APPROVAL_REASON="$need; gh is unavailable"
-    return 1
-  fi
-  # jq -r prints a missing login as "null", which would let an unreadable
-  # owner match a deleted (null) comment author: missing fields default to
-  # "" (never the literal string "null"), and an empty owner refuses
-  # below; the author read keeps a sentinel no login can spell.
-  owner=""; otype=""; nwo=""
-  if oinfo="$(cd "$PROJECT_DIR" && gh repo view --json owner,nameWithOwner \
-    --jq '"\(.owner.login // "")\t\(.owner.type // "")\t\(.nameWithOwner // "")"' 2>/dev/null)"; then
-    owner="${oinfo%%$'\t'*}"; rest="${oinfo#*$'\t'}"
-    otype="${rest%%$'\t'*}"
-    nwo="${rest#*$'\t'}"
-  fi
-  if [ -z "$owner" ]; then
-    APPROVAL_REASON="$need; gh could not read the repo owner"
-    return 1
-  fi
-  # gh repo view queries GraphQL RepositoryOwner, which only exposes {id, login}
-  # and omits .owner.type. Resolve the owner type from the REST repo endpoint
-  # whenever gh repo view did not supply one; fail closed on lookup failure
-  # when nameWithOwner is known so Organization repos are never misclassified
-  # as User-owned.
-  if [ -z "$otype" ]; then
-    if [ -n "$nwo" ]; then
-      if ! otype="$(cd "$PROJECT_DIR" && gh api "repos/$nwo" --jq '.owner.type // empty' 2>/dev/null)" || [ -z "$otype" ]; then
-        APPROVAL_REASON="$need; gh could not read the repo owner type"
-        return 1
-      fi
-    else
-      otype="User"
-    fi
-  fi
-  case "$otype" in
-    User) ;;
-    Organization) ;;
-    *) APPROVAL_REASON="$need; unknown repo owner type $otype"
-       return 1 ;;
-  esac
-  listing="$(cd "$PROJECT_DIR" && gh pr list --state open --search "$head" --limit "$limit" \
-    --json number,headRefOid,state \
-    --jq "\"\(length)\t\" + ([.[] | select(.headRefOid == \"$head\" and .state == \"OPEN\") | .number | tostring] | join(\" \"))" \
-    2>/dev/null)" || listing=""
-  total="${listing%%$'\t'*}"
-  prs="${listing#*$'\t'}"
-  case "$total" in
-    ''|*[!0-9]*)
-      APPROVAL_REASON="$need; gh could not list open PRs"
-      return 1
-      ;;
-  esac
-  if [ "$total" -ge "$limit" ]; then
-    APPROVAL_REASON="$need; the open-PR search returned $total results and may be truncated"
-    return 1
-  fi
-  case "$prs" in
-    ''|*[!0-9]*)
-      APPROVAL_REASON="$need; no single open PR has head $head"
-      return 1
-      ;;
-  esac
-  APPROVAL_PR="$prs"
-  # First row "<state>\t<head>", then one "<author>\t<line>" row per body line
-  # of every comment and non-dismissed review.
-  if ! view="$(cd "$PROJECT_DIR" && gh pr view "$prs" --json state,headRefOid,comments,reviews \
-    --jq '"\(.state)\t\(.headRefOid)", ((.comments[], (.reviews[] | select(.state != "DISMISSED"))) | (.author.login // "(deleted)") as $a | (.body // "") | split("\n")[] | "\($a)\t\(.)")' 2>/dev/null)"; then
-    APPROVAL_REASON="$need; gh could not read PR #$prs"
-    return 1
-  fi
-  first="${view%%$'\n'*}"
-  lines=""
-  case "$view" in
-    *$'\n'*) lines="${view#*$'\n'}" ;;
-  esac
-  if [ "$first" != "OPEN"$'\t'"$head" ]; then
-    APPROVAL_REASON="$need; PR #$prs is no longer open at head $head"
-    return 1
-  fi
-  while IFS=$'\t' read -r author line; do
-    line="${line%$'\r'}"
-    [[ "$line" =~ $re ]] || continue
-    line="${line#"${line%%[![:space:]]*}"}"
-    if [ "${BASH_REMATCH[1]}" = "$head" ]; then
-      if [ "$author" = "$owner" ]; then
-        APPROVAL_AUTHOR="$author"
-        APPROVAL_PERMISSION="owner"
-        APPROVAL_LINE="$line"
-        return 0
-      fi
-      if [ "$otype" = Organization ]; then
-        if [ -n "$nwo" ] && perm="$(approval_repo_permission "$nwo" "$author")" && [ "$perm" = admin ]; then
-          APPROVAL_AUTHOR="$author"
-          APPROVAL_PERMISSION="$perm"
-          APPROVAL_LINE="$line"
-          return 0
-        elif [ -n "${perm:-}" ]; then
-          other="$author (permission $perm, need admin): \"$line\""
-        else
-          other="$author (permission lookup failed): \"$line\""
-        fi
-      else
-        other="$author (not the repo owner $owner): \"$line\""
-      fi
-    else
-      other="$author for another SHA: \"$line\""
-    fi
-  done <<< "$lines"
-  if [ -n "$other" ]; then
-    APPROVAL_REASON="$need; PR #$prs has an approval by $other"
-  else
-    APPROVAL_REASON="$need; PR #$prs carries no approval line"
-  fi
-  return 1
+  # shellcheck source=lib/pr.sh
+  . "$SKILL_DIR/scripts/lib/pr.sh"
+  pg_owner_approval "$1" '^[[:space:]]*gate-config-approved:[[:space:]]*([0-9a-f]+)[[:space:]]*$' \
+    "gate config changed in range: merge requires gate-config-approved: $1 from the repo owner on the PR"
 }
 
 PROJECT_PHYS="$(cd -P "$PROJECT_DIR" 2>/dev/null && pwd -P)" ||
@@ -866,7 +850,7 @@ if [ -n "$CONFIG_CHANGES" ]; then
   if [ "$PG_TARGET_MAIN" = true ]; then
     pg_blocked_verdict "gate config changed in range: a push that targets main/master cannot change gate config, approved or not; merge it through its PR"
   fi
-  if [ "$PG_MODE" = merge ]; then
+  if [ "$PG_MODE" = merge ] || [ "$PG_MODE" = review ]; then
     APPROVAL_PR="" APPROVAL_AUTHOR="" APPROVAL_PERMISSION="" APPROVAL_LINE="" APPROVAL_REASON=""
     pg_unshadow
     gate_config_approval "$HEAD_SHA" || pg_blocked_verdict "$APPROVAL_REASON"
@@ -986,67 +970,190 @@ pg_run_slop_row() {
 
 # Launch all independent read-only static rows concurrently, wait for completion,
 # and collect their outputs into RESULTS/FINDINGS in exact deterministic order.
+_pg_pr_args=()
+[ -z "$_pg_branch" ] || _pg_pr_args+=("--branch=$_pg_branch")
+
 trap 'pg_cleanup_all; exit 130' INT
 trap 'pg_cleanup_all; exit 143' TERM
-pg_spawn_gate 0 "$SKILL_DIR/scripts/check-pr.sh"
-pg_spawn_gate 1 "$SKILL_DIR/scripts/check-secrets.sh"
-pg_spawn_gate 2 "$SKILL_DIR/scripts/check-bypass.sh"
-pg_spawn_gate 4 "$SKILL_DIR/scripts/check-docs.sh"
-
-(
-  pg_run_stack_row
-  pg_write_row_scratch 5 "${RESULTS[5]}" "${FINDINGS[5]}"
-) &
-PG_ROW_PIDS+=("$!")
-
-# Security (diff) (idx 6) — always-hard. Adapter wraps security-gate run-diff.sh.
-# A push that targets main/master is passed on: run-diff refuses a change to
-# its own gate config there, approved or not.
-if [ "$PG_TARGET_MAIN" = true ]; then
-  pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" --target=main
+if [ "$PG_MODE" = checks ]; then
+  set_result 0 "n/a" "PR hygiene: skipped in mode=checks (evaluated in mode=review)"
+  pg_spawn_gate 1 "$SKILL_DIR/scripts/check-secrets.sh"
+  pg_spawn_gate 2 "$SKILL_DIR/scripts/check-bypass.sh"
+  pg_spawn_gate 4 "$SKILL_DIR/scripts/check-docs.sh"
+  (
+    pg_run_stack_row
+    pg_write_row_scratch 5 "${RESULTS[5]}" "${FINDINGS[5]}"
+  ) &
+  PG_ROW_PIDS+=("$!")
+  if [ "$PG_TARGET_MAIN" = true ]; then
+    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" --target=main
+  else
+    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh"
+  fi
+  (
+    pg_run_slop_row
+    pg_write_row_scratch 8 "${RESULTS[8]}" "${FINDINGS[8]}"
+  ) &
+  PG_ROW_PIDS+=("$!")
+  _pg_static_collect=(1 2 4 5 6 8)
+elif [ "$PG_MODE" = review ]; then
+  pg_spawn_gate 0 "$SKILL_DIR/scripts/check-pr.sh" ${_pg_pr_args[@]+"${_pg_pr_args[@]}"}
+  for _pg_skip_idx in 1 2 4 5 6 8; do
+    set_result "$_pg_skip_idx" "n/a" "${LABELS[$_pg_skip_idx]}: skipped in mode=review (evaluated in mode=checks)"
+  done
+  unset _pg_skip_idx
+  _pg_static_collect=(0)
+elif [ "$PG_FAST_PUSH" = true ]; then
+  # Fast push profile (W15, split on): PR hygiene, secrets, conflict/bypass
+  # markers. Heavy security diff, docs, stack validators and anti-slop
+  # run in the laptop merge check (--mode=checks) instead.
+  pg_spawn_gate 0 "$SKILL_DIR/scripts/check-pr.sh" ${_pg_pr_args[@]+"${_pg_pr_args[@]}"}
+  pg_spawn_gate 1 "$SKILL_DIR/scripts/check-secrets.sh"
+  pg_spawn_gate 2 "$SKILL_DIR/scripts/check-bypass.sh"
+  for _pg_skip_idx in 4 5 6 8; do
+    set_result "$_pg_skip_idx" "n/a" "${LABELS[$_pg_skip_idx]}: skipped in fast push profile (evaluated in merge check)"
+  done
+  unset _pg_skip_idx
+  _pg_static_collect=(0 1 2)
 else
-  pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh"
+  pg_spawn_gate 0 "$SKILL_DIR/scripts/check-pr.sh" ${_pg_pr_args[@]+"${_pg_pr_args[@]}"}
+  pg_spawn_gate 1 "$SKILL_DIR/scripts/check-secrets.sh"
+  pg_spawn_gate 2 "$SKILL_DIR/scripts/check-bypass.sh"
+  pg_spawn_gate 4 "$SKILL_DIR/scripts/check-docs.sh"
+
+  (
+    pg_run_stack_row
+    pg_write_row_scratch 5 "${RESULTS[5]}" "${FINDINGS[5]}"
+  ) &
+  PG_ROW_PIDS+=("$!")
+
+  # Security (diff) (idx 6) — always-hard. Adapter wraps security-gate run-diff.sh.
+  # A push that targets main/master is passed on: run-diff refuses a change to
+  # its own gate config there, approved or not.
+  if [ "$PG_TARGET_MAIN" = true ]; then
+    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" --target=main
+  else
+    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh"
+  fi
+
+  (
+    pg_run_slop_row
+    pg_write_row_scratch 8 "${RESULTS[8]}" "${FINDINGS[8]}"
+  ) &
+  PG_ROW_PIDS+=("$!")
+  _pg_static_collect=(0 1 2 4 5 6 8)
 fi
 
-# Analyze (idx 7) — PR-shape (downgrades at push). Adapter never exits 1.
-pg_spawn_gate 7 "$SKILL_DIR/scripts/check-analyze.sh"
-
-(
-  pg_run_slop_row
-  pg_write_row_scratch 8 "${RESULTS[8]}" "${FINDINGS[8]}"
-) &
-PG_ROW_PIDS+=("$!")
-
-for _pg_pid in "${PG_ROW_PIDS[@]}"; do
+for _pg_pid in ${PG_ROW_PIDS[@]+"${PG_ROW_PIDS[@]}"}; do
   wait "$_pg_pid"
 done
 PG_ROW_PIDS=()
 trap - INT TERM
 
-for _pg_static_idx in 0 1 2 4 5 6 7 8; do
+for _pg_static_idx in "${_pg_static_collect[@]}"; do
   pg_collect_row_scratch "$_pg_static_idx"
 done
-unset _pg_pid _pg_static_idx
+unset _pg_pid _pg_static_idx _pg_static_collect
+
+# Review tier (spec 087 W4, W8), merge and review modes: check-review.sh computes the
+# tier from the changed paths and requires the head's verdicts and, on high,
+# the owner's approval. A missing script fails the row, like every other row.
+# A push that targets the default branch (--target=main) has no PR to review;
+# pre-push already refuses it unless the owner allowed that push.
+PG_REVIEW_RESULT=""
+PG_REVIEW_FINDINGS=""
+# The Review row may be left out only when no PR exists. A merge-mode run
+# that would leave it out (--skip-review for local acceptance, or a push that
+# targets the default branch) first asks gh for open PRs at the gated head; gh
+# resolves the repo itself (GH_REPO, then any GitHub remote, whatever its
+# name). One or more open PRs mean the row runs whatever was passed. Only a
+# lookup that succeeds and finds none renders n/a; anything else (no lib/pr.sh,
+# no gh, no GitHub remote gh can use, an unresolvable head, a truncated
+# search) fails the row closed.
+_pg_review_skip=""
+_pg_skip_note=""
+if [ "$PG_MODE" = merge ] && { [ "$PG_SKIP_REVIEW" = true ] || [ "$PG_TARGET_MAIN" = true ]; }; then
+  _pg_skip_why="--skip-review"
+  [ "$PG_TARGET_MAIN" != true ] || _pg_skip_why="push to the default branch"
+  _pg_skip_head=""
+  if [ ! -f "$SKILL_DIR/scripts/lib/pr.sh" ] || ! . "$SKILL_DIR/scripts/lib/pr.sh" ||
+     ! declare -F pg_open_pr_at_head >/dev/null; then
+    _pg_review_skip=lookup-failed
+    _pg_skip_note="$_pg_skip_why: lib/pr.sh is missing or did not load; cannot tell whether a PR exists"
+  elif ! _pg_skip_head="$(pg_range_head "$PROJECT_DIR" "$RANGE" 2>/dev/null)" || [ -z "$_pg_skip_head" ]; then
+    _pg_review_skip=lookup-failed
+    _pg_skip_note="$_pg_skip_why: cannot resolve the head of $RANGE to look for an open PR"
+  elif pg_open_pr_at_head "$_pg_skip_head"; then
+    _pg_skip_note="$_pg_skip_why ignored: PR #$PG_PR_NUMBER is open at head $_pg_skip_head; the Review row runs"
+  else
+    case "$PG_PR_REASON" in
+      "no open PR has head "*)
+        _pg_review_skip=no-pr ;;
+      [0-9]*" open PRs have head "*)
+        _pg_skip_note="$_pg_skip_why ignored: $PG_PR_REASON; the Review row runs" ;;
+      *)
+        _pg_review_skip=lookup-failed
+        _pg_skip_note="$_pg_skip_why: $PG_PR_REASON; cannot tell whether a PR exists" ;;
+    esac
+  fi
+  [ -z "$_pg_skip_note" ] || printf '%s\n\n' "$_pg_skip_note"
+fi
+if [ "$PG_MODE" = merge ] && [ "$_pg_review_skip" = lookup-failed ]; then
+  PG_REVIEW_RESULT="fail"
+  PG_REVIEW_FINDINGS="fail Review: $_pg_skip_note"
+elif [ "$PG_MODE" = merge ] && [ "$_pg_review_skip" = no-pr ]; then
+  PG_REVIEW_RESULT="n/a"
+  PG_REVIEW_FINDINGS="Review: not run ($_pg_skip_why: gh found no open PR at head $_pg_skip_head)"
+elif { [ "$PG_MODE" = merge ] || [ "$PG_MODE" = review ]; } && [ ! -f "$SKILL_DIR/scripts/check-review.sh" ]; then
+  PG_REVIEW_RESULT="fail"
+  PG_REVIEW_FINDINGS="fail Review: validator not found at scripts/check-review.sh — re-run the skill rollout"
+elif [ "$PG_MODE" = merge ] || [ "$PG_MODE" = review ]; then
+  _pg_rev_out="$(env -u BASH_ENV -u ENV bash -p "$SKILL_DIR/scripts/check-review.sh" --range="$RANGE" 2>&1)"
+  _pg_rev_rc=$?
+  case "$_pg_rev_rc" in
+    0) PG_REVIEW_RESULT="pass" ;;
+    2) PG_REVIEW_RESULT="warn" ;;
+    *) PG_REVIEW_RESULT="fail" ;;
+  esac
+  PG_REVIEW_FINDINGS="${_pg_skip_note:+$_pg_skip_note
+}$_pg_rev_out"
+  unset _pg_rev_out _pg_rev_rc
+fi
 
 # All cheap rows run before Tests. At push only, an always-hard failure has
 # already refused the push: do not start the battery or imply it passed.
-# Merge still runs every row, and PR-shape warnings never skip Tests.
+# Merge and checks still run every active row; review skips Tests.
 tests_blocked=false
-if [ "$PG_MODE" = push ]; then
-  for i in 1 2 5 6 8; do
-    if [ "${RESULTS[$i]}" = fail ]; then
-      tests_blocked=true
-      break
-    fi
-  done
-fi
-if [ "$tests_blocked" = true ]; then
-  set_result 3 "n/a" "Tests: not run (mode=push: always-hard cheap row failed; battery skipped)"
+if [ "$PG_MODE" = review ]; then
+  set_result 3 "n/a" "Tests: not run (mode=review: evaluated in mode=checks)"
+  tests_scope="not run"
 else
-  _pg_tests_args=("--mode=$PG_MODE")
-  [ "$PG_TARGET_MAIN" != true ] || _pg_tests_args+=(--target=main)
-  [ -n "$_pg_range$_pg_base" ] || _pg_tests_args+=(--docs-policy-default-range)
-  run_gate 3 "$SKILL_DIR/scripts/check-tests.sh" "${_pg_tests_args[@]}" ${_pg_tag_args[@]+"${_pg_tag_args[@]}"}
+  if [ "$PG_MODE" = push ]; then
+    for i in 1 2 5 6 8; do
+      if [ "${RESULTS[$i]}" = fail ]; then
+        tests_blocked=true
+        break
+      fi
+    done
+  fi
+  if [ "$tests_blocked" = true ]; then
+    set_result 3 "n/a" "Tests: not run (mode=push: always-hard cheap row failed; battery skipped)"
+  else
+    _pg_tests_args=("--mode=$PG_MODE")
+    [ "$PG_TARGET_MAIN" != true ] || _pg_tests_args+=(--target=main)
+    [ -n "$_pg_range$_pg_base" ] || _pg_tests_args+=(--docs-policy-default-range)
+    if [ "$PG_FAST_PUSH" = true ]; then
+      _pg_fast_cap="${PROCESS_GATE_PUSH_CAP_SECONDS:-120}"
+      case "$_pg_fast_cap" in
+        [1-9]|[1-9][0-9]|1[01][0-9]|120) ;;
+        *) _pg_fast_cap=120 ;;
+      esac
+      _pg_fast_now="$(python3 -I -c 'import time; print(f"{time.time():.3f}")' 2>/dev/null || date +%s)"
+      _pg_fast_rem="$(python3 -I -c 'import math, sys; r = max(1, int(math.floor(float(sys.argv[1]) - (float(sys.argv[2]) - float(sys.argv[3]))))); print(r)' "$_pg_fast_cap" "$_pg_fast_now" "$PG_FAST_PUSH_START" 2>/dev/null || printf '%s' "$_pg_fast_cap")"
+      _pg_tests_args+=("--fast-push" "--fast-cap=$_pg_fast_rem" "--split-base=$PG_SPLIT_BASE_COMMIT")
+    fi
+    run_gate 3 "$SKILL_DIR/scripts/check-tests.sh" "${_pg_tests_args[@]}" ${_pg_tag_args[@]+"${_pg_tag_args[@]}"}
+  fi
 fi
 
 # Only exact checker findings count; captured command output is indented
@@ -1056,7 +1163,7 @@ pg_tests_scope_records() {
   local line kind n expected='' docs_count=0 child_count=0 bad=0 report=''
   local oid='([0-9a-f]{40}|[0-9a-f]{64})'
   local context_re="^  (tests: docs-policy v1 base=$oid head=$oid policy=$oid paths=([1-9][0-9]*) battery=(not-required|targeted))$"
-  local scope_re='^  Tests: (full|partial|not run|unknown|reused: configured command|narrowed: [1-9][0-9]* selected|no-tests: docs-only|narrowed \((docs-only|release-metadata): [1-9][0-9]* files\))$'
+  local scope_re='^  Tests: (full|partial|not run|unknown|affected \(fast-push\)|deferred \(push-cap\)|reused: configured command|narrowed: [1-9][0-9]* selected|no-tests: docs-only|narrowed \((docs-only|release-metadata): [1-9][0-9]* files\))$'
   docs_policy_record=''
   tests_scope=unknown
   while IFS= read -r line; do
@@ -1079,6 +1186,8 @@ pg_tests_scope_records() {
     report="$report$line"$'\n'
   done <<<"${FINDINGS[3]}"
   case "$tests_scope" in
+    'affected (fast-push)'|'deferred (push-cap)')
+      [ "$PG_FAST_PUSH" = true ] || bad=1 ;;
     'no-tests: docs-only')
       # The existing child receipt has its own provenance, never a docs policy.
       if [ "$child_count" -eq 1 ] && [ "$docs_count" -eq 0 ] && [ "$PG_MODE" = push ]; then
@@ -1105,7 +1214,13 @@ pg_tests_scope_records() {
   fi
   FINDINGS[3]="${report%$'\n'}"
 }
-pg_tests_scope_records
+docs_policy_record=""
+tests_scope="unknown"
+if [ "$PG_MODE" = review ]; then
+  tests_scope="not run"
+else
+  pg_tests_scope_records
+fi
 
 # --- Render verdict --------------------------------------------------------
 glyph() {
@@ -1119,17 +1234,31 @@ glyph() {
 }
 
 overall="MERGEABLE"
-for r in "${RESULTS[@]}"; do
+# idx 7 is always empty (retired with Analyze); "" matches neither fail nor warn.
+for r in "${RESULTS[@]}" ${PG_REVIEW_RESULT:+"$PG_REVIEW_RESULT"}; do
   case "$r" in
     fail) overall="BLOCKED"; break ;;
     warn) [ "$overall" = "MERGEABLE" ] && overall="NEEDS CHANGES" ;;
   esac
 done
+if [ "$PG_MODE" = checks ]; then
+  case "$overall" in
+    MERGEABLE)       overall="CHECKS" ;;
+    "NEEDS CHANGES") overall="CHECKS (NEEDS CHANGES)" ;;
+    BLOCKED)         overall="CHECKS (BLOCKED)" ;;
+  esac
+elif [ "$PG_MODE" = review ]; then
+  case "$overall" in
+    MERGEABLE)       overall="REVIEW" ;;
+    "NEEDS CHANGES") overall="REVIEW (NEEDS CHANGES)" ;;
+    BLOCKED)         overall="REVIEW (BLOCKED)" ;;
+  esac
+fi
 
 printf "## process-gate verdict (mode=%s)\n\n" "$PG_MODE"
 printf "%s\n\n" "$DIFF_BASE_RECEIPT"
 [ "$tests_blocked" != true ] || tests_scope='not run'
-for i in 0 1 2 3 4 5 6 7 8; do
+for i in 0 1 2 3 4 5 6 8; do
   printf "%-18s %s" "${LABELS[$i]}:" "$(glyph "${RESULTS[$i]}")"
   [ "$i" != 3 ] || printf ' — %s' "$tests_scope"
   if [ "$i" -eq 8 ] && [ "${RESULTS[$i]}" = n/a ] &&
@@ -1138,7 +1267,24 @@ for i in 0 1 2 3 4 5 6 7 8; do
   fi
   printf '\n'
 done
-printf "\nOverall: %s\n\nTests: %s\n\n" "$overall" "$tests_scope"
+if [ -n "$PG_REVIEW_RESULT" ]; then
+  printf "%-18s %s\n" "Review:" "$(glyph "$PG_REVIEW_RESULT")"
+fi
+# Security (W6) is its own merge-blocking verdict beside Overall, so a producer
+# can post it as a separate status: tests green never stand in for it. The
+# merge check posts trellis/security from this line (MERGEABLE only).
+case "${RESULTS[6]}" in
+  pass) security_verdict="MERGEABLE" ;;
+  warn) security_verdict="NEEDS CHANGES" ;;
+  n/a) security_verdict="not run" ;;
+  *) security_verdict="BLOCKED" ;;
+esac
+printf "\nOverall: %s\n\nTests: %s\n\nSecurity: %s\n\n" "$overall" "$tests_scope" "$security_verdict"
+if [ "$PG_FAST_PUSH" = true ]; then
+  _pg_fast_end="$(python3 -I -c 'import time; print(f"{time.time():.3f}")' 2>/dev/null || date +%s)"
+  _pg_fast_elapsed="$(python3 -I -c 'import sys; print(f"{max(0.0, float(sys.argv[1]) - float(sys.argv[2])):.3f}")' "$_pg_fast_end" "$PG_FAST_PUSH_START" 2>/dev/null || printf '0.000')"
+  printf 'push-check-timing: elapsed_s=%s cap_s=%s split=1 scope=%s\n\n' "$_pg_fast_elapsed" "${_pg_fast_cap:-120}" "$tests_scope"
+fi
 [ -z "$docs_policy_record" ] || printf '%s\n\n' "$docs_policy_record"
 # Pass rows normally hide checker output. Preserve the bypass check's coverage
 # limitation there; non-pass rows already show it in the Findings section.
@@ -1161,18 +1307,21 @@ if [ "$tests_blocked" = true ]; then
   printf "%s\n\n" "${FINDINGS[3]}"
 fi
 
-if [ "$overall" != "MERGEABLE" ]; then
+if [ "$overall" != "MERGEABLE" ] && [ "$overall" != "CHECKS" ] && [ "$overall" != "REVIEW" ]; then
   printf "## Findings\n\n"
-  for i in 0 1 2 3 4 5 6 7 8; do
+  for i in 0 1 2 3 4 5 6 8; do
     case "${RESULTS[$i]}" in
       pass|n/a) ;;
       *) printf "### %s\n%s\n\n" "${LABELS[$i]}" "${FINDINGS[$i]}" ;;
     esac
   done
+  if [ -n "$PG_REVIEW_RESULT" ] && [ "$PG_REVIEW_RESULT" != "pass" ] && [ "$PG_REVIEW_RESULT" != "n/a" ]; then
+    printf "### Review\n%s\n\n" "$PG_REVIEW_FINDINGS"
+  fi
 fi
 
 case "$overall" in
-  MERGEABLE) exit 0 ;;
-  "NEEDS CHANGES") exit 2 ;;
-  BLOCKED) exit 1 ;;
+  MERGEABLE|CHECKS|REVIEW) exit 0 ;;
+  "NEEDS CHANGES"|"CHECKS (NEEDS CHANGES)"|"REVIEW (NEEDS CHANGES)") exit 2 ;;
+  BLOCKED|"CHECKS (BLOCKED)"|"REVIEW (BLOCKED)") exit 1 ;;
 esac

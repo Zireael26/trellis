@@ -10,12 +10,14 @@ Tests & coverage:  ✅ pass — unknown
 Docs discipline:   ✅ pass
 Stack profile:     ✅ pass
 Security (diff):   ✅ pass
-Analyze:           ✅ pass
 Anti-slop:         ➖ n/a
+Review:            ✅ pass
 
 Overall: MERGEABLE
 
 Tests: unknown
+
+Security: MERGEABLE
 
 === warn (rc=2) ===
 ## process-gate verdict (mode=push)
@@ -29,12 +31,13 @@ Tests & coverage:  ✅ pass — unknown
 Docs discipline:   ⚠️  warn
 Stack profile:     ⚠️  warn
 Security (diff):   ✅ pass
-Analyze:           ⚠️  warn
 Anti-slop:         ⚠️  warn
 
 Overall: NEEDS CHANGES
 
 Tests: unknown
+
+Security: MERGEABLE
 
 ## Findings
 
@@ -53,10 +56,6 @@ fixture row 4
 fixture row 5
 
 
-### Analyze
-fixture row 7
-  [process-gate] mode=push: PR-shape FAIL downgraded to WARN (would BLOCK at merge)
-
 ### Anti-slop
 warn fixture row 8
 
@@ -72,12 +71,14 @@ Tests & coverage:  ❌ fail — unknown
 Docs discipline:   ❌ fail
 Stack profile:     ❌ fail
 Security (diff):   ❌ fail
-Analyze:           ❌ fail
 Anti-slop:         ❌ fail
+Review:            ✅ pass
 
 Overall: BLOCKED
 
 Tests: unknown
+
+Security: BLOCKED
 
 ## Findings
 
@@ -102,9 +103,6 @@ fixture row 5
 
 ### Security (diff)
 fixture row 6
-
-### Analyze
-fixture row 7
 
 ### Anti-slop
 fail fixture row 8

@@ -115,6 +115,11 @@ mismatch_fixture() {
       /usr/bin/plutil -remove ProgramArguments.14 "$dest"
       ;;
     docker-scope) /usr/bin/plutil -replace ProgramArguments.15 -string worktrees,docker "$dest" ;;
+    previous-scopes)
+      # plutil -replace on an array index inserts on this macOS, so remove+insert.
+      /usr/bin/plutil -remove ProgramArguments.15 "$dest"
+      /usr/bin/plutil -insert ProgramArguments.15 -string 'worktrees,caches,docker,releases,release-tmp,pi,tmp' "$dest"
+      ;;
     extra-flag) /usr/bin/plutil -insert ProgramArguments.16 -string --verbose "$dest" ;;
     launcher-path) /usr/bin/plutil -replace ProgramArguments.8 -string "$HOME/bin/trellis" "$dest" ;;
     schedule) /usr/bin/plutil -replace StartCalendarInterval.Hour -integer 3 "$dest" ;;
@@ -190,8 +195,52 @@ assert_flagged() {
   assert_flagged no-scopes "no --scopes: the janitor falls back to its default scopes"
 }
 
+@test "previous-release apply agent is a doctor WARN naming the re-render command, and install re-renders it" {
+  local plist="$AGENTS/$APPLY_LABEL.plist" baseline
+  write_doctor_home
+  run_doctor
+  baseline="$(doctor_error_count "$output")"
+  [ -n "$baseline" ] || { echo "$output"; false; }
+
+  # Exactly the previous release's apply agent: only --scopes differs.
+  mismatch_fixture previous-scopes "$plist"
+  run_agent_rows
+  [ "$status" -eq 0 ]
+  [[ "$output" == $'2\tdisk-janitor agent: '"$plist is stale (installed by an earlier release (scopes predate context-logs); re-render with: trellis launchd --with-apply)" ]] ||
+    { echo "$output"; false; }
+  [[ "$output" != *$'1\t'*"does not match"* ]] || { echo "$output"; false; }
+
+  run_doctor
+  [[ "$output" == *"⚠ disk-janitor agent: $plist is stale"*"re-render with: trellis launchd --with-apply"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"✗ disk-janitor agent: $plist"* ]] || { echo "$output"; false; }
+  [ "$(doctor_error_count "$output")" -eq "$baseline" ] || { echo "$output"; false; }
+
+  # The named remedy must actually re-render it (not refuse beside it).
+  FIXTURE_JANITOR_OK=1 run_installer --with-apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(/usr/bin/plutil -extract ProgramArguments.15 raw -o - "$plist")" = 'worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs' ]
+  run_agent_rows
+  [[ "$output" == *$'0\tdisk-janitor agent: '"$plist matches"* ]] || { echo "$output"; false; }
+}
+
+@test "previous-release report agent is a doctor WARN naming trellis launchd, and install re-renders it" {
+  local plist="$AGENTS/$REPORT_LABEL.plist"
+  render_agent "$REPORT_LABEL" "$plist"
+  /usr/bin/plutil -remove ProgramArguments.12 "$plist"
+  /usr/bin/plutil -insert ProgramArguments.12 -string 'caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts' "$plist"
+  run_agent_rows
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'2\tdisk-janitor agent: '"$plist is stale (installed by an earlier release (scopes predate context-logs); re-render with: trellis launchd)" ]] ||
+    { echo "$output"; false; }
+  [[ "$output" != *"trellis launchd --with-apply"* ]] || { echo "$output"; false; }
+
+  FIXTURE_JANITOR_OK=1 run_installer
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(/usr/bin/plutil -extract ProgramArguments.12 raw -o - "$plist")" = 'caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs' ]
+}
+
 @test "apply agent with worktrees,docker scopes is refused by install and an error in doctor" {
-  assert_flagged docker-scope "ProgramArguments[15] is 'worktrees,docker', expected 'worktrees,caches,docker,releases,release-tmp,pi,tmp'"
+  assert_flagged docker-scope "ProgramArguments[15] is 'worktrees,docker', expected 'worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs'"
 }
 
 @test "apply agent with an extra flag is refused by install and an error in doctor" {

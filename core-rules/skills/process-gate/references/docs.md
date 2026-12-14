@@ -83,19 +83,18 @@ PROCESS_GATE_PROJECT_EPM="docs/EPM.md"
 
 …changes that touch process trigger paths without an EPM update emit a **warn**.
 
-## Receipts in PR description
+## Testing in PR description
 
-Per `engineering-process.md` §7, the PR description's "Test plan" + "Receipts" sections must include:
+The PR description's "Testing" section (`pr-hygiene.md`) must include:
 
-- Verification commands run.
+- Verification commands run, and where.
 - Exit codes.
-- Diff lines or PR-link summary.
 
-Receipt evidence must come from executing or diffing the artifact, never agent self-report; for skill evals, prefer a judge that runs/diffs the artifact over one that reads the transcript.
+Testing evidence must come from executing or diffing the artifact, never agent self-report; for skill evals, prefer a judge that runs/diffs the artifact over one that reads the transcript.
 
 This gate's PR-description check (in `pr-hygiene.md`) covers presence; the contributor is responsible for content fidelity.
 
-If an untracked `implementation-notes.md` sits at the repo root, an `execute` run deviated from its plan (`../../execute/SKILL.md`). Read it — each line names a fork and the branch taken — and fold the substantive entries into the PR description before the file is deleted. It is temporary and untracked by design; `check-docs.sh` does not look for it and its absence means nothing went off-plan.
+If an untracked `implementation-notes.md` sits at the repo root, the run deviated from its plan (for multi-change work, the task list in `specs/<NNN>-<slug>/spec.md`). Read it — each line names a fork and the branch taken — and fold the substantive entries into the PR description before the file is deleted. It is temporary and untracked by design; `check-docs.sh` does not look for it and its absence means nothing went off-plan.
 
 ## Project README
 

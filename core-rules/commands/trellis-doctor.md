@@ -98,7 +98,7 @@ One side effect worth stating when you relay a `--fix` plan: `onboard-project.sh
 <!--
 /trellis-doctor is a maintainer command run from the canonical Trellis checkout
 — it is deliberately NOT in the per-project command set that onboard-project.sh
-symlinks ({primer,primer-refresh,primer-check,explore,autonomy,surgical}.md),
+symlinks ({primer,primer-refresh,primer-check,explore,autonomy}.md),
 and so is intentionally outside HC_CANONICAL_COMMANDS in
 scripts/lib/health-checks.sh. It is reachable because the canonical checkout
 seeds .claude/commands/trellis-doctor.md itself. doctor.sh self-resolves

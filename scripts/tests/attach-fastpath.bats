@@ -4,6 +4,9 @@ REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 ATTACH="$REPO_ROOT/scripts/attach-project.sh"
 load helpers/release-fixture
 load helpers/native-render-fixture
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 
 # mask_claude_path PATH DIR: PATH with every directory holding a claude
 # replaced by a mirror under DIR that links all its other entries, so tools
@@ -42,13 +45,15 @@ setup() {
   unset TRELLIS_ATTACH_CALLER_PATH
   case "$BATS_TEST_DESCRIPTION" in
     'D2 claude '*)
-      mkdir -p "$SANDBOX/claude-bin"
+      # The stub must sit in a trusted directory (see the helper): the
+      # attach probe refuses a stub under the temp sandbox.
+      TRUSTED_STUB_BIN="$(trusted_stub_bin_create)"
       CLAUDE_STUB_VERSION="$(printf '%s\n' "$BATS_TEST_DESCRIPTION" | awk '{print $3}')"
       # A version ending in -exit1 prints its X.Y.Z line, then exits nonzero.
       printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n[ "$1" = --version ] && printf "%%s (Claude Code)\\n" %s\ncase %s in *-exit1) exit 1 ;; esac\nexit 0\n' \
-        "'$SANDBOX/claude-calls'" "'${CLAUDE_STUB_VERSION%-exit1}'" "'$CLAUDE_STUB_VERSION'" > "$SANDBOX/claude-bin/claude"
-      chmod 755 "$SANDBOX/claude-bin/claude"
-      PATH="$SANDBOX/claude-bin:$PATH"
+        "'$SANDBOX/claude-calls'" "'${CLAUDE_STUB_VERSION%-exit1}'" "'$CLAUDE_STUB_VERSION'" > "$TRUSTED_STUB_BIN/claude"
+      chmod 755 "$TRUSTED_STUB_BIN/claude"
+      PATH="$TRUSTED_STUB_BIN:$PATH"
       ;;
   esac
   export PATH
@@ -127,6 +132,7 @@ PY
 }
 
 teardown() {
+  trusted_stub_bin_remove "$TRUSTED_STUB_BIN"
   /usr/bin/python3 - "$SANDBOX" <<'PY'
 import os, shutil, sys
 for root, dirs, files in os.walk(sys.argv[1]):

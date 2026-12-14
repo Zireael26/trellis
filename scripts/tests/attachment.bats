@@ -201,7 +201,9 @@ prepare_managed_hooks() {
   printf '\n' > "$managed/previous-hooks-path"
   printf '%s\n' "$payload" > "$managed/release-payload"
   printf '%s\n' 'core-rules/githooks/pre-push' > "$managed/pre-push-source"
-  chmod 700 "$managed/post-checkout" "$managed/pre-push"
+  # The commit-msg check shim is part of every managed set.
+  printf '%s\n' "$(_attachment_hooks_default_passthrough_shim_body commit-msg)" > "$managed/commit-msg"
+  chmod 700 "$managed/post-checkout" "$managed/pre-push" "$managed/commit-msg"
   chmod 600 "$managed/previous-hooks-path" "$managed/release-payload" "$managed/pre-push-source"
   chmod 700 "$carrier"
   git -C "$PROJECT" config --local core.hooksPath "$managed"
@@ -1451,7 +1453,7 @@ repo,base,refdir=map(pathlib.Path,sys.argv[1:]); d=json.loads((base/'declared-de
 read=lambda ref,name:subprocess.check_output(['git','-C',str(repo),'show',ref+':core-rules/templates/'+name])
 compact=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode()
 ids=[x['id'] for x in d['deltas']]
-assert ids==['T67','162-claude-post','162-claude-stop','162-codex-post','162-codex-stop'], ids
+assert ids==['T67','162-claude-post','162-claude-stop','162-codex-post','162-codex-stop','170-claude-pre','170-claude-prompt','170-codex-prompt'], ids
 by_file={}
 for x in d['deltas']:
     by_file.setdefault(x['file'],[]).append(x)
@@ -1463,13 +1465,15 @@ for fname in ('claude-settings.local.json','codex-hooks.local.json','claude-user
         for k in x['json_path'][:-1]:
             cur_old=cur_old[k]; cur_new=cur_new[k]
         leaf=x['json_path'][-1]
-        a=cur_old[leaf]; b=cur_new[leaf]
+        # An unregistered event is absent after its delta (hashed as null).
+        a=cur_old[leaf]; b=cur_new.get(leaf)
         assert hashlib.sha256(compact(a)).hexdigest()==x['before_sha256'], x['id']
         assert hashlib.sha256(compact(b)).hexdigest()==x['after_sha256'], x['id']
         if x['id']=='T67':
             assert b[0]['hooks'][0]['timeout']==30 and b[0]['hooks'][0]['onFailure']=='block'
             assert 'guard-supervise.pl' in b[0]['hooks'][0]['args'][-4]
-        cur_old[leaf]=b
+        if b is None: del cur_old[leaf]
+        else: cur_old[leaf]=b
     assert old==new, f'undeclared semantic delta in {fname}'
     (refdir/fname).write_bytes((base/fname).read_bytes())
 assert read(d['base_commit'],'claude-user-settings.json')==(base/'claude-user-settings.json').read_bytes()
@@ -1506,12 +1510,12 @@ PY
   printf '\n' >> "$tampered/manifest.json"
   run attachment_legacy_template_file "$tampered" claude-settings.local.json
   [ "$status" -eq 4 ] || { echo "$output"; return 1; }
-  [[ "$output" == *'legacy provider refused: legacy provider manifest digest mismatch'* ]]
+  [[ "$output" == *'legacy provider refused: legacy provider manifest digest mismatch'* ]] || false
   cp -R "$old_root/core-rules/legacy-hooks" "$drifted"
   printf '\n' >> "$drifted/claude-settings.local.json"
   run attachment_legacy_template_file "$drifted" claude-settings.local.json
   [ "$status" -eq 4 ] || { echo "$output"; return 1; }
-  [[ "$output" == *'legacy provider refused: legacy provider file digest mismatch: claude-settings.local.json'* ]]
+  [[ "$output" == *'legacy provider refused: legacy provider file digest mismatch: claude-settings.local.json'* ]] || false
 }
 
 @test "T56 native architecture miss selects the complete pinned legacy surface" {

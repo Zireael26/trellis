@@ -212,7 +212,9 @@ linked_hooks_fixture() {
        | if has("args") then [.command] + .args | map(split("${CLAUDE_PROJECT_DIR}") | join($dir) | @sh) | join(" ")
          else .command end] | .[0]')"
     [[ "$command" == *hookspath-guard.sh* ]] || { echo "$name: $command"; false; }
-    run bash -c 'cd "$1" && printf "%s" "$2" | env CLAUDE_PROJECT_DIR="$1" CODEX_PROJECT_DIR="$1" /bin/sh -c "$3"' _ \
+    # A here-string, not a pipe: the inert command never reads its stdin, and
+    # a writer still running when it exits reports a broken pipe.
+    run bash -c 'cd "$1" && env CLAUDE_PROJECT_DIR="$1" CODEX_PROJECT_DIR="$1" /bin/sh -c "$3" <<<"$2"' _ \
       "$PROJECT" "$(event 'pnpm install')" "$command"
     [ "$status" -eq 0 ] || { echo "$name: $status $output"; false; }
     [ -z "$output" ] || { echo "$name: $output"; false; }

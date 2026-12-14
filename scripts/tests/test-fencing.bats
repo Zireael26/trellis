@@ -20,6 +20,7 @@ SENTINEL="LB8-REAL-TRELLIS-HOME-SENTINEL"
 # Suites that name a reader but do not fence TRELLIS_HOME in setup(). Each entry
 # is `<path>|<why it is fenced anyway>`; the last case keeps the list honest.
 FENCE_EXEMPT=(
+  "scripts/tests/autonomy-sc4-grep.bats|greps hook sources; never runs a reader"
   "scripts/tests/doctor-fix-part1.bats|names the hook only as a payload file; doctor runs under an explicit TRELLIS_HOME"
   "scripts/tests/hook-inventory.bats|parses hook sources; the only execution renders hook config through attachment.sh with HOME=\$RENDER_HOME and an explicit sandbox Trellis home, never a reader"
   "scripts/tests/non-trellis-inert.bats|t25_inert_env sets HOME and TRELLIS_HOME for every hook run"
@@ -297,7 +298,7 @@ canary_pass() {
 }
 
 @test "canary: Claude session-context-autonomy.bats never reads the account's ~/.trellis" {
-  canary_suite core-rules/hooks/tests/session-context-autonomy.bats 'no policy defaults to L3'
+  canary_suite core-rules/hooks/tests/session-context-autonomy.bats 'decisions: last ten entries are injected always'
 }
 
 @test "canary: Codex session-context-autonomy.bats never reads the account's ~/.trellis" {

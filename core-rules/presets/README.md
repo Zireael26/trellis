@@ -86,26 +86,25 @@ Drop the new preset at `core-rules/presets/<name>.md`. Add a row to the "Availab
 
 ---
 
-## Autonomy ceiling / default in presets (optional)
+## Always-ask additions in presets (optional)
 
-Presets MAY declare optional YAML frontmatter at the top of their file to participate in the autonomy slider (`core-rules/autonomy.md`):
+Presets MAY declare YAML frontmatter at the top of their file to add classes of work to the always-ask list (`core-rules/autonomy.md`):
 
 ```yaml
 ---
-autonomy_ceiling: 2
-autonomy_default: 3
+always_ask_add:
+  - production deploys
 ---
 ```
 
-- `autonomy_ceiling` (integer 1–5) — clamp ceiling for any session running this preset. If multiple presets are active, the **lowest** ceiling wins (most restrictive). Session overrides via `/autonomy N` are clamped to ceiling and the command warns on clamp.
-- `autonomy_default` (integer 1–5) — overlays the fleet default when the preset is active and no project-local override exists. It remains lower priority than project-local `.trellis.json.autonomy` and a session override.
+- `always_ask_add` — one entry per line, each naming work the agent must bring to the owner before acting while the preset is active. Entries are additive across active presets and can only widen the owner list, never narrow it.
 
-Both fields are optional. A preset without frontmatter has no autonomy effect. See `core-rules/autonomy.md` for the full resolution algorithm.
+Keep a `---` frontmatter block even when a preset adds nothing (`always_ask_add: []`): 1.6.x `show-config.sh` exits 4 on an active preset without one, and the Mac and laptop may run different releases during rollout.
 
-| Preset | autonomy_ceiling | autonomy_default |
-|---|---|---|
-| `compliance-strict` | 2 | (none) |
-| `experimental-loose` | 5 | 4 |
+| Preset | always_ask_add |
+|---|---|
+| `compliance-strict` | architectural changes, production deploys, external or customer-facing changes |
+| `experimental-loose` | (none) |
 
 ---
 

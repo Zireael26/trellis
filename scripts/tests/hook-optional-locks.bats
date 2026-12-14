@@ -29,7 +29,9 @@ import sys
 root = Path(sys.argv[1])
 paths = [*root.glob('core-rules/hooks/*.sh'), *root.glob('core-rules/codex/hooks/*.sh'),
          root / 'core-rules/pi/hooks/dispatch.sh', root / 'core-rules/hooks/lib/aeo-gate-warn.sh']
-assert len(paths) == 60, len(paths)
+# 41 in 1.7.0 (spec 087 removed the spec-gate and turn-baseline twins and
+# added the Claude state-guard); a short glob must not pass vacuously.
+assert len(paths) == 41, len(paths)
 for path in paths:
     assert path.read_text().splitlines()[1] == 'export GIT_OPTIONAL_LOCKS=0', path
 for name in ('ui-verify-core', 'code-reviewer'):

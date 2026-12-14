@@ -27,6 +27,167 @@ _gr_lines_of() {
   esac
 }
 
+# _gr_unquoted <text>
+#   Sets _gr_unq to the plain text of <text>, for rules whose "input" is
+#   "unquoted" (rules/destructive.json "semantics"): its ' and " characters
+#   deleted, %HH escapes decoded (_gr_pct), and empty and . path segments
+#   dropped (_gr_slashes). Each such rule's first pattern needs a gh in either
+#   case (gen-guard-rules.py checks), so a text without a g or G leaves
+#   _gr_unq empty instead. Bash 3.2 runs ${t//[x]/} in quadratic time, so
+#   characters go by word splitting on them instead.
+_gr_unquoted() {
+  _gr_unq=''
+  case $1 in *[Gg]*) ;; *) return 0 ;; esac
+  _gr_split_join "$1" "'\"" ''
+  _gr_pct "$_gr_joined"
+  _gr_slashes "$_gr_joined"
+  _gr_unq=$_gr_joined
+}
+
+# _gr_pct <text> — _gr_joined = <text> with each %HH (two hex digits) made the
+#   character of that code when it is 1-127, and nothing otherwise.
+_gr_pct() {
+  _gr_joined=$1
+  case $1 in *%[0-9A-Fa-f][0-9A-Fa-f]*) ;; *) return 0 ;; esac
+  local IFS=% noglob='' i p v
+  local -a parts
+  case $- in *f*) noglob=1 ;; esac
+  set -f
+  # shellcheck disable=SC2206  # splitting on IFS is the point
+  parts=($1)
+  [ -n "$noglob" ] || set +f
+  for ((i = 1; i < ${#parts[@]}; i++)); do
+    p=${parts[i]}
+    case $p in
+      [0-9A-Fa-f][0-9A-Fa-f]*)
+        v=$((16#${p:0:2}))
+        p=${p:2}
+        if [ "$v" -ge 1 ] && [ "$v" -le 127 ]; then
+          printf -v v '%03o' "$v"
+          printf -v v '%b' "\\0$v"
+          p=$v$p
+        fi
+        ;;
+      *) p=%$p ;;
+    esac
+    parts[i]=$p
+  done
+  IFS=''
+  _gr_joined=${parts[*]+"${parts[*]}"}
+  # A trailing % ends no piece: put it back.
+  case $1 in *%) _gr_joined=$_gr_joined% ;; esac
+}
+
+# _gr_slashes <text> — _gr_joined = <text> split at every /, with the empty
+#   and . pieces after the first dropped, joined with /.
+_gr_slashes() {
+  _gr_joined=$1
+  case $1 in */*) ;; *) return 0 ;; esac
+  local IFS=/ noglob='' p n=1 i
+  local -a parts segs
+  case $- in *f*) noglob=1 ;; esac
+  set -f
+  # shellcheck disable=SC2206  # splitting on IFS is the point
+  parts=($1)
+  [ -n "$noglob" ] || set +f
+  segs[0]=${parts[0]-}
+  # Bash 3.2 makes one word of "${parts[@]:1}" inside ${parts[@]+...}: index.
+  for ((i = 1; i < ${#parts[@]}; i++)); do
+    p=${parts[i]}
+    case $p in ''|.) ;; *) segs[n]=$p; n=$((n + 1)) ;; esac
+  done
+  _gr_joined="${segs[*]}"
+}
+
+# _gr_split_join <text> <ifs> <glue>
+#   Sets _gr_joined to <text> split on the <ifs> characters and joined with
+#   <glue>: in linear time, where a pattern substitution is quadratic.
+_gr_split_join() {
+  local IFS=$2 noglob=''
+  local -a parts
+  case $- in *f*) noglob=1 ;; esac
+  set -f
+  # shellcheck disable=SC2206  # splitting on IFS is the point
+  parts=($1)
+  [ -n "$noglob" ] || set +f
+  IFS=$3
+  _gr_joined=${parts[*]+"${parts[*]}"}
+}
+
+# _gr_loose_of <text>
+#   Sets _gr_loose, once per decision, to the loose text of <text> that a
+#   rule's "loose" patterns read (rules/destructive.json "semantics"):
+#   1. Split at every backslash. A piece after the first loses a leading
+#      newline, or else a leading x and 1-2 hex digits, u and 1-4, U and 1-8,
+#      or 1-3 octal digits, which become the character of that code when it is
+#      1-127 and nothing otherwise. The pieces are joined.
+#   1b. %HH escapes are decoded as in _gr_pct.
+#   2. Split at every {. A piece after the first whose previous piece ends in
+#      $ loses a leading # or !, then letters, digits and _, then one of
+#      :- := :+ :? - = + ?. The pieces are joined.
+#   3. Every ' " $ and } is deleted.
+#   4. Spaces, tabs and newlines become single spaces, none at either end.
+_gr_loose_of() {
+  [ -z "$_gr_loose_done" ] || return 0
+  # shellcheck disable=SC2141  # the backslash is the separator, not an escape
+  local IFS=$'\\' noglob='' i p d v name
+  local -a parts
+  case $- in *f*) noglob=1 ;; esac
+  set -f
+  # shellcheck disable=SC2206  # splitting on IFS is the point
+  parts=($1)
+  # Only a backslash before a newline or an escape changes a piece.
+  case $1 in *\\[$'\n'xuU0-7]*) i=1 ;; *) i=${#parts[@]} ;; esac
+  for ((; i < ${#parts[@]}; i++)); do
+    p=${parts[i]}
+    if [ "${p:0:1}" = $'\n' ]; then
+      parts[i]=${p:1}
+    elif [[ ${p:0:9} =~ ^(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}) ]]; then
+      d=${BASH_REMATCH[1]}
+      case $d in
+        [xuU]*) v=$((16#${d:1})) ;;
+        *) v=$((8#$d)) ;;
+      esac
+      p=${p:${#d}}
+      if [ "$v" -ge 1 ] && [ "$v" -le 127 ]; then
+        printf -v v '%03o' "$v"
+        printf -v v '%b' "\\0$v"
+        p=$v$p
+      fi
+      parts[i]=$p
+    fi
+  done
+  IFS=''
+  _gr_joined=${parts[*]+"${parts[*]}"}
+  _gr_pct "$_gr_joined"
+  IFS='{'
+  # shellcheck disable=SC2206  # splitting on IFS is the point
+  parts=($_gr_joined)
+  [ -n "$noglob" ] || set +f
+  for ((i = 1; i < ${#parts[@]}; i++)); do
+    case ${parts[i - 1]} in *'$') ;; *) continue ;; esac
+    p=${parts[i]#[#!]}
+    name=${p%%[!A-Za-z0-9_]*}
+    p=${p:${#name}}
+    case $p in
+      :[-=+?]*) p=${p:2} ;;
+      [-=+?]*) p=${p:1} ;;
+    esac
+    parts[i]=$p
+  done
+  IFS=''
+  _gr_split_join "${parts[*]+"${parts[*]}"}" "'\"\$}" ''
+  _gr_split_join "$_gr_joined" $' \t\n' ' '
+  _gr_loose=$_gr_joined _gr_loose_done=1
+}
+
+# _gr_loose_m <re> — succeeds when the loose text of the command being decided
+# (_gr_cmd, set by the generated rule function) matches <re>.
+_gr_loose_m() {
+  _gr_loose_of "$_gr_cmd"
+  [[ $_gr_loose =~ $1 ]]
+}
+
 # _gr_m <line-re> <text-re>
 #   Succeeds when some line in _gr_lines matches <line-re>. <text-re> is the
 #   same pattern with ^ and $ widened to line boundaries: one test against the
@@ -140,7 +301,7 @@ _gr_icase() {
 #   unset/empty inside a forked subshell when LANG is also unset/empty (which
 #   triggers macOS setlocale(LC_ALL, "") post-fork crashes in Bash 5.3).
 _gr_with_rules() {
-  local _gr_text='' nocase=0 noglob=0 rc
+  local _gr_text='' _gr_cmd='' _gr_unq='' _gr_joined='' _gr_loose='' _gr_loose_done='' nocase=0 noglob=0 rc
   local _gr_lc_changed=0 _gr_lc_set=${LC_ALL+x} _gr_lc_old=${LC_ALL-}
   local -a _gr_lines
   case $- in *f*) noglob=1 ;; esac
@@ -337,30 +498,49 @@ _gr_gate_verdict_path() {
   _gr_guarded_state_path "$1" gate-verdicts
 }
 
+# _gr_resolve_for_write <absolute-path> — prints the path a write would reach:
+# every symlink component resolved by its target text (relative to the link's
+# directory), a dangling one included, and "." and ".." applied to the resolved
+# prefix. Builtins only, so an ordinary path forks nothing (readlink runs once
+# per link). Status 1 after 40 links (a loop) or when a link or a directory on
+# the way cannot be read. Mirrors resolve_for_write in read_state.rs.
+_gr_resolve_for_write() {
+  local rest=${1#/} out='' comp link hops=0
+  while [ -n "$rest" ]; do
+    comp=${rest%%/*}
+    if [ "$comp" = "$rest" ]; then rest=''; else rest=${rest#*/}; fi
+    case $comp in
+      ''|.) continue ;;
+      ..) out=${out%/*}; continue ;;
+    esac
+    if [ -d "${out:-/}" ] && [ ! -x "${out:-/}" ]; then return 1; fi
+    if [ -L "$out/$comp" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || return 1
+      link=$(readlink -- "$out/$comp") && [ -n "$link" ] || return 1
+      case $link in /*) out='' ;; esac
+      link=${link#/}
+      rest=$link${rest:+/$rest}
+    else
+      out=$out/$comp
+    fi
+  done
+  printf '%s' "${out:-/}"
+}
+
 # _gr_guarded_state_path <normalized-path> <directory> — succeeds when the path
 # names <directory> under a state directory, or a file in it, in any letter
-# case (macOS volumes usually fold case); also through the real path of its
-# deepest existing ancestor, so a symlinked parent reaches the same answer; and
+# case (macOS volumes usually fold case); also as the path a write would reach
+# (_gr_resolve_for_write), so a symlinked parent or a dangling symlink into the
+# store reaches the same answer; and
 # when it is another name — a hard link, or a symlink — for a file in
 # $GR_TRELLIS_HOME/state/<directory>, whatever its spelling. Mirrors
 # is_guarded_state_path and guarded_inode in read_state.rs and
 # isGuardedStatePath and guardedInode in the Pi extension.
 _gr_guarded_state_path() {
-  local path=$1 dir=$2 real rest='' probe store file
+  local path=$1 dir=$2 real store file
   _gr_guarded_state_named "$path" "$dir" && return 0
-  real=$path
-  while [ -n "$real" ] && [ ! -d "$real" ]; do
-    rest=/${real##*/}$rest
-    real=${real%/*}
-  done
-  [ -n "$real" ] || real=/
-  # Resolve only when some component is a symlink: an ordinary path forks nothing.
-  probe=$real
-  while [ -n "$probe" ] && [ "$probe" != / ] && [ ! -L "$probe" ]; do probe=${probe%/*}; done
-  if [ -n "$probe" ] && [ "$probe" != / ]; then
-    real=$(cd -P -- "$real" 2>/dev/null && pwd -P) &&
-      _gr_guarded_state_named "${real%/}$rest" "$dir" && return 0
-  fi
+  real=$(_gr_resolve_for_write "$path") && _gr_guarded_state_named "$real" "$dir" && return 0
   [ -f "$path" ] || return 1
   _gr_trellis_home
   store=$GR_TRELLIS_HOME/state/$dir

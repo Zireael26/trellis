@@ -16,6 +16,15 @@ setup() {
   cp -R "$CODEX_HOOKS_DIR" "$PAYLOAD/core-rules/codex/hooks"
   git init -q "$SANDBOX/project"
   ln -s project "$SANDBOX/project link"
+  # Under 20 GB free the resource-signals block (spec 087 T38) joins every
+  # SessionStart; pin free disk at 100 GB so these cases see only the hooks.
+  mkdir -p "$SANDBOX/bin"
+  cat > "$SANDBOX/bin/df" <<'SH'
+#!/bin/sh
+printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/fake 209715200 1 104857600 1%% /\n'
+SH
+  chmod 755 "$SANDBOX/bin/df"
+  export PATH="$SANDBOX/bin:$PATH"
 }
 
 teardown() {
@@ -106,7 +115,11 @@ dispatch() {
   local project="$SANDBOX/project" home="$SANDBOX/home" direct expected out var source
   mkdir -p "$home" "$project/.claude/primers" "$project/.agents/primers"
   git -C "$project" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
-  printf '# Context log\nprevious session notes\n' > "$project/context-log.md"
+  # Spec 087 T35: the log is per branch under .claude/context-log/.
+  local log
+  log="$(ctx_log_path "$project")"
+  mkdir -p "${log%/*}"
+  printf '# Context log\nprevious session notes\n' > "$log"
   printf '%s\n' '- [alpha](./alpha.md) — alpha primer' > "$project/.claude/primers/INDEX.md"
   printf '%s\n' '- [alpha](./alpha.md) — alpha primer' > "$project/.agents/primers/INDEX.md"
   printf -- '---\nslug: alpha\npurpose: alpha primer\npinned_to: %s\n---\n## Entry points\n- `context-log.md`\n' \
@@ -118,11 +131,11 @@ dispatch() {
       *) var=CODEX_PROJECT_DIR ;;
     esac
     for source in startup resume; do
-      direct="$(printf '{"source":"%s"}' "$source" | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+      direct="$(printf '{"source":"%s"}' "$source" | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH="$SANDBOX/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         "$var=$project" TRELLIS_ROOT="$PAYLOAD" "$PAYLOAD/$harness_dir/session-context.sh")"
       [[ "$direct" == *"previous session notes"* ]] || { echo "$direct"; false; }
       expected="$(jq -n --argjson a "$direct" '$a.hookSpecificOutput.additionalContext')"
-      out="$(printf '{"source":"%s"}' "$source" | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+      out="$(printf '{"source":"%s"}' "$source" | env -i HOME="$home" TRELLIS_HOME="$home/.trellis" PATH="$SANDBOX/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         /bin/bash --noprofile --norc "$PAYLOAD/$harness_dir/session-start.sh" "$project")"
       [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName')" = SessionStart ]
       [ "$(printf '%s' "$out" | jq '.hookSpecificOutput.additionalContext')" = "$expected" ] ||

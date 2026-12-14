@@ -4,8 +4,9 @@ An **opt-in, gated** verify persona for long-running builds, plus the **sprint
 contract** that fixes "done" before code is written. Realizes the harness-design
 thesis — *planner → generator → skeptical external evaluator* (GAN-inspired) —
 on top of machinery Trellis already ships. It **sharpens** adversarial
-verification for the hard end; it does **not** replace the always-on
-`code-review-subagent` or executed verification checks.
+verification for the hard end; it does **not** replace one fresh-context review
+per change at the final commit (re-review only new commits; three rounds then
+reconsider) or executed verification checks.
 
 Source: Anthropic, *"Harness design for long-running apps"* (2026-07),
 evaluated via the `ai-dev-trends` digest (2026-07-07, proposal P2).
@@ -26,17 +27,17 @@ Three findings from the post carry the design:
    component encodes an assumption about what the model can't do; a skeptical
    evaluator is worth its tokens only when the task sits **beyond** what the
    model does reliably in one solo pass. Below that line it is pure overhead —
-   the always-on `code-review-subagent` already covers routine turns.
+   one fresh-context review per change already covers routine work.
 
 ## When to use — the gate
 
 **Optional and gated.** Reach for the skeptical evaluator only when a task
 **exceeds solo-model reliability**: a multi-session or long-running build, a
-change the model cannot one-shot with confidence, an unattended **L4/L5** run
+change the model cannot one-shot with confidence, an unattended run
 where no human is mid-loop to catch a generous self-assessment
-(`core-rules/autonomy.md`). Below that line — a routine edit-heavy turn — the
-default `code-review-subagent` (Stop hook, ≥3 files / ≥200 lines) is the right
-tool and the evaluator is pure overhead. When in doubt, do **not** stand it up;
+(`core-rules/autonomy.md`). Below that line — a routine change — one
+fresh-context review per change at the final commit (re-review only new commits;
+three rounds then reconsider) is the right tool and the evaluator is pure overhead. When in doubt, do **not** stand it up;
 the gate defaults closed. This is the same restraint as surgical-default and the
 "start simplest" loop rule (`core-rules/references/loops.md`).
 
@@ -66,7 +67,7 @@ on the **testable done-criteria** for the unit:
   criterion it missed rather than dragging a whole unit to a fuzzy "not quite."
 
 The contract is the concrete form of "a verifiable goal before writing code"
-(`CLAUDE.md` § Planning); the new part is that a **skeptical second party**
+(`core-rules/references/root-detail.md` § Planning); the new part is that a **skeptical second party**
 co-signs it up front, rather than the generator setting its own bar.
 
 ## The skeptical evaluator persona
@@ -112,10 +113,10 @@ not accept a green suite as proof of intent.
 
 | Existing machinery | Relationship |
 |---|---|
-| `code-review-subagent` (Stop hook) | **Always-on floor.** Fires every edit-heavy turn regardless. The skeptical evaluator is an *additional*, gated layer for above-solo tasks — it never turns the hook off. |
+| Fresh-context review (per change) | **The floor.** One fresh-context review per change at the final commit; re-review only new commits; three rounds then reconsider. The skeptical evaluator is an *additional*, gated layer for above-solo tasks — it never replaces that review. |
 | Executed verification (`CLAUDE.md`) | **The evidence the evaluator demands.** "Defaults to not-done unless executed evidence proves it" *is* the verification rule, enforced by a skeptic instead of trusted. |
 | Independent reviewer stage | **One way to run the persona.** For a hard/`critical` criterion, dispatch isolated skeptical reviewers against the same frozen contract, then reconcile their identity-matched verdicts after both return. |
-| `autonomy.md` L4/L5 | **Where the gate most often opens.** Unattended runs have no human to catch a generous self-assessment, so the skeptical evaluator is the counterweight the slider's bright-line code-review guarantee already reaches for. |
+| `autonomy.md` unattended runs | **Where the gate most often opens.** Unattended runs have no human to catch a generous self-assessment, so the skeptical evaluator is the counterweight the always-on bright-line code-review guarantee already reaches for. |
 
 ## Loop safety
 
@@ -127,6 +128,6 @@ evaluation over a contract's criteria is a single barrier:
 ## See also
 
 - `references/patterns.md` — adversarial-verification and generate-and-filter, the shapes this sharpens.
-- `core-rules/hooks.md` — the `code-review-subagent` floor this layers above.
-- `core-rules/autonomy.md` — the L4/L5 bright-line code-review guarantee.
+- `core-rules/loop-safety.md` § Review loops and the three-round cap — the fresh-context review floor this layers above.
+- `core-rules/autonomy.md` — the bright-line code-review guarantee.
 - `core-rules/references/loops.md` — "start simplest"; the same restraint as this gate.

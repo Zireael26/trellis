@@ -1,6 +1,6 @@
 # delegation — orchestration, executor routing, teammate lifecycle
 
-Whether to delegate is decided in `core-rules/CLAUDE.md` § Context management:
+Whether to delegate is decided in `core-rules/references/root-detail.md` § Context management:
 delegate work that is genuinely independent, parallelizable, and larger than you
 would finish in a handful of tool calls. This file is the canonical prose
 description of deterministic task-shape routing and carries the mechanism once
@@ -9,13 +9,16 @@ to an executor node, and how a named teammate is released. Read it when
 orchestrating a multi-stage workflow, selecting a route, considering an executor
 node, or holding a live teammate.
 
-## Supported harness triad
+## Supported harness surfaces
 
-Trellis supports exactly three native harnesses for herdr/foreman workflows:
+Trellis supports four native execution surfaces for herdr/foreman and apex workflows:
 
-- **codex** — GPT-agent computer use and web search through Codex CLI.
-- **pi** — GPT and non-GPT models; the default foreman and worker harness.
-- **claude code** — Claude-family agents.
+- **claude code** — Claude-family agents; native subagents and worktrees for same-family helpers, plus live web search and computer use.
+- **pi** — cross-family foreman and worker harness, including the official `google-ai-ultra` roster route (`gemini-4-neon`, `gemini-4-carbon` capped at `medium`, `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, with its own quota lane), Muse Ember (`meta/muse-ember-1.1:max` through `2026-12-15`), prepaid OpenCode Go seats, and Haiku overflow. `resolve-roles.py` allows `google-ai-ultra` on `pi` while continuing to refuse `antigravity`, `google-gemini-cli`, and other `google-*` OAuth routes (`retired-pi-route`).
+- **agy** — standalone CLI route dispatched directly by the apex, outside roster discovery and quota routing.
+- **codex** — Codex CLI harness surface (hooks, native `Harness::Codex`, and templates).
+
+**Native subagents vs `hc`.** Same-family helpers use native subagents and worktrees; `hc` is for cross-family work and the laptop. Pre-trusted worktrees and a path-claim file for `hc` workers stay as they are.
 
 ## Deterministic task-shape routing
 
@@ -40,12 +43,9 @@ still requires its reviewer family to differ from the producer family, as for
 `security-review` and `merge-review`. Preserve those checks and the configured
 capability/effort restrictions; a cheaper first pass does not waive independence.
 
-Orthogonal to shape: a unit whose execution needs live web search or computer
-use, when it resolves to a GPT/Codex-family agent, runs on the Codex CLI harness
-through hc (`hc run --bg --name <name> --cwd <dir> codex --no-daemon --search "<task>"`), rather than the
-text-only pi workflow (operator ruling 2026-09-02). Codex CLI is the only
-non-Claude harness with native `web_search` and working computer use; pi GPT
-lanes are text-only workflow/subagent workers.
+Orthogonal to shape: `pi` carries no web-search or computer-use extension; a
+unit whose execution needs live web search or computer use runs in Claude Code
+(the apex or a native Claude subagent).
 
 Every dispatch requires one finite task shape, including dispatches with an
 operator-named agent. The operator agent then wins exactly over automatic
@@ -211,7 +211,7 @@ workflow agents auto-terminate, named teammates do not.
 - A failed teammate still needs stopping. A successful `TaskStop` releases the
   orchestrator slot but does not prove the operating-system process exited.
 - Declaring done with teammates still live leaks panes and memory — see
-  `core-rules/CLAUDE.md` § Definition of done.
+  `core-rules/references/root-detail.md` § Definition of done.
 - The same rule binds **hc sub-agents** (pi foremen and workers), which are not
   `TaskStop` teammates: end each with `hc kill <t>` then `hc rm <t>` at the moment
   its own output is accepted, in the same turn, rather than batching teardown at
@@ -219,11 +219,9 @@ workflow agents auto-terminate, named teammates do not.
   the judge — the judge reads their report files, not their sessions. See
   [`core-rules/references/herdr-foreman.md` § Visibility and teardown](herdr-foreman.md#visibility-and-teardown).
 - Treat a lingering agent as a spend leak, not only a housekeeping one: it holds a
-  live session whose whole context is re-sent on every wake. Past **272K input
-  tokens OpenAI bills 2x input and 1.5x output for the entire request**, not just
-  the overage. Keep `compaction.methodOrder` remote-first (`remote` is
-  provider-native server compaction, the mechanism that holds a pi session under
-  the line) and end agents at acceptance so there is no context to re-send.
+  live session whose whole context is re-sent on every wake. Keep compaction
+  enabled on long-lived pi sessions and end agents at acceptance so there is no
+  context to re-send.
 
 ## Seeing delegated agents
 

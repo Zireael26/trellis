@@ -198,6 +198,8 @@ _pgcfg_validate_policy_fallback() {
         and optional_nonnegative_number("usd_per_mtok")
         and optional_nonnegative_number("codex_usd_per_mtok")
       else false end;
+    # Legacy mandatory_pipeline: accepted-and-ignored since 1.7.0 (no spec
+    # gate); the shape stays validated so 1.6.x and 1.7.0 read the same file.
     def valid_mandatory_pipeline:
       if type == "object" then
         optional_boolean("enabled")
@@ -269,6 +271,9 @@ _pgcfg_validate_policy_fallback() {
       else true
       end
     )
+    # Legacy autonomy keys: accepted-and-ignored since 1.7.0 (the slider is
+    # retired; 1.6.x still validates the same 1-5 shape). Doctor reports
+    # them deprecated (hc_deprecated_policy_keys).
     and (
       if has("autonomy_default") then
         (.autonomy_default | integer_between(1; 5))

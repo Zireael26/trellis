@@ -55,7 +55,9 @@ fi
 
 PROJECT_DIR="${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 REPO_ROOT=$(_se_repo_root "$PROJECT_DIR")
-LOG="${REPO_ROOT}/context-log.md"
+# Per-branch log for this checkout (spec 087 W10), falling back to the
+# legacy root context-log.md once and only on the main checkout.
+LOG=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
 
 # Read 8000 chars: post-compact rehydration has no overall additionalContext
 # cap, and save-context-log.sh routinely produces 6-10K of branch + open-todos

@@ -1,6 +1,6 @@
 # Reference — Stack profiles
 
-The canonical eight gates (PR hygiene, secrets, bypass, tests, docs, stack profile, security diff, analyze) apply to every project. Stack-profile validators handle stack-specific concerns the canonical eight don't cover.
+The canonical eight gates (PR hygiene, secrets, bypass, tests, docs, stack profile, security diff, anti-slop) apply to every project. Stack-profile validators handle stack-specific concerns the canonical eight don't cover.
 
 Profiles are project-declared. Setting `PROCESS_GATE_STACK_PROFILE` in `local.config.sh` makes the verdict's "Stack profile" row meaningful.
 

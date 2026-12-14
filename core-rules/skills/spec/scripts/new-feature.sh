@@ -1,62 +1,47 @@
 #!/usr/bin/env bash
-# Create a new feature spec scaffold inside the current project.
+# Scaffold a one-file spec at <repo-root>/specs/<NNN>-<slug>/spec.md.
 #
-# Reads:
-#   - $PWD: must be a git repo. Spec lands at <repo-root>/specs/<NNN>-<slug>/spec.md.
-#   - Canonical template at <skill-dir>/references/spec-template.md (resolved
-#     relative to this script so it works through symlinks).
-#
-# Writes:
-#   - <repo-root>/specs/<NNN>-<slug>/ directory.
-#   - <repo-root>/specs/<NNN>-<slug>/spec.md (template copy with slug + date filled).
-#   - New branch feature/<slug>, checked out from the repo's default branch
-#     (main or master), or --from <parent>. --no-branch skips branch creation.
-#
-# Refuses to run if:
-#   - Working tree is dirty (any unstaged or untracked files).
-#   - Current branch is not main/master (unless --from or --no-branch).
-#   - spec.md already exists at the target path.
+# Behavior:
+#   - Must run inside a Git work tree.
+#   - Picks the next zero-padded number (NNN) across working-tree specs and
+#     every Git ref (HEAD, local branches, remote-tracking refs, tags).
+#   - Does NOT create or switch branches, and does NOT require a clean tree
+#     or a main/master checkout.
+#   - Copies references/spec-template.md to specs/<NNN>-<slug>/spec.md with
+#     <NNN>, <slug>, and YYYY-MM-DD filled in.
+#   - Refuses to overwrite an existing target directory.
 #
 # Usage:
-#   new-feature.sh <slug>                  # default: branch + spec
-#   new-feature.sh <slug> --no-branch      # only create the directory; stay on current branch
-#   new-feature.sh <slug> --from feature/a # stack on an explicit parent
-#   new-feature.sh -h
+#   new-feature.sh <slug>
+#   new-feature.sh -h | --help
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink "$0" 2>/dev/null || echo "$0")")" && pwd)"
-# Resolve through a symlinked SKILL.md if present
+export GIT_OPTIONAL_LOCKS=0
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 if [ -L "$0" ]; then
-  REAL="$(readlink -f "$0" 2>/dev/null || python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
-  SCRIPT_DIR="$(cd "$(dirname "$REAL")" && pwd)"
+  REAL="$(readlink -f "$0" 2>/dev/null || python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
+  SCRIPT_DIR="$(cd "$(dirname "$REAL")" && pwd -P)"
 fi
-SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 TEMPLATE="$SKILL_DIR/references/spec-template.md"
 
-NO_BRANCH=false
 SLUG=""
-FROM=""
 
 while [ $# -gt 0 ]; do
   arg="$1"
   case "$arg" in
-    --no-branch) NO_BRANCH=true ;;
-    --from)
-      if [ $# -lt 2 ] || [ -z "$2" ]; then
-        echo "--from requires a parent ref" >&2
-        exit 2
-      fi
-      FROM="$2"; shift ;;
-    --from=*)
-      FROM="${arg#--from=}"
-      [ -n "$FROM" ] || { echo "--from requires a parent ref" >&2; exit 2; } ;;
+    --no-branch)
+      # Accepted as a compatibility no-op: new-feature.sh never creates branches.
+      ;;
     --help|-h)
-      sed -n '2,/^$/p' "$0" | sed 's/^# \?//'
+      sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     -*)
       echo "unknown option: $arg" >&2
+      echo "usage: new-feature.sh <slug>" >&2
       exit 2
       ;;
     *)
@@ -71,77 +56,28 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if $NO_BRANCH && [ -n "$FROM" ]; then
-  echo "--from cannot be combined with --no-branch" >&2
-  exit 2
-fi
 if [ -z "$SLUG" ]; then
-  echo "usage: new-feature.sh <slug> [--no-branch | --from <parent>]" >&2
+  echo "usage: new-feature.sh <slug>" >&2
   exit 2
 fi
 
-# Slug validation: kebab-case, alnum + dash, no leading/trailing dash, max 40
-if ! echo "$SLUG" | grep -qE '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'; then
+# Slug validation: kebab-case, alnum + dash, no leading/trailing dash, max 40.
+if ! printf '%s\n' "$SLUG" | /usr/bin/env LC_ALL=C grep -qE '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'; then
   echo "invalid slug: '$SLUG'" >&2
   echo "  must be kebab-case ([a-z0-9-]), 1-40 chars, no leading/trailing dash" >&2
   exit 2
 fi
 
-# Git sanity
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "not inside a git work tree" >&2
   exit 1
 fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+SPECS_SUBDIR="specs"
+SPECS_DIR="$REPO_ROOT/$SPECS_SUBDIR"
 
-# Dirty-tree guard. Allow empty output from status --porcelain.
-if [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then
-  echo "working tree is dirty; commit/stash before scaffolding a spec." >&2
-  git -C "$REPO_ROOT" status --short
-  exit 1
-fi
-
-# Branch guard (unless --no-branch)
-CURRENT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
-if ! $NO_BRANCH && [ -z "$FROM" ]; then
-  case "$CURRENT_BRANCH" in
-    main|master) ;;
-    *)
-      echo "current branch is '$CURRENT_BRANCH'; expected main/master (or pass --no-branch)." >&2
-      exit 1
-      ;;
-  esac
-fi
-
-PARENT="${FROM:-$CURRENT_BRANCH}"
-if [ "$PARENT" = HEAD ]; then PARENT="$CURRENT_BRANCH"; fi
-if ! $NO_BRANCH; then
-  BASE="$(git -C "$REPO_ROOT" rev-parse --verify "$PARENT^{commit}" 2>/dev/null)" || {
-    echo "unknown parent ref: $PARENT" >&2
-    exit 1
-  }
-fi
-
-# Pick next NNN
-SPECS_DIR="$REPO_ROOT/specs"
-mkdir -p "$SPECS_DIR"
-HIGHEST=0
-if [ -d "$SPECS_DIR" ]; then
-  while IFS= read -r d; do
-    n="$(basename "$d" | sed -E 's/^0*([0-9]+)-.*/\1/')"
-    if [ -n "$n" ] && [ "$n" -eq "$n" ] 2>/dev/null; then
-      if [ "$n" -gt "$HIGHEST" ]; then HIGHEST="$n"; fi
-    fi
-  done < <(find "$SPECS_DIR" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' 2>/dev/null)
-fi
-NEXT=$((HIGHEST + 1))
-NNN="$(printf '%03d' "$NEXT")"
-
-TARGET_DIR="$SPECS_DIR/$NNN-$SLUG"
-TARGET_SPEC="$TARGET_DIR/spec.md"
-
-if [ -e "$TARGET_DIR" ]; then
-  echo "target already exists: $TARGET_DIR" >&2
+if [ -e "$SPECS_DIR" ] && [ ! -d "$SPECS_DIR" ]; then
+  echo "specs path exists and is not a directory: $SPECS_DIR" >&2
   exit 1
 fi
 if [ ! -f "$TEMPLATE" ]; then
@@ -149,36 +85,56 @@ if [ ! -f "$TEMPLATE" ]; then
   exit 1
 fi
 
-# Branch
-if ! $NO_BRANCH; then
-  BRANCH="feature/$SLUG"
-  if git -C "$REPO_ROOT" rev-parse --verify --quiet "$BRANCH" >/dev/null; then
-    echo "branch already exists: $BRANCH" >&2
-    exit 1
+list_spec_entries() {
+  local entry tree_oid
+  if [ -d "$SPECS_DIR" ]; then
+    for entry in "$SPECS_DIR"/[0-9]*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      basename "$entry"
+    done
   fi
-  git -C "$REPO_ROOT" checkout -b "$BRANCH" "$PARENT" >/dev/null
-  if ! git -C "$REPO_ROOT" config --local --get "branch.$BRANCH.trellisParent" >/dev/null 2>&1; then
-    if git -C "$REPO_ROOT" config --local "branch.$BRANCH.trellisBase" "$BASE" &&
-       git -C "$REPO_ROOT" config --local "branch.$BRANCH.trellisSource" new-feature &&
-       git -C "$REPO_ROOT" config --local "branch.$BRANCH.trellisParent" "$PARENT"; then
-      :
-    else
-      echo "new-feature: warning: could not record branch creation base; use diff-base.sh set <parent>." >&2
+  # shellcheck disable=SC2016
+  {
+    git -C "$REPO_ROOT" for-each-ref --format="%(objectname):$SPECS_SUBDIR" 2>/dev/null || true
+    if git -C "$REPO_ROOT" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+      printf 'HEAD:%s\n' "$SPECS_SUBDIR"
     fi
-  fi
-  echo "branch: $BRANCH"
+  } | git -C "$REPO_ROOT" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null \
+    | /usr/bin/env LC_ALL=C awk '$2 == "tree" { print $1 }' \
+    | /usr/bin/env LC_ALL=C sort -u \
+    | while IFS= read -r tree_oid; do
+        [ -n "$tree_oid" ] || continue
+        git -C "$REPO_ROOT" ls-tree --name-only "$tree_oid" 2>/dev/null || true
+      done
+}
+
+# shellcheck disable=SC2016
+HIGHEST="$(
+  list_spec_entries | /usr/bin/env LC_ALL=C awk '
+    /^[0-9]+-/ {
+      sub(/-.*/, "")
+      n = $0 + 0
+      if (n > max) max = n
+    }
+    END { print max + 0 }
+  '
+)"
+NEXT=$((HIGHEST + 1))
+NNN="$(printf '%03d' "$NEXT")"
+
+TARGET_DIR="$SPECS_DIR/$NNN-$SLUG"
+TARGET_SPEC="$TARGET_DIR/spec.md"
+
+if [ -e "$TARGET_DIR" ] || [ -L "$TARGET_DIR" ]; then
+  echo "target already exists: $TARGET_DIR" >&2
+  exit 1
 fi
 
-# Materialise the spec
 mkdir -p "$TARGET_DIR"
 TODAY="$(date +%Y-%m-%d)"
 sed \
-  -e "s/<slug>/$SLUG/" \
-  -e "s/YYYY-MM-DD/$TODAY/" \
+  -e "s/<NNN>/$NNN/g" \
+  -e "s/<slug>/$SLUG/g" \
+  -e "s/YYYY-MM-DD/$TODAY/g" \
   "$TEMPLATE" > "$TARGET_SPEC"
 echo "created: ${TARGET_SPEC#"$REPO_ROOT/"}"
-
-# Try to open in $EDITOR if interactive
-if [ -t 0 ] && [ -n "${EDITOR:-}" ]; then
-  exec "$EDITOR" "$TARGET_SPEC"
-fi

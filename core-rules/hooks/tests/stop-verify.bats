@@ -3,6 +3,7 @@
 # Covers P1.3 (todo check runs before dirty-tree skip).
 
 load helpers
+bats_require_minimum_version 1.5.0
 
 HOOK="$HOOKS_DIR/stop-verify.sh"
 CODEX_HOOK="$CODEX_HOOKS_DIR/stop-verify.sh"
@@ -156,7 +157,8 @@ exec "$REAL_GIT" "$@"
 EOF
   chmod +x "$fake_bin/git"
 
-  run env REAL_GIT="$real_git" PATH="$fake_bin:$PATH" bash "$HOOK" <<<'{}'
+  # The decision is on stdout; the failing git also writes to stderr.
+  run --separate-stderr env REAL_GIT="$real_git" PATH="$fake_bin:$PATH" bash "$HOOK" <<<'{}'
   [ "$status" -eq 2 ]
   printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
   printf '%s' "$output" | jq -e '.reason | startswith("git status:")' >/dev/null

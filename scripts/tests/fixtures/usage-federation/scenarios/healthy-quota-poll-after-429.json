@@ -9,14 +9,14 @@
         "source_id": "source-omp-serving-429-002",
         "format": "omp-jsonl",
         "harness": "omp",
-        "provider": "openai-codex",
+        "provider": "google-ai-ultra",
         "path": "transcripts/omp-429-then-success.jsonl",
         "read_until": "2026-08-22T13:00:04Z"
       },
       {
         "source_id": "source-spark-meter-002",
         "format": "provider-quota-json",
-        "provider": "openai-codex",
+        "provider": "google-ai-ultra",
         "meter": "spark",
         "records": [
           {
@@ -47,13 +47,13 @@
         "kind": "serving_outcome",
         "observed_at": "2026-08-22T13:00:03Z",
         "source_id": "source-omp-serving-429-002",
-        "route": "openai-responses",
+        "route": "google-generative-ai",
         "http_status": 429,
         "status": "rate_limited",
         "reason_code": "usage_limit_reached",
         "reset_at": "2026-08-22T13:30:00Z",
         "persisted": true,
-        "resolved_model": "openai-codex/gpt-5.6-luna:max"
+        "resolved_model": "google-ai-ultra/gemini-4-neon:max"
       },
       {
         "kind": "quota_poll",
@@ -86,7 +86,7 @@
     "status": "complete",
     "lanes": [
       {
-        "lane_id": "openai-codex",
+        "lane_id": "google-ai-ultra",
         "quota": {
           "status": "fresh",
           "observed_at": "2026-08-22T13:00:30Z",
@@ -132,8 +132,8 @@
         },
         "models": [
           {
-            "route": "openai-responses",
-            "model": "openai-codex/gpt-5.6-luna:max",
+            "route": "google-generative-ai",
+            "model": "google-ai-ultra/gemini-4-neon:max",
             "availability": {
               "status": "blocked",
               "observed_at": "2026-08-22T13:00:03Z",

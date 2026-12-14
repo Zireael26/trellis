@@ -1,12 +1,29 @@
 #!/usr/bin/env bats
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
+
+teardown() {
+  trusted_stub_bin_remove "$CLAUDE_STUB_BIN"
+}
 
 # This is a closed exception list: adding a hook here requires a corresponding
 # exact local-template registration assertion below.
 is_local_template_only_hook() {
   case "$1" in
     hookspath-guard.sh) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 1.7.0 N-RG: Claude runs state-guard and records no reads. The Claude-tree
+# reread-guard and track-read adapters stay for the parity corpus; no Claude
+# manifest wires them.
+is_unrouted_on_claude_hook() {
+  case "$1" in
+    reread-guard.sh|track-read.sh) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -47,7 +64,7 @@ is_session_start_dispatched_hook() {
 core-rules/legacy-hooks/claude-settings.local.json|slop-tripwire
 core-rules/legacy-hooks/claude-settings.local.json|pr-gate-shiftleft
 core-rules/legacy-hooks/claude-settings.local.json|block-destructive
-core-rules/legacy-hooks/claude-settings.local.json|reread-guard
+core-rules/legacy-hooks/claude-settings.local.json|state-guard
 core-rules/legacy-hooks/claude-settings.local.json|skill-preload-guard
 core-rules/legacy-hooks/claude-settings.local.json|skill-slash-guard
 core-rules/templates/claude-settings.json|slop-tripwire
@@ -74,6 +91,7 @@ EOF
     esac
     is_local_template_only_hook "$base" && continue
     is_session_start_dispatched_hook "$base" && continue
+    is_unrouted_on_claude_hook "$base" && continue
     jq -e --arg base "$base" \
       '[.hooks[][]?.hooks[]? | [.command] + (.args // []) | join(" ") | select(endswith("/" + $base) or endswith("/" + $base + "\""))] | length == 1' \
       "$ROOT/core-rules/templates/claude-settings.json" >/dev/null || {
@@ -128,7 +146,7 @@ _claude_template_hooks() {
   legacy_hooks="$(jq -cn --argjson l "$local_hooks" --argjson g "$legacy_hooks" \
     '[range(0; $g | length) as $i | $g[$i]
       | if $l[$i].timeout == "if-filtered" then .timeout = "if-filtered" else . end]')"
-  [ "$(printf '%s' "$local_hooks" | jq 'length')" -ge 15 ]
+  [ "$(printf '%s' "$local_hooks" | jq 'length')" -ge 12 ]
   [ "$local_hooks" = "$legacy_hooks" ] || {
     diff <(printf '%s' "$local_hooks" | jq .) <(printf '%s' "$legacy_hooks" | jq .)
     false
@@ -323,10 +341,10 @@ _guarded_fallbacks() {
     .artifacts as $artifacts |
     all(["claude", "codex"][]; . as $h |
       (if $h == "claude" then "core-rules/hooks/" else "core-rules/codex/hooks/" end) as $leaf |
-      all(["turn-baseline.sh"][]; . as $file |
+      all(["stop-verify.sh"][]; . as $file |
         [$artifacts[] | select(.destination == ("." + $h + "/hooks/" + $file))]
         | length == 1 and .[0].source == ($leaf + $file)) and
-      all(["turn-baseline-core.sh"][]; . as $file |
+      all(["stop-verify-core.sh"][]; . as $file |
         [$artifacts[] | select(.destination == ("." + $h + "/hooks/lib/" + $file))]
         | length == 1 and .[0].source == ("core-rules/hooks/lib/" + $file) and .[0].executable)
     )' <<<"$output" >/dev/null
@@ -395,10 +413,10 @@ _check_rendered_roots() {
   printf '%s\n' "$count"
 }
 
-# Renders under a pinned Claude Code (RENDER_HOME/claude-bin, when a test
-# provides one) rather than whatever claude the host has installed.
+# Renders under a pinned Claude Code (CLAUDE_STUB_BIN, a trusted stub dir
+# a test provides) rather than whatever claude the host has installed.
 _render_template() {
-  env -u TRELLIS_ATTACH_CALLER_PATH HOME="$RENDER_HOME" PATH="$RENDER_HOME/claude-bin:$PATH" bash -c '
+  env -u TRELLIS_ATTACH_CALLER_PATH HOME="$RENDER_HOME" PATH="${CLAUDE_STUB_BIN:-/nonexistent-claude-stub}:$PATH" bash -c '
     . "$1/scripts/lib/attachment.sh" || exit 90
     context="$(attachment_contextual_render_context "$2")" || exit 91
     attachment_contextual_template_render "$3" "$4" "$context"
@@ -414,13 +432,15 @@ _render_template() {
     "$tmp/payload-a" "$tmp/payload-b"
   printf '#!/bin/sh\n' > "$RENDER_HOME/.local/bin/trellis"
   chmod +x "$RENDER_HOME/.local/bin/trellis"
-  mkdir -p "$RENDER_HOME/claude-bin"
-  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' > "$RENDER_HOME/claude-bin/claude"
-  chmod +x "$RENDER_HOME/claude-bin/claude"
+  # The pinned claude must sit in a trusted directory (see the helper):
+  # the render probe refuses a stub under the temp sandbox.
+  CLAUDE_STUB_BIN="$(trusted_stub_bin_create)"
+  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' > "$CLAUDE_STUB_BIN/claude"
+  chmod +x "$CLAUDE_STUB_BIN/claude"
   ln -s "$tmp/payload-a" "$project/.trellis/runtime"
   ln -s "$tmp/payload-b" "$other/.trellis/runtime"
 
-  for entry in claude-settings.local.json:15 codex-hooks.local.json:13; do
+  for entry in claude-settings.local.json:12 codex-hooks.local.json:11; do
     name="${entry%%:*}" out="$tmp/rendered-$name"
     _render_template "$ROOT/core-rules/legacy-hooks/$name" "core-rules/templates/$name" > "$out"
     count="$(_check_rendered_roots "$out" "$project")" || { echo "$name: $count"; false; }

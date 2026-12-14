@@ -227,6 +227,14 @@ Scopes:
               pi_apply:false restores report-only). Temp files older than 3d
               stay manual. A worktree is listed only as an orphan: no owner
               record names it and its parent does not register it.
+  context-logs
+              Opt-in (spec 087 W10): per-branch context logs under a canonical
+              root's .claude/context-log/ whose branch is gone (no local or
+              remote-tracking branch, no detached worktree of that name) and
+              whose log mtime is older than 14 days (mtime is the proxy:
+              how long the branch has been gone is not recorded). Included
+              in both nightly LaunchAgents. --apply removes the one regular
+              file after re-proving identity and candidacy.
 
 Exit codes: 0 success, 1 scan/prune error, 2 bad arguments, 3 identity conflict.
 EOF
@@ -316,11 +324,11 @@ validate_scopes() {
   IFS=','
   for s in $SCOPES; do
     case "$s" in
-      caches|worktrees|stores|docker|releases|release-tmp|pi|orphans|logs|tmp|transcripts) ;;
+      caches|worktrees|stores|docker|releases|release-tmp|pi|orphans|logs|tmp|transcripts|context-logs) ;;
       "") ;;
       *)
         IFS="$ifs_save"
-        echo "disk-janitor: unknown scope: $s (valid: caches, worktrees, stores, docker, releases, release-tmp, pi, orphans, logs, tmp, transcripts)" >&2
+        echo "disk-janitor: unknown scope: $s (valid: caches, worktrees, stores, docker, releases, release-tmp, pi, orphans, logs, tmp, transcripts, context-logs)" >&2
         exit 2
         ;;
     esac
@@ -769,6 +777,41 @@ $label: $diagnostic"
       fi
     fi
   done <"$TARGETS_TMP"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Scope: per-branch context logs (spec 087 W10/T37). Opt-in; a log under the
+# canonical root's .claude/context-log/ is a delete candidate only when its
+# branch is gone and it is older than 14 days (dj_context_log_candidates
+# proves both; apply re-proves identity and candidacy before removing the
+# one regular file).
+# ---------------------------------------------------------------------------
+scan_context_logs() {
+  local proj="$1" fleet="$2" project_id="$3" checkout_id="$4" worktree_id="$5" common="$6"
+  local canon_abs canon rows path bytes branch mtime
+  case "$common" in
+    /*) canon_abs="$common" ;;
+    *) canon_abs="$proj/$common" ;;
+  esac
+  canon="$(CDPATH='' cd "$canon_abs/.." 2>/dev/null && pwd -P)" || return 0
+  [ -n "$canon" ] || return 0
+  # One scan per canonical root: every registered worktree of a repo
+  # resolves to the same canon, so without this guard N worktrees planned
+  # N delete rows for the same files (and N-times reclaim bytes).
+  if [ -n "${PLAN_TMP:-}" ] && [ -f "$PLAN_TMP" ] && awk -F'\t' -v c="$canon" '$1=="context-logs" && $6==c { found=1 } END { exit !found }' "$PLAN_TMP" 2>/dev/null; then
+    return 0
+  fi
+  rows="$(dj_context_log_candidates "$canon" 14 "$NOW_EPOCH" 2>/dev/null || true)"
+  [ -n "$rows" ] || return 0
+  while IFS="$(printf '\t')" read -r path bytes branch mtime; do
+    [ -n "$path" ] || continue
+    plan_row context-logs delete context-log "$path" "$bytes" "$canon" \
+      "branch gone >14d (branch=$branch)" \
+      "$fleet" "$project_id" "$checkout_id" "$worktree_id" "$common" "$proj"
+  done <<EOF
+$rows
+EOF
   return 0
 }
 
@@ -1555,6 +1598,9 @@ scan_project() {
     if scope_enabled worktrees; then
       scan_worktrees "$proj" "$fleet" "$project_id" "$checkout_id" "$worktree_id" "$common" || rc=$?
     fi
+    if scope_enabled context-logs; then
+      scan_context_logs "$proj" "$fleet" "$project_id" "$checkout_id" "$worktree_id" "$common" || rc=$?
+    fi
     exit "$rc"
   )
 }
@@ -1635,7 +1681,8 @@ PI_RECLAIMABLE_BYTES="$(sum_bytes pi reclaimable)"
 WT_DELETE_COUNT="$(awk -F'\t' '$1=="worktrees" && $2=="delete" { n++ } END { print n+0 }' "$PLAN_TMP")"
 WT_REAPED_BYTES=0
 RELEASE_TMP_DELETE_BYTES="$(sum_bytes release-tmp delete)"
-TOTAL_RECLAIM_BYTES=$((CACHE_DELETE_BYTES + WT_DELETE_BYTES + RELEASE_STAGING_DELETE_BYTES + RELEASE_TMP_DELETE_BYTES))
+CONTEXT_LOG_DELETE_BYTES="$(sum_bytes context-logs delete)"
+TOTAL_RECLAIM_BYTES=$((CACHE_DELETE_BYTES + WT_DELETE_BYTES + RELEASE_STAGING_DELETE_BYTES + RELEASE_TMP_DELETE_BYTES + CONTEXT_LOG_DELETE_BYTES))
 
 # Largest single cache (for the ceiling tripwire).
 LARGEST_CACHE_BYTES="$(awk -F'\t' '$1=="caches" && $5>m { m=$5 } END { printf "%.0f", m+0 }' "$PLAN_TMP")"
@@ -1838,6 +1885,16 @@ EOF_INNER
     printf '  candidates (manual review, NOT reaped): %s\n' "$(dj_human_bytes "$WT_CANDIDATE_BYTES")"
     echo
   fi
+  # --- per-branch context logs ---
+  if scope_enabled context-logs; then
+    echo "== Context logs (gone branch, >14d) =="
+    while IFS="$(printf '\t')" read -r scope verdict kind path bytes repo detail fleet project_id checkout_id worktree_id common owner_root; do
+      [ "$scope" = "context-logs" ] || continue
+      printf '  [%s] %s (%s) — %s\n' "$verdict" "$path" "$(dj_human_bytes "$bytes")" "$detail"
+    done <"$PLAN_TMP"
+    printf '  reclaimable (gone branch, >14d): %s\n' "$(dj_human_bytes "$CONTEXT_LOG_DELETE_BYTES")"
+    echo
+  fi
   # --- release staging --- (host-global, exact orphan cleanup only)
   if scope_enabled releases; then
     echo "== Release staging (host-global) =="
@@ -1983,6 +2040,14 @@ if [ "$MODE" = "dry-run" ]; then
     awk -F'\t' '$1=="worktrees" && $2=="candidate"' "$PLAN_TMP" | while IFS="$(printf '\t')" read -r scope verdict kind path bytes repo detail fleet project_id checkout_id worktree_id common owner_root; do
       printf '    %s (%s) — %s\n' "$path" "$(dj_human_bytes "$bytes")" "$detail"
     done
+    echo
+  fi
+  if scope_enabled context-logs; then
+    echo "== Context logs to delete (gone branch, >14d) =="
+    awk -F'\t' '$1=="context-logs" && $2=="delete"' "$PLAN_TMP" | while IFS="$(printf '\t')" read -r scope verdict kind path bytes repo detail fleet project_id checkout_id worktree_id common owner_root; do
+      printf '  descriptor-relative remove  %s  (%s) — %s\n' "$path" "$(dj_human_bytes "$bytes")" "$detail"
+    done
+    printf '  -> %s reclaimable\n' "$(dj_human_bytes "$CONTEXT_LOG_DELETE_BYTES")"
     echo
   fi
   if scope_enabled releases; then
@@ -2279,6 +2344,38 @@ if scope_enabled worktrees; then
           EXIT_STATUS=1
           ;;
       esac
+    done <"$PLAN_TMP"
+  fi
+  echo
+fi
+# --- context logs --- one regular file per row; identity + candidacy re-proven.
+if scope_enabled context-logs; then
+  echo "== Context logs to delete (gone branch, >14d), $(dj_human_bytes "$CONTEXT_LOG_DELETE_BYTES") =="
+  awk -F'\t' '$1=="context-logs" && $2=="delete"' "$PLAN_TMP" | while IFS="$(printf '\t')" read -r scope verdict kind path bytes repo detail fleet project_id checkout_id worktree_id common owner_root; do
+    printf '  %s (%s) — %s\n' "$path" "$(dj_human_bytes "$bytes")" "$detail"
+  done
+  if [ "$CONTEXT_LOG_DELETE_BYTES" -gt 0 ] && confirm_category "these gone-branch context logs"; then
+    while IFS="$(printf '\t')" read -r scope verdict kind path bytes repo detail fleet project_id checkout_id worktree_id common owner_root; do
+      [ "$scope" = "context-logs" ] && [ "$verdict" = "delete" ] || continue
+      if ! dj_registered_owner_identity "$TRELLIS_HOME" "$fleet" "$project_id" "$checkout_id" "$worktree_id" "$common" "$owner_root" >/dev/null; then
+        echo "  skipped (plan changed): $path — registered identity no longer valid"
+        continue
+      fi
+      case "$path" in
+        "$repo"/.claude/context-log/*.md) ;;
+        *) echo "  skipped (plan changed): $path — outside the canonical context-log directory"; continue ;;
+      esac
+      [ -f "$path" ] && [ ! -L "$path" ] || { echo "  skipped (plan changed): $path — not a regular file"; continue; }
+      if ! dj_context_log_candidates "$repo" 14 "$NOW_EPOCH" 2>/dev/null | grep -Fq "$(printf '%s\t' "$path")"; then
+        echo "  skipped (plan changed): $path — branch or age no longer qualifies"
+        continue
+      fi
+      if rm -f "$path"; then
+        echo "  removed: $path"
+      else
+        echo "  REFUSED/failed: $path (rm error)" >&2
+        EXIT_STATUS=1
+      fi
     done <"$PLAN_TMP"
   fi
   echo

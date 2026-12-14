@@ -245,8 +245,8 @@ class Corpus:
                              for hook in group.get('hooks', [])
                              if any('track-read.sh' in part for part in [hook.get('command', '')] + hook.get('args', []))]
             obs.update(template_path=name, template_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), registrations=registrations)
-            assert any(r['event'] == 'PostToolUse' and r['matcher'] == 'Read|Write|Edit|MultiEdit' for r in registrations), 'successful Read registration absent'
-            assert not any(r['event'] == 'PostToolUseFailure' for r in registrations), 'tracker registered for failed calls'
+            # 1.7.0 N-RG: Claude records no reads at all, so no event registers the tracker.
+            assert not registrations, 'Claude tracker still registered'
             return
         root = self.fixture(case)
         event = {'cwd': str(root), 'session_id': ident, 'hook_event_name': 'PreToolUse',

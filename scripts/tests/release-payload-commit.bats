@@ -192,7 +192,6 @@ scripts/lib/test-suites.sh
 scripts/lib/mirror-lint.sh
 scripts/sync-to-template.sh
 scripts/check-mirror-preseal.sh
-scripts/pi-web-search-tests.sh
 core-rules/skills/process-gate/scripts/check-tests.sh
 scripts/harness-conformance.py
 scripts/lint-shell-tree.sh
@@ -212,8 +211,10 @@ scripts/lint-shell-assignments-baseline.json'
 # Cargo.lock, only for scripts/run-tests-local.py (native_cargo_identity).
 # The CI-only prose line-citation lint scans native/trellis-hooks/src when the
 # source checkout has it and skips the directory when absent ([ -d ] guard).
-SCAN_EXEMPT_PAIRS='core-rules/hooks/lib/spec-gate-core.sh|specs/
-scripts/check-gate-inventory.sh|scripts/tests/
+# skill-audit.py likewise reads the native event table only when present
+# (is_file guard, hooks-directory fallback), and check-review.sh's 'native/**'
+# is a high-risk path glob matched against the gated range, never a payload read.
+SCAN_EXEMPT_PAIRS='scripts/check-gate-inventory.sh|scripts/tests/
 scripts/lib/push-test-map.py|scripts/tests/
 scripts/lint-bats-conditionals.py|scripts/tests/
 scripts/run-tests-local.py|scripts/tests/
@@ -225,7 +226,6 @@ scripts/lib/tag_push_reuse.py|scripts/tests/
 scripts/trace-release-metadata.py|scripts/tests/
 scripts/refresh-stage-weights.py|scripts/tests/
 scripts/refresh-stage-weights.py|specs/
-core-rules/skills/process-gate/scripts/check-analyze.sh|specs/
 core-rules/skills/orchestrate/recipes/conductor.wf.js|specs/
 core-rules/skills/orchestrate/recipes/digest-adopt.wf.js|specs/
 scripts/verify-conductor-spec-inventory.mjs|specs/
@@ -233,6 +233,8 @@ scripts/lib/trellis.config.schema.json|specs/
 trellis.config.json|specs/
 scripts/build-native-hooks.sh|native/
 scripts/check-prose-line-citations.sh|native/
+scripts/skill-audit.py|native/
+core-rules/skills/process-gate/scripts/check-review.sh|native/
 scripts/ablate-layer.py|core-rules/evals/layer-ablation/'
 
 list_prefixes() {
@@ -384,11 +386,11 @@ repo_file_list() {
 
 @test "A3.3 a one-prefix exemption does not hide a different excluded prefix in the same file" {
   local root="$BATS_TEST_TMPDIR/pair-root"
-  mkdir -p "$root/core-rules/hooks/lib"
+  mkdir -p "$root/core-rules/skills/orchestrate/recipes"
   cp "$REPO_ROOT/core-rules/payload-exclude.txt" "$root/core-rules/"
   printf 'x="specs/001/spec.md"\n. "$ROOT/core-rules/hooks/tests/helper.sh"\n' \
-    > "$root/core-rules/hooks/lib/spec-gate-core.sh"
-  printf '%s\n' core-rules/hooks/lib/spec-gate-core.sh > "$root/list"
+    > "$root/core-rules/skills/orchestrate/recipes/conductor.wf.js"
+  printf '%s\n' core-rules/skills/orchestrate/recipes/conductor.wf.js > "$root/list"
   run scan_references "$root" "$root/list"
   [[ "$output" == *"core-rules/hooks/tests/"* ]] || { echo "$output"; false; }
   [[ "$output" != *": specs/: "* ]] || { echo "$output"; false; }

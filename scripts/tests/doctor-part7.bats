@@ -46,8 +46,8 @@ LIVE_CANON="$(CDPATH= cd "$REPO_ROOT" && pwd -P)"
 
 # The full canonical inheritance surface a healthy project carries. Kept in
 # lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in health-checks.sh.
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -83,9 +83,7 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical documents the hook-recorded receipt (Tier-0
-  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
-  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
+  printf '# Parent engineering rules\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -272,7 +270,7 @@ EOF
   printf '# fixture rules\n' > "$PORTABLE_RELEASE_PAYLOAD/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" \
       > "$PORTABLE_RELEASE_PAYLOAD/core-rules/commands/$command_name.md"
   done
@@ -659,7 +657,7 @@ copy_show_config_into() {
   printf '%s\n' "$scripts/show-config.sh"
 }
 
-@test "portable show-config keeps safe sections while a selected preset is missing" {
+@test "portable show-config keeps safe sections while a selected preset is missing (no preset validation in 1.7.0)" {
   build_portable_doctor_home
   prepare_portable_attachment
   jq '.presets = ["missing-preset"]' "$PORTABLE_PROJECT/.trellis.json" \
@@ -668,13 +666,13 @@ copy_show_config_into() {
 
   run_portable_show_config
 
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"machine config:        $PORTABLE_HOME/config.json (validated local state)"* ]] || { echo "$output"; false; }
   [[ "$output" == *"valid strict local attachment"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"resolution:            unavailable (active preset missing-preset is missing from the verified immutable payload)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"missing-preset is missing from the verified immutable payload"* ]] || { echo "$output"; false; }
 }
 
-@test "portable show-config rejects a malformed preset in the selected immutable payload" {
+@test "portable show-config ignores legacy autonomy keys in a selected preset (1.7.0)" {
   PORTABLE_STRICT_PRESET_CONTENT=$'---\nautonomy_default: 9\nautonomy_ceiling: 2\n---\nFixture preset'
   build_portable_doctor_home
   prepare_portable_attachment
@@ -683,9 +681,9 @@ copy_show_config_into() {
 
   run_portable_show_config
 
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"valid strict local attachment"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"resolution:            unavailable (active preset strict has an invalid autonomy_default in the verified immutable payload)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"invalid autonomy_default"* ]] || { echo "$output"; false; }
 }
 
 @test "portable show-config ignores a poisoned sibling autonomy resolver" {
@@ -709,9 +707,8 @@ EOF
   run_portable_show_config
 
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"policy source:         verified immutable attachment payload $PORTABLE_RELEASE_PAYLOAD"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"strict: default=L4 ceiling=L2"* ]] || { echo "$output"; false; }
   [[ "$output" != *"MUTABLE_RESOLVER_WAS_USED"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Active preset autonomy"* ]] || { echo "$output"; false; }
 }
 
 # ===========================================================================

@@ -116,6 +116,7 @@ There is no template-refresh or force route. The separate [`attach --refresh-art
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$PROJECT_ROOT"
 ```
 

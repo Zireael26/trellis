@@ -54,6 +54,15 @@ inert() {
   for name in "$@"; do recorder "$BATS_TEST_TMPDIR/bin/$name" "$name" 97; done
 }
 
+# record_stop — last-verified.json records a Stop on the tree as it is now
+# (one that deferred its checks); the commits after it are the committed
+# range of the next Stop.
+record_stop() {
+  bash -c 'source "$1/lib/deps.sh"; fp=$(_se_tree_fingerprint "$2" "") && _se_last_verified_write_deferred "$2" "$fp" codex "" true checks' \
+    _ "$CODEX_HOOKS_DIR" "$project"
+  [ -f "$project/.git/trellis-local/last-verified.json" ]
+}
+
 invoke_stop() {
   run bash -c 'cd "$1" && exec /bin/bash "$2"' _ "$2" "$1" <<<"$3"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -169,7 +178,7 @@ SH
     chmod +x "$bin/$tool"
   done
   for dir in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do
-    for hook in spec-gate stop-verify ui-verify stamp-turn save-context-log; do
+    for hook in stop-verify ui-verify stamp-turn save-context-log; do
       # Claude's writer is PreCompact, whereas Codex's writer runs at Stop.
       if [ "$hook" = save-context-log ] && [ "$dir" = "$HOOKS_DIR" ]; then continue; fi
       : > "$CALL_LOG"
@@ -179,9 +188,8 @@ SH
       IFS= read -r observed < "$CALL_LOG" || { echo "$dir/$hook started no probe"; return 1; }
       [[ "$observed" = *'|unix:///nonexistent/docker.sock|unset|unset' ]] || { echo "$dir/$hook: $observed"; failed=1; }
       if [ "$hook" = stop-verify ]; then
-        # Even the reentrant worktree lookup precedes the old core override.
-        observed=$(sed -n '/^git|/{p;q;}' "$CALL_LOG")
-        [ "$observed" = 'git|unix:///nonexistent/docker.sock|unset|unset' ] || { echo "$dir/$hook: git saw $observed"; failed=1; }
+        # The reentrant Stop exits early: every probe it starts sees the pin.
+        observed=$(grep -v '|unix:///nonexistent/docker.sock|unset|unset$' "$CALL_LOG") && { echo "$dir/$hook: $observed"; failed=1; }
       fi
     done
   done
@@ -592,6 +600,7 @@ EOF
   export PROCESS_GATE_STRUCTURAL_RECEIPTS=1
   while IFS= read -r hook; do
     rm -rf "$project/.git/trellis-local"
+    seed_last_verified "$project"
     run bash -c 'cd "$1" && exec /bin/bash "$2"' _ "$project" "$hook" <<<'{"last_assistant_message":"Done."}'
     [ "$status" -eq 0 ] || { echo "$hook: status=$status $output"; return 1; }
     [[ "$output" != *'"decision":"block"'* ]] || { echo "$hook: unexpected block: $output"; return 1; }
@@ -720,15 +729,14 @@ EOF
 }
 
 @test "Stop includes committed paths when scoping a dirty worktree" {
-  local event='{"session_id":"s","last_assistant_message":"<!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
+  local event='{"session_id":"s","last_assistant_message":"Done."}'
   mkdir -p "$project/.codex" "$project/pkg"
   printf '/.codex/\n' >> "$project/.git/info/exclude"
-  printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$project/.codex/hooks.json"
   printf '[pytest]\n' > "$project/pkg/pytest.ini"
   touch "$project/pkg/test_pkg.py"
   git -C "$project" add pkg
   git -C "$project" commit -qm package
-  invoke_stop "$CODEX_HOOKS_DIR/turn-baseline.sh" "$project" "$event"
+  record_stop
   printf '# committed outside package\n' > "$project/tests/test_other.py"
   git -C "$project" add tests/test_other.py
   git -C "$project" commit -qm change
@@ -737,12 +745,11 @@ EOF
   assert_deferred 'changes span multiple project subtrees'
 }
 
-@test "Stop keeps a committed Unicode path in the turn range" {
-  local event='{"session_id":"s","last_assistant_message":"<!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
+@test "Stop keeps a committed Unicode path in the committed range" {
+  local event='{"session_id":"s","last_assistant_message":"Done."}'
   mkdir -p "$project/.codex"
   printf '/.codex/\n' >> "$project/.git/info/exclude"
-  printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$project/.codex/hooks.json"
-  invoke_stop "$CODEX_HOOKS_DIR/turn-baseline.sh" "$project" "$event"
+  record_stop
   printf '# committed\n' > "$project/tests/test_ünï.py"
   git -C "$project" add .
   git -C "$project" commit -qm unicode
@@ -759,6 +766,7 @@ EOF
   while IFS= read -r hook; do
     : > "$CALL_LOG"
     rm -rf "$project/.git/trellis-local"
+    seed_last_verified "$project"
     run bash -c 'cd "$1" && exec /bin/bash "$2"' _ "$project" "$hook" <<<"$event"
     [ "$status" -eq 0 ] || { echo "$hook: status=$status $output"; return 1; }
     [[ "$output" != *'"decision":"block"'* ]] || { echo "$hook: unexpected block: $output"; return 1; }

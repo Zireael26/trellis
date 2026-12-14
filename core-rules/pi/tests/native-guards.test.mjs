@@ -159,7 +159,9 @@ test('unhandled search pre/post callbacks do not dispatch or grant read credit',
   assert.equal((await write(f)).block, true);
 });
 
-test('native mutation joins lint failure and slop context without dispatching pure members', async t => {
+// 1.6.2 B-PEV: post-edit-verify is an opt-in formatter and never lints, so an
+// installed failing linter must not run; slop context still joins the result.
+test('native mutation joins slop context, runs no linter and dispatches no pure members', async t => {
   const f = await deliveredFixture(t);
   mkdirSync(resolve(f.cwd, 'node_modules/.bin'), { recursive: true });
   writeFileSync(resolve(f.cwd, 'node_modules/.bin/eslint'), '#!/bin/sh\n[ "$1" = --version ] && exit 0\necho lint-sentinel\nexit 1\n', { mode: 0o755 });
@@ -168,10 +170,11 @@ test('native mutation joins lint failure and slop context without dispatching pu
   assert.equal(await f.fire('tool_call', event), undefined);
   writeFileSync(resolve(f.cwd, 'new.ts'), 'const value = data as any;\n');
   const post = await f.result(event);
-  assert.match(post.content.at(-1).text, /lint-sentinel/);
+  assert.doesNotMatch(post.content.at(-1).text, /lint-sentinel/);
   assert.match(post.content.at(-1).text, /slop-tripwire: ts-as-any/);
-  assert.equal(f.notifications.at(-1)[1], 'warning');
-  assert.ok(f.calls.some(call => call.script.endsWith('/eslint')));
+  // Advisory slop context alone raises no failure warning.
+  assert.ok(f.notifications.every(n => n[1] !== 'warning'), JSON.stringify(f.notifications));
+  assert.ok(f.calls.every(call => !call.script.endsWith('/eslint')));
   assert.ok(f.calls.every(call => !call.script.endsWith('dispatch.sh')));
 });
 
@@ -219,7 +222,7 @@ test('override records are refused to builtin mutations and numbered shell redir
   assert.equal(await f.fire('tool_call', f.call('write', { path: resolve(f.cwd, 'trellis/state/other'), content: 'x' })), undefined);
 });
 
-// r151-sol H1: process-gate verdicts live in the guarded state area; no agent
+// r151 H1: process-gate verdicts live in the guarded state area; no agent
 // mutation or shell write reaches them, through any spelling.
 test('the gate verdict store is refused to builtin mutations and shell writes', async t => {
   const f = await deliveredFixture(t);
@@ -243,7 +246,7 @@ test('the gate verdict store is refused to builtin mutations and shell writes', 
   assert.equal(await f.fire('tool_call', f.call('bash', { command: `ls ${dir} 2>/dev/null` })), undefined);
 });
 
-// r151-reuse2 Sol N1: a hard link made through the symlinked state parent is the
+// r151-reuse2 N1: a hard link made through the symlinked state parent is the
 // stored file, for builtin Write and Edit; dot-path and parent-rename shell
 // spellings of the store are refused too.
 test('hard links to stored files and spelled-out store paths are refused', async t => {

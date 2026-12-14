@@ -125,7 +125,7 @@ test('malformed optional fields and execution failure stay visible and advisory 
 
 test('unwired required checks are named unsupported and no-handler events do not claim enforcement', async t => {
   const f = fixture(t);
-  for (const name of ['spec-gate.sh', 'ui-verify.sh', 'stamp-turn.sh']) f.hook(name, 'exit 0');
+  for (const name of ['ui-verify.sh', 'stamp-turn.sh']) f.hook(name, 'exit 0');
   const result = f.run(f.event('lifecycle', 'agent_settled'));
   assert.equal(result.status, 0);
   for (const name of ['save-context-log.sh', 'stop-verify.sh']) assert.ok(result.decision.reason.includes(`${name}: unsupported`));

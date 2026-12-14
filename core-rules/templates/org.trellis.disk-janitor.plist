@@ -25,7 +25,7 @@
     <string>disk-janitor</string>
     <string>--report</string>
     <string>--scopes</string>
-    <string>caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts</string>
+    <string>caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs</string>
   </array>
 
   <key>RunAtLoad</key>

@@ -253,7 +253,7 @@ with open(owner_path, "w") as destination:
 @test "§4: hooks in settings.json (legacy layout) -> pass (exit 0)" {
   write_settings settings.json '{
   "hooks": {
-    "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": "dod-receipt" }] }]
+    "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }]
   }
 }'
   run_check
@@ -451,7 +451,7 @@ registered_codex_fixture() {
 
 @test "§4: empty Codex hooks cannot be masked by registered Claude hooks -> fail (exit 1)" {
   registered_codex_fixture
-  write_settings settings.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "dod-receipt" }] }] } }'
+  write_settings settings.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }] } }'
   run_check
   [ "$status" -eq 0 ]
   write_codex_hooks '{ "hooks": {} }'
@@ -462,7 +462,7 @@ registered_codex_fixture() {
 
 @test "§4: deleted tracked Claude settings cannot be masked by Codex hooks -> fail (exit 1)" {
   registered_codex_fixture
-  write_settings settings.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "dod-receipt" }] }] } }'
+  write_settings settings.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }] } }'
   write_attachment_owner claude codex
   git -C "$PROJECT_DIR" add .claude/settings.json
   run_check
@@ -475,7 +475,7 @@ registered_codex_fixture() {
 
 @test "§4: ignored Claude registration in owner cannot be deleted behind Codex -> fail (exit 1)" {
   registered_codex_fixture
-  write_settings settings.local.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "dod-receipt" }] }] } }'
+  write_settings settings.local.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }] } }'
   write_attachment_owner claude codex
   printf '%s\n' '# --- Trellis local attachment exclude block ---' \
     '/.claude/settings.local.json' '/.codex/hooks.json' \
@@ -490,7 +490,7 @@ registered_codex_fixture() {
 
 @test "§4: ignored Codex registration declared by attach cannot be deleted behind Claude -> fail (exit 1)" {
   registered_codex_fixture
-  write_settings settings.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "dod-receipt" }] }] } }'
+  write_settings settings.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }] } }'
   printf '%s\n' '# --- Trellis local attachment exclude block ---' \
     '/.codex/hooks.json' '# --- end Trellis local attachment exclude block ---' >> "$PROJECT_DIR/.git/info/exclude"
   run_check
@@ -505,7 +505,7 @@ registered_codex_fixture() {
 
 @test "§4: owner-declared Claude with local settings hooks -> pass (exit 0)" {
   write_settings settings.json '{ "permissions": { "allow": [] } }'
-  write_settings settings.local.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "dod-receipt" }] }] } }'
+  write_settings settings.local.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }] } }'
   write_attachment_owner claude
   run_check
   [ "$status" -eq 0 ]
@@ -610,7 +610,7 @@ registered_codex_fixture() {
   run_check
   [ "$status" -eq 1 ]
   [[ "$output" == *".claude/settings.json / .claude/settings.local.json: neither file exists"* ]] || false
-  write_settings settings.local.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "dod-receipt" }] }] } }'
+  write_settings settings.local.json '{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "fixture-stop-hook" }] }] } }'
   run_check
   [ "$status" -eq 1 ]
   [[ "$output" == *"Tier 1+2 hooks not registered"* ]] || false

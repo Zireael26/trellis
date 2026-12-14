@@ -10,7 +10,6 @@ setup() {
   export HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis-home"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export PROCESS_GATE_CAPTURE="$BATS_TEST_TMPDIR/runner.log"
-  export SPEC_GATE_CAPTURE="$BATS_TEST_TMPDIR/spec.log"
   export AEO_GATE_CAPTURE="$BATS_TEST_TMPDIR/aeo.log"
   unset CLAUDE_PROJECT_DIR CODEX_PROJECT_DIR TRELLIS_ROOT TRELLIS_ALLOW_MAIN_PUSH
   mkdir -p "$HOME" "$TRELLIS_HOME" "$SCRIPTS/lib" "$REPO/.claude/hooks/lib" || return 1
@@ -18,7 +17,6 @@ setup() {
   # The carrier refuses a passing rc without exactly one Overall line in one
   # verdict block, so the stand-in renders one.
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" > "$PROCESS_GATE_CAPTURE"\nprintf "## process-gate verdict\\n\\nOverall: MERGEABLE\\n"\n' > "$SCRIPTS/run-all.sh" || return 1
-  printf '#!/bin/bash\nprintf "%%s\\n" "$*" > "$SPEC_GATE_CAPTURE"\n' > "$REPO/.claude/hooks/spec-gate.sh" || return 1
   printf '#!/bin/bash\nprintf "%%s\\n" "$AEO_GATE_RANGE" > "$AEO_GATE_CAPTURE"\n' > "$REPO/.claude/hooks/lib/aeo-gate-warn.sh" || return 1
   cd "$REPO" || return 1
   # Match sg_write_marker's Git-resolved worktree binding, even when TMPDIR
@@ -97,11 +95,11 @@ a1" ] || return 1
   [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --range=$BTIP..$TIP" ] || return 1
 }
 
-@test "T9 spec-gate and AEO receive the same exact carrier range" {
+@test "T9 AEO and run-all receive the same exact carrier range" {
   stack || return 1
   push_ref "refs/heads/feature/b $BTIP refs/heads/feature/b $ZERO" || return 1
   [ "$status" -eq 0 ] || return 1
-  [ "$(< "$SPEC_GATE_CAPTURE")" = "--gate --ref refs/heads/feature/b --head $BTIP --range $(< "$AEO_GATE_CAPTURE")" ] || return 1
+  [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --range=$(< "$AEO_GATE_CAPTURE")" ] || return 1
 }
 
 @test "T9 push targeting a parent feature branch remains push mode" {
@@ -161,76 +159,21 @@ Overall: MERGEABLE
   cmp "$SOURCE/core-rules/githooks/pre-push" "$SOURCE/core-rules/husky/pre-push" || return 1
 }
 
-install_real_spec_gate() {
-  cp "$SOURCE/core-rules/hooks/spec-gate.sh" "$REPO/.claude/hooks/" || return 1
-  cp "$SOURCE/core-rules/hooks/lib/"{spec-gate-core,deps,deps-heavy,autonomy}.sh "$REPO/.claude/hooks/lib/" || return 1
-}
-
-@test "R21 carrier gets X's block verdict while HEAD is sub-floor Y" {
-  install_real_spec_gate || return 1
-  git checkout -qb feature/x main || return 1
+@test "SC-3 project with mandatory_pipeline set pushes a 500-line change with no spec" {
+  # Plant a blocking spec-gate stub: if the retired spec step ever returns,
+  # the carrier runs it and this push fails instead of passing silently.
+  printf '#!/bin/bash\necho "[spec-gate] BLOCKED" >&2\nexit 1\n' > "$REPO/.claude/hooks/spec-gate.sh" || return 1
+  chmod +x "$REPO/.claude/hooks/spec-gate.sh" || return 1
+  git checkout -qb feature/big-no-spec main || return 1
   local i head
-  for ((i=1; i<=120; i++)); do printf 'const x_%s = %s;\n' "$i" "$i" >> x.js || return 1; done
-  git add x.js || return 1
-  git commit -qm 'X above floor without triad' || return 1
+  for ((i=1; i<=500; i++)); do printf 'export const item_%s = %s;\n' "$i" "$i" >> big.ts || return 1; done
+  git add big.ts || return 1
+  git commit -qm 'feat: 500-line feature without spec' || return 1
   head="$(git rev-parse HEAD)" || return 1
-  local worktree="$BATS_TEST_TMPDIR/worktree-y"
-  git worktree add -q -b feature/y "$worktree" main || return 1
-  ln -s "$REPO/.claude" "$worktree/.claude" || return 1
-  cd "$worktree" || return 1
-  snap y1 || return 1
-  push_ref "refs/heads/feature/x $head refs/heads/feature/x $ZERO" || return 1
-  [ "$status" -eq 1 ] || return 1
-  [[ "$output" == *"range=$M0..$head head=feature/x"$'\n'"[spec-gate] BLOCKED: 120 gated lines over floor 80"* ]] || return 1
-}
-
-@test "R21 carrier gets X's triad pass verdict while HEAD is Y without a triad" {
-  install_real_spec_gate || return 1
-  git checkout -qb feature/x main || return 1
-  local i f head
-  for ((i=1; i<=120; i++)); do printf 'const x_%s = %s;\n' "$i" "$i" >> x.js || return 1; done
-  mkdir -p specs/001-x || return 1
-  for f in spec plan tasks clarify; do
-    printf '%s\n' 'This concrete artifact documents the problem, design and acceptance for X. It contains real decisions and a complete implementation plan, with meaningful checks and no scaffold tokens. This prose is deliberately longer than two hundred bytes.' > "specs/001-x/$f.md" || return 1
-  done
-  git add -A || return 1
-  git commit -qm 'X code and triad' || return 1
-  head="$(git rev-parse HEAD)" || return 1
-  git checkout -qb feature/y main || return 1
-  snap y1 || return 1
-  push_ref "refs/heads/feature/x $head refs/heads/feature/x $ZERO" || return 1
+  push_ref "refs/heads/feature/big-no-spec $head refs/heads/feature/big-no-spec $ZERO" || return 1
   [ "$status" -eq 0 ] || return 1
-  [ -f "$PROCESS_GATE_CAPTURE" ] || return 1
-}
-
-x_bound_marker_push() {
-  install_real_spec_gate || return 1
-  git checkout -qb feature/x main || return 1
-  local i head
-  for ((i=1; i<=120; i++)); do printf 'const x_%s = %s;\n' "$i" "$i" >> x.js || return 1; done
-  git add x.js || return 1
-  git commit -qm 'X without triad' || return 1
-  head="$(git rev-parse HEAD)" || return 1
-  git checkout -qb feature/y main || return 1
-  snap y1 || return 1
-  printf '%s\n' feature/x "$REPO" "$M0" "$head" carrier-session surgical R21 > .claude/session-surgical || return 1
-  push_ref "refs/heads/feature/x $head refs/heads/feature/x $ZERO" || return 1
-  [ "$status" -eq 0 ] || return 1
-}
-
-@test "R21 carrier honours X-bound marker while HEAD is Y" {
-  x_bound_marker_push || return 1
-}
-
-@test "R21 carrier marker fixture survives a symlinked temp directory" {
-  mkdir -p "$BATS_TEST_TMPDIR/physical" || return 1
-  ln -s "$BATS_TEST_TMPDIR/physical" "$BATS_TEST_TMPDIR/linked" || return 1
-  (
-    export BATS_TEST_TMPDIR="$BATS_TEST_TMPDIR/linked"
-    setup || return 1
-    x_bound_marker_push || return 1
-    [ -f "$PROCESS_GATE_CAPTURE" ] || return 1
-  ) || return 1
+  [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --range=$M0..$head" ] || return 1
+  [[ "$output" != *"spec-gate"* ]] || return 1
 }
 
 @test "R21 carrier passes the supplied head even when X's branch tip has moved" {
@@ -240,17 +183,16 @@ x_bound_marker_push() {
   git checkout -q main || return 1
   push_ref "refs/heads/feature/b $BTIP refs/heads/feature/b $ZERO" || return 1
   [ "$status" -eq 0 ] || return 1
-  [ "$(< "$SPEC_GATE_CAPTURE")" = "--gate --ref refs/heads/feature/b --head $BTIP --range $ATIP..$BTIP" ] || return 1
+  [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --range=$ATIP..$BTIP" ] || return 1
 }
 
 # R33 supersedes the unresolved-update pass-through: no gate runs at all.
-@test "R33 unresolved update refuses before spec-gate or run-all" {
+@test "R33 unresolved update refuses before run-all" {
   stack || return 1
   git checkout -q main || return 1
   push_ref "refs/heads/feature/b $BTIP refs/heads/feature/b 1111111111111111111111111111111111111111" || return 1
   [ "$status" -eq 1 ] || return 1
   [[ "$output" == *"cannot derive the range for refs/heads/feature/b: its remote tip is not local; fetch first"* ]] || return 1
-  [ ! -e "$SPEC_GATE_CAPTURE" ] || return 1
   [ ! -e "$PROCESS_GATE_CAPTURE" ] || return 1
 }
 
@@ -269,25 +211,22 @@ x_bound_marker_push() {
   [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --range=$M0..$x2" ] || return 1
 }
 
-@test "R31 tag-only push skips spec-gate and gates the tag range with its receipt" {
+@test "R31 tag-only push gates the tag range with its receipt" {
   stack || return 1
   git tag v1 "$BTIP" || return 1
   push_ref "refs/tags/v1 $BTIP refs/tags/v1 $ZERO" || return 1
   [ "$status" -eq 0 ] || return 1
-  [ ! -e "$SPEC_GATE_CAPTURE" ] || return 1
-  [[ "$output" == *"spec-gate: skipped (tag-only push)"* ]] || return 1
   [[ "$output" == *"diff-base: ${M0:0:12} - via explicit (explicit) range=$M0..$BTIP head=refs/tags/v1"* ]] || return 1
   [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --tag-push --range=$M0..$BTIP" ] || return 1
 }
 
-@test "R31 branch+tag gives spec-gate the branch and still gates a tag range outside it" {
+@test "R31 branch+tag gates the branch and still gates a tag range outside it" {
   stack || return 1
   git update-ref refs/remotes/origin/feature/a "$ATIP" || return 1
   git tag v1 "$BTIP" || return 1
   push_ref "refs/tags/v1 $BTIP refs/tags/v1 $ZERO
 refs/heads/feature/b $BTIP refs/heads/feature/b $ZERO" || return 1
   [ "$status" -eq 0 ] || return 1
-  [ "$(< "$SPEC_GATE_CAPTURE")" = "--gate --ref refs/heads/feature/b --head $BTIP --range $ATIP..$BTIP" ] || return 1
   # a1 and a2 are outside the stacked branch range, so the tag range runs last.
   [ "$(< "$PROCESS_GATE_CAPTURE")" = "--mode=push --tag-push --range=$M0..$BTIP" ] || return 1
 }

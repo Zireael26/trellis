@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # r151-sol H1(a): process-gate verdicts live in $TRELLIS_HOME/state/gate-verdicts,
-# which agent tools cannot write: both reread-guard twins deny a Write or Edit
-# target there, and both block-destructive twins deny shell writes and removals
+# which agent tools cannot write: both reread-guard twins and Claude's
+# state-guard (1.7.0 N-RG) deny a Write or Edit target there, and both block-destructive twins deny shell writes and removals
 # that name it. (Native: read_state.rs; pi: native-guards.test.mjs.)
 # Every fixture lives under $BATS_TEST_TMPDIR; TRELLIS_HOME is private.
 
@@ -21,9 +21,10 @@ setup() {
   ln -s "$TRELLIS_HOME/state" "$TMP/alias"
 }
 
-# edit <claude|codex> <tool> <target> → status, output
+# edit <claude|state|codex> <tool> <target> → status, output
 edit() {
   local script="$REPO/core-rules/hooks/reread-guard.sh" input
+  [ "$1" != state ] || script="$REPO/core-rules/hooks/state-guard.sh"
   if [ "$1" = codex ]; then
     script="$REPO/core-rules/codex/hooks/reread-guard.sh"
     export CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_ROOT="$REPO"
@@ -38,13 +39,15 @@ edit() {
   run bash "$script" <<<"$input"
 }
 
-@test "agent Write and Edit into the verdict store are denied by both reread-guards" {
+@test "agent Write and Edit into the verdict store are denied by both reread-guards and the Claude state-guard" {
   for target in "$STORE/verdicts/existing.json" "$STORE/verdicts/forged.json" "$STORE/logs/x.log" \
     "$STORE/reuse-disabled" "$STORE" "$TRELLIS_HOME/State/Gate-Verdicts/verdicts/k.json"; do
     for tool in Write Edit; do
-      TRELLIS_REREAD_OVERRIDE=1 edit claude "$tool" "$target"
-      [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* ]] || { echo "claude $tool $target: $output"; false; }
-      [[ "$output" == *"written only by the process gate"* ]] || { echo "claude $tool $target reason: $output"; false; }
+      for h in claude state; do
+        TRELLIS_REREAD_OVERRIDE=1 edit "$h" "$tool" "$target"
+        [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* ]] || { echo "$h $tool $target: $output"; false; }
+        [[ "$output" == *"written only by the process gate"* ]] || { echo "$h $tool $target reason: $output"; false; }
+      done
       TRELLIS_REREAD_OVERRIDE=1 edit codex "$tool" "$target"
       [ "$status" -eq 2 ] && [[ "$output" == *'"decision":"block"'* ]] || { echo "codex $tool $target: $status $output"; false; }
     done
@@ -53,6 +56,12 @@ edit() {
   printf 'x\n' > "$TRELLIS_HOME/state/gate-verdicts-notes"
   edit claude Write "$TRELLIS_HOME/state/gate-verdicts-notes"
   [[ "$output" != *"written only by the process gate"* ]] || { echo "neighbour: $output"; false; }
+  # state-guard has nothing to say about it, or about an unread project file.
+  for target in "$TRELLIS_HOME/state/gate-verdicts-notes" "$PROJECT_DIR/unread.txt" unread-relative.txt; do
+    printf 'x\n' > "$PROJECT_DIR/unread.txt"
+    edit state Edit "$target"
+    [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "state-guard $target: $status $output"; false; }
+  done
 }
 
 # r151-reuse2 Sol N1: another name for a stored file is still the stored file.
@@ -74,9 +83,11 @@ edit() {
     want="written only by the process gate"
     [ "$target" != "$PROJECT_DIR/record" ] || want="written only by trellis reread override"
     for tool in Write Edit; do
-      TRELLIS_REREAD_OVERRIDE=1 edit claude "$tool" "$target"
-      [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* && "$output" == *"$want"* ]] ||
-        wrong+=("claude $tool $target")
+      for h in claude state; do
+        TRELLIS_REREAD_OVERRIDE=1 edit "$h" "$tool" "$target"
+        [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* && "$output" == *"$want"* ]] ||
+          wrong+=("$h $tool $target")
+      done
       TRELLIS_REREAD_OVERRIDE=1 edit codex "$tool" "$target"
       [ "$status" -eq 2 ] && [[ "$output" == *'"decision":"block"'* && "$output" == *"$want"* ]] ||
         wrong+=("codex $tool $target")
@@ -84,10 +95,57 @@ edit() {
   done
   printf 'x\n' > "$PROJECT_DIR/plain"
   ln "$PROJECT_DIR/plain" "$PROJECT_DIR/plain-twin"
-  for hooks in claude codex; do
+  for hooks in claude state codex; do
     TRELLIS_REREAD_OVERRIDE=1 edit "$hooks" Write "$PROJECT_DIR/plain-twin"
     [ "$status" -eq 0 ] && [[ "$output" != *"written only by"* ]] || wrong+=("$hooks plain-twin")
   done
+  [ "${#wrong[@]}" -eq 0 ] || { printf 'wrong: %s\n' "${wrong[@]}"; false; }
+}
+
+# H2/H3: state-guard refuses what it cannot match safely or resolve (a control
+# character, a symlink loop, an unparsable event) and follows links into a
+# store before their target exists (absolute, relative, or a ".." after a
+# link). The reread-guards follow a dangling link into the store as well.
+@test "state-guard canonicalises the path and fails closed on what it cannot resolve" {
+  local wrong=() target want
+  mkdir -p "$TRELLIS_HOME/state/reread-overrides"
+  ln -s "$STORE/verdicts/new-forged.json" "$PROJECT_DIR/evil.json"
+  ln -s "../trellis-home/state/gate-verdicts/reuse-disabled" "$PROJECT_DIR/rel.json"
+  ln -s "$TRELLIS_HOME/state/reread-overrides/0123456789abcdef" "$PROJECT_DIR/record.json"
+  ln -s "$STORE/verdicts" "$PROJECT_DIR/verdicts-dir"
+  ln -s loop-b "$PROJECT_DIR/loop-a"
+  ln -s loop-a "$PROJECT_DIR/loop-b"
+  while IFS='|' read -r target want; do
+    target="${target//@TAB@/$'\t'}"; target="${target//@NL@/$'\n'}"
+    edit state Write "$target"
+    [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* && "$output" == *"$want"* ]] ||
+      wrong+=("$target -> $status $output")
+  done <<EOF
+$STORE/x@TAB@/../verdicts/forged.json|control character
+$STORE/x@NL@/../reuse-disabled|control character
+$PROJECT_DIR/evil.json|written only by the process gate
+$PROJECT_DIR/rel.json|written only by the process gate
+$PROJECT_DIR/record.json|written only by trellis reread override
+$PROJECT_DIR/verdicts-dir/../reuse-disabled|written only by the process gate
+$PROJECT_DIR/loop-a|cannot be resolved
+EOF
+  run bash "$REPO/core-rules/hooks/state-guard.sh" <<<'{not json'
+  [ "$status" -eq 0 ] && [[ "$output" == *'"permissionDecision":"deny"'* && "$output" == *"unreadable tool event"* ]] ||
+    wrong+=("malformed event -> $status $output")
+  # A trailing newline is a control character too, and a path must be a string.
+  run bash "$REPO/core-rules/hooks/state-guard.sh" <<<"$(jq -nc --arg t "$PROJECT_DIR/ordinary.txt"$'\n' '{tool_name:"Write",tool_input:{file_path:$t}}')"
+  [[ "$output" == *'"permissionDecision":"deny"'* && "$output" == *"control character"* ]] || wrong+=("trailing newline -> $output")
+  run bash "$REPO/core-rules/hooks/state-guard.sh" <<<'{"tool_name":"Write","tool_input":{"file_path":{"a":1}}}'
+  [[ "$output" == *'"permissionDecision":"deny"'* && "$output" == *"not one string"* ]] || wrong+=("object path -> $output")
+  # The reread-guards follow the dangling link too.
+  TRELLIS_REREAD_OVERRIDE=1 edit claude Write "$PROJECT_DIR/evil.json"
+  [[ "$output" == *"written only by the process gate"* ]] || wrong+=("claude reread-guard dangling: $output")
+  TRELLIS_REREAD_OVERRIDE=1 edit codex Write "$PROJECT_DIR/evil.json"
+  [ "$status" -eq 2 ] && [[ "$output" == *"written only by the process gate"* ]] || wrong+=("codex reread-guard dangling: $status $output")
+  # A dangling link anywhere else is an ordinary new file.
+  ln -s "$TMP/outside-new.json" "$PROJECT_DIR/fine.json"
+  edit state Write "$PROJECT_DIR/fine.json"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || wrong+=("fine.json -> $status $output")
   [ "${#wrong[@]}" -eq 0 ] || { printf 'wrong: %s\n' "${wrong[@]}"; false; }
 }
 

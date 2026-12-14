@@ -34,7 +34,7 @@ SECRET = re.compile(r"(?i)(?:^(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|wrk_)
 EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 REPLY_RESET = re.compile(r"(?i)\b(resets?\s+in\s+(?:[0-9]{1,6}\s*[dhms]\b\s*){1,4})")
 QUOTA_KEYS = {
-    "openai-codex": "codex", "openai": "codex", "codex": "codex",
+    "google-ai-ultra": "google-ai-ultra",
     "anthropic": "claude", "claude": "claude", "github-copilot": "copilot",
     "opencode": "opencode",
 }
@@ -498,9 +498,9 @@ def discover_inventory(kb, adapters, retired_route):
                 if kb["seats"][seat].get("verdict_only") and harness not in {"claude-code", "cursor"}:
                     continue
                 proposals.append((seat, {**row, "native_model": launch_model}))
-        family = {"claude-code": "anthropic", "codex": "openai"}.get(harness)
+        family = {"claude-code": "anthropic"}.get(harness)
         if family and auth_ok and not parsed:
-            provider = {"claude-code": "anthropic", "codex": "codex"}[harness]
+            provider = {"claude-code": "anthropic"}[harness]
             for seat, facts in kb["seats"].items():
                 model = facts["model"]
                 if kb["models"][model]["family"] != family:
@@ -530,13 +530,13 @@ def route_from_listing(row, fleet):
     return route
 
 
-def discovery_proposal(current, proposals, auth, fleet, retired_route):
+def discovery_proposal(current, proposals, auth, fleet, retired_route, known_seats=None):
     doc = copy.deepcopy(current) if current is not None else fresh_roster("discover", fleet)
     local_seats = {
         facts.get("seat") for facts in doc.get("local_models", {}).values()
         if isinstance(facts, dict)
     }
-    retired_seats = {"sol-max"} - local_seats
+    retired_seats = (set(doc["routes"]) - set(known_seats) - local_seats) if known_seats is not None else set()
     for seat, routes in list(doc["routes"].items()):
         remaining = [
             route for route in routes
@@ -607,7 +607,7 @@ def discover(args, state):
     current, sha = state.current(required=False)
     retired_route = state.resolver.retired_route_reason
     proposals, listings, health, auth = discover_inventory(kb, adapters, retired_route)
-    doc = discovery_proposal(current, proposals, auth, fleet, retired_route)
+    doc = discovery_proposal(current, proposals, auth, fleet, retired_route, set(kb["seats"]))
     state.prepare_state()
     # These rows are the parsed inventory. No raw output or secret-bearing argv.
     for row in listings:
@@ -853,7 +853,7 @@ def gaps(args, state):
             routes = doc["routes"].get(seat, [])
             health = report.get("harnesses", {})
             family = kb["models"][kb["seats"][seat]["model"]]["family"]
-            proposal_harness = {"anthropic": "claude-code", "openai": "codex"}.get(family)
+            proposal_harness = {"anthropic": "claude-code"}.get(family)
             expected = [r["harness"] for r in routes or listed]
             if not expected and proposal_harness:
                 expected = [proposal_harness, "pi", "cursor", "opencode"]

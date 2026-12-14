@@ -175,18 +175,19 @@ units to the **workflow tool** — its agents auto-terminate, and teammate panes
 spawn with project hooks silently dead. Spawn named teammates only when the operator
 asks for visible interactive panes or long-lived roles; then hook liveness in the
 teammate env is part of the unit's preflight. Evidence: 2026-07-09 probe, this
-instance.
+instance. Same-family helpers use native subagents and worktrees; hc stays for
+cross-family and laptop work.
 
 ## Teammate teardown — synthesis includes cleanup
 
 Engine-run workflow agents terminate themselves; named teammates do not. Whatever
 tool spawned a teammate has a paired signal to end it — use that pair as the last
 step of synthesis, after the teammate's output has passed the verify gate. The
-fan-out is not complete while any teammate it spawned is still live (`CLAUDE.md` §
-Definition of done, teammate clause).
+fan-out is not complete while any teammate it spawned is still live (`core-rules/references/root-detail.md`
+§ Definition of done, teammate clause).
 
 Synthesis also **collects what the units wrote down**. A unit may have produced
-`implementation-notes.md` (`../execute/SKILL.md`); copy its contents into the PR
+`implementation-notes.md`; copy its contents into the PR
 description or another durable receipt before any cleanup owner removes it.
 
 For a `fanout-verify`-provisioned tree, the unit must return required notes in its
@@ -248,15 +249,17 @@ recurring loop, each mapped to machinery Trellis already ships:
 1. **Detect** — an operator-owned recurring task checks for incoming work (a conductor can rank the backlog; audits surface findings).
 2. **Triage** — classify and route the detected items, fanning out over coherent bounded groups at the concurrency the harness supports; one agent per item only where the items genuinely share no context.
 3. **Resolve** — worktree-isolated agents work each item in parallel (`isolation: "worktree"`); `drift-holdpr` is this stage for mechanical drift.
-4. **Review** — an adversarial judge checks each fix before it counts (the `code-review-subagent` floor; the **skeptical evaluator** below for builds that exceed solo-model reliability). A review-fix loop runs at most 3 rounds and stops once no high-severity finding remains (`core-rules/loop-safety.md` § Review loops).
+4. **Review** — an adversarial judge checks each fix before it counts (one fresh-context review per change at the final commit; re-review only new commits; three rounds then reconsider; the **skeptical evaluator** below for builds that exceed solo-model reliability). A review-fix loop runs at most 3 rounds and stops once no high-severity finding remains (`core-rules/loop-safety.md` § Review loops).
 5. **Respond** — open a **HOLD PR** / update the channel; **never merge** (the Component-D merge bright-line holds at every stage).
 
 Every stage inherits the loop-safety ceilings; a proactive routine declares a conservative `budget_ceiling_usd` and pilots first.
 
+**Run-state first.** Before launching the unattended sessions of a fan-out, the starter calls `scripts/run-state.sh begin <project-root>` (with spend/ceiling when known) so session-start inside those sessions can read elapsed/budget/long-run from `<TRELLIS_HOME>/state/run/` — the launcher's scrubbed environment cannot carry them. The call must precede the launch: a run's first session gets its resource-signal start line only when `begin` ran before it started. Refresh spend mid-run via the library's `trellis_resource_signals_update_run`, and call `scripts/run-state.sh end <project-root>` when the fan-out settles or halts (a forgotten state expires at session start once its last activity is over 12 hours old; see `loop-safety.md` § Resource signals).
+
 ## Skeptical evaluator + sprint contract (opt-in, gated)
 
 For builds that sit **beyond what the model does reliably in one solo pass** —
-multi-session work, an unattended L4/L5 run — sharpen the verify stage with a
+multi-session work, an unattended run — sharpen the verify stage with a
 **skeptical evaluator**: a *separate* judge (never the generator) tuned skeptical
 rather than generous, that **defaults to "not done" unless the receipt proves
 it**. It realizes the harness-design *planner → generator → skeptical external
@@ -265,14 +268,16 @@ writes code, generator and evaluator agree in writing on the **testable
 done-criteria**, frozen up front so the bar cannot be softened to fit the output.
 
 This is **optional and gated** — it fires only above solo-model reliability, per
-the post's cost/benefit rule; on a routine turn the always-on
-`code-review-subagent` is the right tool and the evaluator is pure overhead. It
-**composes with, and never replaces,** the `code-review-subagent` floor, DoD
+the post's cost/benefit rule; on a routine change one
+fresh-context review per change at the final commit; re-review only new commits;
+three rounds then reconsider — that is the right tool and the evaluator is pure
+overhead. It **composes with, and never replaces,** that fresh-context review
+floor, DoD
 receipts (the evidence it demands), and cross-model review (one way to run the
 persona against a second model). The gate defaults closed — when in doubt, don't stand it
 up, the same restraint as "start simplest" in
 [`core-rules/references/loops.md`](../../references/loops.md). Unattended runs
-are where it earns its cost: at L4/L5 no human is mid-loop to catch a generous
+are where it earns its cost: in an unattended run no human is mid-loop to catch a generous
 self-assessment ([`core-rules/autonomy.md`](../../autonomy.md)).
 
 Full contract — the gate, the sprint-contract handshake, the persona's verdict

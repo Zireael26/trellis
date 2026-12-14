@@ -41,6 +41,23 @@ assert_strict() {
   [ "$status" -eq 0 ] || { echo "strict verification: $output"; false; }
 }
 
+# Every released shim verifies except commit-msg: released commit-msg shims
+# predate the Trellis commit-msg check, so strict verification refuses them
+# until relink replaces them. The released bytes go back in place so relink
+# must upgrade them too; "current" keeps the checking shim instead, for an
+# upgrade, whose preflight refuses a commit-msg shim without the check.
+assert_strict_released() {
+  cp -p "$managed/commit-msg" "$SANDBOX/released-commit-msg"
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash -c '
+    . "$1/scripts/attach-project.sh"
+    _attachment_hooks_state_owned_matches_data "$2" "$(< "$3")"
+  ' _ "$REPO_ROOT" "$TRELLIS_HOME_FIX" "$owner"
+  [ "$status" -eq 3 ] || { echo "released commit-msg shim verified: $status $output"; false; }
+  bash -c '. "$1/scripts/lib/attachment.sh" && _attachment_hooks_passthrough_shim_body commit-msg' _ "$REPO_ROOT" > "$managed/commit-msg"
+  assert_strict
+  [ "${1:-}" = current ] || cp -p "$SANDBOX/released-commit-msg" "$managed/commit-msg"
+}
+
 @test "attach and relink do not create a previous hooks directory when none was configured" {
   repo="$(build_release_repo 1.6.0)"
   install_release 1.6.0 "$repo"
@@ -116,13 +133,13 @@ assert_strict() {
     managed="$(jq -r '.git_hooks.managed_hooks_path' "$owner")"
 
     write_base_shims
-    assert_strict
+    assert_strict_released
     run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$ATTACH" relink --home "$TRELLIS_HOME_FIX" "$project"
     [ "$status" -eq 0 ] || { echo "$layout relink: $output"; false; }
     assert_current_shims
 
     write_base_shims
-    assert_strict
+    assert_strict_released current
     repo="$(build_release_repo "$ADOPTION_VERSION_B")"
     run env TRELLIS_HOME="$TRELLIS_HOME_FIX" "$OPERATOR_HOME/.local/bin/trellis" \
       upgrade "$ADOPTION_VERSION_B" --remote "$SANDBOX/repo-$ADOPTION_VERSION_B" --project "$project_id"
@@ -131,7 +148,7 @@ assert_strict() {
     [ "$(jq -r '.release' "$owner")" = "$ADOPTION_VERSION_B" ]
 
     write_base_shims
-    assert_strict
+    assert_strict_released
     printf '# altered\n' >> "$managed/pre-commit"
     run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$ATTACH" detach --home "$TRELLIS_HOME_FIX" "$project"
     [ "$status" -ne 0 ] || { echo 'modified shim was detached'; false; }

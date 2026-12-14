@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gate 4: Tests & coverage — runs project-declared typecheck/lint/test commands.
-# Usage: check-tests.sh [--range=<gitspec> | --base=<ref>] [--mode=push|merge]
+# Usage: check-tests.sh [--range=<gitspec> | --base=<ref>] [--mode=push|merge|checks]
 
 set -euo pipefail
 # Only this gate may populate the Tests command's interface.
@@ -14,6 +14,18 @@ SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 pg_unshadow
 PROJECT_DIR="$(pg_project_dir)"
 RANGE="$(pg_parse_range "$@")"
+# PG_SUBCHECK_RECEIPT (set by scripts/merge-check.sh only): where this run
+# records each sub-check's own result. Hidden from every command it runs.
+pg_subcheck_receipt="${PG_SUBCHECK_RECEIPT:-}"
+unset PG_SUBCHECK_RECEIPT
+# PROCESS_GATE_TOOLCHAIN_PATH (set by trellis merge): the caller's PATH, for the
+# typecheck, lint and test commands only, never for the gate's own tools.
+pg_toolchain_path="${PROCESS_GATE_TOOLCHAIN_PATH:-}"
+unset PROCESS_GATE_TOOLCHAIN_PATH
+pg_subcheck_rows=()
+pg_tests_failure_file=""
+pg_tests_output_truncated=0
+pg_tests_total=0
 # Freeze endpoints before either base config or the docs classifier reads Git.
 docs_base=""; docs_head=""; config_range="$RANGE"
 if docs_base="$(pg_range_base "$PROJECT_DIR" "$RANGE")" &&
@@ -25,8 +37,9 @@ fi
 # base-side config to load, so fall back to defaults with a notice instead of
 # failing closed. Every other config failure still exits: a range must not
 # loosen the gate that judges it.
-# Only the range-base config may declare that a battery covers static checks.
-# An inherited declaration must not suppress a project's standalone checks.
+# Only the range-base config may declare that a battery covers static checks or
+# enable the gate split and its fast-push profile.
+unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
 PROCESS_GATE_TEST_COVERS_STATIC=()
 if ! pg_load_config --range="$config_range"; then
   case "${PG_CONFIG_ERROR:-}" in
@@ -42,6 +55,9 @@ unset PG_PUSH_TEST_SCOPE
 tag_push=0
 protected_push=0
 docs_default_range=0
+fast_push_arg=0
+fast_cap_arg=""
+split_base_arg=""
 release_tag=""
 release_tag_count=0
 for arg in "$@"; do
@@ -49,11 +65,38 @@ for arg in "$@"; do
     --tag-push) tag_push=1 ;;
     --target=main) protected_push=1 ;;
     --docs-policy-default-range) docs_default_range=1 ;;
+    --fast-push) fast_push_arg=1 ;;
+    --fast-cap=*) fast_cap_arg="${arg#--fast-cap=}" ;;
+    --split-base=*) split_base_arg="${arg#--split-base=}" ;;
     --release-tag=*) tag_push=1; release_tag="${arg#--release-tag=}"; release_tag_count=$((release_tag_count + 1)) ;;
   esac
 done
 [ "$release_tag_count" -eq 1 ] || release_tag=""
 [ "$tag_push" -eq 0 ] || pg_push_scope=full
+[ "$(pg_parse_mode "$@")" != checks ] || pg_push_scope=full
+pg_fast_push=0
+pg_fast_test_override=0
+pg_fast_cap=120
+pg_fast_cap_start=""
+pg_fast_cap_deferred=0
+if [ "$fast_push_arg" -eq 1 ] && [ "${PROCESS_GATE_SPLIT:-0}" = "1" ] &&
+   [ -n "$split_base_arg" ] &&
+   [ "$(pg_parse_mode "$@")" = push ] && [ "$tag_push" -eq 0 ] && [ "$protected_push" -eq 0 ] &&
+   (
+     unset PROCESS_GATE_SPLIT
+     pg_load_config --range="$split_base_arg..$split_base_arg" >/dev/null 2>&1 &&
+       [ "${PROCESS_GATE_SPLIT:-0}" = "1" ]
+   ); then
+  unset PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
+  pg_load_config --range="$split_base_arg..$split_base_arg" >/dev/null || exit 1
+  pg_fast_push=1
+  pg_fast_cap="${fast_cap_arg:-${PROCESS_GATE_PUSH_CAP_SECONDS:-120}}"
+  case "$pg_fast_cap" in
+    [1-9]|[1-9][0-9]|1[01][0-9]|120) ;;
+    *) pg_fast_cap=120 ;;
+  esac
+  pg_fast_cap_start="$(python3 -I -c 'import time; print(f"{time.time():.3f}")' 2>/dev/null || date +%s)"
+fi
 cd "$PROJECT_DIR"
 
 # Only explicit push scope is eligible. run-all supplies its immutable snapshot;
@@ -317,6 +360,99 @@ pg_stop_deferral_guard() {
   worst=fail
 }
 
+# Stop escape guard (B-ESC). A Stop let through on its second consecutive
+# block of the same file set writes an escaped record ("unverified" starting
+# "escaped", shape: core-rules/hooks/lib/deps-heavy.sh). Every push refuses a
+# head such a record speaks for (same head, tree_clean not false) before any
+# check runs; only a later Stop that verifies the head replaces the record.
+# A symlinked, unreadable, oversized or unparseable record fails closed.
+# pg_stop_escaped_record <head> prints the reason; status 1 when none applies.
+pg_stop_escaped_record() {
+  local head="$1" gdir lv out rc=0 jq_rc=0 sz
+  [ -n "$head" ] || return 1
+  gdir="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
+  lv="$gdir/trellis-local/last-verified.json"
+  # A trellis-local that is a symlink or not a directory hides the record the
+  # Stop meant to write there: refuse rather than read it as absent.
+  if [ -L "$gdir/trellis-local" ] || { [ -e "$gdir/trellis-local" ] && [ ! -d "$gdir/trellis-local" ]; }; then
+    printf '%s\n' "escaped (unreadable trellis-local directory)"
+    return 0
+  fi
+  if [ -L "$lv" ]; then
+    printf '%s\n' "escaped (unreadable last-verified.json symlink)"
+    return 0
+  fi
+  [ -e "$lv" ] || return 1
+  if [ ! -f "$lv" ] || [ ! -r "$lv" ]; then
+    printf '%s\n' "escaped (unreadable last-verified.json)"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    out="$(python3 -I -B -c '
+import json, sys
+path, head = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "rb") as handle:
+        raw = handle.read((1 << 20) + 1)
+    if len(raw) > (1 << 20):
+        print("escaped (oversized last-verified.json)")
+        sys.exit(0)
+    doc = json.loads(raw)
+except Exception:
+    print("escaped (unreadable last-verified.json)")
+    sys.exit(0)
+if not isinstance(doc, dict):
+    print("escaped (unreadable last-verified.json)")
+    sys.exit(0)
+if doc.get("head") != head or doc.get("tree_clean") is False:
+    sys.exit(3)
+unv = doc.get("unverified")
+if isinstance(unv, str) and unv.startswith("escaped"):
+    print(unv)
+    sys.exit(0)
+sys.exit(3)
+' "$lv" "$head" 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 3 ]; then
+      return 1
+    elif [ "$rc" -eq 0 ] && [ -n "$out" ]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+  fi
+  if command -v jq >/dev/null 2>&1 && sz="$(wc -c < "$lv" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
+    out="$(jq -r --arg head "$head" '
+      if type != "object" then "ESC\nescaped (unreadable last-verified.json)"
+      elif .head != $head or .tree_clean == false then "NONE"
+      elif (.unverified | type == "string" and startswith("escaped")) then "ESC\n" + .unverified
+      else "NONE" end
+    ' "$lv" 2>/dev/null)" || jq_rc=$?
+    if [ "$jq_rc" -eq 0 ]; then
+      if [ "$out" = "NONE" ]; then
+        return 1
+      elif [[ "$out" == $'ESC\n'* ]]; then
+        printf '%s\n' "${out#$'ESC\n'}"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s\n' "escaped (unreadable last-verified.json)"
+  return 0
+}
+
+pg_stop_escape_guard() {
+  [ "$pg_push_mode" -eq 1 ] || return 0
+  local head reason
+  head="${docs_head:-$(git -C "$PROJECT_DIR" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)}"
+  reason="$(pg_stop_escaped_record "$head")" || return 0
+  pg_log fail "Tests & coverage"
+  pg_finding "tests: stop escape: the last Stop on ${head:0:12} recorded unverified status '${reason}'; fix the failing checks and verify cleanly before pushing"
+  pg_finding "Tests: not run"
+  exit 1
+}
+pg_push_mode=0
+[ "$(pg_parse_mode "$@")" != push ] || pg_push_mode=1
+pg_stop_escape_guard
+
 pg_pytest_config() {
   [ -f "$1" ] || return 1
   case "${1##*/}" in
@@ -441,6 +577,18 @@ for member in members:
     sys.stdout.buffer.write(os.fsencode(path) + b"\0")
 ' > "$pg_suite_inventory" 2>/dev/null
 }
+
+if [ "$pg_fast_push" -eq 1 ]; then
+  [ -z "${PROCESS_GATE_FAST_TYPECHECK_CMD:-}" ] || PROCESS_GATE_TYPECHECK_CMD="$PROCESS_GATE_FAST_TYPECHECK_CMD"
+  [ -z "${PROCESS_GATE_FAST_LINT_CMD:-}" ] || PROCESS_GATE_LINT_CMD="$PROCESS_GATE_FAST_LINT_CMD"
+  if [ -n "${PROCESS_GATE_FAST_TEST_CMD:-}" ]; then
+    PROCESS_GATE_TEST_CMD="$PROCESS_GATE_FAST_TEST_CMD"
+    pg_fast_test_override=1
+    # A fast push test command is an explicit affected-only override, not the
+    # full battery covered by PROCESS_GATE_TEST_COVERS_STATIC.
+    PROCESS_GATE_TEST_COVERS_STATIC=()
+  fi
+fi
 
 # Auto-detect package manager if not declared
 if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE_TEST_CMD:-}" ]; then
@@ -955,12 +1103,12 @@ fi
 # intent so a failure invalidates passes for the same tree and command.
 # Tag pushes keep their own verified path.
 pg_verdict_reuse=0
-if [ "$pg_push_scope" != full ] && [ "$pg_autodetect_complete" -eq 1 ]; then
+if [ "$pg_push_scope" != full ] && [ "$pg_autodetect_complete" -eq 1 ] && [ "$pg_fast_push" -eq 0 ]; then
   pg_verdict_reuse=1
 fi
 pg_verdict_errors=()
 pg_verdict_untracked=""
-if [ "$tag_push" -eq 0 ] && [ "$diff_tests_count" -eq 0 ] && [ -z "$docs_only_files" ] &&
+if [ "$pg_fast_push" -eq 0 ] && [ "$tag_push" -eq 0 ] && [ "$diff_tests_count" -eq 0 ] && [ -z "$docs_only_files" ] &&
   [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
   # shellcheck source=lib/diff-base.sh
   . "$SKILL_DIR/scripts/lib/diff-base.sh"
@@ -1014,9 +1162,15 @@ PROCESS_GATE_CHECK_TIMEOUT="${PROCESS_GATE_CHECK_TIMEOUT:-300}"
 run_with_timeout() {
   local secs="$1"; shift
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$secs" "$@"
+    local _t_rc=0
+    timeout -k 5 "$secs" "$@" || _t_rc=$?
+    [ "$_t_rc" -eq 137 ] && return 124
+    return "$_t_rc"
   elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout "$secs" "$@"
+    local _t_rc=0
+    gtimeout -k 5 "$secs" "$@" || _t_rc=$?
+    [ "$_t_rc" -eq 137 ] && return 124
+    return "$_t_rc"
   elif command -v perl >/dev/null 2>&1; then
     perl -e '
       use POSIX ();
@@ -1156,8 +1310,9 @@ pg_heavy_preflight() {
   [ "$cap" = 1 ] || pg_heavy_block "$reason (process_gate_slots=${cap#normalized-} requires process_gate_protocol=2)"
   printf 'process-gate: notice (heavy-gate-unavailable: %s)\n' "$reason" >&2
 }
-# A narrowed range's tests command is light: it never waits for a heavy slot.
-if [ -n "${PROCESS_GATE_TEST_CMD:-}" ] && [ -z "$docs_only_files" ] &&
+# A narrowed range's tests command or the fast push profile is light: it never
+# waits for a heavy slot.
+if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ] && [ -z "$docs_only_files" ] &&
   [ -z "$PG_REUSED_VERDICT" ] && [ -z "$PG_TAG_VERDICT" ]; then
   pg_heavy_preflight
 fi
@@ -1269,6 +1424,8 @@ pg_add_failure_output() {
     return 0
   fi
 
+  [ "$label" != tests ] || pg_tests_failure_file="$failure_file"
+  [ "$label" != tests ] || [ "${#output}" -le 5242880 ] || pg_tests_output_truncated=1
   if [ "${#output}" -gt 5242880 ]; then
     printf '\n[check-tests: output truncated at 5 MiB]\n' >> "$failure_file"
     findings+=("$label: full output saved at $failure_file (truncated at 5 MiB)")
@@ -1296,6 +1453,13 @@ pg_host_cores() {
 }
 
 pg_check_limit() {
+  if [ "$pg_fast_push" -eq 1 ]; then
+    local now rem
+    now="$(python3 -I -c 'import time; print(f"{time.time():.3f}")' 2>/dev/null || date +%s)"
+    rem="$(python3 -I -c 'import math, sys; r = max(1, int(math.floor(float(sys.argv[1]) - (float(sys.argv[2]) - float(sys.argv[3]))))); print(r)' "$pg_fast_cap" "$now" "$pg_fast_cap_start" 2>/dev/null || printf '%s' "$pg_fast_cap")"
+    printf '%s\n' "$rem"
+    return 0
+  fi
   case "$1" in
     tests) printf '%s\n' "$PROCESS_GATE_TEST_TIMEOUT" ;;
     *)     printf '%s\n' "$PROCESS_GATE_CHECK_TIMEOUT" ;;
@@ -1306,33 +1470,58 @@ pg_check_limit() {
 # Keep the exact PG_TIMEOUT_RUNNER / run_with_timeout "$limit" shape pinned by check-tests.bats.
 pg_exec_check_cmd() {
   local label="$1" cmd="$2" limit="$3" receipt_path="${4:-}"
-  local out="" rc=0 unbounded=0
+  local out="" rc=0 unbounded=0 out_file="" t0=$SECONDS
   local -a command_env=()
   if [ -n "$receipt_path" ]; then
     command_env=(env "PG_TESTS_BASE=$_pg_tests_base" "PG_TESTS_HEAD=$_pg_tests_head"
       "PG_TESTS_RECEIPT_FILE=$receipt_path")
   fi
+  # trellis merge runs the gate on a trusted PATH and hands the caller's
+  # toolchain PATH to the checked commands alone.
+  if [ -n "$pg_toolchain_path" ]; then
+    [ "${#command_env[@]}" -gt 0 ] || command_env=(env)
+    command_env+=("PATH=$pg_toolchain_path:$PATH")
+  fi
+  out_file="$(umask 077; mktemp "${TMPDIR:-/tmp}/pg-exec-out.XXXXXXXX" 2>/dev/null || mktemp -t pg-exec-out)" || out_file=""
   set +e
-  if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
-    out="$("$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
-      --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
-  elif [ -n "$PG_TIMEOUT_RUNNER" ]; then
-    out="$(run_with_timeout "$limit" ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
+  if [ -n "$out_file" ]; then
+    if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
+      "$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
+        --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" >"$out_file" 2>&1
+      rc=$?
+    elif [ -n "$PG_TIMEOUT_RUNNER" ]; then
+      run_with_timeout "$limit" ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" >"$out_file" 2>&1
+      rc=$?
+    else
+      # No bounded runner reachable on this PATH. Still RUN the check -- refusing
+      # would turn the gate into a silent skip, which is a worse hole than an
+      # unbounded run -- but say so once, so an unbounded wait is never invisible.
+      ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" >"$out_file" 2>&1
+      rc=$?
+      unbounded=1
+    fi
+    out="$(< "$out_file")"
+    rm -f "$out_file"
   else
-    # No bounded runner reachable on this PATH. Still RUN the check -- refusing
-    # would turn the gate into a silent skip, which is a worse hole than an
-    # unbounded run -- but say so once, so an unbounded wait is never invisible.
-    out="$(${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
-    unbounded=1
+    if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
+      out="$("$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
+        --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
+    elif [ -n "$PG_TIMEOUT_RUNNER" ]; then
+      out="$(run_with_timeout "$limit" ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
+    else
+      out="$(${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
+      unbounded=1
+    fi
   fi
   set -e
   _pg_exec_out="$out"
   _pg_exec_rc="$rc"
   _pg_exec_unbounded="$unbounded"
+  _pg_exec_elapsed=$((SECONDS - t0))
 }
 
 pg_finalize_check_result() {
-  local label="$1" cmd="$2" limit="$3" rc="$4" unbounded="$5" out="$6"
+  local label="$1" cmd="$2" limit="$3" rc="$4" unbounded="$5" out="$6" elapsed="${7:-0}"
   local receipt receipt_failed=0 line
   if [ "$unbounded" -eq 1 ] && [ "$pg_unbounded_warned" = no ]; then
     pg_unbounded_warned=yes
@@ -1407,6 +1596,24 @@ pg_finalize_check_result() {
   # was actually used -- unbounded, those are the command's own exit codes.
   if { [ -n "$PG_TIMEOUT_RUNNER" ] || { [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; }; } &&
     { [ "$rc" -eq 124 ] || [ "$rc" -eq 142 ]; }; then
+    if [ "$pg_fast_push" -eq 1 ]; then
+      if [ "$elapsed" -ge $((limit - 1)) ]; then
+        pg_fast_cap_deferred=1
+        tests_scope='deferred (push-cap)'
+        findings+=("$label: \`$cmd\` reached the ${pg_fast_cap}s fast-push cap — stopped and deferred to the merge check")
+        if [ "$worst" = "pass" ]; then
+          worst="warn"
+        fi
+        return 0
+      fi
+      findings+=("$label: \`$cmd\` exited $rc")
+      pg_add_failure_output "$label" "$out"
+      while IFS= read -r line; do
+        findings+=("    $line")
+      done < <(printf "%s\n" "$out" | tail -n 10)
+      worst="fail"
+      return 0
+    fi
     findings+=("$label: \`$cmd\` exceeded ${limit}s and was killed")
     pg_add_failure_output "$label" "$out"
     while IFS= read -r line; do
@@ -1433,6 +1640,34 @@ pg_finalize_check_result() {
   fi
 }
 
+# pg_finalize_tracked: pg_finalize_check_result, recording what this one
+# sub-check alone contributed (its own worst, and the findings it added) for
+# PG_SUBCHECK_RECEIPT, so a consumer can tell a failing test run apart from
+# a failing typecheck, lint or any other row cause.
+pg_finalize_tracked() {
+  local _pg_w="$worst" _pg_n="${#findings[@]}" _pg_lw
+  worst=pass
+  pg_finalize_check_result "$@"
+  _pg_lw="$worst"
+  case "$_pg_w:$_pg_lw" in
+    fail:*|*:fail) worst=fail ;;
+    warn:*|*:warn) worst=warn ;;
+    *) worst=pass ;;
+  esac
+  pg_subcheck_rows+=("$1"$'\t'"$4"$'\t'"$_pg_lw"$'\t'"$_pg_n"$'\t'"${#findings[@]}")
+  if [ "$1" = tests ]; then
+    # Bash only: this runs under minimal toolboxes, where awk may be absent.
+    local _pg_line
+    pg_tests_total=0
+    while IFS= read -r _pg_line; do
+      case "$_pg_line" in
+        1..*[!0-9]*|1..) ;;
+        1..*) pg_tests_total=$((pg_tests_total + 10#${_pg_line#1..})) ;;
+      esac
+    done <<< "$6"
+  fi
+}
+
 run_check() {
   local label="$1" cmd="$2" limit
   limit="$(pg_check_limit "$label")"
@@ -1455,15 +1690,23 @@ run_check() {
     [ -n "$_pg_tests_base" ] && [ -n "$_pg_tests_head" ] && [ ! -s "$pg_verdict_inputs" ]; then
     pg_tests_receipt_file="$(umask 077; mktemp "${TMPDIR:-/tmp}/pg-tests-receipt.XXXXXXXX")"
   fi
-  [ "$label" != tests ] || tests_scope=full
+  if [ "$label" = tests ]; then
+    if [ "$pg_fast_test_override" -eq 1 ]; then
+      tests_scope='affected (fast-push)'
+    else
+      tests_scope=full
+    fi
+  fi
   pg_exec_check_cmd "$label" "$cmd" "$limit" "${pg_tests_receipt_file:-}"
-  pg_finalize_check_result "$label" "$cmd" "$limit" "$_pg_exec_rc" "$_pg_exec_unbounded" "$_pg_exec_out"
+  pg_finalize_tracked "$label" "$cmd" "$limit" "$_pg_exec_rc" "$_pg_exec_unbounded" "$_pg_exec_out" "$_pg_exec_elapsed"
 }
 
 pg_spawn_check_stage() {
   local label="$1" cmd="$2" limit="$3" receipt_path="${4:-}"
   (
     pg_exec_check_cmd "$label" "$cmd" "$limit" "$receipt_path"
+    printf '%s\n' "$limit" > "$pg_check_scratch/$label.limit"
+    printf '%s\n' "$_pg_exec_elapsed" > "$pg_check_scratch/$label.elapsed"
     printf '%s\n' "$_pg_exec_rc" > "$pg_check_scratch/$label.rc"
     printf '%s\n' "$_pg_exec_unbounded" > "$pg_check_scratch/$label.unbounded"
     printf '%s.' "$_pg_exec_out" > "$pg_check_scratch/$label.out"
@@ -1472,7 +1715,7 @@ pg_spawn_check_stage() {
 }
 
 pg_collect_check_stage() {
-  local label="$1" cmd="$2" limit rc=1 unbounded=0 raw=""
+  local label="$1" cmd="$2" limit rc=1 unbounded=0 elapsed=0 raw=""
   limit="$(pg_check_limit "$label")"
   if [ -z "$cmd" ]; then
     findings+=("$label: not declared/detected — skipped")
@@ -1486,10 +1729,12 @@ pg_collect_check_stage() {
     worst="fail"
     return 0
   fi
+  [ ! -s "$pg_check_scratch/$label.limit" ] || IFS= read -r limit < "$pg_check_scratch/$label.limit"
+  [ ! -s "$pg_check_scratch/$label.elapsed" ] || IFS= read -r elapsed < "$pg_check_scratch/$label.elapsed"
   IFS= read -r rc < "$pg_check_scratch/$label.rc"
   IFS= read -r unbounded < "$pg_check_scratch/$label.unbounded"
   raw="$(< "$pg_check_scratch/$label.out")"
-  pg_finalize_check_result "$label" "$cmd" "$limit" "$rc" "${unbounded:-0}" "${raw%.}"
+  pg_finalize_tracked "$label" "$cmd" "$limit" "$rc" "${unbounded:-0}" "${raw%.}" "${elapsed:-0}"
 }
 
 # Deduplicate only an exact base-declared tuple after test selection. A docs
@@ -1557,7 +1802,11 @@ else
         [ -n "$_pg_tests_base" ] && [ -n "$_pg_tests_head" ] && [ ! -s "$pg_verdict_inputs" ]; then
         pg_tests_receipt_file="$(umask 077; mktemp "${TMPDIR:-/tmp}/pg-tests-receipt.XXXXXXXX")"
       fi
-      tests_scope=full
+      if [ "$pg_fast_test_override" -eq 1 ]; then
+        tests_scope='affected (fast-push)'
+      else
+        tests_scope=full
+      fi
       if [ "${#pg_check_pids[@]}" -ge "$_max_parallel" ]; then
         wait "${pg_check_pids[0]}"
         pg_check_pids=("${pg_check_pids[@]:1}")
@@ -1582,7 +1831,9 @@ else
     pg_check_scratch=""
   fi
 fi
-if [ "$pg_autodetect_complete" -eq 0 ]; then
+if [ "$pg_fast_cap_deferred" -eq 1 ]; then
+  tests_scope='deferred (push-cap)'
+elif [ "$pg_autodetect_complete" -eq 0 ]; then
   case "$tests_scope" in
     'not run'|unknown) ;;
     *) tests_scope=partial ;;
@@ -1617,7 +1868,7 @@ done
 # the once-only unbounded warn when no runner exists), so a hung reporter is
 # killed at the ceiling exactly like a hung declared check. A narrowed range
 # skips it with the battery it reports on.
-if [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z "$docs_only_files" ]; then
+if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z "$docs_only_files" ]; then
   set +e
   if [ -n "$PG_TIMEOUT_RUNNER" ]; then
     cov_out="$(run_with_timeout "$PROCESS_GATE_CHECK_TIMEOUT" bash -c "$PROCESS_GATE_COVERAGE_CMD" 2>&1)"; cov_rc=$?
@@ -1687,7 +1938,7 @@ pg_check_tombstone_tests
 # checkout is never edited. Unsupported/inconclusive/surviving probes WARN; they
 # never turn a passing baseline into a hard failure.
 mutation_result=""
-if [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" ] && [ "$worst" != "fail" ] && [ -z "$docs_only_files" ]; then
+if [ "$pg_fast_push" -eq 0 ] && [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" ] && [ "$worst" != "fail" ] && [ -z "$docs_only_files" ]; then
   mutation_timeout="${PROCESS_GATE_MUTATION_TIMEOUT:-30}"
   mutation_skip=""
   mutation_target=""
@@ -2036,7 +2287,74 @@ if [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" ] && [ "$worst" != "fail" ] &
   fi
 fi
 
-pg_stop_deferral_guard
+if [ "$pg_fast_push" -eq 0 ] || [ "$pg_fast_cap_deferred" -eq 0 ]; then
+  pg_stop_deferral_guard
+fi
+
+# The flaky-test quarantine list (Spec 087 W15) is gate config. In merge and
+# checks mode it changes only in a PR of its own and the version it proposes
+# must be valid; a release tag refuses an invalid list or an expired entry. The
+# 2% cap uses the suite size this run counted (TAP plans), when it ran tests.
+# The date is the system clock, never the caller's.
+pg_quarantine_gate() {
+  local mode head base changed path listed=0 other=0 qpath qtmp qout today
+  mode="$(pg_parse_mode "$@")"
+  [ "$tag_push" -eq 1 ] || [ "$mode" = merge ] || [ "$mode" = checks ] || return 0
+  # Fail closed: the list is judged at the head, so an unresolvable head fails
+  # every protected run. A release tag needs only the head; merge and checks
+  # also need the base to see what changed. (A plain push never gets here.)
+  if ! head="$(pg_range_head "$PROJECT_DIR" "$RANGE")"; then
+    findings+=("tests: quarantine list: cannot resolve the head of $RANGE")
+    worst=fail
+    return 0
+  fi
+  if [ "$tag_push" -eq 0 ]; then
+    if ! base="$(pg_range_base "$PROJECT_DIR" "$RANGE")"; then
+      findings+=("tests: quarantine list: cannot resolve the base of $RANGE")
+      worst=fail
+      return 0
+    fi
+    if ! changed="$(git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" "$head" --)"; then
+      findings+=("tests: quarantine list: cannot list the paths changed in $RANGE")
+      worst=fail
+      return 0
+    fi
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      case "$path" in
+        .claude/skills/process-gate-local/quarantine.tsv|.agents/skills/process-gate-local/quarantine.tsv) listed=1 ;;
+        *) other=1 ;;
+      esac
+    done <<< "$changed"
+    [ "$listed" -eq 1 ] || return 0
+    if [ "$other" -eq 1 ]; then
+      findings+=("tests: quarantine list must change in its own PR")
+      worst=fail
+      return 0
+    fi
+  fi
+  # Only reached when a list is to be judged: a missing tool fails closed.
+  if ! today="$(date -u +%Y-%m-%d)" || ! command -v python3 >/dev/null 2>&1; then
+    findings+=("tests: quarantine list: cannot read the system date or run python3")
+    worst=fail
+    return 0
+  fi
+  for qpath in .claude/skills/process-gate-local/quarantine.tsv .agents/skills/process-gate-local/quarantine.tsv; do
+    git -C "$PROJECT_DIR" cat-file -e "$head:$qpath" 2>/dev/null || continue
+    qtmp="$(mktemp)"
+    if git -C "$PROJECT_DIR" show "$head:$qpath" > "$qtmp" 2>/dev/null &&
+       ! qout="$(python3 -I "$SKILL_DIR/scripts/lib/quarantine.py" validate --list "$qtmp" --today "$today" --total "$pg_tests_total")"; then
+      if [ "$tag_push" -eq 1 ]; then
+        findings+=("tests: quarantine list $qpath blocks the release tag: $(python3 -I -c 'import json, sys; d = json.loads(sys.argv[1]); print("; ".join(d.get("errors", []) + ["expired: " + e["id"] + " (" + e["expires"] + ")" for e in d.get("expired", [])]))' "$qout")")
+      else
+        findings+=("tests: quarantine list $qpath is invalid: $(python3 -I -c 'import json, sys; d = json.loads(sys.argv[1]); print("; ".join(d.get("errors", []) + ["expired: " + e["id"] for e in d.get("expired", [])]))' "$qout")")
+      fi
+      worst=fail
+    fi
+    rm -f "$qtmp"
+  done
+}
+pg_quarantine_gate "$@"
 
 # Reserve exact two-space protocol lines for the checker itself. A multiline
 # diagnostic never gets to create a sibling finding.
@@ -2065,7 +2383,9 @@ fi
 # run-all.sh carries these checker-owned lines into the verdict.
 [ -z "$docs_policy_record" ] || pg_finding "$docs_policy_record"
 [ "$docs_child_scope" -eq 0 ] || pg_finding 'tests: no-tests scope reported by configured command'
-if [ -n "$release_metadata_class" ]; then
+if [ "$pg_fast_cap_deferred" -eq 1 ]; then
+  pg_finding "Tests: deferred (push-cap)"
+elif [ -n "$release_metadata_class" ]; then
   pg_finding "Tests: narrowed (release-metadata: $docs_only_files files)"
 elif [ -n "$docs_only_files" ] && { [ "$tests_scope" = full ] || [ "$tests_scope" = 'not run' ]; }; then
   pg_finding "Tests: narrowed (docs-only: $docs_only_files files)"
@@ -2073,4 +2393,26 @@ else
   pg_finding "Tests: $tests_scope"
 fi
 
+
+if [ -n "$pg_subcheck_receipt" ]; then
+  python3 -I -c '
+import json, sys
+path, worst, total, tests_file, truncated, covers_static, test_cmd = sys.argv[1:8]
+rows = []
+for raw in sys.argv[8:]:
+    label, rc, own, start, end = raw.split("\t")
+    rows.append({"label": label, "rc": int(rc), "worst": own, "findings": [int(start), int(end)]})
+covered = sum(r["findings"][1] - r["findings"][0] for r in rows)
+# A single runner: no list, pipe, background, substitution or redirection, so
+# the output and the exit status both come from that one runner.
+simple = not any(c in test_cmd for c in ";&|<>`$()\n")
+doc = {"worst": worst, "findings": int(total), "findings_outside_subchecks": int(total) - covered,
+       "subchecks": rows, "tests_output": tests_file, "tests_output_truncated": truncated == "1",
+       "tests_cover_static_checks": covers_static != "", "tests_single_command": simple}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh)
+' "$pg_subcheck_receipt" "$worst" "${#findings[@]}" "$pg_tests_failure_file" "$pg_tests_output_truncated" \
+    "${static_checks_in_battery:-}" "${PROCESS_GATE_TEST_CMD:-}" ${pg_subcheck_rows[@]+"${pg_subcheck_rows[@]}"} ||
+    rm -f "$pg_subcheck_receipt"
+fi
 pg_exit_code "$worst"

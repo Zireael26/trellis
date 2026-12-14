@@ -249,7 +249,7 @@ EOF
   done
 }
 
-@test "pr-title: gh empty list passes, gh failure on GitHub remote warns, and standalone jq is unnecessary" {
+@test "pr: gh empty list, gh failure and hung gh fail closed in merge mode, and standalone jq is unnecessary" {
   local title_73 head_oid bin_dir prs_json gh_log no_jq_bin jq_bin util util_path url
   title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'c')"
   [ "${#title_73}" -eq 73 ]
@@ -263,7 +263,7 @@ EOF
   gh_log="$BATS_TEST_TMPDIR/gh-state.log"
   mkdir -p "$bin_dir"
 
-  # 1. Empty [] response from gh (no open PR yet) -> pass (0).
+  # 1. Empty [] response from gh (no open PR yet) -> merge fails closed (1).
   printf '[]\n' > "$prs_json"
   cat > "$bin_dir/gh" <<EOF
 #!/usr/bin/env bash
@@ -280,11 +280,11 @@ EOF
   chmod +x "$bin_dir/gh"
 
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
   [ -s "$gh_log" ] || { echo "expected gh lookup"; false; }
-  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "pr: no open PR has head $head_oid; merge needs exactly one" <<<"$output" || { echo "$output"; false; }
 
-  # 2. Failing gh (offline/unauthenticated) on HTTPS and SSH GitHub remotes -> visible warn (2).
+  # 2. Failing gh (offline/unauthenticated) on HTTPS and SSH GitHub remotes -> fail (1).
   cat > "$bin_dir/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "error connecting to api.github.com" >&2
@@ -295,21 +295,21 @@ EOF
   for url in "https://github.com/example/repo.git" "git@github.com:example/repo.git"; do
     git -C "$PROJECT_DIR" config remote.origin.url "$url"
     run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-    [ "$status" -eq 2 ] || { echo "url=$url status=$status: $output"; false; }
-    grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
-    grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+    [ "$status" -eq 1 ] || { echo "url=$url status=$status: $output"; false; }
+    grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+    grep -Fq 'pr: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
   done
 
-  # 2b. Hung gh is bounded by PROCESS_GATE_GH_TIMEOUT and degrades to warn (2).
+  # 2b. Hung gh is bounded by PROCESS_GATE_GH_TIMEOUT and fails closed (1).
   cat > "$bin_dir/gh" <<'EOF'
 #!/usr/bin/env bash
 sleep 30
 EOF
   chmod +x "$bin_dir/gh"
   run env -u PG_MODE PROCESS_GATE_GH_TIMEOUT=1 PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 2 ] || { echo "status=$status: $output"; false; }
-  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
-  grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 1 ] || { echo "status=$status: $output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
 
   cat > "$bin_dir/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -318,13 +318,13 @@ exit 1
 EOF
   chmod +x "$bin_dir/gh"
 
-  # 3. Failing gh does not downgrade an already-failing commit-subject finding.
+  # 3. Failing gh reports beside an already-failing commit-subject finding.
   git -C "$PROJECT_DIR" commit --allow-empty -q -m "bad non-conventional commit"
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
-  grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
 
   # 4. Standalone jq absent from PATH still invokes gh --jq and catches a 73-char PR title.
   git -C "$PROJECT_DIR" commit --allow-empty -q -m "feat(gate): clean commit"
@@ -446,7 +446,7 @@ EOF
   }
 }
 
-@test "pr-title: missing gh on PATH warns on GitHub remotes in merge mode without affecting non-GitHub or push mode" {
+@test "pr: missing gh on PATH fails GitHub remotes in merge mode without affecting non-GitHub or push mode" {
   local no_gh_bin util util_path url
   no_gh_bin="$BATS_TEST_TMPDIR/no-gh-bin"
   mkdir -p "$no_gh_bin"
@@ -474,30 +474,34 @@ EOF
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
 
-  # 3. GitHub origin in merge mode without gh degrades visibly to warn (rc=2).
+  # 3. GitHub origin in merge mode without gh fails closed (rc=1).
   for url in "https://github.com/example/repo.git" "git@github.com:example/repo.git"; do
     git -C "$PROJECT_DIR" config remote.origin.url "$url"
     run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
-    [ "$status" -eq 2 ] || { echo "url=$url status=$status: $output"; false; }
-    grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
-    grep -Fq 'pr-title: unable to look up open PR (gh not found on PATH); pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+    [ "$status" -eq 1 ] || { echo "url=$url status=$status: $output"; false; }
+    grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+    grep -Fq 'pr: unable to look up the open PR (gh not found on PATH)' <<<"$output" || { echo "$output"; false; }
   done
 
-  # 4. Push mode and explicit --pr-title still pass without gh on a GitHub origin.
+  # 4. Push mode passes without gh on a GitHub origin; an explicit --pr-title
+  # does not stand in for the PR body at merge.
   run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --mode=push --range=HEAD~1..HEAD
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run env -u GH_HOST PG_MODE=push PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD --pr-title="feat(gate): explicit title"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq 'pr: unable to look up the open PR (gh not found on PATH)' <<<"$output" || { echo "$output"; false; }
+  run env -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --mode=push --range=HEAD~1..HEAD --pr-title="feat(gate): explicit title"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
-  # 5. Missing gh does not downgrade an already-failing commit subject.
+  # 5. Missing gh reports beside an already-failing commit subject.
   git -C "$PROJECT_DIR" commit --allow-empty -q -m "bad non-conventional commit"
   run env -u PG_MODE -u GH_HOST PATH="$no_gh_bin" "$SCRIPT" --range=HEAD~1..HEAD
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
-  grep -Fq 'pr-title: unable to look up open PR (gh not found on PATH); pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr: unable to look up the open PR (gh not found on PATH)' <<<"$output" || { echo "$output"; false; }
 }
 
 @test "pr-title: url.<base>.insteadOf aliases, uppercase URL schemes, and GH_HOST match GitHub remotes" {
@@ -590,8 +594,10 @@ EOF
     raw="${pair%%:*}"
     expected="${pair#*:}"
     rm -f "$timeout_log"
+    # The stub answers with no listing, which merge mode refuses (1).
     run env -u PG_MODE -u GH_HTTP_TIMEOUT PROCESS_GATE_GH_TIMEOUT="$raw" PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-    [ "$status" -eq 0 ] || { echo "raw=$raw status=$status: $output"; false; }
+    [ "$status" -eq 1 ] || { echo "raw=$raw status=$status: $output"; false; }
+    grep -Fq 'pr: gh returned no open-PR listing' <<<"$output" || { echo "$output"; false; }
     [ "$(cat "$timeout_log")" = "dur=$expected http=${expected}s" ] || {
       echo "raw=$raw got '$(cat "$timeout_log")', expected 'dur=$expected http=${expected}s'"
       false
@@ -614,12 +620,12 @@ EOF
   chmod +x "$perl_bin/gh"
 
   run env -u PG_MODE -u GH_HTTP_TIMEOUT PROCESS_GATE_GH_TIMEOUT=01 PATH="$perl_bin" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 2 ] || { echo "status=$status: $output"; false; }
-  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
-  grep -Fq 'pr-title: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 1 ] || { echo "status=$status: $output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr: unable to look up open PR via gh' <<<"$output" || { echo "$output"; false; }
 }
 
-@test "pr-title: truncated 100-result gh open-PR search without a head match degrades to warn" {
+@test "pr: an open-PR search with no head match fails closed, truncated or not" {
   local title_73 head_oid bin_dir prs_json
   title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'f')"
   [ "${#title_73}" -eq 73 ]
@@ -644,22 +650,22 @@ jq -r "\$filter" '$prs_json'
 EOF
   chmod +x "$bin_dir/gh"
 
-  # 1. 99 non-matching open PRs (below --limit 100) -> not truncated -> pass (0).
+  # 1. 99 non-matching open PRs (below --limit 100) -> no PR at the head -> fail (1).
   jq -n '[range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]' > "$prs_json"
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -Fq "pr: no open PR has head $head_oid; merge needs exactly one" <<<"$output" || { echo "$output"; false; }
 
-  # 2. 100 non-matching open PRs (hits --limit 100 with no match) -> warn (2).
+  # 2. 100 non-matching open PRs (hits --limit 100 with no match) -> fail (1).
   jq -n '[range(1; 101) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]' > "$prs_json"
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 2 ] || { echo "status=$status: $output"; false; }
-  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
-  grep -Fq 'pr-title: open-PR search returned 100 results and may be truncated; pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 1 ] || { echo "status=$status: $output"; false; }
+  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  grep -Fq "pr: open-PR search returned 100 results and may be truncated; no open PR found at head $head_oid" <<<"$output" || { echo "$output"; false; }
 
   # 3. 100 open PRs where one matches range_head still validates the matched PR title directly.
-  jq -n --arg h "$head_oid" \
-    '([range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]) + [{number: 100, headRefOid: $h, state: "OPEN", title: "feat(gate): matching valid title"}]' > "$prs_json"
+  jq -n --arg h "$head_oid" --arg b $'## Testing\nbats, exit 0\n## Risk\nordinary\n## How to revert\ngit revert -m 1 <merge>\n' \
+    '([range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]) + [{number: 100, headRefOid: $h, state: "OPEN", title: "feat(gate): matching valid title", body: $b}]' > "$prs_json"
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
@@ -671,12 +677,12 @@ EOF
   grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 
-  # 4. Truncated search does not downgrade an already-failing commit subject.
+  # 4. A truncated search reports beside an already-failing commit subject.
   jq -n '[range(1; 101) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]' > "$prs_json"
   git -C "$PROJECT_DIR" commit --allow-empty -q -m "bad non-conventional commit"
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
-  grep -Fq 'pr-title: open-PR search returned 100 results and may be truncated; pass --pr-title=<title> to verify' <<<"$output" || { echo "$output"; false; }
+  grep -Fq 'pr: open-PR search returned 100 results and may be truncated' <<<"$output" || { echo "$output"; false; }
 }

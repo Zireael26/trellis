@@ -814,12 +814,15 @@ stub_skill_dir() {
   STUB="$(mktemp -d)"
   mkdir -p "$STUB/scripts/lib"
   cp "$REAL_SCRIPTS/run-all.sh"    "$STUB/scripts/run-all.sh"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$STUB/scripts/check-review.sh"
+  chmod +x "$STUB/scripts/check-review.sh"
   cp "$REAL_SCRIPTS/lib/common.sh" "$STUB/scripts/lib/common.sh"
   cp "$REAL_SCRIPTS/lib/diff-base.sh" "$STUB/scripts/lib/diff-base.sh"
   cp "$REAL_SCRIPTS/check-slop.sh" "$STUB/scripts/check-slop.sh"
   local name
   for name in check-pr.sh check-secrets.sh check-bypass.sh check-tests.sh \
-    check-docs.sh check-security-diff.sh check-analyze.sh; do
+    check-docs.sh check-security-diff.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/scripts/$name"
     chmod +x "$STUB/scripts/$name"
   done

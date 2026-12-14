@@ -151,7 +151,7 @@ assert_full() {
 
   printf 'one\n' > "$PROJECT/one.txt"
   git -C "$PROJECT" add one.txt
-  git -C "$PROJECT" commit -qm one
+  git -C "$PROJECT" commit -qm 'test: one'
   [ "$(cat "$SANDBOX/ran")" = "$(printf 'pre-commit 0 %s\ncommit-msg 1 %s' "$PROJECT" "$PROJECT")" ]
 
   # A linked worktree shares core.hooksPath and the common dir's hooks.
@@ -160,7 +160,7 @@ assert_full() {
   : > "$SANDBOX/ran"
   printf 'two\n' > "$linked/two.txt"
   git -C "$linked" add two.txt
-  git -C "$linked" commit -qm two
+  git -C "$linked" commit -qm 'test: two'
   [ "$(cat "$SANDBOX/ran")" = "$(printf 'pre-commit 0 %s\ncommit-msg 1 %s' "$linked" "$linked")" ]
 }
 
@@ -188,11 +188,13 @@ assert_full() {
   recording_hook "$HOOKS/commit-msg" commit-msg
   chmod 644 "$HOOKS/commit-msg"
   attach
-  [ "$(managed_entries)" = "post-checkout pre-push pre-push-source previous-hooks-path release-payload " ]
+  # commit-msg is the Trellis check's shim, there with or without a prior hook;
+  # the non-executable prior commit-msg still never runs.
+  [ "$(managed_entries)" = "commit-msg post-checkout pre-push pre-push-source previous-hooks-path release-payload " ]
   owner_verifier
   printf 'one\n' > "$PROJECT/one.txt"
   git -C "$PROJECT" add one.txt
-  git -C "$PROJECT" commit -qm one
+  git -C "$PROJECT" commit -qm 'test: one'
   [ ! -e "$SANDBOX/ran" ]
 
   # A shim never follows a symlink swapped in after attach.
@@ -208,6 +210,24 @@ assert_full() {
   run owner_verifier
   [ "$status" -ne 0 ]
   [ "$status" -ne 9 ]
+}
+
+@test "with no commit-msg hook of its own, an attached project still refuses AI attribution at commit time" {
+  attach
+  [ "$(managed_entries)" = "commit-msg post-checkout pre-push pre-push-source previous-hooks-path release-payload " ]
+  owner_verifier
+  printf 'one\n' > "$PROJECT/one.txt"
+  git -C "$PROJECT" add one.txt
+  run git -C "$PROJECT" commit -q -m 'fix: one' -m 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"AI attribution found"* ]] || { echo "$output"; false; }
+  run git -C "$PROJECT" commit -q -m 'fix: one' -m 'Claude-Session: https://claude.ai/code/session_01X'
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  run git -C "$PROJECT" commit -q -m 'one'
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [ "$(git -C "$PROJECT" rev-list --count HEAD)" -eq 1 ]
+  git -C "$PROJECT" commit -q -m 'fix: one' -m 'Co-authored-by: Alice <alice@example.invalid>'
+  [ "$(git -C "$PROJECT" rev-list --count HEAD)" -eq 2 ]
 }
 
 @test "detach restores core.hooksPath to unset and leaves the default hooks to git" {
@@ -286,8 +306,9 @@ done' | LC_ALL=C sort)"
   assert_full
 }
 
-# Installs 9.0.0 as a release from before T68: its library lacks the
-# capability marker and, as 1.4.0 did, expects no default hooks dir shim.
+# Installs 9.0.0 as a release from before T68: its library lacks both
+# capability markers and, as 1.4.0 did, expects no default hooks dir shim and
+# no commit-msg check shim.
 install_pre_t68_release() {
   local old="$SANDBOX/source-old"
   cp -R "$SOURCE" "$old"
@@ -296,10 +317,11 @@ install_pre_t68_release() {
 import sys
 path = sys.argv[1]
 text = open(path).read()
-marker = "# trellis-capability: default-hooks-dir-shims\n"
-head = "_attachment_hooks_payload_shims_default() {\n"
-assert text.count(marker) == 1 and text.count(head) == 1
-open(path, "w").write(text.replace(marker, "").replace(head, head + "  return 1\n"))
+for marker, head in (("# trellis-capability: default-hooks-dir-shims\n", "_attachment_hooks_payload_shims_default() {\n"),
+                     ("# trellis-capability: commit-msg-check\n", "_attachment_hooks_payload_checks_commit_msg() {\n")):
+    assert text.count(marker) == 1 and text.count(head) == 1
+    text = text.replace(marker, "").replace(head, head + "  return 1\n")
+open(path, "w").write(text)
 PY
   release_fixture_install "$HOME" "$TRELLIS_HOME" 9.0.0 "$old"
   OLD_PAYLOAD="$TRELLIS_HOME/releases/9.0.0/payload"
@@ -349,8 +371,9 @@ managed_snapshot() {
   hook_payload_matches "$MANAGED" "$OLD_PAYLOAD" "$PROJECT"
   run replace_hook_payload "$MANAGED" "$OLD_PAYLOAD" "$PAYLOAD" "$PROJECT"
   [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
-  [ "$(managed_entries)" = "post-checkout pre-commit pre-push pre-push-source previous-hooks-path release-payload " ]
+  [ "$(managed_entries)" = "commit-msg post-checkout pre-commit pre-push pre-push-source previous-hooks-path release-payload " ]
   grep -Fxq '# trellis-managed-passthrough-default: pre-commit' "$MANAGED/pre-commit"
+  grep -Fxq 'trellis_commit_msg_check "$@"' "$MANAGED/commit-msg"
   hook_payload_matches "$MANAGED" "$PAYLOAD" "$PROJECT"
 
   run replace_hook_payload "$MANAGED" "$PAYLOAD" "$OLD_PAYLOAD" "$PROJECT"

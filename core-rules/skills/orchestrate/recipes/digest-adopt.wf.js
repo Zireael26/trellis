@@ -14,9 +14,10 @@
 // so a bare run can never reshape the framework. This mirrors the PR-flow
 // bright-line the whole framework holds.
 //
-// Routing dogfoods spec 006: an approved `surgical` item takes a `/surgical`
-// declaration; an approved `feature` item runs the `clarify -> spec -> plan ->
-// tasks` pipeline and stops at a triad + HOLD PR. Triage skepticism reuses the
+// Routing: an approved `surgical` item is small/mechanical and ships with no
+// spec; an approved `feature` item first writes the one-file spec at
+// `specs/<NNN>-<slug>/spec.md` (checkbox tasks ticked in place), then stops
+// at spec + implementation + HOLD PR. Triage skepticism reuses the
 // P2 skeptical-evaluator persona (`references/skeptical-evaluator.md`); the run
 // report carries the P3 `spent_usd / budget_ceiling_usd` cost line.
 //
@@ -52,11 +53,11 @@
 
 export const meta = {
   name: 'digest-adopt',
-  description: 'Turn an ai-dev-trends digest into shipped Trellis change: ingest + dedup vs the ledger, skeptically triage each proposal, and (only for human-approved routes) fan out worktree-isolated agents that open HOLD PRs via the 006 pipeline — never merge, never touch project main',
+  description: 'Turn an ai-dev-trends digest into shipped Trellis change: ingest + dedup vs the ledger, skeptically triage each proposal, and (only for human-approved routes) fan out worktree-isolated agents that open HOLD PRs (feature routes via the one-file spec) — never merge, never touch project main',
   phases: [
     { title: 'Ingest', detail: 'parse the digest + subtract ledger-settled proposals' },
     { title: 'Triage', detail: 'classify each candidate into a route, each checked by a skeptical verifier' },
-    { title: 'Execute', detail: 'approved routes only: one worktree-isolated agent each -> 006 pipeline -> HOLD PR' },
+    { title: 'Execute', detail: 'approved routes only: one worktree-isolated agent each -> one-file spec for features -> HOLD PR' },
     { title: 'Report', detail: 'cost line + ledger update instructions; park carryover' },
   ],
   // Loop-safety (spec 008): a bounded weekly job. One work-list pass; the recipe
@@ -351,8 +352,8 @@ const draftReceipts = await parallel(
         '',
         'Routes:',
         "  validation-only — no code; Trellis already does this. A ledger note only.",
-        "  surgical        — small/mechanical; a `/surgical` change (size-capped, spec 006).",
-        "  feature         — needs design; the clarify->spec->plan->tasks pipeline.",
+        "  surgical        — small/mechanical; make the change directly, no spec needed.",
+        "  feature         — needs design; write the one-file spec (specs/<NNN>-<slug>/spec.md) first.",
         "  watch           — park to the watchlist, no action.",
         '',
         'Return {id, title, route, rationale}. Do NOT set skeptic_upheld; a separate',
@@ -468,11 +469,12 @@ function executePrompt(a) {
     'never `git add -A`. No unbounded `rm` or `$VAR.*` globs. Confine writes to the worktree.',
     '',
     a.route === 'surgical'
-      ? 'ROUTE=surgical (spec 006): this is small/mechanical. Make the change, then declare it '
-        + 'with `/surgical "<why this needs no spec>"` (size-capped). Keep it minimal.'
-      : 'ROUTE=feature (spec 006): run the pipeline — clarify -> spec -> plan -> tasks — and author '
-        + 'a real specs/NNN triad (each of spec/plan/tasks >=200 bytes, no scaffold markers). '
-        + 'STOP at "triad + implementation + HOLD PR opened for review"; features are the human to approve.',
+      ? 'ROUTE=surgical: this is small/mechanical. Make the change directly — no spec '
+        + 'is required. Keep it minimal.'
+      : 'ROUTE=feature: write the one-file spec first at specs/<NNN>-<slug>/spec.md '
+        + '(problem, decisions, success criteria, design, <=4h checkbox tasks, verification) '
+        + 'and tick its task checkboxes in place as you implement. '
+        + 'STOP at "spec + implementation + HOLD PR opened for review"; features are the human to approve.',
     '',
     'Before opening the PR, run `process-gate --mode=merge --range=<base>..HEAD` and require it GREEN (set gate_green).',
     'Match surrounding style. Commit conventionally (subject <=72 chars, no comma in scope).',

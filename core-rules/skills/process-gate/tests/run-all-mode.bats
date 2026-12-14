@@ -1,14 +1,15 @@
 #!/usr/bin/env bats
-# Tests for run-all.sh — nine-gate mode contract:
-#   - 9-gate parallel arrays (idx 0-8) + dual indexed render loops.
+# Tests for run-all.sh — eight-gate mode contract:
+#   - 8 active gates in parallel arrays (idx 0-6, 8) + dual indexed render loops.
 #   - --mode=push|merge (DL-P7-02) PR-shape downgrade: at push a FAIL in
-#     {0 PR hygiene, 4 Docs discipline, 7 Analyze} -> WARN; the always-hard
+#     {0 PR hygiene, 4 Docs discipline} -> WARN; the always-hard
 #     gates {1 Secrets, 2 Bypass markers, 3 Tests, 6 Security} NEVER downgrade.
 #   - At merge: strict, no downgrade.
+#   - AI attribution in a pushed commit (real check-pr.sh) is never downgraded.
 #   - Exit-code contract preserved: MERGEABLE 0 / NEEDS CHANGES 2 / BLOCKED 1.
 #
-# Strategy (FILE A is the aggregator; check-security-diff.sh / check-analyze.sh
-# are authored by sibling agents and may not exist yet). We unit-test the
+# Strategy (FILE A is the aggregator; the gate scripts it spawns are
+# replaced by stubs here). We unit-test the
 # aggregator in ISOLATION against STUB gate scripts: a throwaway skill dir holds
 # run-all.sh + lib/common.sh + seven stub check-*.sh that each `exit
 # "${STUB_RC_<idx>:-0}"`. SKILL_DIR resolves to the tmp dir, so every run_gate
@@ -26,6 +27,9 @@ setup() {
   STUB="$(mktemp -d "$BATS_TEST_TMPDIR/process-gate.XXXXXX")"
   mkdir -p "$STUB/scripts/lib"
   cp "$REAL_SCRIPTS/run-all.sh"      "$STUB/scripts/run-all.sh"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$STUB/scripts/check-review.sh"
+  chmod +x "$STUB/scripts/check-review.sh"
   cp "$REAL_SCRIPTS/lib/common.sh"   "$STUB/scripts/lib/common.sh"
   cp "$REAL_SCRIPTS/lib/diff-base.sh" "$STUB/scripts/lib/diff-base.sh"
   chmod +x "$STUB/scripts/run-all.sh"
@@ -47,7 +51,6 @@ EOF
   _stub check-tests.sh         STUB_RC_3
   _stub check-docs.sh          STUB_RC_4
   _stub check-security-diff.sh STUB_RC_6
-  _stub check-analyze.sh       STUB_RC_7
 
   # Row 8 (Anti-slop) is NOT dispatched through run_gate — the aggregator reads
   # its level off the first printed token so the row can render `n/a`, which no
@@ -154,9 +157,9 @@ run_all() {
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=$mode --range=main..HEAD"
 }
 
-# --- 9-gate render --------------------------------------------------------
+# --- 8-gate render --------------------------------------------------------
 
-@test "render: all 9 gate labels emitted (verdict loop), all-pass -> MERGEABLE 0" {
+@test "render: all 8 gate labels emitted (verdict loop), all-pass -> MERGEABLE 0" {
   run_all merge
   [ "$status" -eq 0 ]
   [[ "$output" == *"PR hygiene"* ]] || { echo "$output"; false; }
@@ -166,7 +169,7 @@ run_all() {
   [[ "$output" == *"Docs discipline"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Stack profile"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Security (diff)"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"Analyze"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Analyze"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Anti-slop"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Overall: MERGEABLE"* ]] || false
 }
@@ -241,19 +244,19 @@ EOF
   [[ "$output" != *$'\nTests: narrowed'* ]] || { echo "$output"; false; }
 }
 
-@test "render: findings loop also surfaces idx 6/7 labels when not MERGEABLE" {
-  # Security (6) fails -> BLOCKED -> findings section renders. Analyze (7) warn
+@test "render: findings loop also surfaces idx 4/6 labels when not MERGEABLE" {
+  # Security (6) fails -> BLOCKED -> findings section renders. Docs (4) warn
   # so its label shows in findings too.
-  STUB_RC_6=1 STUB_RC_7=2 run bash -c "cd '$PROJECT_DIR' && STUB_RC_6=1 STUB_RC_7=2 '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
+  STUB_RC_4=2 STUB_RC_6=1 run bash -c "cd '$PROJECT_DIR' && STUB_RC_4=2 STUB_RC_6=1 '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
   [ "$status" -eq 1 ]
   [[ "$output" == *"## Findings"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"### Docs discipline"* ]] || { echo "$output"; false; }
   [[ "$output" == *"### Security (diff)"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"### Analyze"* ]] || false
 }
 
 @test "unexpected gate exits and a missing hard gate fail closed" {
   local idx failures=0
-  for idx in 0 1 2 3 4 6 7; do
+  for idx in 0 1 2 3 4 6; do
     run env "STUB_RC_$idx=42" bash -c 'cd "$1" && "$2" --mode=merge --range=main..HEAD' _ \
       "$PROJECT_DIR" "$STUB/scripts/run-all.sh"
     [ "$status" -eq 1 ] && [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "idx=$idx rc=$status; $output"; failures=1; }
@@ -307,12 +310,6 @@ EOF
   [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || false
 }
 
-@test "push: Analyze (idx 7) FAIL downgrades to WARN -> NEEDS CHANGES 2" {
-  run bash -c "cd '$PROJECT_DIR' && STUB_RC_7=1 '$STUB/scripts/run-all.sh' --mode=push"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || false
-}
-
 # --- push: always-hard gates NEVER downgrade (fail-open guard) -------------
 
 @test "push: Secrets (idx 1) FAIL still BLOCKS (no downgrade) -> 1" {
@@ -353,12 +350,6 @@ EOF
   [[ "$output" == *"Overall: BLOCKED"* ]] || false
 }
 
-@test "merge: Analyze (idx 7) FAIL hard-blocks -> 1" {
-  run bash -c "cd '$PROJECT_DIR' && STUB_RC_7=1 '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Overall: BLOCKED"* ]] || false
-}
-
 # --- warn handling preserved ----------------------------------------------
 
 @test "any gate WARN (rc 2) -> NEEDS CHANGES 2 at both modes" {
@@ -377,16 +368,16 @@ EOF
 # --- PG_MODE is exported to child gates -----------------------------------
 
 @test "PG_MODE is exported so child gates observe the mode" {
-  # Replace the analyze stub with one that records the PG_MODE it observed to a
+  # Replace the docs stub with one that records the PG_MODE it observed to a
   # side file. run_gate captures child stdout (only rendered on non-MERGEABLE),
   # so the side file is the reliable channel for a passing child.
   local seen="$STUB/pg_mode_seen.txt"
-  cat > "$STUB/scripts/check-analyze.sh" <<EOF
+  cat > "$STUB/scripts/check-docs.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s' "\${PG_MODE:-<unset>}" > '$seen'
 exit 0
 EOF
-  chmod +x "$STUB/scripts/check-analyze.sh"
+  chmod +x "$STUB/scripts/check-docs.sh"
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=push"
   [ "$status" -eq 0 ]
   [ "$(cat "$seen")" = "push" ]
@@ -639,4 +630,638 @@ scratch_feature_repo() {
   [[ "$output" == *'no diff base resolvable'* ]] || { echo "$output"; false; }
   [[ "$output" != *'Overall:'* ]] || { echo "$output"; false; }
   [[ "$output" != *'[stub:'* ]] || { echo "$output"; false; }
+}
+
+# --- split modes: --mode=checks and --mode=review (W15, SC-8, SC-16) ---------
+
+@test "W15: checks and review modes require --range/--base and neither prints Overall: MERGEABLE" {
+  scratch_feature_repo
+  for m in checks review; do
+    run bash -c "cd '$SCRATCH' && '$STUB/scripts/run-all.sh' --mode=$m"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$m mode requires --range/--base"* ]] || { echo "$output"; false; }
+  done
+  export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
+
+  printf '#!/usr/bin/env bash\necho "  Tests: full"\nexit 0\n' > "$STUB/scripts/check-tests.sh"
+  run_all checks
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'## process-gate verdict (mode=checks)'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: CHECKS'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'Overall: MERGEABLE'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Security: MERGEABLE'* ]] || { echo "$output"; false; }
+
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=review --range=main..HEAD --branch=feat/clean"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'## process-gate verdict (mode=review)'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: REVIEW'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'Overall: MERGEABLE'* ]] || { echo "$output"; false; }
+
+  STUB_RC_0=2 run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=review --range=main..HEAD --branch=feat/clean"
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: REVIEW (NEEDS CHANGES)'* ]] || { echo "$output"; false; }
+  [[ "$output" != *'Overall: NEEDS CHANGES'* ]] || { echo "$output"; false; }
+
+  STUB_RC_0=1 run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=review --range=main..HEAD --branch=feat/clean"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: REVIEW (BLOCKED)'* ]] || { echo "$output"; false; }
+}
+
+@test "W15: checks mode runs check-tests.sh in full scope (no docs-only shortcut, no verdict reuse)" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  cp "$REAL_SCRIPTS/lib/docs-policy.py" "$STUB/scripts/lib/docs-policy.py"
+  local ran_mark="$BATS_TEST_TMPDIR/tests-ran"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local" "$PROJECT_DIR/docs/records"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo ran >> '$ran_mark'"
+EOF
+  printf 'allow ^docs/records/.*\\.md$\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/docs-only-tests.policy"
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local
+  git -C "$PROJECT_DIR" commit -qm "chore: base policy"
+  local base_sha head_sha
+  base_sha="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'record\n' > "$PROJECT_DIR/docs/records/note.md"
+  git -C "$PROJECT_DIR" add docs/records/note.md
+  git -C "$PROJECT_DIR" commit -qm "docs: add note"
+  head_sha="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # First run on a docs-only diff: checks mode ignores docs-only-tests.policy and runs full suite.
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-trellis-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=checks --range='$base_sha..$head_sha'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; false; }
+  [ "$(wc -l < "$ran_mark" | tr -d ' ')" -eq 1 ]
+
+  # Second run on the exact same committed tree: checks mode does NOT reuse the verdict.
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-trellis-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=checks --range='$base_sha..$head_sha'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; false; }
+  [ "$(wc -l < "$ran_mark" | tr -d ' ')" -eq 2 ]
+}
+
+@test "W15: every row that blocks --mode=merge blocks --mode=checks or --mode=review (checks U review = merge)" {
+  cp "$REAL_SCRIPTS/lib/validator-env.sh" "$STUB/scripts/lib/validator-env.sh"
+  # Rows 0, 1, 2, 3, 4, 6 via STUB_RC_<idx>=1.
+  local idx m_rc c_rc r_rc
+  for idx in 0 1 2 3 4 6; do
+    eval "STUB_RC_$idx=1"
+    export "STUB_RC_$idx"
+    run_all merge;  m_rc=$status
+    run_all checks; c_rc=$status
+    run_all review; r_rc=$status
+    unset "STUB_RC_$idx"
+    [ "$m_rc" -eq 1 ] || { echo "idx $idx did not block merge (rc=$m_rc)"; false; }
+    [ "$c_rc" -eq 1 ] || [ "$r_rc" -eq 1 ] || { echo "idx $idx blocked merge but passed both checks ($c_rc) and review ($r_rc)"; false; }
+  done
+
+  # Row 8 (enforced anti-slop failure): blocks merge and checks.
+  STUB_RC_8=1 STUB_LEVEL_8="fail Anti-slop: enforced violation" run_all merge;  m_rc=$status
+  STUB_RC_8=1 STUB_LEVEL_8="fail Anti-slop: enforced violation" run_all checks; c_rc=$status
+  [ "$m_rc" -eq 1 ] && [ "$c_rc" -eq 1 ]
+
+  # Row 5 (stack validator failure): blocks merge and checks.
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  printf 'exit 1\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/fail-val.sh"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_STACK_PROFILE="custom"
+PROCESS_GATE_STACK_VALIDATORS=("fail-val.sh")
+EOF
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local
+  git -C "$PROJECT_DIR" commit -qm "chore: add failing validator"
+  local vbase vhead
+  vbase="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "chore: head"
+  vhead="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  unset PROCESS_GATE_STACK_PROFILE
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range='$vbase..$vhead'";  m_rc=$status
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=checks --range='$vbase..$vhead'"; c_rc=$status
+  [ "$m_rc" -eq 1 ] && [ "$c_rc" -eq 1 ]
+
+  # Gate-config change without approval: blocks merge and review, while checks runs suites unblocked!
+  git -C "$PROJECT_DIR" reset --hard "$vbase"
+  printf 'exit 0\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/fail-val.sh"
+  git -C "$PROJECT_DIR" commit -am "chore: passing validator base"
+  vbase="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf '# gate config edit\n' >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -am "chore: edit config in PR"
+  vhead="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  local fakebin="$BATS_TEST_TMPDIR/no-gh"
+  mkdir -p "$fakebin"
+  ln -s "$(command -v git)" "$fakebin/git"
+  ln -s "$(command -v python3)" "$fakebin/python3"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$fakebin:/usr/bin:/bin' '$STUB/scripts/run-all.sh' --mode=merge --range='$vbase..$vhead'";  m_rc=$status
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=checks --range='$vbase..$vhead'"; c_rc=$status
+  [ "$c_rc" -eq 0 ] || { echo "checks failed unexpectedly: $output"; false; }
+  run bash -c "cd '$PROJECT_DIR' && PATH='$fakebin:/usr/bin:/bin' '$STUB/scripts/run-all.sh' --mode=review --range='$vbase..$vhead'"; r_rc=$status
+  [ "$m_rc" -eq 1 ]
+  [ "$c_rc" -eq 0 ]
+  [ "$r_rc" -eq 1 ]
+
+  # Optional check-review.sh row: blocks merge and review when present and failing.
+  printf '#!/usr/bin/env bash\necho "fail Review: missing verdict"\nexit 1\n' > "$STUB/scripts/check-review.sh"
+  chmod +x "$STUB/scripts/check-review.sh"
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range='$vbase..$vbase'";  m_rc=$status
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=review --range='$vbase..$vbase'"; r_rc=$status
+  [ "$m_rc" -eq 1 ] && [ "$r_rc" -eq 1 ]
+}
+
+@test "W15: fast push profile activates only when PROCESS_GATE_SPLIT=1 in base, mode=push, no tag, not target=main" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local full_mark="$BATS_TEST_TMPDIR/full-ran" fast_mark="$BATS_TEST_TMPDIR/fast-ran"
+  local heavy_mark="$BATS_TEST_TMPDIR/heavy-ran" sec_mark="$BATS_TEST_TMPDIR/sec-ran"
+  printf '#!/usr/bin/env bash\ntouch %q\nexit 0\n' "$sec_mark" > "$STUB/scripts/check-security-diff.sh"
+  chmod +x "$STUB/scripts/check-security-diff.sh"
+  cat > "$BATS_TEST_TMPDIR/heavy-launcher" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = heavy ] && [ "\${2:-}" = --check ]; then
+  echo "trellis heavy: ok (heavy_slots=1, heavy_light_slots=1, process_gate_slots=1, process_gate_protocol=2, slots in /tmp)"
+  exit 0
+fi
+touch '$heavy_mark'
+while [ "\$#" -gt 0 ]; do [ "\$1" = -- ] && { shift; exec "\$@"; }; shift; done
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/heavy-launcher"
+
+  local bare_remote="$BATS_TEST_TMPDIR/fast-push-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+
+  # 1. Split off (default 0): push runs full gate (security-diff + heavy slot + full test cmd, no push-check-timing).
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_FAST_TEST_CMD="touch '$fast_mark'"
+EOF
+  git -C "$PROJECT_DIR" add .claude/skills/process-gate-local
+  git -C "$PROJECT_DIR" commit -qm "chore: split off base"
+  local b0 h0
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: change under split off"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # Even if caller exports PROCESS_GATE_SPLIT=1 in env or sets it on the PR branch, base=0 wins!
+  printf 'PROCESS_GATE_SPLIT=1\n' >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -am "feat: PR tries to flip split on"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && PROCESS_GATE_SPLIT=1 TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ]
+  [ -f "$heavy_mark" ]
+  [ -f "$sec_mark" ]
+  [ ! -f "$fast_mark" ]
+  [[ "$output" != *'push-check-timing:'* ]] || { echo "$output"; false; }
+
+  # 2. Split on in base: push runs fast profile (fast cmd, skips heavy slot & security-diff, emits timing receipt).
+  rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_PUSH_CAP_SECONDS=2
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_FAST_TEST_CMD="touch '$fast_mark'"
+EOF
+  git -C "$PROJECT_DIR" commit -am "chore: split on base"
+  local b1 h1
+  b1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: fast push change"
+  h1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b1..$h1'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$fast_mark" ]
+  [ ! -f "$full_mark" ]
+  [ ! -f "$heavy_mark" ]
+  [ ! -f "$sec_mark" ]
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'push-check-timing: elapsed_s='*' cap_s=2 split=1 scope=affected (fast-push)'* ]] || { echo "$output"; false; }
+
+  # 3. Tag push, --target=main, or missing --fast-eligible with split=1 do NOT use fast push profile.
+  rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --range='$b1..$h1'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ]
+
+  rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --tag-push --range='$b1..$h1'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ]
+
+  rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --target=main --range='$b1..$h1'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ]
+
+  # 4. At the cap: slow fast test is stopped and recorded as deferred (push-cap), push goes through (warn rc 2),
+  #    while deferred (push-cap) is rejected as invalid in merge and checks modes!
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_PUSH_CAP_SECONDS=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="sleep 5"
+EOF
+  git -C "$PROJECT_DIR" commit -am "chore: slow fast cmd base"
+  local b2 h2
+  b2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: slow push"
+  h2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b2..$h2'"
+  [ "$status" -eq 2 ] || { echo "expected rc 2 (warn), got $status: $output"; false; }
+  [[ "$output" == *'Tests: deferred (push-cap)'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: NEEDS CHANGES'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'push-check-timing:'*'scope=deferred (push-cap)'* ]] || { echo "$output"; false; }
+
+  # Forged deferred (push-cap) scope in merge or checks mode fails closed!
+  printf '#!/usr/bin/env bash\necho "  Tests: deferred (push-cap)"\nexit 0\n' > "$STUB/scripts/check-tests.sh"
+  for strict_mode in merge checks; do
+    run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=$strict_mode --range='$b2..$h2'"
+    [ "$status" -eq 1 ] || { echo "$strict_mode accepted deferred (push-cap): $output"; false; }
+  done
+
+  # 5. B-ESC "escaped" record in last-verified.json blocks immediately and is NEVER deferred by the cap.
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  mkdir -p "$PROJECT_DIR/.git/trellis-local"
+  chmod 700 "$PROJECT_DIR/.git/trellis-local"
+  printf '{"schema_version":1,"head":"%s","tree_fingerprint":"%s tree","stop_key":"","checks_run":0,"commands":[],"harness":"claude","verified_at":"","unverified":"escaped after 2 blocks","tree_clean":true}\n' \
+    "$h2" "$h2" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  chmod 600 "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b2..$h2'"
+  [ "$status" -eq 1 ] || { echo "escaped record did not block fast push: $output"; false; }
+  [[ "$output" == *'tests: stop escape:'*'escaped after 2 blocks'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "$output"; false; }
+}
+
+@test "W15 H2 (R1): PROCESS_GATE_SPLIT=1 committed on a PR branch's previous push cannot enable fast push on the next push" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local full_mark="$BATS_TEST_TMPDIR/h2-full" fast_mark="$BATS_TEST_TMPDIR/h2-fast"
+  local bare_remote="$BATS_TEST_TMPDIR/h2-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+EOF
+  git -C "$PROJECT_DIR" add .claude
+  git -C "$PROJECT_DIR" commit -qm "chore: default base, split off"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  # PR branch first push commits PROCESS_GATE_SPLIT=1 and FAST_TEST_CMD.
+  git -C "$PROJECT_DIR" switch -qc feat/x
+  printf 'PROCESS_GATE_SPLIT=1\nPROCESS_GATE_FAST_TEST_CMD="touch %s"\n' "$fast_mark" \
+    >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -qam "chore: flip split on PR branch"
+  local pushed head
+  pushed="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin feat/x
+
+  # Second push on PR branch has range <remote PR tip>..<local tip> (pushed..head),
+  # so range base has PROCESS_GATE_SPLIT=1, while remote default tip still has split off!
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: next push on PR branch"
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$pushed..$head'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ]
+  [ ! -f "$fast_mark" ]
+  [[ "$output" != *'push-check-timing:'* ]] || { echo "$output"; false; }
+
+  # Conversely, if default tip has split=1 with FAST_TEST_CMD=safe, a PR branch's earlier push
+  # cannot override FAST_TEST_CMD to `true` on its second push!
+  local safe_fast="$BATS_TEST_TMPDIR/h2-safe-fast" rogue_fast="$BATS_TEST_TMPDIR/h2-rogue-fast"
+  git -C "$PROJECT_DIR" switch -q main
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_FAST_TEST_CMD="touch '$safe_fast'"
+EOF
+  git -C "$PROJECT_DIR" commit -qam "chore: default enables split with safe fast cmd"
+  git -C "$PROJECT_DIR" push -q origin main
+
+  git -C "$PROJECT_DIR" switch -qc feat/y main
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_FAST_TEST_CMD="touch '$rogue_fast'"
+EOF
+  git -C "$PROJECT_DIR" commit -qam "chore: PR branch tries to swap FAST_TEST_CMD"
+  pushed="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: second push after rogue fast cmd"
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  rm -f "$full_mark" "$safe_fast" "$rogue_fast"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$pushed..$head'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$safe_fast" ]
+  [ ! -f "$rogue_fast" ]
+}
+
+@test "W15 H3 (R2, R3): fast-push cap kills TERM-ignoring children and returns without waiting on setsid stdout holders" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bare_remote="$BATS_TEST_TMPDIR/h3-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+
+  # R2: TERM-ignoring child (`trap '' TERM; sleep 20`) is hard-killed by timeout -k 5 within cap + 10s, leaving no survivor.
+  local token_r2="trellis-h3-r2-$$-$RANDOM"
+  cat > "$PROJECT_DIR/rv-r2.sh" <<EOF
+trap '' TERM
+exec -a "$token_r2" sleep 20
+EOF
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_PUSH_CAP_SECONDS=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="bash rv-r2.sh"
+EOF
+  git -C "$PROJECT_DIR" add .claude rv-r2.sh
+  git -C "$PROJECT_DIR" commit -qm "chore: r2 base"
+  local b h t0 el
+  b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: r2 head"
+  h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  t0=$SECONDS
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  el=$((SECONDS - t0))
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: deferred (push-cap)'* ]] || { echo "$output"; false; }
+  [ "$el" -le 11 ] || { echo "R2 elapsed=${el}s exceeded cap + 10s"; false; }
+  ! pgrep -f "$token_r2" >/dev/null 2>&1 || { pkill -9 -f "$token_r2" 2>/dev/null || true; echo "R2 process survived!"; false; }
+
+  # R3: setsid grandchild holding stdout open cannot block command completion beyond cap + 10s; main child is dead.
+  local token_r3_main="trellis-h3-r3-main-$$-$RANDOM"
+  local token_r3_orphan="trellis-h3-r3-orphan-$$-$RANDOM"
+  cat > "$PROJECT_DIR/rv-r3.sh" <<EOF
+perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); exec { "/bin/sleep" } "$token_r3_orphan", "25"; }'
+exec -a "$token_r3_main" sleep 20
+EOF
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_PUSH_CAP_SECONDS=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="bash rv-r3.sh"
+EOF
+  git -C "$PROJECT_DIR" add .claude rv-r3.sh
+  git -C "$PROJECT_DIR" commit -qm "chore: r3 base"
+  b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: r3 head"
+  h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  t0=$SECONDS
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  el=$((SECONDS - t0))
+  pkill -9 -f "$token_r3_orphan" 2>/dev/null || true
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: deferred (push-cap)'* ]] || { echo "$output"; false; }
+  [ "$el" -le 11 ] || { echo "R3 elapsed=${el}s exceeded cap + 10s"; false; }
+  ! pgrep -f "$token_r3_main" >/dev/null 2>&1 || { pkill -9 -f "$token_r3_main" 2>/dev/null || true; echo "R3 main process survived!"; false; }
+}
+
+@test "W15 M1 (R5): a fast command that immediately exits 124 or 142 fails closed instead of deferring" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bare_remote="$BATS_TEST_TMPDIR/m1-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+
+  for code in 124 142; do
+    printf 'echo FAILING_%s\nexit %s\n' "$code" "$code" > "$PROJECT_DIR/rv-m1.sh"
+    cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_PUSH_CAP_SECONDS=30
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="bash rv-m1.sh"
+EOF
+    git -C "$PROJECT_DIR" add .claude rv-m1.sh
+    git -C "$PROJECT_DIR" commit -qm "chore: m1 base $code"
+    local b h
+    b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    git -C "$PROJECT_DIR" push -q -f origin main
+    git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+    git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+    git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: m1 head $code"
+    h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+    run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+    [ "$status" -eq 1 ] || { echo "code $code did not block: status=$status output=$output"; false; }
+    [[ "$output" == *"exited $code"* ]] || { echo "$output"; false; }
+    [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "$output"; false; }
+    [[ "$output" != *'deferred (push-cap)'* ]] || { echo "$output"; false; }
+  done
+}
+
+@test "W15 M2 (R4): B-ESC refuses an escaped record on every push, split on or off, and fails closed on unreadable records" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bare_remote="$BATS_TEST_TMPDIR/m2-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local" "$PROJECT_DIR/.git/trellis-local"
+  chmod 700 "$PROJECT_DIR/.git/trellis-local"
+
+  # 1. With split OFF, an escaped record for the head still refuses the push
+  # (release behaviour: one shared refusal on every push). Merge mode is not a push.
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+EOF
+  git -C "$PROJECT_DIR" add .claude
+  git -C "$PROJECT_DIR" commit -qm "chore: m2 split off base"
+  local b h
+  b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: m2 head"
+  h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  printf '{"head":"%s","unverified":"escaped after 2 blocks","tree_clean":true}\n' "$h" \
+    > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  chmod 600 "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'*'escaped after 2 blocks'* ]] || { echo "split off push not refused: $output"; false; }
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=merge --range='$b..$h'"
+  [ "$status" -eq 0 ] || { echo "split off merge blocked: $output"; false; }
+
+  # 2. With split ON, escaped record for head + tree_clean=true blocks; tree_clean=false or other head passes; unreadable JSON fails closed!
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="echo fast"
+EOF
+  git -C "$PROJECT_DIR" commit -qam "chore: m2 split on base"
+  b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: m2 split on head"
+  h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # tree_clean=false -> does not speak for committed head -> passes.
+  printf '{"head":"%s","unverified":"escaped after 2 blocks","tree_clean":false}\n' "$h" \
+    > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  [ "$status" -eq 0 ] || { echo "tree_clean=false blocked: $output"; false; }
+
+  # Mismatched head -> passes.
+  printf '{"head":"%s","unverified":"escaped after 2 blocks","tree_clean":true}\n' "$b" \
+    > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  [ "$status" -eq 0 ] || { echo "other head blocked: $output"; false; }
+
+  # Corrupt / unreadable JSON -> fails closed!
+  printf '{corrupt json\n' > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  [ "$status" -eq 1 ] || { echo "corrupt JSON did not fail closed: $output"; false; }
+  [[ "$output" == *'tests: stop escape:'*'unreadable last-verified.json'* ]] || { echo "$output"; false; }
+}
+
+@test "W15 M3: affected (fast-push) scope never satisfies merge, checks, or Stop-deferral consumers" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bare_remote="$BATS_TEST_TMPDIR/m3-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local" "$PROJECT_DIR/.git/trellis-local"
+  chmod 700 "$PROJECT_DIR/.git/trellis-local"
+
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="echo fast"
+EOF
+  git -C "$PROJECT_DIR" add .claude
+  git -C "$PROJECT_DIR" commit -qm "chore: m3 base"
+  local b h
+  b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: m3 head"
+  h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # 1. Stop-deferral record for tests on head: affected (fast-push) does NOT satisfy pg_stop_deferral_guard -> blocks!
+  printf '{"schema_version":1,"head":"%s","tree_fingerprint":"%s tree","stop_key":"","checks_run":0,"commands":[],"harness":"claude","verified_at":"","unverified":"deferred to the push gate","deferred":["package test script"],"tree_clean":true}\n' \
+    "$h" "$h" > "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  chmod 600 "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+  [ "$status" -eq 1 ] || { echo "affected (fast-push) satisfied stop deferral: $output"; false; }
+  [[ "$output" == *'tests: stop deferral:'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; false; }
+  rm -f "$PROJECT_DIR/.git/trellis-local/last-verified.json"
+
+  # 2. Forged affected (fast-push) scope in merge, checks, or non-fast push fails closed!
+  printf '#!/usr/bin/env bash\necho "  Tests: affected (fast-push)"\nexit 0\n' > "$STUB/scripts/check-tests.sh"
+  for strict_mode in merge checks push; do
+    run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=$strict_mode --range='$b..$h'"
+    [ "$status" -eq 1 ] || { echo "$strict_mode accepted affected (fast-push) without fast-push active: $output"; false; }
+  done
+}
+
+@test "W15 L1: overflowing or out-of-range PROCESS_GATE_PUSH_CAP_SECONDS clamps cleanly to 120" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bare_remote="$BATS_TEST_TMPDIR/l1-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+
+  for raw_cap in "99999999999999999999" "121" "00" "0"; do
+    cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_PUSH_CAP_SECONDS=$raw_cap
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="echo full"
+PROCESS_GATE_FAST_TEST_CMD="echo fast"
+EOF
+    git -C "$PROJECT_DIR" add .claude
+    git -C "$PROJECT_DIR" commit -qm "chore: l1 base $raw_cap"
+    local b h
+    b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    git -C "$PROJECT_DIR" push -q -f origin main
+    git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+    git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+    git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: l1 head $raw_cap"
+    h="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+    run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b..$h'"
+    [ "$status" -eq 0 ] || { echo "raw_cap=$raw_cap failed: $output"; false; }
+    [[ "$output" == *' cap_s=120 split=1 '* ]] || { echo "raw_cap=$raw_cap did not clamp to 120: $output"; false; }
+    [[ "$output" != *'integer expression expected'* ]] || { echo "$output"; false; }
+  done
+}
+
+# H1 (u170-final review): the real check-pr.sh behind the aggregator. AI
+# attribution in a pushed commit is a push failure that run-all must not
+# downgrade; an ordinary PR-shape failure (a bad subject) still downgrades.
+@test "push: AI attribution in a pushed commit stays BLOCKED; a bad subject alone still downgrades" {
+  cp "$REAL_SCRIPTS/check-pr.sh" "$STUB/scripts/check-pr.sh"
+  cp "$REAL_SCRIPTS/lib/pr.sh" "$STUB/scripts/lib/pr.sh"
+  git -C "$PROJECT_DIR" checkout -q -b fix/ai-attribution
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m 'fix: thing' -m 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+  run_all push
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"ai-attribution: commit "*": Co-Authored-By: Claude Opus 5.5"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"PR-shape FAIL downgraded to WARN"* ]] || { echo "$output"; false; }
+
+  git -C "$PROJECT_DIR" reset -q --hard HEAD~1
+  git -C "$PROJECT_DIR" commit --allow-empty -q -m 'not a conventional subject'
+  run_all push
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"PR-shape FAIL downgraded to WARN"* ]] || { echo "$output"; false; }
 }

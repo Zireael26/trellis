@@ -649,15 +649,100 @@ assert_detached_clean() {
   assert_detached_clean
 }
 
-@test "V2b an owner attached by this release detaches under the pre-v2 release" {
+# The managed hooks dir as name, mode and digest lines.
+hooks_dir_digest() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]*; do
+    [ -e "$entry" ] || continue
+    printf '%s %s %s\n' "${entry##*/}" "$(file_mode "$entry")" "$(sha256_file "$entry")"
+  done
+}
+
+# An older release cannot detach a 1.7.0 attachment (UPGRADING, 1.7.0,
+# Roll back): its detach compares each managed shim with the plain body only
+# after its other steps, and the commit-msg shim carries the check. It stops
+# there, leaving the project detached and ungated with the journal pending and
+# the hooks dir as it was, and this release's recover finishes the detach.
+@test "V2b the pre-v2 release stops at this release's managed hooks; this release finishes the detach" {
+  local managed before
   pre_v2_attach_script
   run_attach_v2
   [ "$status" -eq 0 ]
+  managed="$(git -C "$PROJECT" config --local --get core.hooksPath)"
+  [ -f "$managed/commit-msg" ] && [ -f "$managed/previous-hooks-path" ]
+  before="$(hooks_dir_digest "$managed")"
 
   pre_v2_cli detach --home "$TRELLIS_HOME" "$PROJECT"
 
+  # The pre-v2 release names no cause: its last words are the UNGATED warning.
+  [ "$status" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"are now UNGATED until re-attach (restored hooks path is unset)" ]] || { echo "$output"; false; }
+  [ -z "$(owner_for_root "$PROJECT")" ]
+  [ -z "$(git -C "$PROJECT" config --local --get-all core.hooksPath || true)" ]
+  [ -n "$(find "$TRELLIS_HOME/state/attachment-journals" -name 'detach-*.json' -print)" ]
+  [ "$(hooks_dir_digest "$managed")" = "$before" ] || { echo "the pre-v2 detach changed $managed"; false; }
+
+  run "$ATTACH" recover --home "$TRELLIS_HOME" "$PROJECT"
+
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   assert_detached_clean
+  [ ! -e "$managed" ] || { ls -la "$managed"; false; }
+}
+
+# A 1.6.2 doctor, doctor --fix and same-release attach refuse a 1.7.0
+# attachment and change nothing (UPGRADING, 1.7.0): the 1.6.2 doctor does
+# not know the commit-msg shim, so it reports the attachment ownership as
+# broken and the layout as corrupt. V162_COMMIT is the v1.6.2 payload commit.
+V162_COMMIT=ac6cf3193
+
+# The managed hooks dir, every TRELLIS_HOME state file but locks, and the
+# project's attachment leaves, as path, mode and digest (or link target) lines.
+attachment_state() {
+  local hooks entry
+  hooks="$(git -C "$PROJECT" config --local --get-all core.hooksPath || echo unset)"
+  printf 'core.hooksPath %s\n' "$hooks"
+  [ "$hooks" = unset ] || hooks_dir_digest "$hooks"
+  while IFS= read -r entry; do
+    if [ -L "$entry" ]; then
+      printf '%s -> %s\n' "$entry" "$(readlink "$entry")"
+    else
+      printf '%s %s %s\n' "$entry" "$(file_mode "$entry")" "$(sha256_file "$entry")"
+    fi
+  done < <(find "$TRELLIS_HOME/state" "$PROJECT/.git/info" "$PROJECT/.trellis" "$PROJECT/.claude" \
+    "$PROJECT/.agents" "$PROJECT/.codex" \( -type f -o -type l \) ! -name '*.lock' -print 2>/dev/null | LC_ALL=C sort)
+}
+
+v162_doctor() {
+  run env -u TRELLIS_LIBS_PRELOADED -u TRELLIS_CONFIG bash "$SANDBOX/v162/scripts/doctor.sh" "$@"
+  [ "$status" -eq 5 ] || { echo "1.6.2 doctor $*: $status $output"; return 1; }
+  [[ "$output" == *"attachment ownership: the required managed hook authority is missing"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"layout: corrupt"* ]] || { echo "$output"; return 1; }
+}
+
+@test "V162 the 1.6.2 doctor, doctor --fix and attach refuse a 1.7.0 attachment unchanged" {
+  local before
+  git -C "$REPO_ROOT" cat-file -e "$V162_COMMIT^{commit}" 2>/dev/null ||
+    skip "the 1.6.2 release ($V162_COMMIT) is not in this clone's history"
+  mkdir "$SANDBOX/v162"
+  git -C "$REPO_ROOT" archive "$V162_COMMIT" scripts core-rules/templates core-rules/legacy-hooks | tar -x -C "$SANDBOX/v162"
+  make_release 1.2.2 "$SANDBOX/v162"
+  make_release 1.2.4 "$REPO_ROOT"
+  run_attach_v2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$(git -C "$PROJECT" config --local --get core.hooksPath)/commit-msg" ]
+  before="$(attachment_state)"
+  [ -n "$(owner_for_root "$PROJECT")" ]
+
+  v162_doctor
+  [ "$(attachment_state)" = "$before" ] || { echo "the 1.6.2 doctor changed the attachment"; false; }
+  v162_doctor --fix
+  [ "$(attachment_state)" = "$before" ] || { echo "the 1.6.2 doctor --fix changed the attachment"; false; }
+
+  # The same-release attach refuses without a word.
+  run env -u TRELLIS_LIBS_PRELOADED "$SANDBOX/v162/scripts/attach-project.sh" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.4 "$PROJECT"
+  [ "$status" -eq 3 ] || { echo "$status $output"; false; }
+  [ -z "$output" ] || { echo "$output"; false; }
+  [ "$(attachment_state)" = "$before" ] || { echo "the 1.6.2 attach changed the attachment"; false; }
 }
 
 @test "V2c this release recovers a pre-v2 attach stopped before commit" {

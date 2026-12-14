@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Turn baselines and Stop verification with Git's index visibility flags.
+# Stop verification with Git's index visibility flags.
 load helpers
 bats_require_minimum_version 1.5.0
 
@@ -31,18 +31,19 @@ fixture() {
   : > "$PROJECT_DIR/pnpm-lock.yaml"
   git -C "$PROJECT_DIR" add app.js notes.md package.json .oxlintrc.json pnpm-lock.yaml
   git -C "$PROJECT_DIR" commit -qm base
-  printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$PROJECT_DIR/.claude/settings.local.json"
-  printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"turn-baseline.sh"}]}]}}' > "$PROJECT_DIR/.codex/hooks.json"
   printf '/.claude/\n/.codex/\n' >> "$PROJECT_DIR/.git/info/exclude"
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR"
   export RUN_MARKER="$BATS_TEST_TMPDIR/calls-$name"
 }
 
-prompt() {
-  local hook
-  if [ "$1" = codex ]; then hook="$CODEX_HOOKS_DIR/turn-baseline.sh"; else hook="$HOOKS_DIR/turn-baseline.sh"; fi
-  run env TRELLIS_ROOT="$HOOKS_DIR/../.." bash "$hook" <<<'{"session_id":"flags-session"}'
-  [ "$status" -eq 0 ] && [ -z "$output" ]
+# settled_stop <harness> — a passing Stop on the tree as it is now, recorded
+# in last-verified.json; the next Stop compares against it. Its own check
+# run is not counted.
+settled_stop() {
+  stop "$1"
+  [ "$status" -eq 0 ] && [[ "$output" != *'"decision":"block"'* ]] && [ -f "$PROJECT_DIR/.git/trellis-local/last-verified.json" ] \
+    || { echo "$1: settling Stop: $status $output"; return 1; }
+  rm -f "$RUN_MARKER"
 }
 
 stop() {
@@ -398,7 +399,7 @@ EOF
       printf 'export const changed = 2;\n' >> "$PROJECT_DIR/app.js"
       : > "$INDEX_SCAN_LOG"
       run env PATH="$COUNTER_BIN:$PATH" bash "$hook" \
-        <<<'{"last_assistant_message":"Done. <!-- dod-receipt cmd=fixture exit=0 diff=+1 --> <!-- follow-ups: none -->"}'
+        <<<'{"last_assistant_message":"Done."}'
       [ "$status" -eq 0 ] || { echo "$h $flag: $output"; false; }
       [[ "$output" != *'"decision":"block"'* ]] || false
       [ -s "$RUN_MARKER" ]
@@ -626,6 +627,10 @@ EOF
   for h in claude codex; do
     fixture "hash-error-$h"
     printf 'changed\n' >> "$PROJECT_DIR/app.js"
+    # An index older than two seconds is identified by its stat stamp and never
+    # hashed; under load the fixture can age past that. A future mtime keeps
+    # the hashed (validated) path this case is about.
+    python3 -I -c 'import os, sys, time; t = time.time() + 3600; os.utime(sys.argv[1], (t, t))' "$PROJECT_DIR/.git/index"
     if [ "$h" = claude ]; then hook="$HOOKS_DIR/stop-verify.sh"; else hook="$CODEX_HOOKS_DIR/stop-verify.sh"; fi
     run env PATH="$dir:$PATH" REAL_GIT="$real_git" bash "$hook" <<<'{"last_assistant_message":"Done."}'
     if [ "$h" = claude ]; then [ "$status" -eq 2 ]; else [ "$status" -eq 0 ]; fi
@@ -712,11 +717,11 @@ EOF
     for flag in assume-unchanged skip-worktree; do
       fixture "$h-$flag"
       git -C "$PROJECT_DIR" update-index "--$flag" app.js
-      prompt "$h"
+      settled_stop "$h"
       stop "$h"
       [ "$status" -eq 0 ]
       [ ! -e "$RUN_MARKER" ]
-      prompt "$h"
+      settled_stop "$h"
       printf 'export const y = 2;\n' >> "$PROJECT_DIR/app.js"
       stop "$h"
       # The checks ran and passed: the hook records the receipt itself.
@@ -732,7 +737,7 @@ EOF
   for h in claude codex; do
     for flag in assume-unchanged skip-worktree; do
       fixture "toggle-$h-$flag"
-      prompt "$h"
+      settled_stop "$h"
       git -C "$PROJECT_DIR" update-index "--$flag" app.js
       stop "$h"
       [ "$status" -eq 0 ]
@@ -743,17 +748,22 @@ EOF
 }
 
 @test "143-stop flagging a pre-existing dirty file does not invent a turn edit" {
-  local h flag
+  local h flag recorded
   for h in claude codex; do
     for flag in assume-unchanged skip-worktree; do
       fixture "dirty-toggle-$h-$flag"
       printf 'pre-existing change\n' >> "$PROJECT_DIR/app.js"
-      prompt "$h"
+      settled_stop "$h"
+      recorded="$(jq -r .tree_fingerprint "$PROJECT_DIR/.git/trellis-local/last-verified.json")"
       git -C "$PROJECT_DIR" update-index "--$flag" app.js
+      # The tree Stop compares with the record is unchanged by the flag. (The
+      # checks here are not reusable, so the Stop runs them again either way.)
+      [ "$(bash -c 'source "$1"; _se_tree_fingerprint "$2" ""' _ "$HOOKS_DIR/lib/deps.sh" "$PROJECT_DIR")" = "$recorded" ] \
+        || { echo "$h $flag: flag changed the fingerprint"; false; }
       stop "$h"
       [ "$status" -eq 0 ] || { echo "$h $flag: $output"; false; }
       [[ "$output" != *'"decision":"block"'* ]] || false
-      [ ! -e "$RUN_MARKER" ]
+      [ "$(jq -r .tree_fingerprint "$PROJECT_DIR/.git/trellis-local/last-verified.json")" = "$recorded" ] || false
     done
   done
 }
@@ -802,7 +812,7 @@ for name in sys.argv[1:]:
     printf '/*\n!/app.js\n' > "$PROJECT_DIR/.git/info/sparse-checkout"
     git -C "$PROJECT_DIR" update-index --skip-worktree app.js
     mv "$PROJECT_DIR/app.js" "$BATS_TEST_TMPDIR/absent-$h"
-    prompt "$h"
+    settled_stop "$h"
     printf 'more documentation\n' >> "$PROJECT_DIR/notes.md"
     stop "$h"
     [ "$status" -eq 0 ] || { echo "$h: $output"; false; }
@@ -826,7 +836,7 @@ EOF
   for h in claude codex; do
     fixture "error-$h"
     git -C "$PROJECT_DIR" update-index --assume-unchanged app.js
-    prompt "$h"
+    settled_stop "$h"
     printf 'changed\n' >> "$PROJECT_DIR/app.js"
     temp="$BATS_TEST_TMPDIR/failure-tmp-$h"; mkdir -p "$temp"
     PATH="$dir:$PATH" TMPDIR="$temp" stop "$h"
@@ -842,7 +852,7 @@ EOF
     for flag in assume-unchanged skip-worktree; do
       fixture "docs-$h-$flag"
       git -C "$PROJECT_DIR" update-index "--$flag" notes.md
-      prompt "$h"
+      settled_stop "$h"
       printf 'more documentation\n' >> "$PROJECT_DIR/notes.md"
       stop "$h"
       [ "$status" -eq 0 ]

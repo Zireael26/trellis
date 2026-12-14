@@ -57,5 +57,5 @@ production.
 
 - `versioning.md` — deprecation signals a MAJOR; removal lands in one.
 - `doubt-driven-development` — the migration path is a claim to verify.
-- `edit safety` (`core-rules/CLAUDE.md`) — never delete a file without verifying
+- `edit safety` (`core-rules/references/root-detail.md`) — never delete a file without verifying
   nothing references it; this doc is the *why* and the lifecycle around that rule.

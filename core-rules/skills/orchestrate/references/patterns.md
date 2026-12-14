@@ -20,8 +20,10 @@ don't re-derive it.
   management* in `CLAUDE.md` (the `≥2 independent searches / >5 files / edit-heavy`
   triggers). This is the spine of every recipe in the library.
 - **adversarial-verification** — a separate reviewer checks the work product the
-  builder cannot mark its own. See the code-review-subagent rule under *Definition
-  of done* in `CLAUDE.md` ("you do not self-mark your own homework"). Generalizes
+  builder cannot mark its own. See the fresh-context review rule under *Definition
+  of done* in `CLAUDE.md` ("you do not self-mark your own homework"): one
+  fresh-context review per change at the final commit; re-review only new commits;
+  three rounds then reconsider. Generalizes
   beyond code: any generate-then-independently-check loop. For above-solo-reliability
   builds, sharpen this reviewer into the gated **skeptical evaluator** (defaults to
   "not done", judges a pre-agreed sprint contract) — `references/skeptical-evaluator.md`.

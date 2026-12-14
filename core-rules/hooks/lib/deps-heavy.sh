@@ -5,344 +5,6 @@
 # first-call stubs); never sourced directly.
 
 
-# A failed state lookup is silent only when Git positively identifies a
-# non-worktree. Missing Git, inaccessible repositories and other errors are
-# indeterminate and must retain the prompt's degraded warning.
-_se_turn_confirm_non_git() {
-  local result rc
-  if declare -F git >/dev/null; then
-    # A caller may wrap git as a function; keep that dispatch and its locale.
-    result=$({ export LC_ALL=C && git -C "$1" rev-parse --is-inside-work-tree; } 2>&1); rc=$?
-  else
-    result=$(/usr/bin/env LC_ALL=C git -C "$1" rev-parse --is-inside-work-tree 2>&1); rc=$?
-  fi
-  case "$rc:$result" in
-    0:false|128:'fatal: not a git repository'*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# Posix-quote one native registration operand without evaluating it. This is
-# the same always-quoted representation used by the contextual renderer.
-_se_turn_quote() {
-  local value="$1"
-  value=${value//\'/\'\\\'\'}
-  printf "'%s'" "$value"
-}
-
-# Reject duplicate keys and non-finite constants; jq otherwise accepts the
-# last duplicate, which can disagree with the registering client.
-_se_turn_json_strict() {
-  [ -x /usr/bin/python3 ] || return 1
-  /usr/bin/python3 -I - "$@" <<'PY'
-import json, sys
-def pairs(items):
-    out = {}
-    for key, value in items:
-        if key in out: raise ValueError('duplicate JSON key')
-        out[key] = value
-    return out
-def bad(_): raise ValueError('non-finite JSON number')
-try:
-    for path in sys.argv[1:]:
-        with open(path, 'rb') as stream:
-            json.load(stream, object_pairs_hook=pairs, parse_constant=bad)
-except (OSError, ValueError, UnicodeError, RecursionError):
-    raise SystemExit(1)
-PY
-}
-
-# _se_turn_json_strict_each <file>... — one interpreter for several files:
-# prints one character per file, 1 when it passes _se_turn_json_strict's
-# checks and 0 otherwise (unreadable or absent included).
-_se_turn_json_strict_each() {
-  [ -x /usr/bin/python3 ] || return 1
-  /usr/bin/python3 -I - "$@" <<'STRICT'
-import json, sys
-def pairs(items):
-    out = {}
-    for key, value in items:
-        if key in out: raise ValueError('duplicate JSON key')
-        out[key] = value
-    return out
-def bad(_): raise ValueError('non-finite JSON number')
-marks = []
-for path in sys.argv[1:]:
-    try:
-        with open(path, 'rb') as stream:
-            json.load(stream, object_pairs_hook=pairs, parse_constant=bad)
-        marks.append('1')
-    except (OSError, ValueError, UnicodeError, RecursionError):
-        marks.append('0')
-sys.stdout.write(''.join(marks))
-STRICT
-}
-
-# Check ancestors in order without an external process, so a path hidden by
-# an unsearchable ancestor is not mistaken for an ordinary missing path. The
-# inspected directory itself must also be readable.
-_se_turn_directory_inspectable() {
-  local path="${1:-}" rest part current=/
-  case "$path" in /*) rest="${path#/}" ;; *) return 1 ;; esac
-  while [ -n "$rest" ]; do
-    part="${rest%%/*}"
-    if [ "$part" = "$rest" ]; then rest=''; else rest="${rest#*/}"; fi
-    case "$part" in ''|.) continue ;; ..) return 1 ;; esac
-    if [ "$current" = / ]; then current="/$part"; else current="$current/$part"; fi
-    if [ -e "$current" ] || [ -L "$current" ]; then
-      [ -d "$current" ] && [ -x "$current" ] || return 1
-    else
-      return 0
-    fi
-  done
-  [ -r "$current" ] && [ -x "$current" ]
-}
-
-# Typed arming, never an authorization from a filename substring alone:
-#   unarmed / legacy / native / unknown
-# A native registration, or a native candidate in the attached release,
-# requires the exact contextual prompt route and digest-pinned companion.
-# Unknown never becomes unarmed. This is deliberately identical in both twins.
-_se_turn_baseline_arming() {
-  local dir="$1" harness="$2" hdir="" prompt_event=UserPromptSubmit file template runtime native=0 template_native=0 legacy=0 f user home
-  local target version digest companion adapter adapter_digest shell command platform
-  local root common ids checkout worktree owner relative owner_present=0 owner_harness=0 owner_render=0 owner_evidence anchor_target rc
-  local harness_attached=0 managed settings_flags legacy_hit native_hit IFS=$' \t\n'
-  local strict='' owner_native=0 owner_release='' template_flags launcher_hit prompt_hit host_target=''
-  local art='' art_selectable=0 art_version='' art_digest='' art_adapter='' hashes companion_sum adapter_sum
-  local -a managed_names=(turn-baseline stop-verify block-destructive reread-guard skill-preload-guard skill-slash-guard
-    code-review-subagent decision-receipt env-echo inject-primer-index post-compact-context post-edit-verify
-    pr-gate-shiftleft save-context-log session-context session-start slop-tripwire spec-gate stamp-turn track-read ui-verify)
-  case "$harness" in
-    claude) hdir=.claude; file="$dir/.claude/settings.local.json"; template=claude-settings.local.json ;;
-    codex) hdir=.codex; file="$dir/.codex/hooks.json"; template=codex-hooks.local.json ;;
-    # Pi's compatibility Stop historically inspects the Codex registration.
-    pi) harness=codex; hdir=.codex; file="$dir/.codex/hooks.json"; template=codex-hooks.local.json ;;
-    antigravity) hdir=.agents; prompt_event=PreInvocation; file="$dir/.agents/hooks.json"; template=agy-hooks.local.json ;;
-    *) printf 'unknown\n'; return 0 ;;
-  esac
-  runtime="$dir/.trellis/runtime"
-  home="${TRELLIS_HOME:-${HOME:-}/.trellis}"
-  _se_turn_directory_inspectable "$dir/$hdir" &&
-    _se_turn_directory_inspectable "$dir/$hdir/hooks" &&
-    _se_turn_directory_inspectable "$home/state" &&
-    _se_turn_directory_inspectable "$home/state/attachments" || { printf 'unknown\n'; return 0; }
-  for f in "$file" "$dir/.claude/settings.json"; do
-    [ "$harness" = claude ] || [ "$f" = "$file" ] || continue
-    if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
-    # An existing settings entry that cannot be inspected is not evidence of
-    # an unarmed project, even when its owner record has disappeared.
-    [ -f "$f" ] && [ -r "$f" ] || { printf 'unknown\n'; return 0; }
-    command -v jq >/dev/null 2>&1 || { printf 'unknown\n'; return 0; }
-    # One read: exactly one object, then its legacy and native evidence.
-    settings_flags=$(jq -ser --arg h "$harness" '
-      if length == 1 and (.[0] | type == "object") then .[0] |
-      (if $h == "antigravity" then [.trellis.PreInvocation[]?] else [.hooks.UserPromptSubmit[]?.hooks[]?] end) as $ph |
-      [(any($ph[]; (.type == "command" or .type == null) and
-         (([.command // ""] + (.args // [])) | any(.[]; type == "string" and contains("turn-baseline.sh")))) | if . then "1" else "0" end),
-       (any(.. | strings; contains("/bin/native/")) | if . then "1" else "0" end)] | @tsv
-      else error("not one object") end' "$f" 2>/dev/null) || { printf 'unknown\n'; return 0; }
-    read -r legacy_hit native_hit <<< "$settings_flags"
-    case "$legacy_hit:$native_hit" in 0:0|0:1|1:0|1:1) ;; *) printf 'unknown\n'; return 0 ;; esac
-    if [ "$legacy_hit" = 1 ]; then legacy=1; harness_attached=1; fi
-    # Inspect decoded values as well as raw bytes: JSON may escape slashes.
-    if [ "$native_hit" = 1 ] || grep -qF '/bin/native/' "$f" 2>/dev/null; then
-      native=1; harness_attached=1
-    else
-      rc=$?; [ "$rc" -eq 1 ] || { printf 'unknown\n'; return 0; }
-    fi
-    if [ "$harness_attached" = 0 ]; then
-      if jq -e --arg h "$harness" --arg hd "$hdir" --arg names "${managed_names[*]}" '
-        [(if $h == "antigravity" then .trellis? // {} else .hooks? // {} end) | .. | objects | (.command? // empty), (.args[]? // empty) | strings]
-        | any(.[]; contains("/.trellis/runtime/") or
-            test("\\" + $hd + "/hooks/(" + ($names | split(" ") | join("|")) + ")\\.sh($|[^A-Za-z0-9_.-])"))' "$f" >/dev/null 2>&1; then
-        harness_attached=1
-      else
-        rc=$?; [ "$rc" -eq 1 ] || { printf 'unknown\n'; return 0; }
-      fi
-    fi
-  done
-  # The harness directory itself is not evidence: an unrelated harness may
-  # be attached. A known managed hook or a matching owner path is evidence.
-  for managed in "${managed_names[@]}"; do
-    f="$dir/$hdir/hooks/$managed.sh"
-    if [ -e "$f" ] || [ -L "$f" ]; then harness_attached=1; break; fi
-  done
-  # The attachment owner retains the expected render if settings and even
-  # the runtime anchor have disappeared. Without this check a broken native
-  # attachment could masquerade as an unattached/unarmed legacy checkout.
-  if [ -d "${TRELLIS_HOME:-${HOME:-}/.trellis}/state/attachments" ]; then
-    home=$(CDPATH='' cd "${TRELLIS_HOME:-${HOME:-}/.trellis}" 2>/dev/null && pwd -P) || { printf 'unknown\n'; return 0; }
-    if ! root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null); then
-      if [ "$native" = 1 ] || { [ "$harness_attached" = 1 ] && [ "$legacy" = 0 ]; }; then printf 'unknown\n'
-      elif [ "$legacy" = 1 ]; then printf 'legacy\n'
-      else printf 'unarmed\n'; fi
-      return 0
-    fi
-    root=$(CDPATH='' cd "$root" 2>/dev/null && pwd -P) || { printf 'unknown\n'; return 0; }
-    common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || { printf 'unknown\n'; return 0; }
-    case "$common" in /*) ;; *) common="$root/$common" ;; esac
-    common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || { printf 'unknown\n'; return 0; }
-    ids=$(/usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MDigest::SHA=sha256_hex -e 'print sha256_hex($ARGV[0])," ",sha256_hex($ARGV[1])' "$common" "$root" 2>/dev/null) || { printf 'unknown\n'; return 0; }
-    read -r checkout worktree <<< "$ids"
-    _se_turn_directory_inspectable "$home/state/attachments/$checkout" || { printf 'unknown\n'; return 0; }
-    owner="$home/state/attachments/$checkout/$worktree.json"
-    relative="${file#"$dir"/}"
-    if [ -e "$owner" ] || [ -L "$owner" ]; then
-      [ -f "$owner" ] && [ ! -L "$owner" ] || { printf 'unknown\n'; return 0; }
-      /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -e '
-        my ($file,@dirs)=@ARGV;
-        for my $dir (@dirs) { my @s=lstat($dir); exit 1 unless @s && ($s[2] & 0170000)==0040000 && $s[4]==$< && ($s[2] & 07777)==0700 }
-        my @s=lstat($file); exit !(@s && ($s[2] & 0170000)==0100000 && $s[4]==$< && ($s[2] & 07777)==0600)' \
-        "$owner" "$home" "$home/state" "$home/state/attachments" "$home/state/attachments/$checkout" 2>/dev/null || { printf 'unknown\n'; return 0; }
-      # One interpreter checks the owner now and, for the native inspection
-      # below, the registration, template and artifact manifest.
-      strict=$(_se_turn_json_strict_each "$owner" "$file" "$runtime/core-rules/templates/$template" \
-        "$runtime/core-rules/native/artifacts.json") || { printf 'unknown\n'; return 0; }
-      [ "${strict:0:1}" = 1 ] || { printf 'unknown\n'; return 0; }
-      # One read: the committed binding, then harness, render and native-key
-      # evidence (a key that cannot be read is no evidence) and the release.
-      owner_evidence=$(jq -er --arg root "$root" --arg co "$checkout" --arg wt "$worktree" --arg prefix "$hdir/" --arg p "$relative" '
-        if type == "object" and .status == "committed" and .project_root == $root and .worktree_root == $root
-          and .checkout_id == $co and .worktree_id == $wt and (.renders | type == "array") then
-        [(any((.renders[]?, .artifacts[]?, .pre_existing[]?);
-           (.path? | type == "string") and (.path | startswith($prefix))) | if . then "1" else "0" end),
-         (any(.renders[]; .path == $p) | if . then "1" else "0" end),
-         (try (any(.renders[] | select(.path == $p) | .owned_keys[]?.value | .. | strings; contains("/bin/native/"))
-           | if . then "1" else "0" end) catch "0"),
-         (.release | tojson)] | @tsv
-        else error("not a committed owner") end' "$owner" 2>/dev/null) || { printf 'unknown\n'; return 0; }
-      owner_present=1
-      IFS=$'\t' read -r owner_harness owner_render owner_native owner_release <<< "$owner_evidence"
-      case "$owner_harness:$owner_render" in 0:0|1:0|1:1) ;; *) printf 'unknown\n'; return 0 ;; esac
-      [ "$owner_harness" = 0 ] || harness_attached=1
-      [ "$owner_native" != 1 ] || native=1
-    fi
-  fi
-  template="$runtime/core-rules/templates/$template"
-  if [ "$harness_attached" = 1 ]; then
-    if [ -f "$template" ]; then
-      # One read: exactly one object, then its launcher entries; "e" marks a
-      # template that could not be inspected.
-      { [ -r "$template" ] && command -v jq >/dev/null 2>&1 &&
-        template_flags=$(jq -ser --arg h "$harness" --arg ev "$prompt_event" '
-          if length == 1 and (.[0] | type == "object") then .[0] |
-          [(try (any(.. | objects; .command? == "__TRELLIS_LAUNCHER__" or .command? == "__TRELLIS_PRE_INVOCATION__") | if . then "1" else "0" end) catch "e"),
-           (try (any(.. | objects; (.command? == "__TRELLIS_LAUNCHER__" and .args? == ["hook","event",$h,$ev]) or ($h == "antigravity" and .command? == "__TRELLIS_PRE_INVOCATION__"))
-             | if . then "1" else "0" end) catch "e")] | @tsv
-          else error("not one object") end' "$template" 2>/dev/null); } || { printf 'unknown\n'; return 0; }
-      read -r launcher_hit prompt_hit <<< "$template_flags"
-      # A template is evidence only for a harness independently attached to
-      # this worktree; releases routinely ship templates for other harnesses.
-      # T34: its native placeholders are evidence only when the payload ships
-      # this host's asset; otherwise attach rendered the legacy surface.
-      case "$(uname -sm 2>/dev/null)" in
-        'Darwin arm64') host_target=aarch64-apple-darwin ;;
-        'Linux x86_64') host_target=x86_64-unknown-linux-musl ;;
-        'Linux aarch64') host_target=aarch64-unknown-linux-musl ;;
-      esac
-      # One read of the artifact manifest: host asset present, version, host
-      # digest and adapter digest; a field that cannot be used is empty. The
-      # unit separator keeps an empty field in place (a tab IFS would merge
-      # it); a version holding a control character is unusable (empty).
-      if [ -n "$host_target" ] && [ -f "$runtime/core-rules/native/artifacts.json" ]; then
-        art=$(jq -j --arg t "$host_target" '
-          def hex: strings | select(test("^[0-9a-f]{64}$"));
-          [(try ([.assets[$t].sha256 | strings] | length > 0 | if . then "1" else "0" end) catch "0"),
-           (try (first(.version | strings | select(length > 0 and (test("[\u0000-\u001f\u007f]") | not))) // "") catch ""),
-           (try (first(.assets[$t].sha256 | hex) // "") catch ""),
-           (try (first(.adapter.sha256 | hex) // "") catch "")] | join("\u001f")' \
-          "$runtime/core-rules/native/artifacts.json" 2>/dev/null) || art=''
-        IFS=$'\037' read -r art_selectable art_version art_digest art_adapter <<< "$art"
-      fi
-      if [ "$art_selectable" = 1 ]; then
-        case "$launcher_hit" in 1) native=1 ;; 0) ;; *) printf 'unknown\n'; return 0 ;; esac
-        case "$prompt_hit" in 1) native=1; template_native=1 ;; 0) ;; *) printf 'unknown\n'; return 0 ;; esac
-      fi
-    elif [ "$legacy" = 0 ] || [ "$owner_harness" = 1 ] || [ -e "$dir/.trellis" ] || [ -L "$dir/.trellis" ]; then
-      printf 'unknown\n'; return 0
-    fi
-  fi
-  # If every harness-specific trace is removed, a stripped registration is
-  # indistinguishable from intentional unarming (the accepted same-UID limit).
-  if [ "$native" = 0 ]; then
-    if [ "$legacy" = 1 ]; then printf 'legacy\n'; else printf 'unarmed\n'; fi
-    return 0
-  fi
-  # Everything below is a conservative native inspection. Missing/malformed
-  # inputs return unknown before Stop consumes/reuses any receipt.
-  [ "$template_native" = 1 ] && [ "$owner_present" = 1 ] && [ "$owner_harness" = 1 ] && [ "$owner_render" = 1 ] || { printf 'unknown\n'; return 0; }
-  [ -L "$runtime" ] || { printf 'unknown\n'; return 0; }
-  anchor_target=$(readlink "$runtime") || { printf 'unknown\n'; return 0; }
-  jq -e --arg target "$anchor_target" '
-    [.artifacts[]? | select(.kind == "symlink" and .path == ".trellis/runtime" and .target == $target)] | length == 1' "$owner" >/dev/null 2>&1 || { printf 'unknown\n'; return 0; }
-  command -v jq >/dev/null 2>&1 || { printf 'unknown\n'; return 0; }
-  [ -f "$file" ] && [ ! -L "$file" ] && [ -f "$runtime/core-rules/native/artifacts.json" ] || { printf 'unknown\n'; return 0; }
-  [ "$strict" = 1111 ] || { printf 'unknown\n'; return 0; }
-  user=$(CDPATH='' cd "${HOME:-}" 2>/dev/null && pwd -P) || { printf 'unknown\n'; return 0; }
-  home=$(CDPATH='' cd "${TRELLIS_HOME:-$user/.trellis}" 2>/dev/null && pwd -P) || { printf 'unknown\n'; return 0; }
-  platform=$(uname -s) || { printf 'unknown\n'; return 0; }
-  case "$platform:$(uname -m)" in
-    Darwin:arm64) target=aarch64-apple-darwin ;;
-    Linux:x86_64) target=x86_64-unknown-linux-musl ;;
-    Linux:aarch64) target=aarch64-unknown-linux-musl ;;
-    *) printf 'unknown\n'; return 0 ;;
-  esac
-  [ "$target" = "$host_target" ] || { printf 'unknown\n'; return 0; }
-  version=$art_version digest=$art_digest
-  case "$version" in *[!0-9A-Za-z.+-]*|.*|'') printf 'unknown\n'; return 0 ;; esac
-  [ "$owner_release" = "\"$version\"" ] && [ -n "$digest" ] || { printf 'unknown\n'; return 0; }
-  companion="$home/bin/native/$version/$target/$digest/trellis-hooks"
-  [ -f "$companion" ] && [ ! -L "$companion" ] && [ -x "$companion" ] || { printf 'unknown\n'; return 0; }
-  # One process: the companion's ownership and modes, then the companion's
-  # and the adapter's digests ("-" when the adapter cannot be read).
-  hashes=$(/usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MDigest::SHA -e '
-    my ($file,$adapter,@dirs)=@ARGV;
-    for my $dir (@dirs) { my @s=lstat($dir); exit 1 unless @s && ($s[2] & 0170000)==0040000 && $s[4]==$< && ($s[2] & 07777)==0700 }
-    my @s=lstat($file); exit 1 unless @s && ($s[2] & 0170000)==0100000 && $s[4]==$< && ($s[2] & 07777)==0500;
-    my $c = Digest::SHA->new(256); eval { $c->addfile($file, "b"); 1 } or exit 1;
-    my $a = -f $adapter && Digest::SHA->new(256);
-    $a = undef if $a && !eval { $a->addfile($adapter, "b"); 1 };
-    print $c->hexdigest, " ", ($a ? $a->hexdigest : "-");' \
-    "$companion" "$runtime/core-rules/native/hook-adapter.sh" \
-    "$home/bin" "$home/bin/native" "$home/bin/native/$version" "$home/bin/native/$version/$target" "$home/bin/native/$version/$target/$digest" 2>/dev/null) || { printf 'unknown\n'; return 0; }
-  read -r companion_sum adapter_sum <<< "$hashes"
-  _se_paths_no_acl "$platform" "$home" "$home/state" "$home/state/attachments" "$home/state/attachments/$checkout" "$owner" \
-    "$home/bin" "$home/bin/native" "$home/bin/native/$version" "$home/bin/native/$version/$target" \
-    "$home/bin/native/$version/$target/$digest" "$companion" || { printf 'unknown\n'; return 0; }
-  [ "$companion_sum" = "$digest" ] || { printf 'unknown\n'; return 0; }
-  if [ "$harness" = claude ] && jq -e --arg u "$user" --arg th "$home" --arg c "$companion" --arg h "$harness" --arg d "$dir" '
-    [.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command" and .command == "/usr/bin/env"
-      and .args == ["-i",("HOME="+$u),("TRELLIS_HOME="+$th),"PATH=/usr/bin:/bin:/usr/sbin:/sbin",$c,"event-client",$h,"UserPromptSubmit",$d]
-      and (.timeout | type == "number" and . >= 30 and floor == .) and .onFailure == "block")] | length == 1' "$file" >/dev/null 2>&1; then
-    printf 'native\n'; return 0
-  fi
-  [ -f "$runtime/core-rules/native/hook-adapter.sh" ] && [ ! -L "$runtime/core-rules/native/hook-adapter.sh" ] || { printf 'unknown\n'; return 0; }
-  adapter_digest=$art_adapter
-  [ -n "$adapter_digest" ] && [ "$adapter_sum" = "$adapter_digest" ] || { printf 'unknown\n'; return 0; }
-  adapter=$(grep -vE '^[[:space:]]*#' "$runtime/core-rules/native/hook-adapter.sh") || { printf 'unknown\n'; return 0; }
-  shell=/bin/sh; [ ! -x /bin/dash ] || shell=/bin/dash
-  command="HOME=$(_se_turn_quote "$user") TRELLIS_HOME=$(_se_turn_quote "$home") $(_se_turn_quote "$shell") -c $(_se_turn_quote "$adapter") trellis-hooks $(_se_turn_quote "$companion") $(_se_turn_quote "$harness") $(_se_turn_quote "$prompt_event") $(_se_turn_quote "$dir")" || { printf 'unknown\n'; return 0; }
-  if [ "$harness" = antigravity ]; then
-    if jq -e --arg c "$command" '
-      [.trellis.PreInvocation[]? | select(.type == "command" and .command == $c
-        and (.timeout | type == "number" and . >= 30 and floor == .) and (has("onFailure") | not))] | length == 1' "$file" >/dev/null 2>&1; then
-      printf 'native\n'; return 0
-    fi
-  elif jq -e --arg c "$command" '
-    [.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command" and .command == $c
-      and (.timeout | type == "number" and . >= 30 and floor == .) and (has("onFailure") | not))] | length == 1' "$file" >/dev/null 2>&1; then
-    printf 'native\n'; return 0
-  fi
-  printf 'unknown\n'
-}
-
-# Legacy Boolean compatibility: unknown is conservatively armed, never an
-# unarmed result. Stop uses the typed result to block unknown before reuse.
-_se_turn_baseline_armed() {
-  case "$(_se_turn_baseline_arming "$1" "$2")" in legacy|native|unknown) return 0 ;; *) return 1 ;; esac
-}
-
 # _se_fp_classify — NUL-separated root-relative paths on stdin; one record per
 # path on stdout ("F" regular file, "L" symlink + hex of the raw target bytes,
 # "X" absent). Fails on anything whose content it cannot cover: a directory
@@ -381,7 +43,6 @@ __se_hook_state_pathspec=(':/'
   ':(exclude,top).claude/.reread-state'
   ':(exclude,top,glob).claude/.review-done-*'
   ':(exclude,top).claude/session-surgical'
-  ':(exclude,top).claude/spec-gate-audit.log'
   ':(exclude,top).pi/.reread-state'
   ':(exclude,top).pi/subagent-schedules'
   ':(exclude,top).agents/.fail-counter'
@@ -713,7 +374,7 @@ if (length $cache) {
 #     content of every non-ignored path that differs from the index or is
 #     untracked. Any failed git call or uncoverable path → non-zero, never a
 #     partial hash. Ignored files are out of scope, as for the dirty-tree check.
-#   - With a cache file (beside the turn baseline), content that has not
+#   - With a cache file (in the Stop state directory), content that has not
 #     changed since the last call is not re-read (see __se_fp_perl).
 _se_tree_fingerprint() (
   set -o pipefail
@@ -732,462 +393,22 @@ _se_tree_fingerprint() (
   printf '%s %s\n' "$head" "$sum"
 )
 
-# C01 uses the same mkdir/rmdir lock primitive as UI-v3. The lock is shared
-# across sessions because nonces.log is rewritten as a whole; generations and
-# poison markers remain per session. A killed owner leaves the directory for
-# doctor, never a guessed-stale removal. Only contended attempts sleep.
-_se_state_lock_try() { ( umask 077 && mkdir "$1" ) 2>/dev/null; }
-_se_turn_lock() {
-  local dir="$1" attempt=0
-  while ! _se_state_lock_try "$dir/.nonces.lock"; do
-    [ "$attempt" -lt 4 ] || return 1
-    attempt=$((attempt + 1))
-    sleep 0.02
-  done
-}
-_se_turn_unlock() { rmdir "$1/.nonces.lock" 2>/dev/null; }
-# One immutable marker per failure: a publisher removes only the markers it
-# observed under lock, so a newer failed prompt cannot be accidentally cleared.
-_se_turn_poison() {
-  ( umask 077 && mktemp -d "$1/.poison.$2.$$.XXXXXXXX" >/dev/null ) 2>/dev/null
-}
-_se_turn_is_poisoned() {
-  local marker
-  for marker in "$1/.poison.$2".*; do
-    if [ -e "$marker" ] || [ -L "$marker" ]; then return 0; fi
-  done
-  return 1
-}
-_se_turn_clear_poison() {
-  local marker
-  for marker in "$@"; do
-    [ -d "$marker" ] && [ ! -L "$marker" ] && [ -O "$marker" ] || return 1
-    rmdir "$marker" 2>/dev/null || return 1
-  done
-}
-_se_turn_generation_read() {
-  local file="$1/generation.$2" value info mode links size
-  __se_generation_value=0
-  if [ ! -e "$file" ] && [ ! -L "$file" ]; then printf 0; return 0; fi
-  [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
-  # Bash has no builtin for private mode or hard-link count. Keep one stat
-  # rather than trusting a group/world-accessible or multiply linked file.
-  info=$(/usr/bin/stat -c '%a %h %s' "$file" 2>/dev/null) \
-    || info=$(/usr/bin/stat -f '%Lp %l %z' "$file" 2>/dev/null) || return 1
-  [[ "$info" =~ ^([0-7]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)$ ]] || return 1
-  mode=${BASH_REMATCH[1]}; links=${BASH_REMATCH[2]}; size=${BASH_REMATCH[3]}
-  [ "$links" = 1 ] && [ "$((8#$mode & 077))" -eq 0 ] || return 1
-  IFS= read -r value < "$file" || return 1
-  case "$value" in ''|*[!0-9]*) return 1 ;; esac
-  [ "${#value}" -le 18 ] && [ "$size" -eq "$((${#value} + 1))" ] || return 1
-  __se_generation_value="$value"
-  printf '%s' "$value"
-}
-# Called only under the nonce lock. Publish the generation before state, so a
-# killed writer can invalidate an intent but can never hide a publication.
-_se_turn_generation_bump() {
-  local dir="$1" id="$2" old next tmp __se_generation_value
-  # Dynamic scope passes the validated value without an extra shell fork.
-  _se_turn_generation_read "$dir" "$id" >/dev/null || return 1
-  old="$__se_generation_value"
-  [ "$old" != 999999999999999999 ] || return 1
-  next=$((10#$old + 1))
-  # The lock directory was freshly made under umask 077. Noclobber refuses an
-  # existing or symlinked temp; never remove one that this call did not make.
-  tmp="$dir/.nonces.lock/.generation.$$.tmp"
-  ( umask 077; set -C
-    exec 3> "$tmp" || exit 1
-    if ! printf '%s\n' "$next" >&3; then
-      exec 3>&-; /bin/rm -f "$tmp"; exit 1
-    fi
-    exec 3>&-
-  ) 2>/dev/null || return 1
-  if ! /bin/mv -f "$tmp" "$dir/generation.$id"; then
-    /bin/rm -f "$tmp"; return 1
-  fi
-  printf '%s' "$next"
-}
-# _se_turn_nonce — prints 32 random hex digits, or fails.
-_se_turn_nonce() {
-  local n
-  n=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || return 1
-  case "$n" in *[!0-9a-f]*|"") return 1 ;; esac
-  [ "${#n}" -eq 32 ] || return 1
-  printf '%s' "$n"
-}
-
-# _se_turn_start_append <turn-start-file> <line>
-#   - turn-start holds the current turn only: the first prompt after a passed
-#     Stop's carry starts it afresh, so an earlier turn's lines never count.
-#     decision-receipt reads it without nonces.log, which stop-verify consumes
-#     at every Stop. A failed append removes the file, so the next Stop reads
-#     no baseline and runs the gate.
-_se_turn_start_append() {
-  case "$(tail -n 1 "$1" 2>/dev/null)" in
-    'trellis-turn-carry '*) rm -f "${1:?}" 2>/dev/null ;;
-  esac
-  ( umask 077 && printf '%s\n' "$2" >> "$1" ) 2>/dev/null || rm -f "${1:?}" 2>/dev/null
-  chmod 600 "$1" 2>/dev/null
-  return 0
-}
-
-# _se_turn_baseline_publish <dir> <claude|codex|pi> <session-id>
-# Publish synchronously before UserPromptSubmit returns. An invalid session
-# invalidates all earlier prompt lines for this harness, never another harness.
-# The native Stage writes this same v2 format; keep these twins byte-identical.
-# A nonzero result means a failure could not be recorded durably; the prompt
-# wrapper must surface a non-blocking warning to the model.
-_se_turn_baseline_publish() {
-  local dir="$1" harness="$2" sid="$3" state key="" file tstart nonce="" fp="" id good=0 rc=0 unobservable=0 gen name marker
-  local -a markers=()
-  case "$harness" in claude|codex|pi|antigravity) ;; *) return 1 ;; esac
-  state=$(_se_turn_state_dir "$dir") || { _se_turn_confirm_non_git "$dir" && return 0; return 1; }
-  [ -z "$sid" ] || key=$(_se_state_key "" "$sid") || key=""
-  if [ -z "$key" ]; then
-    [ -d "$state" ] || return 0
-    for marker in "$state/.poison.$harness."*; do
-      [ -e "$marker" ] || [ -L "$marker" ] || continue
-      markers[${#markers[@]}]="$marker"
-    done
-    if _se_turn_lock "$state"; then
-      for gen in "$state/generation.$harness".*; do
-        [ -f "$gen" ] || continue
-        name=${gen##*/}; id=${name#generation.}
-        _se_turn_generation_bump "$state" "$id" >/dev/null || _se_turn_poison "$state" "$id" || rc=1
-      done
-      if rm -f "${state:?}/$harness".* "${state:?}/ui.$harness".* "${state:?}/turn-start.$harness".* 2>/dev/null; then
-        _se_turn_clear_poison ${markers[@]+"${markers[@]}"} || rc=1
-      else
-        rc=1
-      fi
-      _se_turn_unlock "$state" || rc=1
-    else
-      for gen in "$state/generation.$harness".*; do
-        [ -f "$gen" ] || continue
-        name=${gen##*/}; _se_turn_poison "$state" "${name#generation.}" || true
-      done
-      rm -f "${state:?}/turn-start.$harness".* 2>/dev/null
-      rc=1
-    fi
-    return "$rc"
-  fi
-  id="$harness.$key"; file="$state/$id"; tstart="$state/turn-start.$id"
-  ( umask 077 && mkdir -p "$state" ) 2>/dev/null || return 1
-  # Snapshot before waiting for the lock: a later failed prompt must survive
-  # even when it poisons while this older publisher is waiting.
-  for marker in "$state/.poison.$id".*; do
-    [ -e "$marker" ] || [ -L "$marker" ] || continue
-    markers[${#markers[@]}]="$marker"
-  done
-  if nonce=$(_se_turn_nonce) && fp=$(_se_tree_fingerprint "$dir" "$state/fp-cache"); then good=1; fi
-  if ! _se_turn_lock "$state"; then
-    _se_turn_start_append "$tstart" 'trellis-turn-baseline v2 unknown'
-    _se_turn_poison "$state" "$id" || unobservable=1
-    _se_ui_baseline_append "$state/ui.$id" "" "" || true
-    return "$unobservable"
-  fi
-  _se_turn_generation_bump "$state" "$id" >/dev/null || rc=1
-  if [ "$rc" = 0 ] && [ "${#markers[@]}" -gt 0 ]; then
-    rm -f "$file" && _se_turn_nonce_take_locked "$state" "$id" >/dev/null || rc=1
-  fi
-  if [ "$rc" = 0 ] && [ "$good" = 1 ]; then
-    ( umask 077 && printf '%s %s\n' "$id" "$nonce" >> "$state/nonces.log" \
-      && printf 'trellis-turn-baseline v2 %s %s\n' "$nonce" "$fp" >> "$file" ) 2>/dev/null || rc=1
-    [ "$rc" != 0 ] || _se_turn_clear_poison ${markers[@]+"${markers[@]}"} || rc=1
-  elif [ "$rc" = 0 ]; then
-    ( umask 077 && printf 'trellis-turn-baseline v2 unknown\n' >> "$file" ) 2>/dev/null || rc=1
-  fi
-  if [ "$rc" = 0 ] && [ "$good" = 1 ]; then
-    _se_turn_start_append "$tstart" "trellis-turn-baseline v2 $nonce $fp"
+# _se_lv_range_files <dir> <current-head> <recorded-head>
+#   - prints the paths changed by commits since the last recorded Stop
+#     decision (its last-verified.json HEAD). Fails when that range cannot be
+#     trusted: the recorded HEAD is not an ancestor of the current one (a reset,
+#     rebase or another branch), or Git cannot read it.
+_se_lv_range_files() {
+  local dir="$1" now="$2" from="$3"
+  [ "$from" != "$now" ] || return 0
+  [ "$now" != unborn ] || return 1
+  if [ "$from" = unborn ]; then
+    from=$(git -C "$dir" hash-object -t tree /dev/null) || return 1
   else
-    _se_turn_start_append "$tstart" 'trellis-turn-baseline v2 unknown'
+    git -C "$dir" merge-base --is-ancestor "$from" "$now" 2>/dev/null || return 1
   fi
-  [ "$rc" = 0 ] || _se_turn_poison "$state" "$id" || unobservable=1
-  _se_turn_unlock "$state" || { _se_turn_poison "$state" "$id" || unobservable=1; rc=1; }
-  if [ "$rc" = 0 ] && [ "$good" = 1 ]; then
-    chmod 600 "$file" "$state/nonces.log" 2>/dev/null
-    _se_ui_baseline_append "$state/ui.$id" "$nonce" "$fp" || true
-  else
-    _se_ui_baseline_append "$state/ui.$id" "" "" || true
-  fi
-  return "$unobservable"
-}
-
-# _se_turn_carry_write <state-dir> <harness>.<KEY> <dir> [stage] [expected-fingerprint]
-#   - appends the current end state as a carry line (fresh nonce, logged
-#     first) for the next turn. Any failure writes nothing usable, so the next
-#     promptless turn reads unknown. An expected fingerprint binds a no-op
-#     shortcut's carry to the state actually inspected, not a later edit.
-_se_turn_carry_write() {
-  local sdir="$1" id="$2" nonce fp rc=0
-  nonce=$(_se_turn_nonce) || return 0
-  fp=$(_se_tree_fingerprint "$3" "$sdir/fp-cache") || return 0
-  [ -z "${5:-}" ] || [ "$fp" = "$5" ] || return 0
-  ( umask 077 && mkdir -p "$sdir" ) 2>/dev/null || return 0
-  # Deferred candidates are private scratch, not publication into the log.
-  if [ "${4:-}" = stage ]; then
-    ( umask 077 && printf '%s %s\n' "$id" "$nonce" >> "$sdir/nonces.log" \
-      && printf 'trellis-turn-carry v2 %s %s\n' "$nonce" "$fp" >> "$sdir/$id" ) 2>/dev/null || return 0
-    chmod 600 "$sdir/$id" "$sdir/nonces.log" 2>/dev/null
-    return 0
-  fi
-  if ! _se_turn_lock "$sdir"; then
-    rm -f "${sdir:?}/turn-start.$id" 2>/dev/null
-    _se_turn_poison "$sdir" "$id" || true
-    printf 'stop-verify: nonce state degraded; re-verification required; armed unknown turn requires a receipt; lock %s/.nonces.lock\n' "$sdir" >&2
-    return 0
-  fi
-  if _se_turn_is_poisoned "$sdir" "$id" \
-     || ! _se_turn_generation_bump "$sdir" "$id" >/dev/null; then rc=1; fi
-  if [ "$rc" = 0 ]; then
-    ( umask 077 && printf '%s %s\n' "$id" "$nonce" >> "$sdir/nonces.log" \
-      && printf 'trellis-turn-carry v2 %s %s\n' "$nonce" "$fp" >> "$sdir/$id" ) 2>/dev/null || rc=1
-  fi
-  if [ "$rc" = 0 ]; then
-    ( umask 077 && printf 'trellis-turn-carry v2 %s %s\n' "$nonce" "$fp" >> "$sdir/turn-start.$id" ) 2>/dev/null \
-      || rm -f "${sdir:?}/turn-start.$id" 2>/dev/null
-  else
-    rm -f "${sdir:?}/turn-start.$id" 2>/dev/null
-  fi
-  [ "$rc" = 0 ] || _se_turn_poison "$sdir" "$id" || true
-  _se_turn_unlock "$sdir" || { _se_turn_poison "$sdir" "$id" || true; rc=1; }
-  [ "$rc" = 0 ] || printf 'stop-verify: nonce state degraded; re-verification required; armed unknown turn requires a receipt; lock %s/.nonces.lock\n' "$sdir" >&2
-  chmod 600 "$sdir/$id" "$sdir/turn-start.$id" "$sdir/nonces.log" 2>/dev/null
-  return 0
-}
-
-# _se_turn_baseline_select <baseline-lines>
-#   - prints the lines in force: the prompt lines when there are any (they take
-#     precedence), else the carry lines.
-_se_turn_baseline_select() {
-  local rest="$1"$'\n' line selected=''
-  while [ -n "$rest" ]; do
-    line=${rest%%$'\n'*}
-    rest=${rest#*$'\n'}
-    case "$line" in 'trellis-turn-baseline '*) selected="$selected$line"$'\n' ;; esac
-  done
-  if [ -n "$selected" ]; then
-    printf '%s' "$selected"
-  else
-    printf '%s\n' "$1"
-  fi
-}
-
-# _se_turn_baseline_state <baseline-lines> <current-fingerprint> <logged-nonces>
-#   - prints same | changed | unknown. Empty input, any malformed line (incl.
-#     the writer's "unknown" poison line), a nonce missing from the hook's log,
-#     or an empty fingerprint → unknown.
-_se_turn_baseline_state() {
-  local lines="$1" now="$2" nonces="$3" n
-  [ -n "$lines" ] && [ -n "$now" ] && [ -n "$nonces" ] || { echo unknown; return; }
-  if printf '%s\n' "$lines" \
-       | grep -Evq '^trellis-turn-(baseline|carry) v2 [0-9a-f]{32} (unborn|[0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}$'; then
-    echo unknown
-    return
-  fi
-  for n in $(printf '%s\n' "$lines" | awk '{ print $3 }'); do
-    case $'\n'"$nonces"$'\n' in *$'\n'"$n"$'\n'*) ;; *) echo unknown; return ;; esac
-  done
-  if _se_turn_baseline_select "$lines" | awk '{ print $4, $5 }' | grep -vqxF "$now"; then
-    echo changed
-  else
-    echo same
-  fi
-}
-
-# UI verification keeps its own nonce-validated prompt HEADs. Bound this copy
-# even when the UI hook is never registered: keep at most 64 entries, each at
-# most 24 hours old, oldest evicted first. Any eviction or invalid old state
-# leaves a poison marker, so the retained suffix is never guessed to represent
-# the entire turn. The marker persists until a non-blocking UI verdict.
-_se_ui_baseline_append() {
-  local file="$1" nonce="${2:-}" fp="${3:-}" now tmp ntmp lock ambiguous
-  local limit=64 max_age=86400
-  lock="$file.lock"; ambiguous="$file.ambiguous"
-  # Rewrites must not lose a concurrent prompt. A contending or interrupted
-  # writer leaves a separate poison marker, which no writer may clear.
-  if ! _se_state_lock_try "$lock"; then
-    if ! ( umask 077; set -C; : > "$ambiguous" ) 2>/dev/null \
-       && [ ! -e "$ambiguous" ] && [ ! -L "$ambiguous" ]; then
-      rm -f "${file:?}" "${file:?}.nonces" 2>/dev/null
-    fi
-    return 1
-  fi
-  now=$(date +%s 2>/dev/null) || now=""
-  case "$now" in ''|*[!0-9]*)
-    rm -f "${file:?}" "${file:?}.nonces" 2>/dev/null
-    rmdir "$lock" 2>/dev/null || true
-    return 1 ;;
-  esac
-  tmp="$file.$$"; ntmp="$file.nonces.$$"
-  if ! ( umask 077
-    set -o pipefail
-    {
-      if [ -f "$file" ] && [ ! -L "$file" ]; then
-        cat "$file" || exit 1
-      elif [ -e "$file" ] || [ -L "$file" ]; then
-        printf 'trellis-turn-baseline v3 unknown\n'
-      fi
-      if [ -n "$nonce" ] && [ -n "$fp" ]; then
-        printf 'trellis-turn-baseline v3 %s %s %s\n' "$nonce" "$now" "$fp"
-      else
-        printf 'trellis-turn-baseline v3 unknown\n'
-      fi
-    } | awk -v now="$now" -v age="$max_age" -v limit="$limit" '
-      NF != 6 || $1 != "trellis-turn-baseline" || $2 != "v3" ||
-        length($3) != 32 || $3 ~ /[^0-9a-f]/ || $4 !~ /^[0-9]+$/ ||
-        ($5 != "unborn" && (length($5) != 40 && length($5) != 64 || $5 ~ /[^0-9a-f]/)) ||
-        length($6) != 64 || $6 ~ /[^0-9a-f]/ { bad=1; next }
-      $4 + 0 > now || now - ($4 + 0) > age { bad=1; next }
-      {
-        # Sort by timestamp, preserving arrival order when timestamps tie.
-        i=++n
-        while (i > 1 && times[i-1] > $4 + 0) {
-          rows[i]=rows[i-1]; times[i]=times[i-1]; i--
-        }
-        rows[i]=$0; times[i]=$4 + 0
-      }
-      END {
-        start=1
-        if (n > limit) { start=n-limit+1; bad=1 }
-        if (bad) print "trellis-turn-baseline v3 unknown"
-        for (i=start; i<=n; i++) print rows[i]
-      }
-    ' > "$tmp" || exit 1
-    if [ -f "$file.nonces" ] && [ ! -L "$file.nonces" ]; then
-      awk -v new="$nonce" 'NR == FNR { if (NF == 6) keep[$3]=1; next } ($0 in keep) && $0 != new && !seen[$0]++ { print }' "$tmp" "$file.nonces" > "$ntmp" || exit 1
-    else
-      : > "$ntmp" || exit 1
-    fi
-    if [ -n "$nonce" ] && [ -n "$fp" ]; then printf '%s\n' "$nonce" >> "$ntmp" || exit 1; fi
-    chmod 600 "$tmp" "$ntmp" && mv -f "$tmp" "$file" && mv -f "$ntmp" "$file.nonces"
-  ) 2>/dev/null; then
-    rm -f "${tmp:?}" "${ntmp:?}" "${file:?}" "${file:?}.nonces" 2>/dev/null
-    rmdir "$lock" 2>/dev/null || true
-    return 1
-  fi
-  rmdir "$lock" 2>/dev/null || return 1
-}
-
-# _se_ui_baseline_load <file> sets UI_TURN_STATUS=known|unknown and, when
-# valid and fresh, UI_TURN_HEADS to the prompt HEADs. Old v2 state, eviction,
-# stale timestamps, clock reversal, or corrupt state stays unknown.
-# shellcheck disable=SC2034 # UI_TURN_* are outputs consumed by the wrappers.
-_se_ui_baseline_load() {
-  local file="$1" lines nonces state zeros now
-  local limit=64 max_age=86400
-  UI_TURN_STATUS=unknown UI_TURN_HEADS=""
-  command -v awk >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 && command -v sort >/dev/null 2>&1 || return 0
-  [ ! -e "$file.ambiguous" ] && [ ! -L "$file.ambiguous" ] && [ ! -d "$file.lock" ] || return 0
-  [ -f "$file" ] && [ ! -L "$file" ] && [ -f "$file.nonces" ] && [ ! -L "$file.nonces" ] || return 0
-  now=$(date +%s 2>/dev/null) || return 0
-  case "$now" in ''|*[!0-9]*) return 0 ;; esac
-  lines=$(cat "$file" 2>/dev/null) && nonces=$(cat "$file.nonces" 2>/dev/null) || return 0
-  [ ! -e "$file.ambiguous" ] && [ ! -L "$file.ambiguous" ] && [ ! -d "$file.lock" ] || return 0
-  [ -n "$lines" ] || return 0
-  if printf '%s\n' "$lines" | grep -Evq '^trellis-turn-baseline v3 [0-9a-f]{32} [0-9]+ (unborn|[0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}$'; then return 0; fi
-  printf '%s\n' "$lines" | awk -v now="$now" -v age="$max_age" -v limit="$limit" '
-    $4 + 0 > now || now - ($4 + 0) > age { bad=1 }
-    END { exit (bad || NR > limit) }
-  ' || return 0
-  lines=$(printf '%s\n' "$lines" | awk '{print $1, "v2", $3, $5, $6}') || return 0
-  zeros=$(printf '%064d' 0)
-  state=$(_se_turn_baseline_state "$lines" "unborn $zeros" "$nonces") || return 0
-  case "$state" in same|changed) ;; *) return 0 ;; esac
-  UI_TURN_HEADS=$(set -o pipefail; _se_turn_baseline_select "$lines" | awk '{print $4}' | sort -u) || return 0
-  [ -n "$UI_TURN_HEADS" ] || return 0
-  UI_TURN_STATUS=known
-}
-
-# _se_turn_nonce_take_locked <state-dir> <harness>.<KEY>
-#   - under the nonce lock, prints the nonces for that baseline and removes them from the log
-#     (the baseline is single use). A failed rewrite leaves stale entries,
-#     which only ever match the baseline file that is deleted alongside.
-_se_turn_nonce_take_locked() {
-  local log="$1/nonces.log" tmp
-  [ -f "$log" ] || return 0
-  awk -v k="$2" '$1 == k { print $2 }' "$log" 2>/dev/null || return 1
-  tmp="$log.$$"
-  if ( umask 077 && awk -v k="$2" '$1 != k' "$log" > "$tmp" ) 2>/dev/null \
-     && mv -f "$tmp" "$log" 2>/dev/null; then
-    return 0
-  fi
-  rm -f "$tmp"
-  return 1
-}
-# Atomically capture and consume one baseline plus its nonce set. Outputs are
-# shell globals because the caller needs both exact bytes and the generation.
-_se_turn_consume() {
-  local dir="$1" id="$2" file="$1/$2" rc=0
-  __se_consumed=0 __se_baseline="" __se_nonces="" __se_generation=""
-  ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 1
-  if ! _se_turn_lock "$dir"; then _se_turn_poison "$dir" "$id" || true; return 1; fi
-  if _se_turn_is_poisoned "$dir" "$id"; then
-    rc=1
-  elif ! __se_generation=$(_se_turn_generation_bump "$dir" "$id"); then
-    _se_turn_poison "$dir" "$id" || true; rc=1
-  elif [ -f "$file" ]; then
-    __se_consumed=1
-    __se_baseline=$(cat "$file" 2>/dev/null) || __se_baseline=""
-    rm -f "$file" || __se_baseline=""
-    __se_nonces=$(_se_turn_nonce_take_locked "$dir" "$id") || { _se_turn_poison "$dir" "$id" || true; rc=1; }
-  fi
-  _se_turn_unlock "$dir" || { _se_turn_poison "$dir" "$id" || true; rc=1; }
-  return "$rc"
-}
-
-# An unarmed Stop without a baseline still binds the existing session
-# generation. If a prompt appeared before this lock, consume it normally.
-_se_turn_observe_unarmed() {
-  local dir="$1" id="$2" rc=0
-  if ! _se_turn_lock "$dir"; then _se_turn_poison "$dir" "$id" || true; return 1; fi
-  if [ -e "$dir/$id" ] || [ -L "$dir/$id" ]; then
-    _se_turn_unlock "$dir" || { _se_turn_poison "$dir" "$id" || true; return 1; }
-    _se_turn_consume "$dir" "$id"
-    return $?
-  fi
-  if _se_turn_is_poisoned "$dir" "$id"; then
-    rc=1
-  elif ! __se_generation=$(_se_turn_generation_read "$dir" "$id"); then
-    _se_turn_poison "$dir" "$id" || true; rc=1
-  fi
-  _se_turn_unlock "$dir" || { _se_turn_poison "$dir" "$id" || true; rc=1; }
-  return "$rc"
-}
-
-# A stop_hook_active reentry is not a fresh verification, but a baseline it
-# sees must still be single-use. Leave other sessions and the nested-review
-# early guard alone; a failed lock records poison and is visible on stderr.
-_se_turn_discard_reentrant() {
-  local project="$1" harness="$2" input="$3" sid key state id
-  sid=$(printf '%s' "$input" | jq -er 'if type == "object" and (.session_id | type == "string") then .session_id else empty end' 2>/dev/null) || return 0
-  [ -n "$sid" ] || return 0
-  key=$(_se_state_key "" "$sid") || return 0
-  state=$(_se_turn_state_dir "$project") || return 0
-  id="$harness.$key"
-  [ -e "$state/$id" ] || [ -L "$state/$id" ] || return 0
-  if ! _se_turn_consume "$state" "$id"; then
-    printf 'stop-verify: nonce state degraded; re-verification required; armed unknown turn requires a receipt; lock %s/.nonces.lock\n' "$state" >&2
-    return 1
-  fi
-}
-
-# _se_turn_range_files <dir> <current-head> <baseline-lines>
-#   - prints the paths changed between each entry HEAD in force and the current
-#     HEAD (a turn that committed). Fails when any range cannot be read.
-_se_turn_range_files() {
-  local dir="$1" now="$2" h from
-  for h in $(_se_turn_baseline_select "$3" | awk '{ print $4 }' | sort -u); do
-    [ "$h" = "$now" ] && continue
-    [ "$now" != unborn ] || return 1
-    if [ "$h" = unborn ]; then
-      from=$(git -C "$dir" hash-object -t tree /dev/null) || return 1
-    else
-      from="$h"
-    fi
-    ( set -o pipefail
-      git -C "$dir" diff --no-ext-diff --no-renames --name-only -z "$from" "$now" | _se_nul_lines ) || return 1
-  done
+  ( set -o pipefail
+    git -C "$dir" diff --no-ext-diff --no-renames --name-only -z "$from" "$now" | _se_nul_lines )
 }
 
 # _se_nul_lines — NUL-delimited Git paths on stdin, one raw path per line on
@@ -1298,11 +519,11 @@ _se_node_bin() {
 
 # _se_stop_receipt_file <dir> <harness>
 #   - prints <home>/state/stop-receipts/<worktree key>.<harness>, beside the
-#     turn baseline. Fails as _se_turn_state_dir does.
+#     Stop state directory. Fails as _se_stop_state_dir does.
 _se_stop_receipt_file() {
   local sdir
-  sdir=$(_se_turn_state_dir "$1") || return 1
-  printf '%s/stop-receipts/%s.%s' "${sdir%/turn-baseline/*}" "${sdir##*/}" "$2"
+  sdir=$(_se_stop_state_dir "$1") || return 1
+  printf '%s/stop-receipts/%s.%s' "${sdir%/stop-verify/*}" "${sdir##*/}" "$2"
 }
 
 # _se_stop_receipt_match <file> <key>
@@ -2264,15 +1485,19 @@ _se_prepare_toolchain_shims() {
 
 # --- Hook-written structural verification state (P37) -------------------------
 # <git-dir>/trellis-local/last-verified.json (mode 0600 in 0700 dir) records
-# authoritative check execution by stop-verify. Three shapes, all schema 1:
+# authoritative check execution by stop-verify. Four shapes, all schema 1:
 #   verified    checks_run > 0, no "unverified" and no "deferred" key;
 #   no checks   checks_run 0, "unverified": "no checks configured";
 #   deferred    checks_run 0, "unverified": "deferred to the push gate",
 #               "deferred": [names, non-empty], "tree_clean": true|false,
+#               "head" equal to the fingerprint's first word;
+#   escaped     checks_run 0, "unverified": "escaped after 2 blocks",
+#               "block_reason": non-empty, "tree_clean": true|false,
 #               "head" equal to the fingerprint's first word.
 # Only a verified record ever matches (_se_last_verified_match). The pre-push
 # Tests gate reads a deferred record for the pushed head and refuses that push
-# until it has run what was deferred (process-gate check-tests.sh). The
+# until it has run what was deferred, and refuses outright a pushed head an
+# escaped record speaks for (process-gate check-tests.sh). The
 # native T30 coordinator validates a staged record with the same rules
 # (native/trellis-hooks/src/stop/verify.rs, lv_record_ok).
 _se_last_verified_file() {
@@ -2310,27 +1535,65 @@ _se_last_verified_match() {
   ' "$lv_file" "$fp" "$sk" 2>/dev/null
 }
 
+# _se_last_verified_read <project> — the last recorded Stop decision, read with
+# the checks _se_last_verified_match applies: the tree fingerprint, the
+# unverified reason (empty for a verified record) and the block reason of an
+# escape, one line each with control characters made spaces, then a "." line
+# that keeps empty reasons through command substitution. Status 2 only
+# when the record does not exist (no trellis-local directory, or no file
+# there, a dangling link included as present); status 1 for a record that
+# exists but cannot be trusted (symlinked, wrong owner or mode, oversized,
+# malformed), which Stop must never read as absent.
+_se_last_verified_read() {
+  local lv_file
+  lv_file=$(_se_last_verified_file "$1") || return 1
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MFcntl -MJSON::PP -e '
+    my ($f) = @ARGV;
+    (my $d = $f) =~ s{/[^/]*$}{};
+    my @d = lstat $d;
+    unless (@d) { exit($!{ENOENT} ? 2 : 1) }
+    exit 1 unless ($d[2] & 0170000) == 0040000 && $d[4] == $< && ($d[2] & 07777) == 0700;
+    my @l = lstat $f;
+    unless (@l) { exit($!{ENOENT} ? 2 : 1) }
+    sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW) or exit 1;
+    my @s = stat $h;
+    exit 1 unless @s && ($s[2] & 0170000) == 0100000 && $s[4] == $< && ($s[2] & 07777) == 0600 && $s[3] == 1 && $s[7] <= 1048576;
+    my $raw = do { local $/; <$h> } // "";
+    close $h;
+    my $doc = eval { decode_json($raw) };
+    exit 1 unless ref $doc eq "HASH" && ($doc->{schema_version} // 0) == 1;
+    my ($fp, $why, $block) = ($doc->{tree_fingerprint} // "", $doc->{unverified} // "", $doc->{block_reason} // "");
+    exit 1 if ref $fp || ref $why || ref $block;
+    exit 1 unless $fp =~ /\A(?:unborn|[0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}\z/;
+    # A record that is neither verified nor stamped unverified is no record.
+    exit 1 unless length $why || ($doc->{checks_run} // "") =~ /\A[1-9][0-9]*\z/;
+    s/[\x00-\x1f\x7f]/ /g for $why, $block;
+    print "$fp\n$why\n$block\n.\n";
+  ' "$lv_file" 2>/dev/null
+}
+
 # _se_last_verified_put <project> <defer_dir> <payload> — write one record,
 # staged in <defer_dir> for the native coordinator when one is given.
+# Status 1 when the record could not be written.
 _se_last_verified_put() {
   local project="$1" defer_dir="$2" payload="$3" target dir tmp
   if [ -n "$defer_dir" ]; then
     target="$defer_dir/last-verified.json"
   else
-    target=$(_se_last_verified_file "$project") || return 0
+    target=$(_se_last_verified_file "$project") || return 1
   fi
   dir="${target%/*}"
-  [ ! -L "$dir" ] || return 0
-  ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 0
-  [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
-  chmod 700 "$dir" 2>/dev/null || return 0
-  [ ! -L "$target" ] || return 0
-  tmp=$(umask 077; mktemp "$dir/.lv.XXXXXX" 2>/dev/null) || return 0
+  [ ! -L "$dir" ] || return 1
+  ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 1
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  chmod 700 "$dir" 2>/dev/null || return 1
+  [ ! -L "$target" ] || return 1
+  tmp=$(umask 077; mktemp "$dir/.lv.XXXXXX" 2>/dev/null) || return 1
   if [ ! -L "$tmp" ] && [ ! -L "$target" ] && printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
     return 0
   fi
   rm -f "$tmp"
-  return 0
+  return 1
 }
 
 _se_last_verified_write() {
@@ -2366,6 +1629,25 @@ _se_last_verified_write_deferred() {
     {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: "", checks_run: 0, commands: [], harness: $h, verified_at: $ts,
      unverified: "deferred to the push gate", deferred: $names, tree_clean: $clean}
   ' 2>/dev/null) || return 0
+  _se_last_verified_put "$project" "$defer_dir" "$payload"
+}
+
+# _se_last_verified_write_escaped <project> <fp> <harness> <defer_dir>
+#   <tree_clean: true|false> <block reason> — the unverified record of a Stop
+# let through on its second consecutive block of the same file set (B-ESC).
+# The no-checks shape again, so no reader takes it for a pass; the pre-push
+# Tests gate refuses a pushed head it speaks for. Status 1 when nothing was
+# written, so the caller keeps blocking instead of escaping unrecorded.
+_se_last_verified_write_escaped() {
+  local project="$1" fp="$2" harness="$3" defer_dir="$4" clean="$5" reason="$6" head ts payload
+  [ -n "$fp" ] && [ -n "$reason" ] || return 1
+  case "$clean" in true|false) ;; *) return 1 ;; esac
+  head="${fp%% *}"
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
+  payload=$(jq -nc --arg head "$head" --arg fp "$fp" --arg h "$harness" --arg ts "$ts" --arg why "$reason" --argjson clean "$clean" '
+    {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: "", checks_run: 0, commands: [], harness: $h, verified_at: $ts,
+     unverified: "escaped after 2 blocks", block_reason: $why[:4000], tree_clean: $clean}
+  ' 2>/dev/null) || return 1
   _se_last_verified_put "$project" "$defer_dir" "$payload"
 }
 

@@ -79,24 +79,31 @@ canon_rules() { # <declared target or ""> <bytes>
 }
 
 @test "budget: a root under its declared byte target passes" {
-  canon_rules 19,800 15000
+  canon_rules 6,000 5000
   budget_row
   [ "$status" -eq 0 ] || { echo "$status $output"; false; }
 }
 
-@test "budget: a declared target above 24,000 bytes is capped at 24,000" {
-  canon_rules 30,000 25000
+@test "budget: a declared target above 6,500 bytes cannot raise the ceiling" {
+  canon_rules 19,800 7000
   budget_row
   [ "$status" -eq 2 ] || { echo "$status $output"; false; }
-  [[ "$output" == *"(budget: 24000)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"(budget: 6500)"* ]] || { echo "$output"; false; }
 }
 
-@test "budget: with no declared target the 24,000-byte cap applies" {
-  canon_rules "" 20000
+@test "budget: with no declared target the 6,500-byte ceiling applies" {
+  canon_rules "" 6000
   budget_row
   [ "$status" -eq 0 ] || { echo "$status $output"; false; }
-  canon_rules "" 25000
+  canon_rules "" 7000
   budget_row
   [ "$status" -eq 2 ] || { echo "$status $output"; false; }
-  [[ "$output" == *"(budget: 24000)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"(budget: 6500)"* ]] || { echo "$output"; false; }
+}
+
+@test "budget: the shipped parent root is within the ceiling" {
+  run env -i HOME="$HOME" PATH=/usr/bin:/bin /bin/bash --noprofile --norc -c \
+    '. "$1"; hc_claudemd_budget "$2"' _ "$HEALTH_CHECKS" "$REPO_ROOT"
+  [ "$status" -eq 0 ] || { echo "$status $output"; false; }
+  [ "$(wc -c < "$REPO_ROOT/core-rules/AGENTS.md")" -le 6500 ]
 }

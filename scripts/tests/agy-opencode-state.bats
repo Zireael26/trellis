@@ -393,7 +393,7 @@ PY
   run "$LAUNCHER" attach --fleet personal --release 9.8.0 --harness pi "$legacy_proj"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   wait_for_attach_postjobs_at "$legacy_proj" "$TRELLIS_HOME/releases/9.8.0/payload"
-  [ -L "$legacy_proj/.agents/agents/sol-rw.md" ]
+  [ -L "$legacy_proj/.agents/agents/haiku-xhigh.md" ]
 
   run "$LAUNCHER" release adopt 10.0.0 --project legacy-pi-fixture
   [ "$status" -eq 3 ]

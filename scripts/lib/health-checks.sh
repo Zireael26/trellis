@@ -38,6 +38,17 @@ if ! command -v semver_compare >/dev/null 2>&1; then
   unset _HC_LIB_DIR
 fi
 
+# The harness version probes resolve and execute binaries only through the
+# trusted-directory contract in attachment.sh. Portable doctor sources it
+# first; legacy doctor and standalone audits source this file alone, so
+# load it the same way when it is not already present.
+if ! declare -F _attachment_sanitized_path >/dev/null 2>&1; then
+  _HC_LIB_DIR="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # shellcheck source=attachment.sh
+  . "$_HC_LIB_DIR/attachment.sh"
+  unset _HC_LIB_DIR
+fi
+
 # Status-code constants (exported so doctor.sh can reference by name).
 HC_OK=0
 HC_ERROR=1
@@ -89,7 +100,10 @@ hc_container_runtime_rows() {
 # USER_HOME/Library/LaunchAgents (spec 059 R3). Every org.trellis.disk-janitor*
 # .plist must equal the installer's expected ProgramArguments and schedule
 # exactly, through the same dj_agent_matches the installer refuses with; any
-# difference is an error. A name not ending in .plist is reported as disabled.
+# difference is an error — except a previous release's agent (scopes predating
+# context-logs, nothing else differs), which is stale: a WARN naming the exact
+# re-render command, never an ERROR on a machine that simply has not upgraded
+# its agents yet. A name not ending in .plist is reported as disabled.
 # Read-only; an explicit USER_HOME keeps the predicate hermetic in tests.
 hc_disk_janitor_agent_rows() {
   local user_home="$1" trellis_home="$2" rows state path detail mismatched=false
@@ -188,6 +202,8 @@ hc_disk_janitor_agent_rows() {
         printf '%s\t%s\n' "$HC_OK" "disk-janitor agent: $path matches the installer's expected arguments and schedule" ;;
       degraded)
         printf '%s\t%s\n' "$HC_WARN" "disk-janitor agent: $path is degraded ($detail)" ;;
+      stale)
+        printf '%s\t%s\n' "$HC_WARN" "disk-janitor agent: $path is stale ($detail)" ;;
       mismatch)
         printf '%s\t%s\n' "$HC_ERROR" "disk-janitor agent: $path does not match the installer's expected arguments and schedule ($detail); remedy: $(dj_agent_remedy "$path")"
         mismatched=true
@@ -232,11 +248,11 @@ hc_doctor_summary_exit_code() {
 
 # Canonical sets — the full inheritance surface a healthy project carries.
 # Kept here (not in doctor.sh) so audits share the same definition of "full".
-HC_CANONICAL_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
+HC_CANONICAL_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
 # Project-seeded commands only. `constitution`, `trellis-doctor`, and
 # `disk-janitor` are control-plane diagnostics run from the canonical checkout
 # and are intentionally outside this set.
-HC_CANONICAL_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+HC_CANONICAL_COMMANDS="primer primer-refresh primer-check explore"
 export HC_CANONICAL_SKILLS HC_CANONICAL_COMMANDS
 
 # Spec 049 harness table. The user-skill root mapping lives in
@@ -655,6 +671,96 @@ hc_commands_symlinks() {
     return "$HC_WARN"
   fi
   echo "commands: full canonical set resolves"
+  return "$HC_OK"
+}
+
+# hc_loaded_definitions <project> <canonical>
+# WARN above 40 loaded definitions (spec 087 W9/T39, OQ-5): the distinct
+# skill names under .claude/skills + .agents/skills, the command names
+# under .claude/commands, and the distinct hook members wired in
+# .claude/settings.json + .claude/settings.local.json. Attached projects
+# wire Trellis hooks in settings.local.json as native dispatcher commands
+# (args ["hook","event",<harness>,<event>]), so a dispatcher entry is
+# expanded through the member table in native event.rs `members()` for
+# the entry's event + matcher tools; plain commands keep basename
+# counting. Informational only — doctor never removes a definition; the
+# skill audit proposes removals.
+hc_loaded_definitions() {
+  local proj="$1"
+  local names="" entry base skill_count command_count hook_count total
+  for entry in "$proj"/.claude/skills/* "$proj"/.agents/skills/*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    names="${names}${entry##*/}
+"
+  done
+  skill_count=$(printf '%s' "$names" | LC_ALL=C sort -u | grep -c . || true)
+  names=""
+  for entry in "$proj"/.claude/commands/*.md; do
+    [ -e "$entry" ] || continue
+    base="${entry##*/}"
+    names="${names}${base%.md}
+"
+  done
+  command_count=$(printf '%s' "$names" | LC_ALL=C sort -u | grep -c . || true)
+  names=""
+  if command -v jq >/dev/null 2>&1; then
+    local settings_file members_out
+    for settings_file in "$proj/.claude/settings.json" "$proj/.claude/settings.local.json"; do
+      [ -f "$settings_file" ] || continue
+      members_out=$(jq -r '
+        def members_for($ev; $tool):
+          if $ev == "PreToolUse" then
+            if $tool == "Bash" then ["block-destructive", "pr-gate-shiftleft"]
+            elif $tool == "Skill" then ["skill-preload-guard"]
+            elif ($tool == "Edit" or $tool == "MultiEdit" or $tool == "Write" or $tool == "apply_patch") then ["reread-guard"]
+            else [] end
+          elif $ev == "UserPromptExpansion" then ["skill-slash-guard"]
+          elif $ev == "PostToolUse" then
+            if $tool == "Read" then ["track-read"]
+            elif ($tool == "Edit" or $tool == "MultiEdit" or $tool == "Write") then ["slop-tripwire", "track-read"]
+            elif $tool == "apply_patch" then ["post-edit-verify", "slop-tripwire", "track-read"]
+            elif $tool == "Bash" then ["hookspath-guard"]
+            else [] end
+          elif $ev == "SessionStart" then ["session-start"]
+          elif $ev == "PreCompact" then ["save-context-log"]
+          elif $ev == "Stop" then ["attach-verdict", "spec-gate", "stop-verify", "ui-verify", "stamp-turn"]
+          elif $ev == "WorktreeCreate" then ["trellis-worktree-create"]
+          elif $ev == "WorktreeRemove" then ["trellis-worktree-remove"]
+          else [] end;
+        def expand($ev; $matcher):
+          if $matcher == null or $matcher == "" then
+            (["Bash", "Skill", "Edit", "MultiEdit", "Write", "Read", "apply_patch"]
+             | map(members_for($ev; .)) | add // []) | unique
+          else
+            (($matcher | split("|")) | map(members_for($ev; .)) | add // []) | unique
+          end;
+        (.hooks // {}) | to_entries[] | .key as $ev | .value[] | .matcher as $m | .hooks[]
+        | if ((.args // [] | index("event")) != null)
+             or ((.command // "") | contains(" hook event "))
+             or ((.command // "") | contains("\"$1\" event")) then
+            expand($ev; $m)[]
+          elif ((.command // "") | contains("hook session-start ")) then
+            "session-start"
+          else
+            ((.command // "") | split(" ") | last | split("/") | last | rtrimstr("\"")) as $b
+            | select($b != "") | $b
+          end
+      ' "$settings_file" 2>/dev/null || true)
+      [ -n "$members_out" ] || continue
+      names="${names}${members_out}
+"
+    done
+  fi
+  hook_count=$(printf '%s' "$names" | LC_ALL=C sort -u | grep -c . || true)
+  case "$skill_count" in ''|*[!0-9]*) skill_count=0 ;; esac
+  case "$command_count" in ''|*[!0-9]*) command_count=0 ;; esac
+  case "$hook_count" in ''|*[!0-9]*) hook_count=0 ;; esac
+  total=$((skill_count + command_count + hook_count))
+  if [ "$total" -gt 40 ]; then
+    echo "loaded definitions: $total (skills $skill_count + commands $command_count + hook members $hook_count; over the 40 ceiling)"
+    return "$HC_WARN"
+  fi
+  echo "loaded definitions: $total (skills $skill_count + commands $command_count + hook members $hook_count)"
   return "$HC_OK"
 }
 
@@ -1217,32 +1323,11 @@ hc_prepush_wired_runall() {
   return "$HC_WARN"
 }
 
-# hc_receipt_grammar_present <canonical>
-# STATIC (DL-P8a-01/05): SINGLE-ARG canonical-side check (Tier-0). Greps the
-# canonical rules file for the hook-recorded receipt (last-verified.json).
-# Present -> OK; absent (or file missing) -> WARN.
-hc_receipt_grammar_present() {
-  local canon="$1"
-  local rulefile="$canon/core-rules/CLAUDE.md"
-  local rel="core-rules/CLAUDE.md"
-  if [ -f "$canon/core-rules/AGENTS.md" ] && [ ! -L "$canon/core-rules/AGENTS.md" ]; then
-    rulefile="$canon/core-rules/AGENTS.md"
-    rel="core-rules/AGENTS.md"
-  fi
-  if [ -f "$rulefile" ] && grep -Fq 'last-verified.json' "$rulefile" 2>/dev/null; then
-    echo "receipt-grammar-present: hook-recorded receipt (last-verified.json) documented in $rel"
-    return "$HC_OK"
-  fi
-  echo "receipt-grammar-present: hook-recorded receipt (last-verified.json) MISSING from $rel — agents have no receipt contract"
-  return "$HC_WARN"
-}
-
 # hc_claudemd_budget <canonical> (aliased as hc_agentsmd_budget)
-# Enforces <=200 lines (attention cliff) and the byte target the rules file
-# declares for itself ("≤N bytes", 19,800 today) across canonical
-# core-rules/AGENTS.md (or legacy core-rules/CLAUDE.md). The 24,000-byte
-# per-file cap of the antigravity harness is the fallback when no target is
-# declared and the ceiling when one is declared higher.
+# Enforces <=200 lines (attention cliff) and a hard 6,500-byte ceiling on
+# canonical core-rules/AGENTS.md (or legacy core-rules/CLAUDE.md). The byte
+# target the root declares for itself ("≤N bytes") may lower the ceiling, never
+# raise it.
 hc_claudemd_budget() {
   local canon="$1"
   local claudemd="$canon/core-rules/CLAUDE.md"
@@ -1252,7 +1337,7 @@ hc_claudemd_budget() {
     rel="core-rules/AGENTS.md"
   fi
   local budget=200
-  local byte_budget=24000
+  local byte_budget=6500
   if [ ! -f "$claudemd" ]; then
     echo "claudemd-budget: $rel absent — line-budget check skipped"
     return "$HC_OK"
@@ -1269,7 +1354,7 @@ hc_claudemd_budget() {
     return "$HC_WARN"
   fi
   if [ "$bytes" -gt "$byte_budget" ]; then
-    echo "claudemd-budget: $rel is $bytes bytes (budget: $byte_budget) — exceeds the byte target the file declares (24,000-byte per-file cap at most); trim or split reference into sibling docs"
+    echo "claudemd-budget: $rel is $bytes bytes (budget: $byte_budget) — exceeds the 6,500-byte ceiling or the lower target the file declares; move detail to core-rules/references/root-detail.md"
     return "$HC_WARN"
   fi
   echo "claudemd-budget: $rel is $lines lines (budget: $budget)"
@@ -1278,6 +1363,68 @@ hc_claudemd_budget() {
 
 hc_agentsmd_budget() {
   hc_claudemd_budget "$@"
+}
+
+# hc_root_governance <canonical>
+# Spec 087 W12: the parent root grows only through a row in the "## Root
+# ledger" table of core-rules/references/rule-governance.md. The newest row is
+# the high-water mark: a root larger than it is an ERROR, a smaller root WARNs
+# until a row records the new size, and a row that raises the size over the row
+# before it must name its PR (#<n> or a /pull/<n> URL) or it is an ERROR.
+hc_root_governance() {
+  local canon="$1"
+  local root="$canon/core-rules/AGENTS.md" rel="core-rules/AGENTS.md"
+  local ledger="$canon/core-rules/references/rule-governance.md"
+  if [ ! -f "$root" ] || [ -L "$root" ]; then
+    root="$canon/core-rules/CLAUDE.md"
+    rel="core-rules/CLAUDE.md"
+  fi
+  if [ ! -f "$root" ] || [ ! -f "$ledger" ]; then
+    echo "root-governance: no parent root or no rule-governance.md ledger — skipped"
+    return "$HC_OK"
+  fi
+  local scan last bad malformed bytes
+  # Prints "malformed <date>" for a Root bytes cell that is not one number,
+  # "bad <date> <bytes>" per growth row without a PR, then "last <bytes>".
+  scan="$(awk -F'|' '
+    /^## / { on = ($0 ~ /^## Root ledger[[:space:]]*$/); next }
+    on && $2 ~ /^ *[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] *$/ {
+      d = $2; gsub(/ /, "", d)
+      b = $3; gsub(/^[[:space:]]+|[[:space:]]+$/, "", b); sub(/[[:space:]]*(bytes|B)$/, "", b)
+      if (b !~ /^[0-9][0-9,]*$/) { print "malformed " d; next }
+      gsub(/,/, "", b)
+      if (n++ && b + 0 > prev + 0 && $4 !~ /#[0-9]+|\/pull\/[0-9]+/) print "bad " d " " b
+      prev = b
+    }
+    END { if (n) print "last " prev }
+  ' "$ledger" 2>/dev/null)"
+  last="$(printf '%s\n' "$scan" | awk '$1 == "last" { print $2 }')"
+  bad="$(printf '%s\n' "$scan" | awk '$1 == "bad" { print $2 " (" $3 " bytes)"; exit }')"
+  malformed="$(printf '%s\n' "$scan" | awk '$1 == "malformed" { print $2; exit }')"
+  if [ -n "$malformed" ]; then
+    echo "root-governance: ledger row $malformed has a Root bytes cell that is not a single number — fix the row; the ledger is unreadable until then"
+    return "$HC_ERROR"
+  fi
+  if [ -z "$last" ]; then
+    echo "root-governance: core-rules/references/rule-governance.md has no Root ledger rows — the root's size is ungoverned"
+    return "$HC_ERROR"
+  fi
+  if [ -n "$bad" ]; then
+    echo "root-governance: ledger row $bad raises the root without naming its PR (#<n> or /pull/<n>)"
+    return "$HC_ERROR"
+  fi
+  bytes="$(wc -c < "$root" 2>/dev/null | tr -d '[:space:]')"
+  [ -n "$bytes" ] || bytes=0
+  if [ "$bytes" -gt "$last" ]; then
+    echo "root-governance: $rel is $bytes bytes, above the ledger's $last — it grew without a rule-governance.md ledger row naming the PR"
+    return "$HC_ERROR"
+  fi
+  if [ "$bytes" -lt "$last" ]; then
+    echo "root-governance: $rel is $bytes bytes, below the ledger's $last — add a ledger row with the new size so later growth is caught"
+    return "$HC_WARN"
+  fi
+  echo "root-governance: $rel is $bytes bytes, matching the newest ledger row"
+  return "$HC_OK"
 }
 
 # Codex config-intent observation, not a native activation or enforcement probe.
@@ -1289,7 +1436,7 @@ hc_codex_hooks_enabled() {
     echo "codex-runtime: n/a (codex not an enabled harness)"
     return "$HC_OK"
   fi
-  if ! command -v codex >/dev/null 2>&1; then
+  if ! hc_harness_bin codex >/dev/null 2>&1; then
     echo "codex-runtime: cannot invoke codex CLI (not found on PATH); native activation unverified"
     return "$HC_WARN"
   fi
@@ -2248,28 +2395,6 @@ EOF
   return "$HC_OK"
 }
 
-# C01/UI use mkdir locks with no guessed-stale recovery. A live or abandoned
-# nonce-log lock must be visible, but doctor never removes it or guesses that
-# the holder is dead. Healthy installations stay silent.
-hc_nonce_lock_state() {
-  local home="$1" root worktree lock
-  root="$home/state/turn-baseline"
-  if [ -L "$root" ]; then
-    echo "nonce lock: baseline state root is a symlink: $(hc_diagnostic_escape "$root")"
-    return "$HC_WARN"
-  fi
-  [ -d "$root" ] || return "$HC_OK"
-  for worktree in "$root"/*; do
-    [ -d "$worktree" ] && [ ! -L "$worktree" ] || continue
-    lock="$worktree/.nonces.lock"
-    if [ -e "$lock" ] || [ -L "$lock" ]; then
-      echo "nonce lock: present at $(hc_diagnostic_escape "$lock"); it may be active, so review only after hooks stop"
-      return "$HC_WARN"
-    fi
-  done
-  return "$HC_OK"
-}
-
 # Owner files are local authority.  Verify their canonical private ancestry
 # before inspecting even an absent final file so a symlinked state subtree is
 # never accepted as an inert attachment.
@@ -3198,7 +3323,8 @@ _hc_adopt_husky_set_preflight() {
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     base="${entry##*/}"
     _attachment_hooks_is_passthrough_name "$base" || continue
-    if _attachment_hooks_file_matches "$entry" "$(_attachment_hooks_default_passthrough_shim_body "$base")" 700; then
+    if _attachment_hooks_file_matches "$entry" "$(_attachment_hooks_default_passthrough_shim_body "$base")" 700 ||
+       { [ "$base" = commit-msg ] && _attachment_hooks_legacy_commit_msg_shim_matches "$entry"; }; then
       HC_ADOPT_DEFAULTS="$HC_ADOPT_DEFAULTS$base
 "
     else
@@ -3787,6 +3913,22 @@ PY
   return "$HC_WARN"
 }
 
+# Resolve a harness binary the way the launcher leaves it reachable: doctor
+# runs under the stripped control PATH (/usr/bin:/bin:/usr/sbin:/sbin) with
+# the caller's PATH forwarded as TRELLIS_ATTACH_CALLER_PATH, so a binary
+# installed beside the harness the user actually runs (for example agy in
+# ~/.local/bin) is invisible to a plain `command -v`. Resolution goes
+# through _attachment_trusted_harness_bin — the same trusted-directory
+# contract attachment_claude_code_version uses — searching the caller PATH
+# first, then the running PATH, and executing nothing from a relative,
+# project-local, temp or writable-by-others directory. There is no
+# `command -v` fallback: it would happily resolve `./<name>` from a
+# hostile PATH. Prints the resolved path; status 1 when absent from every
+# trusted directory.
+hc_harness_bin() {
+  _attachment_trusted_harness_bin "$1"
+}
+
 # Claude Code 2.1.294 fixed prompt-hook fail-open and the hook skip on a matcher
 # failure, both of which let a PreToolUse guard's decision lapse; 2.1.295 added
 # the hook `onFailure` key. Attach renders exec-form hooks with onFailure only at
@@ -3818,8 +3960,9 @@ hc_claude_code_version() {
 HC_PI_MIN_VERSION=1.5.2
 HC_PI_VERSION_TIMEOUT_SECONDS=10
 hc_pi_version() {
-  local registry="${1:-}" version
-  if ! command -v pi >/dev/null 2>&1; then
+  local registry="${1:-}" version pi_bin="" probe_path=""
+  if _attachment_resolve_harness pi; then pi_bin="$_ATTACHMENT_TRUST_BIN"; else pi_bin=""; fi
+  if [ -z "$pi_bin" ]; then
     if [ -f "$registry" ] &&
        jq -e 'any(.projects[]?.checkouts[]?.harnesses[]?; . == "pi")' "$registry" >/dev/null 2>&1; then
       echo "pi version: pi not found on PATH, but a registered checkout selects the pi harness; install pi $HC_PI_MIN_VERSION or later (AGENT_PI_SETUP.md step 1)"
@@ -3828,7 +3971,9 @@ hc_pi_version() {
     echo "pi version: pi not found on PATH and no registered checkout selects the pi harness"
     return "$HC_INFO"
   fi
-  version="$(perl -e 'alarm shift; exec @ARGV' "$HC_PI_VERSION_TIMEOUT_SECONDS" pi --version </dev/null 2>/dev/null \
+  probe_path="${_ATTACHMENT_TRUST_CACHE_PROBE:-}"
+  [ -n "$probe_path" ] || probe_path="/usr/bin:/bin:/usr/sbin:/sbin"
+  version="$(perl -e '$ENV{PATH} = shift; alarm shift; exec @ARGV' "$probe_path" "$HC_PI_VERSION_TIMEOUT_SECONDS" "$pi_bin" --version </dev/null 2>/dev/null \
     | head -n 1 | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')" || version=""
   if [ -z "$version" ]; then
     echo "pi version: unreadable (pi --version gave no X.Y.Z within ${HC_PI_VERSION_TIMEOUT_SECONDS}s); the $HC_PI_MIN_VERSION floor is unverified"
@@ -3842,8 +3987,9 @@ hc_pi_version() {
 HC_AGY_MIN_VERSION=1.5.9
 HC_AGY_VERSION_TIMEOUT_SECONDS=10
 hc_agy_version() {
-  local registry="${1:-}" version
-  if ! command -v agy >/dev/null 2>&1; then
+  local registry="${1:-}" version agy_bin="" probe_path=""
+  if _attachment_resolve_harness agy; then agy_bin="$_ATTACHMENT_TRUST_BIN"; else agy_bin=""; fi
+  if [ -z "$agy_bin" ]; then
     if [ -f "$registry" ] &&
        jq -e 'any(.projects[]?.checkouts[]?.harnesses[]?; . == "antigravity")' "$registry" >/dev/null 2>&1; then
       echo "agy version: agy not found on PATH, but a registered checkout selects the antigravity harness; install agy CLI $HC_AGY_MIN_VERSION or later"
@@ -3852,7 +3998,9 @@ hc_agy_version() {
     echo "agy version: agy not found on PATH and no registered checkout selects the antigravity harness"
     return "$HC_INFO"
   fi
-  version="$(perl -e '$ENV{PATH} = shift; alarm shift; exec @ARGV' "${TRELLIS_ATTACH_CALLER_PATH:-$PATH}" "$HC_AGY_VERSION_TIMEOUT_SECONDS" agy --version </dev/null 2>/dev/null \
+  probe_path="${_ATTACHMENT_TRUST_CACHE_PROBE:-}"
+  [ -n "$probe_path" ] || probe_path="/usr/bin:/bin:/usr/sbin:/sbin"
+  version="$(perl -e '$ENV{PATH} = shift; alarm shift; exec @ARGV' "$probe_path" "$HC_AGY_VERSION_TIMEOUT_SECONDS" "$agy_bin" --version </dev/null 2>/dev/null \
     | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" || version=""
   if [ -z "$version" ]; then
     echo "agy version: unreadable (agy --version gave no X.Y.Z within ${HC_AGY_VERSION_TIMEOUT_SECONDS}s); the $HC_AGY_MIN_VERSION floor is unverified"
@@ -3866,8 +4014,9 @@ hc_agy_version() {
 HC_OPENCODE_MIN_VERSION=2.0.25
 HC_OPENCODE_VERSION_TIMEOUT_SECONDS=10
 hc_opencode_version() {
-  local registry="${1:-}" version
-  if ! command -v opencode >/dev/null 2>&1; then
+  local registry="${1:-}" version opencode_bin="" probe_path=""
+  if _attachment_resolve_harness opencode; then opencode_bin="$_ATTACHMENT_TRUST_BIN"; else opencode_bin=""; fi
+  if [ -z "$opencode_bin" ]; then
     if [ -f "$registry" ] &&
        jq -e 'any(.projects[]?.checkouts[]?.harnesses[]?; . == "opencode")' "$registry" >/dev/null 2>&1; then
       echo "opencode version: opencode not found on PATH, but a registered checkout selects the opencode harness; install OpenCode $HC_OPENCODE_MIN_VERSION or later"
@@ -3876,7 +4025,9 @@ hc_opencode_version() {
     echo "opencode version: opencode not found on PATH and no registered checkout selects the opencode harness"
     return "$HC_INFO"
   fi
-  version="$(perl -e '$ENV{PATH} = shift; alarm shift; exec @ARGV' "${TRELLIS_ATTACH_CALLER_PATH:-$PATH}" "$HC_OPENCODE_VERSION_TIMEOUT_SECONDS" opencode --version </dev/null 2>/dev/null \
+  probe_path="${_ATTACHMENT_TRUST_CACHE_PROBE:-}"
+  [ -n "$probe_path" ] || probe_path="/usr/bin:/bin:/usr/sbin:/sbin"
+  version="$(perl -e '$ENV{PATH} = shift; alarm shift; exec @ARGV' "$probe_path" "$HC_OPENCODE_VERSION_TIMEOUT_SECONDS" "$opencode_bin" --version </dev/null 2>/dev/null \
     | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" || version=""
   if [ -z "$version" ]; then
     echo "opencode version: unreadable (opencode --version gave no X.Y.Z within ${HC_OPENCODE_VERSION_TIMEOUT_SECONDS}s); the $HC_OPENCODE_MIN_VERSION floor is unverified"
@@ -3933,8 +4084,122 @@ hc_stop_checks_fast() {
 # from the new release's template; a legacy-to-legacy adoption never rewrites
 # them, so on that path they change only on detach + attach. A legacy
 # direct-copy .claude/settings.json is checked too.
+# hc_native_attachment_verified <root> <claude|codex>
+# Succeeds when the harness is not natively attached to this worktree, or when
+# its native attachment checks out: a committed, private owner record for this
+# worktree that owns the harness render, the owned runtime anchor, the release
+# template and artifact manifest, a regular rendered settings file, and a
+# private, ACL-free companion matching its pinned digest. Fails on anything it
+# cannot verify: once the release ships this host's asset and a native
+# template, the settings must be a readable regular native render, and a
+# corrupt artifact manifest or template is never read as a legacy release.
+# Only an absent manifest or an absent host asset is legacy, and not when the
+# settings or the owner record's owned keys are native. Until spec 087 N-TB this was the doctor half of the retired
+# turn-baseline arming check; doctor keeps it without the prompt route.
+hc_native_attachment_verified() {
+  local root="$1" harness="$2" hdir file template home common checkout worktree owner runtime
+  local settings_native=0 attached=0 evidence owner_harness owner_render owner_release anchor
+  local platform target version digest companion art deps manifest template_native owner_native=0
+  case "$harness" in
+    claude) hdir=.claude; file=.claude/settings.local.json; template=claude-settings.local.json ;;
+    codex) hdir=.codex; file=.codex/hooks.json; template=codex-hooks.local.json ;;
+    *) return 1 ;;
+  esac
+  command -v jq >/dev/null 2>&1 || return 1
+  if [ -f "$root/$file" ] && [ -r "$root/$file" ] && jq -e 'any(.. | strings; contains("/bin/native/"))' "$root/$file" >/dev/null 2>&1; then
+    settings_native=1; attached=1
+  fi
+  home="${TRELLIS_HOME:-${HOME%/}/.trellis}"
+  if ! root=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) ||
+     ! root=$(CDPATH='' cd "$root" 2>/dev/null && pwd -P) ||
+     ! common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null); then
+    [ "$attached" = 0 ]; return
+  fi
+  case "$common" in /*) ;; *) common="$root/$common" ;; esac
+  common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || return 1
+  checkout=$(_attachment_hash_text "$common") && worktree=$(_attachment_hash_text "$root") || return 1
+  owner="$home/state/attachments/$checkout/$worktree.json"
+  owner_harness=0 owner_render=0 owner_release=''
+  if [ -e "$owner" ] || [ -L "$owner" ]; then
+    [ -f "$owner" ] && [ ! -L "$owner" ] || return 1
+    home=$(CDPATH='' cd "$home" 2>/dev/null && pwd -P) || return 1
+    owner="$home/state/attachments/$checkout/$worktree.json"
+    /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -e '
+      my ($file,@dirs)=@ARGV;
+      for my $dir (@dirs) { my @s=lstat($dir); exit 1 unless @s && ($s[2] & 0170000)==0040000 && $s[4]==$< && ($s[2] & 07777)==0700 }
+      my @s=lstat($file); exit !(@s && ($s[2] & 0170000)==0100000 && $s[4]==$< && ($s[2] & 07777)==0600)' \
+      "$owner" "$home" "$home/state" "$home/state/attachments" "$home/state/attachments/$checkout" 2>/dev/null || return 1
+    evidence=$(jq -er --arg root "$root" --arg co "$checkout" --arg wt "$worktree" --arg prefix "$hdir/" --arg p "$file" '
+      if type == "object" and .status == "committed" and .project_root == $root and .worktree_root == $root
+        and .checkout_id == $co and .worktree_id == $wt and (.renders | type == "array") then
+      [(any((.renders[]?, .artifacts[]?, .pre_existing[]?);
+         (.path? | type == "string") and (.path | startswith($prefix))) | if . then "1" else "0" end),
+       (any(.renders[]; .path == $p) | if . then "1" else "0" end),
+       (try (any(.renders[] | select(.path == $p) | .owned_keys[]?.value | .. | strings; contains("/bin/native/"))
+         | if . then "1" else "0" end) catch "0"),
+       (.release | tojson)] | @tsv
+      else error("not a committed owner") end' "$owner" 2>/dev/null) || return 1
+    IFS=$'\t' read -r owner_harness owner_render owner_native owner_release <<< "$evidence"
+    [ "$owner_harness" = 0 ] || attached=1
+  fi
+  [ "$attached" = 1 ] || return 0
+  runtime="$root/.trellis/runtime"
+  template="$runtime/core-rules/templates/$template"
+  [ -f "$template" ] && [ -r "$template" ] || return 1
+  template_native=$(jq -ser '
+    if length == 1 and (.[0] | type == "object") then
+      .[0] | any(.. | objects; .command? == "__TRELLIS_LAUNCHER__") | if . then "1" else "0" end
+    else error("not one object") end' "$template" 2>/dev/null) || return 1
+  case "$(uname -sm 2>/dev/null)" in
+    'Darwin arm64') platform=Darwin; target=aarch64-apple-darwin ;;
+    'Linux x86_64') platform=Linux; target=x86_64-unknown-linux-musl ;;
+    'Linux aarch64') platform=Linux; target=aarch64-unknown-linux-musl ;;
+    *) [ "$settings_native" = 0 ] && [ "$owner_native" = 0 ]; return ;;
+  esac
+  manifest="$runtime/core-rules/native/artifacts.json"
+  art=''
+  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] && [ -r "$manifest" ] || return 1
+    art=$(jq -ser --arg t "$target" '
+      if length == 1 and (.[0] | type == "object") and (.[0].assets | type == "object") then .[0] |
+        if .assets | has($t) | not then ""
+        else [(.version | strings | select(length > 0 and test("^[0-9A-Za-z.+-]+$") and (startswith(".") | not))),
+              (.assets[$t].sha256 | strings | select(test("^[0-9a-f]{64}$")))]
+          | if length == 2 then @tsv else error("unusable host asset") end end
+      else error("not an artifact manifest") end' "$manifest" 2>/dev/null) || return 1
+  fi
+  # A release that ships no native asset for this host renders the legacy
+  # surface; the legacy diagnostics judge it, unless the settings or the
+  # owned keys are native.
+  if [ -z "$art" ] || [ "$template_native" = 0 ]; then
+    [ "$settings_native" = 0 ] && [ "$owner_native" = 0 ]; return
+  fi
+  IFS=$'\t' read -r version digest <<< "$art"
+  [ "$owner_render" = 1 ] && [ "$owner_release" = "\"$version\"" ] || return 1
+  [ -f "$root/$file" ] && [ ! -L "$root/$file" ] && [ "$settings_native" = 1 ] || return 1
+  [ -L "$runtime" ] && anchor=$(readlink "$runtime") || return 1
+  jq -e --arg target "$anchor" '
+    [.artifacts[]? | select(.kind == "symlink" and .path == ".trellis/runtime" and .target == $target)] | length == 1' \
+    "$owner" >/dev/null 2>&1 || return 1
+  companion="$home/bin/native/$version/$target/$digest/trellis-hooks"
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MDigest::SHA -e '
+    my ($file,$digest,@dirs)=@ARGV;
+    for my $dir (@dirs) { my @s=lstat($dir); exit 1 unless @s && ($s[2] & 0170000)==0040000 && $s[4]==$< && ($s[2] & 07777)==0700 }
+    my @s=lstat($file); exit 1 unless @s && ($s[2] & 0170000)==0100000 && $s[4]==$< && ($s[2] & 07777)==0500;
+    my $c = Digest::SHA->new(256); eval { $c->addfile($file, "b"); 1 } or exit 1;
+    exit !($c->hexdigest eq $digest);' \
+    "$companion" "$digest" "$home/bin" "$home/bin/native" "$home/bin/native/$version" \
+    "$home/bin/native/$version/$target" "$home/bin/native/$version/$target/$digest" 2>/dev/null || return 1
+  deps="${BASH_SOURCE[0]%/*}/../../core-rules/hooks/lib/deps.sh"
+  [ -f "$deps" ] || return 1
+  # shellcheck source=core-rules/hooks/lib/deps.sh disable=SC1090
+  ( . "$deps"; _se_paths_no_acl "$platform" "$home" "$home/state" "$home/state/attachments" \
+      "$home/state/attachments/$checkout" "$owner" "$home/bin" "$home/bin/native" "$home/bin/native/$version" \
+      "$home/bin/native/$version/$target" "$home/bin/native/$version/$target/$digest" "$companion" )
+}
+
 hc_guard_registrations() {
-  local root="$1" file harness state deps home context template source expected
+  local root="$1" file harness home context template source expected
   # Report malformed settings by path before the shared fail-closed arming
   # check; a syntax error is not necessarily a native companion problem.
   for file in .claude/settings.local.json .claude/settings.json .codex/hooks.json; do
@@ -3944,54 +4209,46 @@ hc_guard_registrations() {
       return "$HC_ERROR"
     fi
   done
-  # Native is not represented by legacy .sh filenames. Inspect the same typed
-  # prompt arming state used by Stop before the legacy diagnostics below.
-  deps="${BASH_SOURCE[0]%/*}/../../core-rules/hooks/lib/deps.sh"
   for harness in claude codex; do
-    if [ ! -f "$deps" ]; then
-      echo "guard registration: cannot inspect native baseline wiring"
+    hc_native_attachment_verified "$root" "$harness" || {
+      echo "guard registration: $harness native wiring or companion could not be verified"; return "$HC_ERROR";
+    }
+  done
+  # Native is not represented by legacy .sh filenames: a render that names the
+  # companion under /bin/native/ is compared with its expected render before
+  # the legacy diagnostics below.
+  for harness in claude codex; do
+    if [ "$harness" = claude ]; then
+      file=.claude/settings.local.json; template=claude-settings.local.json
+    else
+      file=.codex/hooks.json; template=codex-hooks.local.json
+    fi
+    [ -f "$root/$file" ] && jq -e 'any(.. | strings; contains("/bin/native/"))' "$root/$file" >/dev/null 2>&1 || continue
+    home="${TRELLIS_HOME:-${HOME%/}/.trellis}"
+    context="$(attachment_contextual_render_context "$home" 2>/dev/null)" || {
+      echo "guard registration: $harness native render context is invalid"; return "$HC_ERROR";
+    }
+    source="$root/.trellis/runtime/core-rules/templates/$template"
+    expected="$(attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null)" || {
+      echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
+    }
+    # The direct (R1) or adapter (R2) form is chosen from the claude found
+    # on the renderer's PATH, and `release adopt` runs without the caller's
+    # PATH while doctor runs with it. R2 stays a valid render of the same
+    # release, so either canonical form passes, exactly as the owned-render
+    # check reconstructs both; never trust the recorded argv instead.
+    if [ "$harness" = claude ] && ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
+      expected="$(
+        attachment_claude_on_failure_supported() { return 1; }
+        attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null
+      )" || {
+        echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
+      }
+    fi
+    if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
+      echo "guard registration: $harness native member coverage or wiring differs from its expected render — re-render it with trellis release adopt or detach + attach"
       return "$HC_ERROR"
     fi
-    # shellcheck source=core-rules/hooks/lib/deps.sh disable=SC1090
-    state="$(. "$deps"; _se_turn_baseline_arming "$root" "$harness")" || state=unknown
-    case "$state" in
-      unknown)
-        echo "guard registration: $harness native wiring or companion could not be verified"
-        return "$HC_ERROR" ;;
-      native)
-        home="${TRELLIS_HOME:-${HOME%/}/.trellis}"
-        context="$(attachment_contextual_render_context "$home" 2>/dev/null)" || {
-          echo "guard registration: $harness native render context is invalid"; return "$HC_ERROR";
-        }
-        if [ "$harness" = claude ]; then
-          file=.claude/settings.local.json; template=claude-settings.local.json
-        else
-          file=.codex/hooks.json; template=codex-hooks.local.json
-        fi
-        source="$root/.trellis/runtime/core-rules/templates/$template"
-        expected="$(attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null)" || {
-          echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
-        }
-        # The direct (R1) or adapter (R2) form is chosen from the claude found
-        # on the renderer's PATH, and `release adopt` runs without the caller's
-        # PATH while doctor runs with it. R2 stays a valid render of the same
-        # release, so either canonical form passes, exactly as the owned-render
-        # check reconstructs both; never trust the recorded argv instead.
-        if [ "$harness" = claude ] && ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
-          expected="$(
-            attachment_claude_on_failure_supported() { return 1; }
-            attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null
-          )" || {
-            echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
-          }
-        fi
-        if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
-          echo "guard registration: $harness native member coverage or wiring differs from its expected render — re-render it with trellis release adopt or detach + attach"
-          return "$HC_ERROR"
-        fi ;;
-      unarmed|legacy) ;;
-      *) echo "guard registration: invalid $harness arming state"; return "$HC_ERROR" ;;
-    esac
   done
   hc_guard_registrations_legacy "$root"
 }
@@ -4026,7 +4283,7 @@ hc_guard_registrations_legacy() {
     if ! rows="$(jq -r '
       (.hooks.PreToolUse[]?, .hooks.UserPromptExpansion[]?) | .hooks[]?
       | ([.command // ""] + (.args // []) | join(" ")) as $text
-      | select($text | test("/(block-destructive|reread-guard|skill-preload-guard|skill-slash-guard)\\.sh"))
+      | select($text | test("/(block-destructive|reread-guard|state-guard|skill-preload-guard|skill-slash-guard)\\.sh"))
       | [($text | capture("/(?<g>[a-z-]+)\\.sh") | .g), (.timeout // "unset"), (.onFailure // "none"),
          (if has("args")
           then (.args | index("guard-supervise")) as $i | if $i == null then "" else .args[$i + 1] // "" end
@@ -5346,6 +5603,54 @@ hc_project_rules() {
   [ "$dupn" -eq 0 ] || summary="$summary ($dupn lines; scripts/check-project-agents-md.sh lists them)"
   echo "project-rules: $summary"
   return "$HC_WARN"
+}
+
+# hc_deprecated_policy_keys <project>
+# 1.7.0 accepts and ignores the retired `autonomy` and `mandatory_pipeline`
+# keys in .trellis.json (1.6.x compat: no new keys, no level, no spec gate).
+# INFO when either is set, silent (base status, no output) when neither is —
+# the caller reports only on a non-zero status, like hc_test_runner_exposure.
+hc_deprecated_policy_keys() {
+  local proj="${1:-}" manifest="${1:-}/.trellis.json" keys=""
+  [ -n "$proj" ] && [ -f "$manifest" ] || return "$HC_OK"
+  command -v jq >/dev/null 2>&1 || return "$HC_OK"
+  keys="$(jq -r 'if type == "object" then . as $obj | ["autonomy", "mandatory_pipeline"] | map(select(. as $k | $obj | has($k))) | join(" ") else "" end' "$manifest" 2>/dev/null || true)"
+  [ -n "$keys" ] || return "$HC_OK"
+  echo "deprecated policy keys in .trellis.json: $keys (accepted and ignored in 1.7.0 — no autonomy level, no mandatory pipeline; safe to remove)"
+  return "$HC_INFO"
+}
+
+# hc_deprecated_policy_file_keys <trellis.config.json>
+# The fleet-policy sibling of hc_deprecated_policy_keys: the portable policy
+# file config-load validates (autonomy_default / autonomy /
+# mandatory_pipeline) is accepted-and-ignored the same way. INFO naming the
+# keys when any is set, silent (base status, no output) otherwise.
+hc_deprecated_policy_file_keys() {
+  local file="${1:-}" keys=""
+  [ -n "$file" ] && [ -f "$file" ] || return "$HC_OK"
+  command -v jq >/dev/null 2>&1 || return "$HC_OK"
+  keys="$(jq -r 'if type == "object" then . as $obj | ["autonomy_default", "autonomy", "mandatory_pipeline"] | map(select(. as $k | $obj | has($k))) | join(" ") else "" end' "$file" 2>/dev/null || true)"
+  [ -n "$keys" ] || return "$HC_OK"
+  echo "deprecated policy keys in trellis.config.json: $keys (accepted and ignored in 1.7.0 — no autonomy level, no mandatory pipeline; safe to remove)"
+  return "$HC_INFO"
+}
+
+# hc_deprecated_fleet_policy_keys <trellis-home>
+# Resolve the fleet policy file the way doctor validates the source checkout
+# (hc_portable_source_root): <source_root>/trellis.config.json from the
+# machine config, then report its deprecated keys.
+hc_deprecated_fleet_policy_keys() {
+  local home="${1:-}" cfg="${1:-}/config.json" source="" canonical=""
+  [ -n "$home" ] && [ -f "$cfg" ] || return "$HC_OK"
+  command -v jq >/dev/null 2>&1 || return "$HC_OK"
+  source="$(jq -r '.source_root // empty' "$cfg" 2>/dev/null || true)"
+  [ -n "$source" ] || return "$HC_OK"
+  # Resolve through the same validated helper hc_portable_source_root uses,
+  # so a source_root that only canonicalizes (or fails to) is treated the
+  # same way by both rows; an unvalidatable root stays silent here (the
+  # source-checkout row already reports it as an error).
+  canonical="$(trellis_home_require_source_root "$source" 2>/dev/null)" || return "$HC_OK"
+  hc_deprecated_policy_file_keys "$canonical/trellis.config.json"
 }
 
 # hc_test_runner_exposure <project>

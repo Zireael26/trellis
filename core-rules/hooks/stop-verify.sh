@@ -9,7 +9,6 @@ INPUT=$(cat)
 _sv_protocol=claude
 _sv_sync=sync-hooks
 __se_harness=claude
-_sv_arming_target=claude
 _VR_HARNESS=claude
 
 # The loop guard must work even when jq or a sibling library is unavailable.

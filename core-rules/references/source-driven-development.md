@@ -21,7 +21,7 @@ Cite inline where the decision lives:
 // per Next.js 16 docs (nextjs.org/docs/app/api-reference/config, 2026-07): `dynamic` defaults to 'auto'
 ```
 
-An uncited framework claim in a plan or a diff is a DOUBT trigger (see
+An uncited framework claim in a spec's design section or a diff is a DOUBT trigger (see
 `doubt-driven-development`): extract the claim, verify it against the source,
 reconcile.
 
@@ -38,7 +38,7 @@ agent does within a run.
 
 ## When to use
 
-- Framework/library/API decisions in `plan` and `execute`.
+- Framework/library/API decisions in design work (for multi-change work, the Design section of `specs/<NNN>-<slug>/spec.md`) and implementation.
 - Any "the default is…", "X is deprecated", "the signature is…" claim.
 - Pairs with the `claude-api` skill's "read before answering" ethos — the same
   rule, generalized from the Anthropic API to every dependency.
@@ -49,5 +49,5 @@ built-ins. Reserve it for the fast-moving external surface.
 ## Relationship to other surfaces
 
 - `doubt-driven-development` — the general primitive; this is its framework-claim specialization.
-- `plan` / `execute` skills — where framework decisions are made and should carry citations.
+- The one-file `spec` skill — where framework decisions for multi-change work are recorded and should carry citations.
 - `deprecation-and-migration` — the flip side: when *your* code makes a promise others verify against.

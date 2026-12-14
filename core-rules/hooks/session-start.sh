@@ -74,6 +74,28 @@ for __ss_hook in $__ss_hooks; do
   fi
 done
 
+
+# Resource signals (spec 087 W11): long runs get the four values at start;
+# any run gets them when a threshold trips; otherwise nothing is added.
+__ss_signals_lib="$__ss_dir/lib/resource-signals.sh"
+if [ -f "$__ss_signals_lib" ]; then
+  # shellcheck source=lib/resource-signals.sh disable=SC1090,SC1091
+  . "$__ss_signals_lib" 2>/dev/null || __ss_signals_lib=""
+fi
+if [ -n "$__ss_signals_lib" ] && command -v trellis_resource_signals_line >/dev/null 2>&1; then
+  __ss_signal_dir="${__ss_project:-$PWD}"
+  # The launcher re-execs under env -i, so run inputs arrive through the
+  # run-state file under TRELLIS_HOME/state/run (written by the run starter
+  # via trellis_resource_signals_begin_run), never the environment alone.
+  trellis_resource_signals_load_state "$__ss_signal_dir" 2>/dev/null || true
+  if [ "${TRELLIS_LONG_RUN:-0}" = "1" ]; then
+    __ss_signal="$(trellis_resource_signals_line "$__ss_signal_dir" 2>/dev/null || true)"
+  else
+    __ss_signal="$(trellis_resource_signals_maybe "$__ss_signal_dir" 2>/dev/null || true)"
+  fi
+  [ -n "$__ss_signal" ] && __ss_contexts+=("$(jq -n --arg signal "$__ss_signal" '$signal')")
+fi
+
 [ "${#__ss_contexts[@]}" -gt 0 ] || exit 0
 printf '%s\n' "${__ss_contexts[@]}" | jq -cs '
   {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: join("\n\n")}}'

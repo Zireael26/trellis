@@ -28,6 +28,9 @@ DOCTOR="$REPO_ROOT/scripts/doctor.sh"
 SHOW_CONFIG="$REPO_ROOT/scripts/show-config.sh"
 SHARED_FIXTURE="$BATS_TEST_DIRNAME/fixtures/shared-infra"
 load helpers/doctor-payload-libs
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 # The live canonical clone — what doctor must NOT print when run against a
 # fixture (proves the $TRELLIS_CONFIG override took effect). This is THIS
 # checkout: doctor's legacy mode reports whatever `trellis_root` the config it
@@ -46,8 +49,8 @@ LIVE_CANON="$(CDPATH= cd "$REPO_ROOT" && pwd -P)"
 
 # The full canonical inheritance surface a healthy project carries. Kept in
 # lockstep with HC_CANONICAL_SKILLS / HC_CANONICAL_COMMANDS in health-checks.sh.
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -70,6 +73,7 @@ setup() {
 }
 
 teardown() {
+  trusted_stub_bin_remove "$TRUSTED_STUB_BIN"
   if [ -n "${SANDBOX:-}" ] && [ -d "$SANDBOX" ]; then
     chmod -R u+w "$SANDBOX" 2>/dev/null || true
     rm -rf "$SANDBOX"
@@ -88,9 +92,7 @@ teardown() {
 build_canonical_tree() {
   mkdir -p "$CANON/core-rules/skills" "$CANON/core-rules/commands" \
     "$CANON/core-rules/agents"
-  # A healthy canonical documents the hook-recorded receipt (Tier-0
-  # hc_receipt_grammar_present greps for the literal `last-verified.json`).
-  printf '# Parent engineering rules\n\nStop hooks enforce last-verified.json.\n' \
+  printf '# Parent engineering rules\n' \
     > "$CANON/core-rules/CLAUDE.md"
   local s c
   for s in $CANON_SKILLS; do
@@ -277,7 +279,7 @@ EOF
   printf '# fixture rules\n' > "$PORTABLE_RELEASE_PAYLOAD/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' \
     > "$PORTABLE_RELEASE_PAYLOAD/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" \
       > "$PORTABLE_RELEASE_PAYLOAD/core-rules/commands/$command_name.md"
   done
@@ -719,10 +721,12 @@ make_no_playwright_path() {
 # attach_and_doctor_with_claude <version>: attach and doctor both see only a
 # stub claude reporting <version> ahead of the ambient PATH.
 attach_and_doctor_with_claude() {
-  mkdir -p "$SANDBOX/claude-stub"
-  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$1" > "$SANDBOX/claude-stub/claude"
-  chmod 755 "$SANDBOX/claude-stub/claude"
-  export TRELLIS_ATTACH_CALLER_PATH="$SANDBOX/claude-stub:$PATH"
+  # The stub must sit in a trusted directory (see the helper): the attach
+  # and doctor probes refuse a stub under the temp sandbox.
+  TRUSTED_STUB_BIN="$(trusted_stub_bin_create)"
+  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$1" > "$TRUSTED_STUB_BIN/claude"
+  chmod 755 "$TRUSTED_STUB_BIN/claude"
+  export TRELLIS_ATTACH_CALLER_PATH="$TRUSTED_STUB_BIN:$PATH"
   build_portable_doctor_home
   prepare_portable_attachment
   run_portable_doctor --project portable-fixture

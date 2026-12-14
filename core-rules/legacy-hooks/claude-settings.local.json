@@ -94,12 +94,12 @@
               "guard-supervise",
               "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/lib/guard-supervise.pl",
               "claude",
-              "reread-guard",
-              "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/reread-guard.sh"
+              "state-guard",
+              "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/state-guard.sh"
             ],
             "timeout": 30,
             "onFailure": "block",
-            "statusMessage": "Re-read guard..."
+            "statusMessage": "State-store guard..."
           }
         ]
       }
@@ -125,22 +125,6 @@
             "timeout": 30,
             "onFailure": "block",
             "statusMessage": "Checking slash-command Skill size..."
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/env",
-            "args": [
-              "TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime",
-              "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/turn-baseline.sh"
-            ],
-            "timeout": 10,
-            "statusMessage": "Recording turn baseline..."
           }
         ]
       }
@@ -173,21 +157,6 @@
             ],
             "timeout": 5,
             "statusMessage": "Checking evidence doctrine..."
-          }
-        ]
-      },
-      {
-        "matcher": "Read|Write|Edit|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/env",
-            "args": [
-              "TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime",
-              "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/track-read.sh"
-            ],
-            "timeout": 5,
-            "statusMessage": "Recording reads..."
           }
         ]
       },
@@ -241,16 +210,6 @@
     "Stop": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/env",
-            "args": [
-              "TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime",
-              "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/spec-gate.sh"
-            ],
-            "timeout": 15,
-            "statusMessage": "Checking spec-gate..."
-          },
           {
             "type": "command",
             "command": "/usr/bin/env",

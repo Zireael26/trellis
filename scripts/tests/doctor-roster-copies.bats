@@ -32,9 +32,9 @@ warns() {
 @test "a project CLAUDE.md restating three roster pairs warns and counts the stale one" {
   cat > "$PROJ/CLAUDE.md" <<'EOF'
 # Routing
-- Workers: Sol xhigh (gpt-6.2-sol:xhigh).
+- Workers: Ember high (muse-ember-1.1:high).
 - Review: Opus high; fan-out haiku-xhigh.
-- Bulk: Terra max.
+- Bulk: Ember max.
 EOF
   roster_copies
   warns 'CLAUDE.md (4 pairs, 1 not in the current roster)'
@@ -59,7 +59,7 @@ EOF
 }
 
 @test "a symlinked instruction file is skipped" {
-  printf 'Sol xhigh, Opus high, Haiku xhigh, Neon medium\n' > "$BATS_TEST_TMPDIR/shared.md"
+  printf 'Ember high, Opus high, Haiku xhigh, Muse xhigh\n' > "$BATS_TEST_TMPDIR/shared.md"
   ln -s "$BATS_TEST_TMPDIR/shared.md" "$PROJ/CLAUDE.md"
   roster_copies
   no_row
@@ -67,8 +67,8 @@ EOF
 
 @test "a roster copy in the project's Claude memory directory warns" {
   mkdir -p "$MEMORY"
-  printf -- '- GPT runs on pi: Sol xhigh workers, Sol max review\n- Opus medium for fan-out\n' > "$MEMORY/reference_roster.md"
-  printf -- '- [Roster](reference_roster.md) — see model-routing.md: Sol xhigh, Opus high, Haiku xhigh\n' > "$MEMORY/MEMORY.md"
+  printf -- '- Pi routes: Ember high workers, Ember max review\n- Opus medium for fan-out\n' > "$MEMORY/reference_roster.md"
+  printf -- '- [Roster](reference_roster.md) — see model-routing.md: Ember high, Opus high, Haiku xhigh\n' > "$MEMORY/MEMORY.md"
   roster_copies
   warns 'reference_roster.md (3 pairs, 1 not in the current roster)'
   [[ "$output" == *'~/.claude/projects/'* ]] || false
@@ -109,7 +109,7 @@ EOF
 - Opus (high) leads.
 - **Haiku** `xhigh` for triage.
 | `sonnet` | `high` |
-- Bulk on Terra (max).
+- Bulk on Ember (high).
 EOF
   roster_copies
   warns '.claude/CLAUDE.md (4 pairs, 1 not in the current roster)'
@@ -117,7 +117,7 @@ EOF
 
 @test "a project path with a trailing slash still finds the memory copy and shows relative paths" {
   mkdir -p "$MEMORY"
-  printf -- '- Sol xhigh workers, Sol max review, Opus medium fan-out\n' > "$MEMORY/reference_roster.md"
+  printf -- '- Ember high workers, Ember max review, Opus medium fan-out\n' > "$MEMORY/reference_roster.md"
   printf 'Opus high, Haiku xhigh, Sonnet high\n' > "$PROJ/CLAUDE.md"
   roster_copies "$PROJ/"
   warns 'CLAUDE.md (3 pairs, 0 not in the current roster)'

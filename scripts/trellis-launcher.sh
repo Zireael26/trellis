@@ -17,10 +17,11 @@
 launcher_ssh_auth_sock=${SSH_AUTH_SOCK-}
 launcher_attach_caller_path=
 # Worktree renderers, doctor and show-config use the caller's toolchain, not
-# the sanitized control PATH. `bench` times hooks under that same toolchain.
+# the sanitized control PATH. `bench` times hooks under that same toolchain,
+# and `merge` needs the caller's gh, jq and project toolchains.
 # Hook and session-start routes do not forward it or run a version probe.
 case "${1-}" in
-  attach|onboard|worktree|doctor|show-config|bench) launcher_attach_caller_path=${PATH-} ;;
+  attach|onboard|worktree|doctor|show-config|bench|merge) launcher_attach_caller_path=${PATH-} ;;
 esac
 # `trellis heavy` wraps an arbitrary workload that must see the caller's whole
 # environment. Carry it as data, never as shell text: the launcher only relays
@@ -4421,6 +4422,7 @@ Existing commands:
   reread        Write a short-lived, logged reread-guard override (reread override --session ID --reason WHY)
   heavy         Run a test command in one of the machine's heavy (or --light) slots (--check, --status)
   bench         Measure Trellis hook, lifecycle and gate latency in a sandbox (--suite hooks|lifecycle|gate, --n N)
+  merge         Merge a PR the Trellis way: queue it for the laptop merge queue, or run the full gate (--wait, --status)
 EOF
 }
 
@@ -5201,7 +5203,7 @@ launcher_main() {
   ssh_auth_sock="$(launcher_verified_ssh_auth_sock)"
   attach_environment=("PATH=/usr/bin:/bin:/usr/sbin:/sbin")
   case "${1:-}" in
-    attach|onboard|worktree|doctor|show-config|bench)
+    attach|onboard|worktree|doctor|show-config|bench|merge)
       attach_environment+=("TRELLIS_ATTACH_CALLER_PATH=$launcher_attach_caller_path")
       ;;
   esac

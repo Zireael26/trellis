@@ -68,13 +68,13 @@ The source clone is a bootstrap and later local-configuration input only. A succ
 
 A project may track one optional `.trellis.json` manifest. It contains a stable `project_id` and portable policy such as presets or autonomy; it contains no source path, fleet membership, local release path, local registry row, hook state, or runtime link. `core-rules/templates/project.trellis.json.example` in the release payload is the copyable minimum — the same three keys `trellis onboard` writes — and `scripts/lib/trellis.project.schema.json` is what validates it.
 
-Everything behavior-producing is local attachment state: the immutable runtime anchor, native Claude Code/Codex/Pi surfaces, managed local exclusions, attachment ownership, and recovery journals. A contributor who clones only the tracked project—including `.trellis.json`—has an inert ordinary clone: no Trellis installation is required and no Trellis harness behavior is activated.
+Everything behavior-producing is local attachment state: the immutable runtime anchor, native Claude Code/Codex/Pi/antigravity surfaces, managed local exclusions, attachment ownership, and recovery journals. A contributor who clones only the tracked project—including `.trellis.json`—has an inert ordinary clone: no Trellis installation is required and no Trellis harness behavior is activated.
 
 Do not create absolute `@` imports, direct live source links, copied hooks/settings, or a tracked central registry as a substitute for attachment. Each harness's credentials and trust decisions remain the user's responsibility.
 
 ## 5. Onboard or attach a project at any path
 
-Resolve the operator-supplied Git worktree; never construct it from a discovery root or project ID. The normal command explicitly attaches all three supported harnesses.
+Resolve the operator-supplied Git worktree; never construct it from a discovery root or project ID. The normal command explicitly attaches all four supported harnesses (`claude`, `codex`, `pi`, `antigravity`). `--harness antigravity` (the `agy` CLI) renders no links of its own: through the shared `.agents` surface it links `.agents/AGENTS.md`, `.agents/skills/`, and the `.agents/workflows/` leaves whose manifest consumers include `antigravity`, renders `.agents/primers/INDEX.md`, and antigravity's own render writes `.agents/hooks.json` registering the `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop` hooks.
 
 ```bash
 : "${PROJECT_INPUT:?Set the existing project Git worktree path explicitly}"
@@ -90,12 +90,13 @@ git -C "$PROJECT_ROOT" status --short
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$PROJECT_ROOT"
 ```
 
 `onboard` creates the portable manifest when it is absent and records the actual checkout only locally. Have the project owner review and commit `.trellis.json` as its own project change. Do not stage the local attachment artifacts.
 
-For a clean clone that already has a valid manifest, attach directly with the same explicit release, fleet, and three-harness selection:
+For a clean clone that already has a valid manifest, attach directly with the same explicit release, fleet, and four-harness selection:
 
 ```bash
 "$TRELLIS" attach \
@@ -105,6 +106,7 @@ For a clean clone that already has a valid manifest, attach directly with the sa
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$PROJECT_ROOT"
 ```
 
@@ -119,7 +121,7 @@ If `onboard` reports a legacy or mixed direct-link layout, do not delete artifac
   "$PROJECT_ROOT"
 ```
 
-The command prints `snapshot: ...` and its exact rollback invocation. After reviewing the result, attach the migrated project through the normal all-three-harness command in the prior section. If migration itself must be reversed before further project changes, use only that recorded snapshot:
+The command prints `snapshot: ...` and its exact rollback invocation. After reviewing the result, attach the migrated project through the normal all-four-harness command in the prior section. If migration itself must be reversed before further project changes, use only that recorded snapshot:
 
 ```bash
 "$TRELLIS" migrate --rollback "$SNAPSHOT"
@@ -201,6 +203,7 @@ NEW_SOURCE_ROOT="$(cd "$NEW_SOURCE_ROOT" && pwd -P)"
   --harness claude \
   --harness codex \
   --harness pi \
+  --harness antigravity \
   "$NEW_PROJECT_ROOT"
 ```
 
@@ -271,6 +274,6 @@ A complete local setup has all of the following observed facts:
 
 1. A chosen `TRELLIS_HOME` has separate `personal` and `work` fleet configuration.
 2. The exact release was installed and verified before any attachment.
-3. Each attached project has a reviewed portable `.trellis.json`, a strict local registry row, and all three harnesses explicitly attached from the immutable payload.
+3. Each attached project has a reviewed portable `.trellis.json`, a strict local registry row, and all four harnesses explicitly attached from the immutable payload.
 4. `trellis doctor` and `trellis show-config` resolve the selected fleet/project through the launcher, without using a common projects root.
 5. A raw contributor clone stays inert, while the operator has the migration snapshot, recovery path, detach path, and verified-release rollback procedure needed to undo local changes.

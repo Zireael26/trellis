@@ -19,9 +19,9 @@
 //                             (default 0; never merge; does not alter the
 //                             conductor process's normal permission mode).
 //   args.authorAgent  string  REQUIRED on auto-execution paths: the named agent
-//                             that owns Auto-spec + Auto-execute (e.g. 'sol',
-//                             'ox-alpha', 'terra-medium'). The engine routes via
-//                             agentType in agent() opts.
+//                             that owns Auto-spec + Auto-execute (e.g.
+//                             'ultra-carbon-medium', 'ox-alpha', 'ember'). The
+//                             engine routes via agentType in agent() opts.
 //   args.reviewerAgent string REQUIRED on auto-execution paths: the named
 //                             agent that owns Review specs (must be a different
 //                             family from the author). See routing contract
@@ -89,14 +89,14 @@ const SAFETY_BUDGET_CEILING_USD = 60
 // inheriting the calling main loop; Refresh/Rank remain inherited bounded reads.
 // Per-stage author/reviewer family contract — mirroring core-rules/skills/herdr-foreman/roles.json
 const AGENT_FAMILIES = {
-  sol: 'openai', 'sol-low': 'openai', 'sol-medium': 'openai', 'sol-xhigh': 'openai',
-  'terra-medium': 'openai', 'terra-low': 'openai',
-  astra: 'openai', 'astra-medium': 'openai', 'code-reviewer': 'openai',
+  'ultra-neon-high': 'google', 'ultra-neon-medium': 'google',
+  'ultra-carbon-medium': 'google', 'ultra-hydrogen-low': 'google',
+  'ultra-flash-lite': 'google', 'code-reviewer': 'google',
+  'security-reviewer': 'google',
   opus: 'anthropic', haiku: 'anthropic', 'haiku-xhigh': 'anthropic', sonnet: 'anthropic',
   'fable-medium': 'anthropic', 'fable-high': 'anthropic',
-  'security-reviewer': 'openai',
   'ox-alpha': 'stealth', 'ox-alpha-go': 'stealth', 'ox-alpha-zen': 'stealth',
-  muse: 'meta', 'muse-2': 'meta', 'muse-3': 'meta',
+  ember: 'meta', muse: 'meta', 'muse-2': 'meta', 'muse-3': 'meta',
   deepseek: 'deepseek', 'deepseek-2': 'deepseek', 'deepseek-3': 'deepseek',
   glm: 'zhipu', 'glm-high': 'zhipu', 'glm-max': 'zhipu',
 }
@@ -106,6 +106,13 @@ const RETIRED_PI_AGENTS = new Set([
   'hydrogen-low', 'hydrogen-medium', 'hydrogen-high',
   'neon', 'neon-low', 'neon-medium', 'neon-xhigh',
 ])
+const RETIRED_GPT_SEATS = new Set(['sol', 'sol-low', 'sol-medium', 'sol-xhigh', 'sol-max', 'sol-ro', 'sol-rw', 'terra-low', 'terra-medium', 'astra', 'astra-medium', 'astra-ro']) // retired 2026-12-11 (GPT cancellation)
+function isRetiredPiAgent(agent) {
+  if (typeof agent !== 'string') return false
+  const lower = agent.trim().toLowerCase()
+  if (!lower) return false
+  return RETIRED_PI_AGENTS.has(lower) || RETIRED_GPT_SEATS.has(lower)
+}
 function familyOf(agent) {
   if (typeof agent !== 'string') return null
   const key = agent.trim()
@@ -169,7 +176,7 @@ function extractExplicitRouting() {
 function resolveRoutingStatus() {
   const { authorAgent, reviewerAgent, authorFamily, reviewerFamily, authorFamilyExplicit, reviewerFamilyExplicit, authorDerived, reviewerDerived } = extractExplicitRouting()
   if (!authorAgent || !reviewerAgent) return { degraded: true, reason: 'missing-routing', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'author and reviewer routing required for auto-execution' }
-  const retired = [authorAgent, reviewerAgent].find(agent => RETIRED_PI_AGENTS.has(agent.toLowerCase()))
+  const retired = [authorAgent, reviewerAgent].find(agent => isRetiredPiAgent(agent))
   if (retired) return { degraded: true, reason: 'retired-agent', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'retired agent cannot be dispatched: ' + retired }
   if (authorFamilyExplicit && authorDerived && authorFamilyExplicit !== authorDerived) return { degraded: true, reason: 'family-mismatch', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'author family override conflicts with known agent family: ' + authorAgent + ' is ' + authorDerived + ' not ' + authorFamilyExplicit }
   if (reviewerFamilyExplicit && reviewerDerived && reviewerFamilyExplicit !== reviewerDerived) return { degraded: true, reason: 'family-mismatch', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'reviewer family override conflicts with known agent family: ' + reviewerAgent + ' is ' + reviewerDerived + ' not ' + reviewerFamilyExplicit }

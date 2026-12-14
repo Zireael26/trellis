@@ -1,72 +1,89 @@
-# Spec: <one-line headline>
+# Spec <NNN> — <one-line headline>
 
-**Slug:** `<slug>`
-**Date:** YYYY-MM-DD
-**Author:** <name>
-**Status:** draft <!-- draft | reviewed | accepted | superseded -->
+**Slug** `<slug>` · **Date** YYYY-MM-DD · **Status** draft <!-- draft | reviewed | active | shipped | superseded -->
 
 ---
 
-## 1. Problem statement
+## 1. Problem
 
-*What hurts today? Who notices? Why now?* One paragraph. No solutions.
+*What hurts today, who sees it, and what evidence shows it?* Keep this concrete and free of proposed solutions.
 
-## 2. Users + scenario
+## 2. Decisions
 
-*Who triggers this and in what moment?* If multiple personas, list each with their own moment. Concrete, not generic.
+*Recorded choices and direction.* Quote the owner verbatim where owner decisions exist, with date and context.
 
-- **<persona>** — <scenario>
+- <decision or quoted owner instruction>
 
 ## 3. Success criteria
 
-*Testable, observable outcomes. Not aspirations.* Each criterion must be something an engineer can write a test for or measure on a dashboard.
+*Measurable outcomes, each paired with the exact command, diff, or artifact that checks it.* Attached fixtures or mockups sit beside `spec.md` in `specs/<NNN>-<slug>/` and are referenced by relative path.
 
-- [ ] <criterion>
-- [ ] <criterion>
-- [ ] <criterion>
-
-Where a criterion is better expressed as an artifact than a sentence, name the artifact and its path — e.g. ``- [ ] Ordering matches `fixtures/ordering.expected.json` (see `criteria/test_ordering.py`)``.
+| ID | Criterion | How it is checked |
+|---|---|---|
+| SC-1 | <measurable outcome> | <command, test suite, or fixture path> |
 
 ## 4. Non-goals
 
-*What this feature is NOT solving.* Most scope creep is prevented here. Be explicit.
+*Work deliberately excluded so scope does not creep.*
 
-- <non-goal>
 - <non-goal>
 
 ## 5. Constraints
 
-*Hard limits the feature must respect.* Compliance, performance budgets, backwards compatibility, platform requirements, deadlines.
+*Hard technical, operational, compatibility, or machine limits this work must respect.*
 
 - <constraint>
 
-## 6. Open questions
+## 6. Invariants
 
-*Things the operator and author haven't decided yet.* If empty, write "None as of <date>". Open questions block the `plan` skill from making silent picks downstream.
+*Properties that must hold before, during, and after the change.*
 
-- <question>
+- <invariant>
 
-## 7. Risks
+## 7. Hard-to-undo list
 
-*What goes wrong if we ship this?* User-facing failure modes, data integrity risks, rollout hazards.
+*Irreversible or high-blast-radius actions (schema or storage changes, auth/billing/credentials, releases/deploys outside standing orders, gate config, repo settings, destructive operations, external messages) that always go to the owner before execution. Write "None" if every step is reversible.*
 
-- <risk>
+- <owner-gated item, or None>
 
-## 8. Out of scope (intentional)
+## 8. Design
 
-*Adjacent things people might assume are part of this work but aren't.* This is non-goals' sibling — non-goals = "we considered and chose no"; out-of-scope = "this would be a different feature entirely".
+*Files touched, technical approach, data/state migration, and backwards compatibility.*
 
-- <out-of-scope item>
+### Files
+- `<path>` — <what changes>
 
----
+### Migration and compatibility
+- <how existing state, mixed versions, or in-flight work behave>
 
-## Review checklist (author + reviewer fill out together)
+## 9. Tasks
 
-- [ ] Problem statement names a real pain, not a solution
-- [ ] Every success criterion is testable
-- [ ] At least one non-goal is listed
-- [ ] Constraints cite their source (compliance doc, perf budget, deadline rationale)
-- [ ] Open questions are real questions, not placeholder TODOs
-- [ ] No implementation detail crept in (file names, function names, API shapes — those belong in `plan.md`)
-- [ ] Criteria that could be executable are attached as artifacts, not paraphrased
-- [ ] Spec is readable in under 5 minutes
+*Ordered work items. Each task is 4 hours or less, names its dependencies, and cites the success criteria (`SC-*`) it covers. Tick checkboxes directly in this file (`- [x]`) as tasks complete.*
+
+- [ ] **T1** <imperative task summary>. (~1h) · Depends: none · Covers: SC-1
+
+## 10. Verification
+
+*Exact targeted and end-to-end commands that prove the spec's criteria and invariants before merge.*
+
+- `<verification command>` — <expected result>
+
+## 11. Rollout and rollback thresholds
+
+*Staged rollout order (if any), pre-registered trip conditions, and exact rollback steps.*
+
+| Metric / check | Baseline | Trip condition | Rollback |
+|---|---|---|---|
+| <signal> | <baseline> | <when to roll back> | <how to revert cleanly> |
+
+## 12. Open questions
+
+*Unresolved questions whose answers change the design or scope. Mark them explicitly here — never guess silently. Write "None" once all are answered.*
+
+- <open question, or None>
+
+## 13. Deferred items
+
+*Adjacent findings or out-of-band improvements noticed during design or implementation and parked for later.*
+
+- <deferred item, or None>

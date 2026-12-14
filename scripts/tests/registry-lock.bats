@@ -65,6 +65,9 @@ setup() {
     mkdir "$2/locks/registry.lock"
     printf "%s\n" "$$" > "$2/locks/registry.lock/pid"
     sleep() { printf "backoff=%s\n" "$1"; }
+    # Without its special meaning SECONDS stays 0, so real time spent under
+    # load cannot shift the sequence; the wall-clock budget has its own test.
+    unset SECONDS
     trellis_home_lock_acquire "$2" registry 5
   ' _ "$HOME_LIB" "$HOME_FIX"
   [ "$status" -eq 5 ]
@@ -77,6 +80,9 @@ setup() {
     mkdir "$2/locks/registry.lock"
     printf "%s\n" "$$" > "$2/locks/registry.lock/pid"
     sleep() { printf "backoff=%s\n" "$1"; }
+    # Without its special meaning SECONDS stays 0, so real time spent under
+    # load cannot shift the sequence; the wall-clock budget has its own test.
+    unset SECONDS
     trellis_home_lock_acquire "$2" registry 24
   ' _ "$HOME_LIB" "$HOME_FIX"
   [ "$status" -eq 5 ]

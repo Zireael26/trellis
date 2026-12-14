@@ -122,6 +122,9 @@ and lifecycle leaves:
 |---|---|---|
 | Claude Code | `.claude/rules/trellis.md` | eligible skill directories, command and agent Markdown files, executable hook and hook-library files, `.claude/primers/INDEX.md`, and the optional local settings JSON render |
 | Codex | `AGENTS.md`; `.agents/rules/trellis.md` | eligible skill directories, command, pi agent and workflow Markdown files, Codex hook and hook-library files, named shared hook-library leaves, `.agents/primers/INDEX.md`, and the optional Codex hook JSON render |
+| Pi | `.pi/extensions/trellis.ts`; `.agents/rules/trellis.md` | eligible skill directories, pi agent Markdown files, the shared `.agents` command and workflow leaves, and `.agents/primers/INDEX.md` |
+| antigravity | none of its own | the shared `.agents/AGENTS.md`, skill directories, and workflow leaves whose manifest consumers include antigravity, `.agents/primers/INDEX.md`, and its own rendered `.agents/hooks.json` lifecycle surface |
+| opencode | none of its own (instructions-only) | the shared `.agents/AGENTS.md`, skill directories, and `.agents/primers/INDEX.md`, plus its rendered `.opencode/opencode.json` |
 
 “Owned” always means an exact expanded leaf, its recorded kind, and its
 recorded target, content hash, and mode where applicable. It never means a
@@ -231,7 +234,8 @@ not an acceptable outcome.
 
 A manifest `explicit-json` render is the only exception to simple
 leaf-is-absent collision refusal. The current manifest uses it for local Claude
-settings and local Codex hook configuration.
+settings, local Codex hook configuration, antigravity's `.agents/hooks.json`,
+and opencode's `.opencode/opencode.json`.
 
 - The template and an existing destination MUST both be regular JSON objects.
 - Attachment recursively adds only missing template leaves. A pre-existing

@@ -43,6 +43,7 @@ SURFACE_PLAN_STATE_EXCLUDES=(
   '/.claude/.reread-state/'
   '/.claude/session-autonomy'
   '/.claude/session-surgical'
+  '/.claude/context-log/'
   '/.pi/.reread-state/'
   '/context-log.md.tmp.*'
 )

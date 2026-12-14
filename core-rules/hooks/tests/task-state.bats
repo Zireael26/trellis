@@ -121,8 +121,7 @@ for raw in (b'- [X] unknown', b'* [ ] other', b'1. [ ] other', b'- [ ] ok\n| T1 
             b'- [ ] ok\n| T7 | bold | [**x**] |', b'- [ ] ok\n| T7 | [  ] | note |',
             b'- [ ] ok\n| T7 | do thing | [x ] done |', b'- [ ] ok\n| T7 | [  ] do thing | note |',
             b'- [ ] ok\n| T1 | bad | [ ]', b'- [ ] bad\x00text', b'- [ ] \xff',
-            b'- [ ] ' + b'a'*2049, b'- [ ] a\n'*1001, b'a'*(1024*1024+1),
-            b'- [ ] <!-- dod-receipt cmd="bad" exit=0 diff="+1/-0 (1 files)" -->'):
+            b'- [ ] ' + b'a'*2049, b'- [ ] a\n'*1001, b'a'*(1024*1024+1)):
     source.write_bytes(raw)
     assert cli('capture')['status'] == 'unavailable', raw[:100]
     assert record.read_bytes() == original

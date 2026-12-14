@@ -23,24 +23,32 @@ assert_state() {
   # Option A: a test script alone is deferred to the push gate, so Stop passes
   # with an unverified deferred receipt and does not write a failure counter.
   printf '{"name":"deferred-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$PROJECT_DIR/package.json"
+  seed_last_verified
   run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result 0' "$tx_a")"
   [ "$status" -eq 0 ] && [ ! -e "$state" ] || false
   printf '%s' "$output" | jq -e 'keys == ["systemMessage"] and (.systemMessage | contains("deferred to the push gate"))' >/dev/null
   jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and .deferred == ["package test script"]' \
     "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
   # Adding an ESLint config with no node_modules makes lint unrunnable
-  # ("dependencies not installed"), so Stop blocks as receipts and records the counter.
+  # ("dependencies not installed"), so Stop blocks as receipts and records the
+  # counter. The code changes too: the deferred record covers the tree before.
   printf '{}\n' > "$PROJECT_DIR/.eslintrc.json"
+  printf '// edited\n' >> "$PROJECT_DIR/app.js"
   run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result A' "$tx_a")"
   [ "$status" -eq 0 ] && [ -f "$state" ] || false
   printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:")) and (.reason | contains("dependencies not installed")) and (.reason | contains("re-read top-down") | not)' >/dev/null
-  # The unignored counter file and changed payload must not change the hash.
+  # The unignored counter file and changed payload must not change the hash:
+  # the second block on the same set escapes, stamped unverified (B-ESC).
   run env TRELLIS_HARNESS="$harness" bash "$HOOK" <<<"$(stop_input 'Result B' "$tx_b")"
-  [ "$status" -eq 0 ] || false
-  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("re-read top-down"))' >/dev/null
-  # Checks that run and pass (Biome shim, no test script) record the receipt;
-  # the pass clears the counter.
+  [ "$status" -eq 0 ] && [ -f "$state" ] || false
+  printf '%s' "$output" | jq -e '(has("decision") | not) and (.systemMessage | startswith("receipts:") and contains("escaped after 2 blocks on the same files"))' >/dev/null \
+    || { echo "$output"; false; }
+  jq -e --arg h "$harness" '.unverified == "escaped after 2 blocks" and .harness == $h and .tree_clean == false and (.block_reason | startswith("receipts:"))' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
+  # Checks that run and pass (Biome shim, no test script) on a changed tree
+  # record the receipt; the pass clears the counter.
   rm -f "$PROJECT_DIR/.eslintrc.json"
+  printf '// edited again\n' >> "$PROJECT_DIR/app.js"
   mkdir -p "$PROJECT_DIR/node_modules/.bin"
   printf '{"name":"passing-fx"}\n' > "$PROJECT_DIR/package.json"
   printf '{}\n' > "$PROJECT_DIR/biome.json"

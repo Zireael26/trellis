@@ -11,28 +11,37 @@ REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 # surface that the native-miss fallback renders.
 TEMPLATE="$REPO/core-rules/legacy-hooks/claude-settings.local.json"
 NATIVE_TEMPLATE="$REPO/core-rules/templates/claude-settings.local.json"
-GUARDS='["block-destructive","reread-guard","skill-preload-guard","skill-slash-guard"]'
+GUARDS='["block-destructive","skill-preload-guard","skill-slash-guard","state-guard"]'
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 
 setup() {
   SANDBOX="$(cd "$(mktemp -d "$BATS_TEST_TMPDIR/claude-settings.XXXXXX")" && pwd -P)"
   local home="$SANDBOX/home"
-  mkdir -p "$home/.local/bin" "$SANDBOX/trellis-home" "$SANDBOX/claude-bin"
+  mkdir -p "$home/.local/bin" "$SANDBOX/trellis-home"
+  # The claude stub dir must be trusted (see the helper): a stub under the
+  # temp sandbox reads as absent to the render contract.
+  TRUSTED_BIN="$(trusted_stub_bin_create)"
   printf '#!/bin/sh\n' > "$home/.local/bin/trellis"
   chmod 755 "$home/.local/bin/trellis"
 }
 
-teardown() { [ -n "$SANDBOX" ] && rm -rf "$SANDBOX"; }
+teardown() {
+  [ -n "$SANDBOX" ] && rm -rf "$SANDBOX"
+  trusted_stub_bin_remove "$TRUSTED_BIN"
+}
 
 stub_claude() {
-  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$1" > "$SANDBOX/claude-bin/claude"
-  chmod 755 "$SANDBOX/claude-bin/claude"
+  printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$1" > "$TRUSTED_BIN/claude"
+  chmod 755 "$TRUSTED_BIN/claude"
 }
 
 # render [caller-path]: the contextual render with only the stub directory (or
 # the given caller PATH) able to supply claude.
 render() {
   env -u TRELLIS_ATTACH_CALLER_PATH ${1:+TRELLIS_ATTACH_CALLER_PATH="$1"} \
-    HOME="$SANDBOX/home" PATH="$SANDBOX/claude-bin:/usr/bin:/bin" bash -c '
+    HOME="$SANDBOX/home" PATH="$TRUSTED_BIN:/usr/bin:/bin" bash -c '
     . "$1/scripts/lib/attachment.sh" || exit 90
     context="$(attachment_contextual_render_context "$2")" || exit 91
     attachment_contextual_template_render "$1/core-rules/legacy-hooks/claude-settings.local.json" \
@@ -70,13 +79,13 @@ GUARD_OF='def guard_of: ((.args // []) | index("guard-supervise")) as $i | if $i
   # at most 10 s. Everything else: no higher than its reviewed ceiling.
   jq -e "$GUARD_OF"'
     def name: [.args[] | select(endswith(".sh"))] | last | capture("(?<n>[a-z-]+)\\.sh$").n;
-    {"post-edit-verify":120,"slop-tripwire":5,"track-read":5,
-     "hookspath-guard":10,"spec-gate":15,"stop-verify":300,
-     "ui-verify":120,"stamp-turn":5,"turn-baseline":10,
+    {"post-edit-verify":120,"slop-tripwire":5,
+     "hookspath-guard":10,"stop-verify":300,
+     "ui-verify":120,"stamp-turn":5,
      "save-context-log":10} as $ceiling
     | [.hooks | to_entries[] | select(.key != "SessionStart") | .key as $event | .value[].hooks[]
        | {event:$event, guard:guard_of, name:name, timeout}]
-    | length == 15
+    | length == 12
     and all(.[]; (.timeout | type) == "number" and .timeout == (.timeout | floor) and .timeout > 0)
     and all(.[] | select(.guard != null); .timeout == 30)
     and all(.[] | select(.guard == null and .event == "PreToolUse"); .timeout <= 10)
@@ -128,15 +137,18 @@ GUARD_OF='def guard_of: ((.args // []) | index("guard-supervise")) as $i | if $i
 
 # sha256 of `jq -cS '.hooks | del(.SessionStart)'` over the template as it was
 # before exec form (641b7873e): the shell-form wiring a legacy client gets,
-# with skill-slash-guard started through the supervisor (spec 074 T67).
-LEGACY_HOOKS_SHA256=80202ca74cf25c5e76c82a9a672b9f6d560a3af41f94b215d81562b248dcc727
+# with skill-slash-guard started through the supervisor (spec 074 T67), and
+# since 1.7.0 N-RG state-guard in reread-guard's place and no track-read, and
+# since 1.7.0 T12 no spec-gate, and since 1.7.0 N-TB no UserPromptSubmit
+# turn-baseline.
+LEGACY_HOOKS_SHA256=b85dbf620b77468ce8e83302cb4f7cdf67fa93803e86c1a8007f56bdf03ff79e
 
 # legacy_case <case>: a claude below the floor, unreadable, or missing.
 legacy_case() {
   case "$1" in
-    unreadable) printf '#!/bin/sh\necho "Claude Code"\n' > "$SANDBOX/claude-bin/claude"
-      chmod 755 "$SANDBOX/claude-bin/claude" ;;
-    missing) rm -f "$SANDBOX/claude-bin/claude" ;;
+    unreadable) printf '#!/bin/sh\necho "Claude Code"\n' > "$TRUSTED_BIN/claude"
+      chmod 755 "$TRUSTED_BIN/claude" ;;
+    missing) rm -f "$TRUSTED_BIN/claude" ;;
     *) stub_claude "$1" ;;
   esac
 }
@@ -200,7 +212,7 @@ run_hook() {
     printf '#!/bin/sh\ncat >/dev/null\nprintf "%%s %%s\\n" %s "$TRELLIS_ROOT" >> %s\n' "$name" "$log" > "$hooks/$name.sh"
     chmod 755 "$hooks/$name.sh"
   done
-  [ "$(jq '[.hooks | to_entries[] | select(.key != "SessionStart") | .value[].hooks[]] | length' "$out")" -eq 15 ]
+  [ "$(jq '[.hooks | to_entries[] | select(.key != "SessionStart") | .value[].hooks[]] | length' "$out")" -eq 12 ]
   for path in $(jq -c 'paths(objects and has("type")) | select(.[1] != "SessionStart")' "$out"); do
     want="$(jq -r --argjson p "$path" 'getpath($p).command | [scan("/hooks/([a-z-]+)\\.sh")] | last[0]' "$out")"
     : > "$log"
@@ -241,10 +253,10 @@ run_hook() {
 
 @test "render reads claude from the forwarded caller PATH" {
   local out
-  mkdir -p "$SANDBOX/caller-bin"
-  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' > "$SANDBOX/caller-bin/claude"
-  chmod 755 "$SANDBOX/caller-bin/claude"
-  out="$(render "$SANDBOX/caller-bin:/usr/bin")"
+  mkdir -p "$TRUSTED_BIN/caller-bin"
+  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' > "$TRUSTED_BIN/caller-bin/claude"
+  chmod 755 "$TRUSTED_BIN/caller-bin/claude"
+  out="$(render "$TRUSTED_BIN/caller-bin:/usr/bin")"
   printf '%s\n' "$out" | jq -e '[.. | objects | select(.onFailure == "block")] | length == 4' >/dev/null
 }
 
@@ -252,11 +264,11 @@ run_hook() {
 # PATH too, not only the CLI.
 @test "render runs a claude whose shebang runtime is only on the forwarded caller PATH" {
   local out
-  mkdir -p "$SANDBOX/caller-bin"
-  printf '#!/usr/bin/env claude-stub-runtime\n' > "$SANDBOX/caller-bin/claude"
-  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' > "$SANDBOX/caller-bin/claude-stub-runtime"
-  chmod 755 "$SANDBOX/caller-bin/claude" "$SANDBOX/caller-bin/claude-stub-runtime"
-  out="$(render "$SANDBOX/caller-bin:/usr/bin:/bin")"
+  mkdir -p "$TRUSTED_BIN/caller-bin"
+  printf '#!/usr/bin/env claude-stub-runtime\n' > "$TRUSTED_BIN/caller-bin/claude"
+  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' > "$TRUSTED_BIN/caller-bin/claude-stub-runtime"
+  chmod 755 "$TRUSTED_BIN/caller-bin/claude" "$TRUSTED_BIN/caller-bin/claude-stub-runtime"
+  out="$(render "$TRUSTED_BIN/caller-bin:/usr/bin:/bin")"
   printf '%s\n' "$out" | jq -e '[.. | objects | select(.onFailure == "block")] | length == 4' >/dev/null
 }
 
@@ -285,13 +297,80 @@ PY
 @test "T34: the production template registers native entries plus the async post-edit formatter" {
   jq -e '
     [.hooks | to_entries[] | select(.key != "SessionStart") | .key as $e | .value[] | .hooks[] | {e:$e, h:.}] as $rows
-    | ($rows | length) == 7
-    and ([ $rows[] | select(.h.command == "__TRELLIS_LAUNCHER__") ] | length == 6
+    | ($rows | length) == 6
+    and ([ $rows[] | select(.h.command == "__TRELLIS_LAUNCHER__") ] | length == 5
       and all(.[]; .h.args == ["hook","event","claude",.e] and .h.onFailure == "block"
         and .h.timeout == ({"Stop":310,"PostToolUse":130}[.e] // 30)))
     and ([ $rows[] | select(.h.command != "__TRELLIS_LAUNCHER__") ]
       == [{e:"PostToolUse", h:{type:"command",command:"/usr/bin/env",args:["TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime","${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/post-edit-verify.sh"],async:true,timeout:120,statusMessage:"Formatting edit..."}}])
     and ([.hooks.PreToolUse[].matcher] == ["Bash|Skill|Edit|MultiEdit|Write"])
-    and ([.hooks.PostToolUse[].matcher] == ["Read|Write|Edit|MultiEdit|Bash","Write|Edit|MultiEdit"])
+    and ([.hooks.PostToolUse[].matcher] == ["Write|Edit|MultiEdit|Bash","Write|Edit|MultiEdit"])
   ' "$NATIVE_TEMPLATE" >/dev/null
+}
+
+# A8 (1.6.2 map F9; spec 087 W1): the single-incident rules that survive in
+# core-rules/AGENTS.md and references/gotchas-operational.md as settings deny
+# rules in the production (native) template. Claude permission glob
+# semantics: `*` matches any text, the rest is literal — the same semantics
+# the pr-gate-shiftleft filter test above relies on. This is a glob-model
+# probe per rule, not a live Claude Code client probe (L4: the live
+# per-family denial in every permission mode is still owed at release).
+# The legacy pinned template keeps its smaller deny set; native-guard
+# parity for every harness is N6 work, not this test. Fix round 2: the
+# clean rules name whole flag clusters, so an `f` in a dry run's path or `-e`
+# pattern does not deny it; the restore rules name only the worktree-touching
+# forms, so index-only `--staged .` is spared; the short `gh` clusters are
+# anchored to a flag position, so message text naming `-s` is spared.
+@test "A8 single-incident deny rules deny their commands and spare near misses" {
+  local rule pattern cmd
+  denied_by() {  # <command>: prints the first deny rule matching it, if any
+    while IFS= read -r rule; do
+      pattern="${rule#Bash(}" pattern="${pattern%)}"
+      # shellcheck disable=SC2053
+      if [[ "$1" == $pattern ]]; then printf '%s\n' "$rule"; return 0; fi
+    done < <(jq -r '.permissions.deny[] | select(startswith("Bash("))' "$NATIVE_TEMPLATE")
+    return 1
+  }
+  for cmd in \
+    'git clean -fd' 'git clean -fdx' 'git clean -df' 'git clean -d -f' \
+    'git clean -dx -f build/' 'git clean --force -d' 'git clean -d --force' \
+    'git clean -xdf' 'git clean -xfd' 'git clean -qfd' 'git clean -x -d -f' \
+    'git clean -e .env -fd' \
+    'git clean -xf' 'git clean -if' 'git clean -dxf' 'git clean --force' \
+    'git clean -x -f' 'git clean -q -f' 'git clean -fd frontend/' \
+    'git checkout .' 'git checkout . -- src/' 'git checkout -- .' \
+    'git checkout HEAD -- .' 'git checkout HEAD .' \
+    'git restore .' 'git restore --staged --worktree .' 'git restore --worktree .' \
+    'git restore --worktree --staged .' 'git restore -W .' \
+    'git restore -SW .' 'git restore --source=HEAD .' \
+    'git restore --source HEAD .' 'git restore -s HEAD .' \
+    'git commit --amend' 'git commit --amend --no-edit' 'git commit -m x --amend' \
+    'git commit --amend -m x' 'git commit --amen' 'git commit --amen --no-edit' \
+    'git commit -m x --amen' \
+    'gh pr merge --squash' 'gh pr merge 12 --squash' 'gh pr merge --squash 12' \
+    'gh pr merge 12 --delete-branch --squash' \
+    'gh pr merge 12 -s' 'gh pr merge -s 12' 'gh pr merge 12 -sd' \
+    'gh pr merge -sd 12' 'gh pr merge 12 -s --delete-branch' \
+    'gh pr merge 12 -ds' 'gh pr merge -ds 12'; do
+    denied_by "$cmd" >/dev/null || { echo "not denied: $cmd"; return 1; }
+  done
+  for cmd in \
+    'git clean -nd' 'git clean -ndx' 'git clean -n' 'git clean -d build/' 'git status --short' \
+    'git clean -nd frontend/' 'git clean -nd -- final-reports/' \
+    'git clean -n -e .fx' 'git clean -nd -e .fx' 'git clean -n frontend/' \
+    'git clean --dry-run frontend/' \
+    'git checkout main' 'git checkout -b feature/x' 'git checkout .claude/settings.json' \
+    'git checkout main -- .claude/settings.json' \
+    'git restore src/app.ts' 'git restore --staged src/app.ts' \
+    'git restore --staged .' 'git restore -S .' \
+    'git commit -m plain subject' 'git commit -m amend' \
+    'git commit -m "deny --amend in settings"' \
+    'git commit -m "fix: note that --amend is denied"' \
+    'gh pr merge 12 --merge' 'gh pr merge 12' \
+    'gh pr merge 12 --merge --subject v1.2.3' \
+    'gh pr merge 12 --merge --body "drop the -s flag"' \
+    'gh pr merge 12 -t "fix -s parsing"' \
+    'gh pr merge 12 --merge --body "drop the -ds flag"'; do
+    if denied_by "$cmd" >/dev/null; then echo "wrongly denied: $cmd"; return 1; fi
+  done
 }

@@ -5,7 +5,7 @@
 A model lane is an execution route selected before a bounded work order runs.
 The first-party lane uses the harness's supported model directly. A foreign
 lane reaches another model through a local lane router, which may in turn use
-an OpenAI-compatible local proxy. The router is an optional capability, not a
+a HTTP JSON chat-completions local proxy. The router is an optional capability, not a
 prerequisite for loading the agent or completing the work.
 
 The public contract defines routing, availability, and failure/continuity behavior. An

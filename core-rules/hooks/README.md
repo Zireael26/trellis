@@ -16,11 +16,11 @@ surfaces.
 | `pr-gate-shiftleft.sh` | PreToolUse (Bash, `gh pr create`) | new |
 | `skill-preload-guard.sh` | PreToolUse (Skill) | new |
 | `skill-slash-guard.sh` | UserPromptExpansion (slash command) | new |
-| `turn-baseline.sh` | UserPromptSubmit (turn-entry baseline for stop-verify's receipt trigger) | new |
-| `reread-guard.sh` | PreToolUse (Edit/Write/MultiEdit) | new |
+| `reread-guard.sh` | PreToolUse (Edit/Write/MultiEdit); no Claude route since 1.7.0 N-RG, kept for the parity corpus (Codex, antigravity and Pi run their own) | new |
+| `state-guard.sh` | PreToolUse (Edit/Write/MultiEdit; Claude: denies only writes into the `$TRELLIS_HOME/state` stores) | new |
 | `post-edit-verify.sh` | PostToolUse (Edit/Write/MultiEdit) | upstream, extended |
 | `slop-tripwire.sh` | PostToolUse (Edit/Write/MultiEdit) | new |
-| `track-read.sh` | PostToolUse (Read/Write/Edit/MultiEdit) | new |
+| `track-read.sh` | PostToolUse (Read/Write/Edit/MultiEdit); no Claude route since 1.7.0 N-RG, as `reread-guard.sh` | new |
 | `session-start.sh` | SessionStart (the one registered command; dispatches `session-context.sh` and `post-compact-context.sh` by source) | new |
 | `session-context.sh` | SessionStart (startup/resume, via `session-start.sh`) | new |
 | `save-context-log.sh` | PreCompact | new |
@@ -44,7 +44,6 @@ exact Claude and Codex paths are listed above.
 
 | Script | Event | Origin |
 |---|---|---|
-| `spec-gate.sh` | Stop | new |
 | `stop-verify.sh` | Stop | upstream, extended |
 | `ui-verify.sh` | Stop (UI diff) | new |
 | `stamp-turn.sh` | Stop | new |

@@ -16,9 +16,13 @@ setup() {
   mkdir -p "$REPO/.claude/skills/process-gate-local" "$SKILL/scripts/lib"
   local real="$SOURCE/core-rules/skills/process-gate/scripts"
   cp "$real/run-all.sh" "$SKILL/scripts/"
+  # The Review row's validator (a missing one fails merge mode closed).
+  printf '#!/usr/bin/env bash\necho "pass Review (fixture)"\nexit 0\n' > "$SKILL/scripts/check-review.sh"
+  chmod +x "$SKILL/scripts/check-review.sh"
   cp "$real/lib/common.sh" "$real/lib/diff-base.sh" "$real/lib/validator-env.sh" "$SKILL/scripts/lib/"
   local name idx=0
-  for name in pr secrets bypass tests docs stack security-diff analyze slop; do
+  for name in pr secrets bypass tests docs stack security-diff slop; do
+    [ "$name" != slop ] || idx=8
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s >> "$ROW_LOG"\n' "$idx" > "$SKILL/scripts/check-$name.sh"
     if [ "$name" = tests ]; then
       printf 'sleep "${TEST_DELAY:-0}"\n' >> "$SKILL/scripts/check-$name.sh"
@@ -56,11 +60,11 @@ run_fixture() {
   [ "$status" -eq 0 ]
   printf '=== pass (rc=%s) ===\n%s\n' "$status" "${output//$BASE/<base>}" > "$actual"
 
-  run_fixture push ROW_RC_0=1 ROW_RC_1=2 ROW_RC_4=1 ROW_RC_5=2 ROW_RC_7=1 SLOP_LEVEL=warn
+  run_fixture push ROW_RC_0=1 ROW_RC_1=2 ROW_RC_4=1 ROW_RC_5=2 SLOP_LEVEL=warn
   [ "$status" -eq 2 ]
   printf '\n=== warn (rc=%s) ===\n%s\n' "$status" "${output//$BASE/<base>}" >> "$actual"
 
-  run_fixture merge ROW_RC_0=1 ROW_RC_1=1 ROW_RC_2=1 ROW_RC_3=1 ROW_RC_4=1 ROW_RC_5=1 ROW_RC_6=1 ROW_RC_7=1 SLOP_LEVEL=fail
+  run_fixture merge ROW_RC_0=1 ROW_RC_1=1 ROW_RC_2=1 ROW_RC_3=1 ROW_RC_4=1 ROW_RC_5=1 ROW_RC_6=1 SLOP_LEVEL=fail
   [ "$status" -eq 1 ]
   printf '\n=== fail (rc=%s) ===\n%s\n' "$status" "${output//$BASE/<base>}" >> "$actual"
 
@@ -72,14 +76,14 @@ run_fixture() {
 
 assert_row_order() {
   local expected="$1"
-  if [ "$expected" = '0 1 2 4 5 6 7 8 3 ' ]; then
-    [ "$(wc -l < "$ROW_LOG" | tr -d ' ')" -eq 9 ]
-    [ "$(tail -n 1 "$ROW_LOG")" = "3" ]
-    [ "$(head -n 8 "$ROW_LOG" | LC_ALL=C sort | tr '\n' ' ')" = '0 1 2 4 5 6 7 8 ' ]
-  elif [ "$expected" = '0 1 2 4 5 6 7 8 ' ]; then
+  if [ "$expected" = '0 1 2 4 5 6 8 3 ' ]; then
     [ "$(wc -l < "$ROW_LOG" | tr -d ' ')" -eq 8 ]
+    [ "$(tail -n 1 "$ROW_LOG")" = "3" ]
+    [ "$(head -n 7 "$ROW_LOG" | LC_ALL=C sort | tr '\n' ' ')" = '0 1 2 4 5 6 8 ' ]
+  elif [ "$expected" = '0 1 2 4 5 6 8 ' ]; then
+    [ "$(wc -l < "$ROW_LOG" | tr -d ' ')" -eq 7 ]
     [ "$(grep -c '^3$' "$ROW_LOG" || true)" -eq 0 ]
-    [ "$(LC_ALL=C sort "$ROW_LOG" | tr '\n' ' ')" = '0 1 2 4 5 6 7 8 ' ]
+    [ "$(LC_ALL=C sort "$ROW_LOG" | tr '\n' ' ')" = '0 1 2 4 5 6 8 ' ]
   else
     [ "$(tr '\n' ' ' < "$ROW_LOG")" = "$expected" ]
   fi
@@ -88,17 +92,17 @@ assert_row_order() {
 @test "all cheap rows precede Tests on clean, warning and failed merge runs" {
   run_fixture push
   [ "$status" -eq 0 ]
-  assert_row_order '0 1 2 4 5 6 7 8 3 '
+  assert_row_order '0 1 2 4 5 6 8 3 '
 
   : > "$ROW_LOG"
-  run_fixture push ROW_RC_0=1 ROW_RC_4=1 ROW_RC_7=1 ROW_RC_1=2 ROW_RC_2=2 ROW_RC_5=2 ROW_RC_6=2 SLOP_LEVEL=warn
+  run_fixture push ROW_RC_0=1 ROW_RC_4=1 ROW_RC_1=2 ROW_RC_2=2 ROW_RC_5=2 ROW_RC_6=2 SLOP_LEVEL=warn
   [ "$status" -eq 2 ]
-  assert_row_order '0 1 2 4 5 6 7 8 3 '
+  assert_row_order '0 1 2 4 5 6 8 3 '
 
   : > "$ROW_LOG"
   run_fixture merge ROW_RC_1=1 ROW_RC_2=1 ROW_RC_5=1 ROW_RC_6=1 SLOP_LEVEL=fail
   [ "$status" -eq 1 ]
-  assert_row_order '0 1 2 4 5 6 7 8 3 '
+  assert_row_order '0 1 2 4 5 6 8 3 '
 }
 
 @test "each hard cheap push failure skips only Tests and emits one BLOCKED verdict" {
@@ -107,7 +111,7 @@ assert_row_order() {
     : > "$ROW_LOG"
     run_fixture push "$failure"
     [ "$status" -eq 1 ]
-    assert_row_order '0 1 2 4 5 6 7 8 '
+    assert_row_order '0 1 2 4 5 6 8 '
     [[ "$output" == *'Tests & coverage:  ➖ n/a'* ]] || false
     [[ "$output" == *'Tests: not run (mode=push: always-hard cheap row failed; battery skipped)'* ]] || false
     [ "$(printf '%s\n' "$output" | grep -c '^## process-gate verdict')" -eq 1 ]
@@ -115,9 +119,9 @@ assert_row_order() {
   done
 
   : > "$ROW_LOG"
-  run_fixture push ROW_RC_0=1 ROW_RC_4=1 ROW_RC_7=1 ROW_RC_3=1
+  run_fixture push ROW_RC_0=1 ROW_RC_4=1 ROW_RC_3=1
   [ "$status" -eq 1 ]
-  assert_row_order '0 1 2 4 5 6 7 8 3 '
+  assert_row_order '0 1 2 4 5 6 8 3 '
   [[ "$output" == *'Tests & coverage:  ❌ fail'* ]] || false
   [[ "$output" != *'Tests: not run'* ]] || false
 }
@@ -142,15 +146,15 @@ print(f"refusal median seconds: {statistics.median(elapsed):.3f}")
   [ "$status" -eq 0 ]
   printf '# %s\n' "$output" >&3
   [ "$(grep -c '^3$' "$ROW_LOG" || true)" -eq 0 ]
-  [ "$(wc -l < "$ROW_LOG" | tr -d ' ')" -eq 40 ]
+  [ "$(wc -l < "$ROW_LOG" | tr -d ' ')" -eq 35 ]
 }
 
 @test "static cheap rows execute concurrently in wall-clock time while Tests waits for them" {
   local name idx=0
-  for name in pr secrets bypass docs security-diff analyze; do
+  for name in pr secrets bypass docs security-diff; do
     case "$name" in
       pr) idx=0 ;; secrets) idx=1 ;; bypass) idx=2 ;;
-      docs) idx=4 ;; security-diff) idx=6 ;; analyze) idx=7 ;;
+      docs) idx=4 ;; security-diff) idx=6 ;;
     esac
     printf '#!/usr/bin/env bash\nsleep 0.6\nprintf "%%s\\n" %s >> "$ROW_LOG"\nprintf "fixture row %s\\n"\nexit 0\n' "$idx" "$idx" > "$SKILL/scripts/check-$name.sh"
   done
@@ -164,9 +168,9 @@ start = time.perf_counter()
 res = subprocess.run(["bash", "-p", sys.argv[1], "--mode=push", "--range=main..HEAD"], capture_output=True, text=True)
 elapsed = time.perf_counter() - start
 assert res.returncode == 0, res.stdout + res.stderr
-# 6 static rows each sleep 0.6s (3.6s serial); concurrent execution completes well under 2.6s even under 12-shard load.
-assert elapsed < 2.6, f"expected concurrent static rows < 2.6s, got {elapsed:.3f}s"
+# 5 static rows each sleep 0.6s (3.0s serial); concurrent execution completes well under 2.4s even under 12-shard load.
+assert elapsed < 2.4, f"expected concurrent static rows < 2.4s, got {elapsed:.3f}s"
 ' "$SKILL/scripts/run-all.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  assert_row_order '0 1 2 4 5 6 7 8 3 '
+  assert_row_order '0 1 2 4 5 6 8 3 '
 }

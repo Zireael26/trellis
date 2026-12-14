@@ -14,7 +14,7 @@ lifecycle_fixture() {
   hooks="$project/.trellis/runtime/core-rules/codex/hooks"
   mkdir -p "$hooks" "$TEST_ROOT/event"
   chmod 700 "$TEST_ROOT/event"
-  for name in session-context spec-gate ui-verify stamp-turn; do
+  for name in session-context ui-verify stamp-turn; do
     printf '#!/bin/bash\nprintf "%%s\\n" "${0##*/}" >> "$CODEX_PROJECT_DIR/order"\ncat > "$CODEX_PROJECT_DIR/${0##*/}.input"\nprintf "%%s\\n" "$TRELLIS_HARNESS|$TRELLIS_ROOT" > "$CODEX_PROJECT_DIR/${0##*/}.env"\n' > "$hooks/$name.sh"
     chmod +x "$hooks/$name.sh"
   done
@@ -49,7 +49,8 @@ run_lifecycle() {
       expected=$'session-context.sh'
       source_value=resume
     else
-      expected=$'spec-gate.sh\nui-verify.sh'
+      # Spec 087 T12: spec-gate left the Pi lifecycle; ui-verify alone remains.
+      expected=ui-verify.sh
       source_value=agent_settled
     fi
     [ "$(<"$project/order")" = "$expected" ]
@@ -66,19 +67,30 @@ run_lifecycle() {
   done
 }
 
-@test "lifecycle hook failures retain warnings reasons streams and later hooks" {
+@test "lifecycle hook failures retain warnings reasons and streams" {
+  # Spec 087 T12 left ui-verify as the only agent_settled hook, so its block
+  # and its crash are two runs rather than two hooks in one batch.
   lifecycle_fixture
-  printf '%s\n' 'printf '\''%s'\'' '\''{"decision":"block","reason":"stop reason","hookSpecificOutput":{"additionalContext":"first"}}'\''' 'printf stop-diagnostic >&2' 'exit 2' >> "$hooks/spec-gate.sh"
-  printf '%s\n' 'printf "\\357\\273\\277"' 'printf '\''%s'\'' '\''{"hookSpecificOutput":{"additionalContext":"second"}}'\''' 'printf broken >&2' 'exit 7' >> "$hooks/ui-verify.sh"
+  cp "$hooks/ui-verify.sh" "$TEST_ROOT/ui-verify.stub"
+  printf '%s\n' 'printf '\''%s'\'' '\''{"decision":"block","reason":"stop reason","hookSpecificOutput":{"additionalContext":"first"}}'\''' 'printf stop-diagnostic >&2' 'exit 2' >> "$hooks/ui-verify.sh"
   lifecycle_event agent_settled
   run_lifecycle
   [ "$status" -eq 0 ]
   result="$output"
-  run jq -e '.decision == "warn" and .capability_status == "unknown" and .context == "first\n\nsecond"
-    and (.reason | contains("spec-gate.sh: stop reason") and contains("spec-gate.sh stderr: stop-diagnostic")
-         and contains("ui-verify.sh: unknown — exited 7"))' <<< "$result"
+  run jq -e '.decision == "warn" and .context == "first"
+    and (.reason | contains("ui-verify.sh: stop reason") and contains("ui-verify.sh stderr: stop-diagnostic"))' <<< "$result"
+  [ "$status" -eq 0 ] || { echo "$result"; false; }
+  [ "$(<"$project/order")" = ui-verify.sh ]
+  rm "$project/order"
+  cp "$TEST_ROOT/ui-verify.stub" "$hooks/ui-verify.sh"
+  printf '%s\n' 'printf "\\357\\273\\277"' 'printf '\''%s'\'' '\''{"hookSpecificOutput":{"additionalContext":"second"}}'\''' 'printf broken >&2' 'exit 7' >> "$hooks/ui-verify.sh"
+  run_lifecycle
   [ "$status" -eq 0 ]
-  [ "$(<"$project/order")" = $'spec-gate.sh\nui-verify.sh' ]
+  result="$output"
+  run jq -e '.decision == "warn" and .capability_status == "unknown" and .context == "second"
+    and (.reason | contains("ui-verify.sh: unknown — exited 7"))' <<< "$result"
+  [ "$status" -eq 0 ] || { echo "$result"; false; }
+  [ "$(<"$project/order")" = ui-verify.sh ]
   [ ! -e "$project/stamp-turn.sh.input" ]  # T64a: settling never stamps
 }
 
@@ -97,11 +109,12 @@ run_lifecycle() {
 
 @test "lifecycle batch does not wait for a descendant holding only stderr" {
   lifecycle_fixture
-  printf '%s\n' 'sleep 10 >/dev/null &' 'printf "%s" "$!" > "$CODEX_PROJECT_DIR/child"' >> "$hooks/spec-gate.sh"
+  printf '%s\n' 'sleep 10 >/dev/null &' 'printf "%s" "$!" > "$CODEX_PROJECT_DIR/child"' >> "$hooks/ui-verify.sh"
   lifecycle_event agent_settled
   start=$SECONDS
   run_lifecycle
   elapsed=$((SECONDS - start))
+  [ -s "$project/child" ]
   kill "$(<"$project/child")" 2>/dev/null || true
   [ "$status" -eq 0 ]
   [ "$elapsed" -lt 5 ]
@@ -280,8 +293,8 @@ completion_response() {  # <decision> <stop-verify row> [boundary]
   jq -nc --arg d "$1" --argjson verify "$2" --argjson boundary "$boundary" '
     def noop: {status:"no_op",exit_code:0,context:"",reason:"",error_class:null};
     {schema_version:1,harness:"pi",phase:"agent_before_settle",boundary:$boundary,
-     batch:{decision:$d,members:[noop,$verify,noop,noop] | to_entries
-       | map({member:(["spec-gate","stop-verify","ui-verify","stamp-turn"][.key]),result:.value})}}' > "$log/response"
+     batch:{decision:$d,members:[$verify,noop,noop] | to_entries
+       | map({member:(["stop-verify","ui-verify","stamp-turn"][.key]),result:.value})}}' > "$log/response"
 }
 
 completion_event() {
@@ -293,7 +306,7 @@ completion_event() {
 
 @test "T64a: completion is one native call with the closed request and returns its verdict" {
   post_fixture
-  for name in spec-gate stop-verify ui-verify stamp-turn; do
+  for name in stop-verify ui-verify stamp-turn; do
     printf '#!/bin/bash\nprintf "%%s\\n" "${0##*/}" >> "%s/order"\n' "$log" > "$hooks/$name.sh"; chmod +x "$hooks/$name.sh"
   done
   completion_response allow '{"status":"no_op","exit_code":0,"context":"","reason":"","error_class":null}'
@@ -306,11 +319,11 @@ completion_event() {
     keys == ["can_continue","cwd","generation","harness","last_assistant_message","phase","schema_version","session_file","session_id","stop_hook_active","turn_id"]
     and .cwd == $cwd and .generation == 3 and .turn_id == "turn-1"' "$log/stdin"
   printf '%s' "$output" | jq -e --slurpfile r "$log/response" '.decision == "allow" and .capability_status == "enforced" and .completion == $r[0]'
-  completion_response deny '{"status":"deny","exit_code":2,"context":"","reason":"receipts: missing DoD receipt","error_class":null}' \
-    '{"entries":[{"type":"custom_message","customType":"trellis-completion","content":"receipts: missing DoD receipt","display":true}],"continue":true}'
+  completion_response deny '{"status":"deny","exit_code":2,"context":"","reason":"receipts: missing verification","error_class":null}' \
+    '{"entries":[{"type":"custom_message","customType":"trellis-completion","content":"receipts: missing verification","display":true}],"continue":true}'
   run_post
   [ "$status" -eq 1 ]
-  printf '%s' "$output" | jq -e '.decision == "deny" and (.reason | contains("stop-verify: receipts: missing DoD receipt")) and .completion.boundary.continue == true'
+  printf '%s' "$output" | jq -e '.decision == "deny" and (.reason | contains("stop-verify: receipts: missing verification")) and .completion.boundary.continue == true'
 }
 
 @test "T64a: an unavailable, refusing or malformed native core denies completion, never falls back" {

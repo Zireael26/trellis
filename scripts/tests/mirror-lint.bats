@@ -296,7 +296,7 @@ JSON
 }
 
 @test "standalone harness id remains publishable while the old Pi package and provider are rejected" {
-  mkdir -p "$MIRROR/core-rules/pi/web-search"
+  mkdir -p "$MIRROR/core-rules/pi/extensions"
   printf 'trellis attach --harness antigravity /tmp/repo\n' > "$MIRROR/attach.md"
 
   run lint_mirror "$MIRROR"
@@ -304,13 +304,13 @@ JSON
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
   printf 'pi install npm:pi-antigravity@0.5.2\n' > "$MIRROR/install.md"
-  printf 'flash: google-antigravity/gemini-3.8-flash:high\n' > "$MIRROR/core-rules/pi/web-search/config.yml"
+  printf 'flash: google-antigravity/gemini-3.8-flash:high\n' > "$MIRROR/core-rules/pi/extensions/config.yml"
 
   run lint_mirror "$MIRROR"
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"install.md: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"core-rules/pi/web-search/config.yml: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"core-rules/pi/extensions/config.yml: stale 'antigravity' in current operator surface"* ]] || { echo "$output"; false; }
 }
 
 @test "standalone harness id must not be embedded in a longer identifier" {
@@ -929,36 +929,21 @@ JSON
   grep -qF 'README.md: local fleet project identifier must not publish' <<<"$output"
 }
 
-@test "the tracked Pi search extension and guide publish cleanly" {
-  local extension=core-rules/pi/extensions/trellis-web-search.ts
-  local guide=docs/pi-web-search.md
-  mkdir -p "$MIRROR/core-rules/pi/extensions" "$MIRROR/docs"
-  cp "$REPO_ROOT/$extension" "$MIRROR/$extension"
-  cp "$REPO_ROOT/$guide" "$MIRROR/$guide"
-
-  run lint_mirror "$MIRROR"
-
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
-  # GUARD ONLY: the guide stays in the sync allowlist. Source text, not the
-  # projection; the release rehearsal's staged output is the behavioural proof.
-  grep -qxF "  '$guide'" "$BATS_TEST_DIRNAME/../sync-to-template.sh"
-}
-
-@test "old search transport settings are refused even on the formerly exempt paths" {
-  mkdir -p "$MIRROR/core-rules/pi/web-search" "$MIRROR/core-rules/pi/extensions" \
+@test "retired search transport settings are refused on extension, docs and script paths" {
+  mkdir -p "$MIRROR/core-rules/pi/extensions" \
     "$MIRROR/docs" "$MIRROR/scripts"
-  for path in core-rules/pi/web-search/index.ts \
-    core-rules/pi/extensions/trellis-web-search.ts docs/pi-web-search.md \
-    scripts/pi-web-search-tests.sh; do
+  for path in core-rules/pi/extensions/search-transport.ts \
+    docs/search-transport.md \
+    scripts/search-transport-tests.sh; do
     printf '# Read ANTIGRAVITY_BASE_URL before issuing the request.\n' > "$MIRROR/$path"
   done
 
   run lint_mirror "$MIRROR"
 
   [ "$status" -eq 1 ]
-  for path in core-rules/pi/web-search/index.ts \
-    core-rules/pi/extensions/trellis-web-search.ts docs/pi-web-search.md \
-    scripts/pi-web-search-tests.sh; do
+  for path in core-rules/pi/extensions/search-transport.ts \
+    docs/search-transport.md \
+    scripts/search-transport-tests.sh; do
     [[ "$output" == *"$path: stale 'antigravity'"* ]] || { echo "$output"; false; }
   done
 }

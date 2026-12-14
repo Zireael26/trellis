@@ -12,8 +12,6 @@ __se_harness=codex
 case "${TRELLIS_HARNESS:-codex}" in
   pi|antigravity) __se_harness="$TRELLIS_HARNESS" ;;
 esac
-_sv_arming_target=codex
-[ "$__se_harness" != antigravity ] || _sv_arming_target=antigravity
 _VR_HARNESS="${TRELLIS_HARNESS:-codex}"
 
 # The loop guard must work even when jq or a sibling library is unavailable.

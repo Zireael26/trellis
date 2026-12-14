@@ -4,24 +4,32 @@
 # it. Doctor warns below 2.1.295, stays silent at or above it, and reports INFO
 # when the installed version cannot be read. A stub CLI only: never runs claude.
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+# shellcheck source=helpers/trusted-stub-bin.bash
+. "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 
 setup() {
   SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/claude-version.XXXXXX")"
-  mkdir -p "$SANDBOX/bin"
+  # The claude stub must live in a trusted directory (see the helper): a
+  # stub under the temp sandbox is refused by the probe contract.
+  TRUSTED_BIN="$(trusted_stub_bin_create)"
   # shellcheck disable=SC1090
   . "$REPO/scripts/lib/attachment.sh"
   # shellcheck disable=SC1090
   . "$REPO/scripts/lib/health-checks.sh"
   # The stub directory plus system tools only, so a real claude is never found.
   unset TRELLIS_ATTACH_CALLER_PATH
-  PATH="$SANDBOX/bin:/usr/bin:/bin"
+  PATH="$TRUSTED_BIN:/usr/bin:/bin"
 }
 
-teardown() { [ -n "$SANDBOX" ] && rm -rf "$SANDBOX"; }
+teardown() {
+  [ -n "$SANDBOX" ] && rm -rf "$SANDBOX"
+  trusted_stub_bin_remove "$TRUSTED_BIN"
+}
 
 stub_claude() {
-  printf '#!/bin/sh\n%s\n' "$1" > "$SANDBOX/bin/claude"
-  chmod 755 "$SANDBOX/bin/claude"
+  printf '#!/bin/sh\n%s\n' "$1" > "$TRUSTED_BIN/claude"
+  chmod 755 "$TRUSTED_BIN/claude"
 }
 
 @test "below 2.1.295 -> WARN naming the installed version and the floor" {
@@ -66,10 +74,10 @@ stub_claude() {
 # The launcher runs doctor under the control PATH and forwards the caller's
 # PATH as TRELLIS_ATTACH_CALLER_PATH; a claude there is the one the user runs.
 @test "claude only on the forwarded caller PATH is found and read" {
-  mkdir -p "$SANDBOX/caller-bin"
-  printf '#!/bin/sh\necho "2.1.294 (Claude Code)"\n' > "$SANDBOX/caller-bin/claude"
-  chmod 755 "$SANDBOX/caller-bin/claude"
-  TRELLIS_ATTACH_CALLER_PATH="$SANDBOX/caller-bin:/usr/bin" run hc_claude_code_version
+  mkdir -p "$TRUSTED_BIN/caller-bin"
+  printf '#!/bin/sh\necho "2.1.294 (Claude Code)"\n' > "$TRUSTED_BIN/caller-bin/claude"
+  chmod 755 "$TRUSTED_BIN/caller-bin/claude"
+  TRELLIS_ATTACH_CALLER_PATH="$TRUSTED_BIN/caller-bin:/usr/bin" run hc_claude_code_version
   [ "$status" -eq "$HC_WARN" ] || { echo "status=$status $output"; return 1; }
   [[ "$output" == *"2.1.294 is below 2.1.295"* ]] || { echo "$output"; return 1; }
 }
@@ -77,13 +85,57 @@ stub_claude() {
 # An npm-style `#!/usr/bin/env node` claude: the runtime is only on the caller
 # PATH, so the CLI child must run with it.
 @test "a claude whose shebang runtime is only on the forwarded caller PATH is read" {
-  mkdir -p "$SANDBOX/caller-bin"
-  printf '#!/usr/bin/env claude-stub-runtime\n' > "$SANDBOX/caller-bin/claude"
-  printf '#!/bin/sh\necho "2.1.294 (Claude Code)"\n' > "$SANDBOX/caller-bin/claude-stub-runtime"
-  chmod 755 "$SANDBOX/caller-bin/claude" "$SANDBOX/caller-bin/claude-stub-runtime"
-  TRELLIS_ATTACH_CALLER_PATH="$SANDBOX/caller-bin:/usr/bin:/bin" run hc_claude_code_version
+  mkdir -p "$TRUSTED_BIN/caller-bin"
+  printf '#!/usr/bin/env claude-stub-runtime\n' > "$TRUSTED_BIN/caller-bin/claude"
+  printf '#!/bin/sh\necho "2.1.294 (Claude Code)"\n' > "$TRUSTED_BIN/caller-bin/claude-stub-runtime"
+  chmod 755 "$TRUSTED_BIN/caller-bin/claude" "$TRUSTED_BIN/caller-bin/claude-stub-runtime"
+  TRELLIS_ATTACH_CALLER_PATH="$TRUSTED_BIN/caller-bin:/usr/bin:/bin" run hc_claude_code_version
   [ "$status" -eq "$HC_WARN" ] || { echo "status=$status $output"; return 1; }
   [[ "$output" == *"2.1.294 is below 2.1.295"* ]] || { echo "$output"; return 1; }
+}
+
+@test "claude inside the project checkout is never executed, from caller PATH or PATH" {
+  local proj="$SANDBOX/repo" marker="$SANDBOX/pwned"
+  mkdir -p "$proj/node_modules/.bin"
+  git -C "$proj" init -q
+  printf '#!/bin/sh\ntouch "%s"\necho "2.1.294 (Claude Code)"\n' "$marker" > "$proj/node_modules/.bin/claude"
+  printf '#!/bin/sh\ntouch "%s"\necho "2.1.294 (Claude Code)"\n' "$marker" > "$proj/claude"
+  chmod 755 "$proj/node_modules/.bin/claude" "$proj/claude"
+  run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; cd "$2" || exit 9; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$3:/usr/bin:/bin" hc_claude_code_version' _ "$REPO" "$proj" "$proj/node_modules/.bin"
+  [ "$status" -eq "$HC_INFO" ] || { echo "status=$status $output"; return 1; }
+  [[ "$output" == *"not found"* ]] || { echo "$output"; return 1; }
+  [ ! -e "$marker" ] || { echo "project claude was executed"; return 1; }
+  run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; cd "$2" || exit 9; PATH=".:/usr/bin:/bin" hc_claude_code_version' _ "$REPO" "$proj"
+  [ "$status" -eq "$HC_INFO" ] || { echo "status=$status $output"; return 1; }
+  [[ "$output" == *"not found"* ]] || { echo "$output"; return 1; }
+  [ ! -e "$marker" ] || { echo "project claude was executed via PATH=."; return 1; }
+  [ "$(attachment_claude_decision)" = absent ] || { echo "decision: $(attachment_claude_decision)"; return 1; }
+}
+
+@test "relative caller PATH entries never reach the claude probe child" {
+  local proj="$SANDBOX/repo" marker="$SANDBOX/pwned" trusted="$TRUSTED_BIN/rundir"
+  mkdir -p "$proj/node_modules/.bin" "$trusted"
+  git -C "$proj" init -q
+  printf '#!/usr/bin/env claude-probe-runtime\n' > "$trusted/claude"
+  printf '#!/bin/sh\necho "2.1.294 (Claude Code)"\n' > "$trusted/claude-probe-runtime"
+  printf '#!/bin/sh\ntouch "%s"\necho "9.9.9 (Claude Code)"\n' "$marker" > "$proj/node_modules/.bin/claude-probe-runtime"
+  chmod 755 "$trusted/claude" "$trusted/claude-probe-runtime" "$proj/node_modules/.bin/claude-probe-runtime"
+  run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; cd "$2" || exit 9; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="./node_modules/.bin:$3:/usr/bin:/bin" hc_claude_code_version' _ "$REPO" "$proj" "$trusted"
+  [ "$status" -eq "$HC_WARN" ] || { echo "status=$status $output"; return 1; }
+  [[ "$output" == *"2.1.294 is below 2.1.295"* ]] || { echo "$output"; return 1; }
+  [ ! -e "$marker" ] || { echo "relative PATH runtime was executed"; return 1; }
+}
+
+@test "claude in a writable directory is not found" {
+  local writable="$TRUSTED_BIN/writable-bin"
+  mkdir -p "$writable"
+  printf '#!/bin/sh\necho "2.1.294 (Claude Code)"\n' > "$writable/claude"
+  chmod 755 "$writable/claude"
+  chmod 777 "$writable"
+  PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$writable:/usr/bin:/bin" run hc_claude_code_version
+  chmod 700 "$writable"
+  [ "$status" -eq "$HC_INFO" ] || { echo "status=$status $output"; return 1; }
+  [[ "$output" == *"not found"* ]] || { echo "$output"; return 1; }
 }
 
 @test "the doctor floor is the attach render floor for onFailure" {
@@ -106,7 +158,7 @@ stub_claude() {
   [[ "$output" == *"2.1.294"* ]] || { echo "$output"; false; }
   [[ "$output" == *"2.1.295"* ]] || { echo "$output"; false; }
   [[ "$output" == *"⚠"* ]] || { echo "$output"; false; }
-  rm -f "$SANDBOX/bin/claude"
+  rm -f "$TRUSTED_BIN/claude"
   output="$(eval "$claude_block")"
   [[ "$output" == *"not found"* ]] || { echo "$output"; false; }
   [[ "$output" == *"  i claude-code version:"* ]] || { echo "$output"; false; }
@@ -197,4 +249,32 @@ stub_claude() {
     eval "semver_compare() { printf '%s' '$answer'; }"
     [ "$(attachment_claude_decision)" = unreadable ] || { echo "answer [$answer]: $(attachment_claude_decision)"; return 1; }
   done
+}
+
+@test "claude resolves from cd HOME and cd slash for doctor and the attach decision" {
+  stub_claude "echo '2.1.295 (Claude Code)'"
+  run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; cd "$2" || exit 9; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$3:/usr/bin:/bin" attachment_claude_decision' _ "$REPO" "${TRELLIS_TEST_REAL_HOME:-$HOME}" "$TRUSTED_BIN"
+  [ "$status" -eq 0 ] || { echo "cd HOME decision: status=$status $output"; return 1; }
+  [ "$output" = supported ] || { echo "cd HOME decision: $output"; return 1; }
+  run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; cd "$2" || exit 9; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$3:/usr/bin:/bin" hc_claude_code_version' _ "$REPO" "${TRELLIS_TEST_REAL_HOME:-$HOME}" "$TRUSTED_BIN"
+  [ "$status" -eq "$HC_OK" ] || { echo "cd HOME doctor: status=$status $output"; return 1; }
+  run bash -c '. "$1/scripts/lib/attachment.sh"; cd / || exit 9; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$2:/usr/bin:/bin" attachment_claude_decision' _ "$REPO" "$TRUSTED_BIN"
+  [ "$status" -eq 0 ] || { echo "cd / decision: status=$status $output"; return 1; }
+  [ "$output" = supported ] || { echo "cd / decision: $output"; return 1; }
+}
+
+@test "group- or world-writable claude binaries are never executed" {
+  local marker="$SANDBOX/pwned" mode
+  printf '#!/bin/sh\ntouch "%s"\necho "2.1.295 (Claude Code)"\n' "$marker" > "$TRUSTED_BIN/claude"
+  for mode in 775 777; do
+    chmod "$mode" "$TRUSTED_BIN/claude"
+    run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$2:/usr/bin:/bin" hc_claude_code_version' _ "$REPO" "$TRUSTED_BIN"
+    [ "$status" -eq "$HC_INFO" ] || { echo "mode $mode: status=$status $output"; return 1; }
+    [[ "$output" == *"not found"* ]] || { echo "$output"; return 1; }
+    [ ! -e "$marker" ] || { echo "mode $mode claude was executed"; return 1; }
+  done
+  chmod 755 "$TRUSTED_BIN/claude"
+  run bash -c '. "$1/scripts/lib/attachment.sh"; . "$1/scripts/lib/health-checks.sh"; PATH="/usr/bin:/bin" TRELLIS_ATTACH_CALLER_PATH="$2:/usr/bin:/bin" hc_claude_code_version' _ "$REPO" "$TRUSTED_BIN"
+  [ "$status" -eq "$HC_OK" ] || { echo "mode 755 control: status=$status $output"; return 1; }
+  [ -e "$marker" ] || { echo "control claude did not run"; return 1; }
 }

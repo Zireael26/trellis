@@ -181,7 +181,7 @@ PY
          | .wall_ms.n == 2 and (.serial_sum_p50_ms | type == "number")
          and (.members | map(.name) == ["block-destructive", "pr-gate-shiftleft"])
          and all(.members[]; .exit_codes == [0] and .runs_over_registered_timeout == 0))
-    and (case("claude Stop") | (.members | length) == 4 and all(.members[]; .exit_codes == [0])
+    and (case("claude Stop") | (.members | length) == 3 and all(.members[]; .exit_codes == [0])
          and (.first_run | map(.stdout_tail) | all(test("\"block\"") | not)))
     and (case("pi tool_call bash") | .boundary == "trellis.ts handler" and .path == "extension handler"
          # Count actual per-handler calls, not the old combined pre+post count.

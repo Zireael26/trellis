@@ -266,7 +266,7 @@ ui_verify_decision() (
   fi
   if [ -z "$touched" ]; then
     if [ "${UI_TURN_STATUS:-unarmed}" = unknown ]; then
-      _uvc_emit advisory "ui-verify: turn baseline unavailable; committed UI changes cannot be determined, so visual verification may be required." ""
+      _uvc_emit advisory "ui-verify: the commits since the last recorded Stop are unknown, so committed UI changes cannot be determined and visual verification may be required." ""
     else
       _uvc_emit skip "ui-verify: no UI files changed this turn." ""
     fi

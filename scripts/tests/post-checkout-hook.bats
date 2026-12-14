@@ -426,10 +426,10 @@ add_unattached_worktree() {
   add_unattached_worktree t14-rebase
   printf 'rebased\n' > "$T14_WORKTREE/rebased.txt"
   git -C "$T14_WORKTREE" add rebased.txt
-  git -C "$T14_WORKTREE" commit -qm 'fixture rebased change'
+  git -C "$T14_WORKTREE" commit -qm 'test: fixture rebased change'
   printf 'upstream\n' > "$T14_PROJECT/upstream.txt"
   git -C "$T14_PROJECT" add upstream.txt
-  git -C "$T14_PROJECT" commit -qm 'fixture upstream change'
+  git -C "$T14_PROJECT" commit -qm 'test: fixture upstream change'
 
   run git -C "$T14_WORKTREE" rebase -q "$base"
   [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }

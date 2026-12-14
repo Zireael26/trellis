@@ -18,7 +18,63 @@
       "Bash(git reset --hard)",
       "Bash(git reset --hard HEAD)",
       "Bash(git reset --hard HEAD~*)",
-      "Bash(git reset --hard origin/*)"
+      "Bash(git reset --hard origin/*)",
+      "Bash(git clean -f*)",
+      "Bash(git clean -df*)",
+      "Bash(git clean -xf*)",
+      "Bash(git clean -qf*)",
+      "Bash(git clean -if*)",
+      "Bash(git clean -dxf*)",
+      "Bash(git clean -xdf*)",
+      "Bash(git clean -dqf*)",
+      "Bash(git clean -qdf*)",
+      "Bash(git clean -qxf*)",
+      "Bash(git clean -xqf*)",
+      "Bash(git clean --force*)",
+      "Bash(git clean * -f*)",
+      "Bash(git clean * -df*)",
+      "Bash(git clean * -xf*)",
+      "Bash(git clean * -qf*)",
+      "Bash(git clean * -if*)",
+      "Bash(git clean * -dxf*)",
+      "Bash(git clean * -xdf*)",
+      "Bash(git clean * -dqf*)",
+      "Bash(git clean * -qdf*)",
+      "Bash(git clean * -qxf*)",
+      "Bash(git clean * -xqf*)",
+      "Bash(git clean * --force*)",
+      "Bash(git checkout .)",
+      "Bash(git checkout . *)",
+      "Bash(git checkout -- .)",
+      "Bash(git checkout -- . *)",
+      "Bash(git checkout * .)",
+      "Bash(git checkout * -- .)",
+      "Bash(git restore .)",
+      "Bash(git restore --worktree .)",
+      "Bash(git restore --worktree --staged .)",
+      "Bash(git restore --staged --worktree .)",
+      "Bash(git restore -W .)",
+      "Bash(git restore -WS .)",
+      "Bash(git restore -SW .)",
+      "Bash(git restore --source=* .)",
+      "Bash(git restore --source * .)",
+      "Bash(git restore -s * .)",
+      "Bash(git restore -s* .)",
+      "Bash(git commit --amend)",
+      "Bash(git commit --amend *)",
+      "Bash(git commit --amen*)",
+      "Bash(git commit * --amend)",
+      "Bash(git commit * --amen)",
+      "Bash(gh pr merge --squash)",
+      "Bash(gh pr merge --squash *)",
+      "Bash(gh pr merge * --squash)",
+      "Bash(gh pr merge * --squash *)",
+      "Bash(gh pr merge -s*)",
+      "Bash(gh pr merge -ds*)",
+      "Bash(gh pr merge * -s)",
+      "Bash(gh pr merge * -sd)",
+      "Bash(gh pr merge * -ds)",
+      "Bash(gh pr merge * -s -*)"
     ]
   },
   "hooks": {
@@ -60,27 +116,9 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "__TRELLIS_LAUNCHER__",
-            "args": [
-              "hook",
-              "event",
-              "claude",
-              "UserPromptSubmit"
-            ],
-            "timeout": 30,
-            "onFailure": "block"
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
-        "matcher": "Read|Write|Edit|MultiEdit|Bash",
+        "matcher": "Write|Edit|MultiEdit|Bash",
         "hooks": [
           {
             "type": "command",

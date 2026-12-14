@@ -117,10 +117,13 @@ PY_HARNESS
   run_fence -C "$FIXTURE_ROOT/repo" mktag
   [ "$status" -eq 97 ] || { echo "$output"; false; }
   [ ! -s "$GIT_LOG" ]
+  run_fence -C "$FIXTURE_ROOT/repo" merge-tree --write-tree HEAD HEAD
+  [ "$status" -eq 97 ] || { echo "$output"; false; }
+  [ ! -s "$GIT_LOG" ]
 }
 
-# Hooks under test run with a deliberately narrow PATH (turn-baseline.bats
-# links only git awk cut cat perl), and that PATH's git is this fence. The
+# Hooks under test can run with a deliberately narrow PATH (only git awk cut
+# cat perl, say), and that PATH's git is this fence. The
 # fence must parse config keys without external tools: with tr missing, a key
 # read empty and a mixed-case core.worktree route went unchecked.
 @test "config keys are matched without external tools and case-insensitively" {
@@ -239,9 +242,9 @@ PY_HARNESS
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(wc -l < "$GIT_LOG" | tr -d ' ')" -eq 2 ]
 
-  # hash-object -w, write-tree and mktag write objects, so they require
-  # repository identity proof even though none updates refs, config, or the
-  # worktree.
+  # hash-object -w, write-tree, mktag and merge-tree write objects, so they
+  # require repository identity proof even though none updates refs, config,
+  # or the worktree.
   : > "$GIT_LOG"
   run_fence -C "$FIXTURE_ROOT/repo" hash-object -w --stdin
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -249,7 +252,9 @@ PY_HARNESS
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run_fence -C "$FIXTURE_ROOT/repo" mktag
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(wc -l < "$GIT_LOG" | tr -d ' ')" -eq 12 ]
+  run_fence -C "$FIXTURE_ROOT/repo" merge-tree --write-tree HEAD HEAD
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(wc -l < "$GIT_LOG" | tr -d ' ')" -eq 16 ]
 }
 
 @test "existing directory routes use shell resolution without starting Python" {

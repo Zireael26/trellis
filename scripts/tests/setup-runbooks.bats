@@ -112,7 +112,8 @@ make_policy_source_clone() {
   cp "$REPO_ROOT/core-rules/templates/codex-hooks.local.json" \
     "$root/core-rules/templates/codex-hooks.local.json"
   cp -R "$REPO_ROOT/core-rules/githooks" "$root/core-rules/githooks"
-  # show-config resolves the autonomy slider out of the selected payload.
+  # 1.7.0 show-config no longer resolves autonomy; the deprecated shim still
+  # ships in the payload for 1.6.x CLI compat, so the fixture carries it.
   mkdir -p "$root/core-rules/hooks/lib"
   cp "$REPO_ROOT/core-rules/hooks/lib/autonomy.sh" "$root/core-rules/hooks/lib/autonomy.sh"
   # doctor's guard-registration row reads native baseline arming through the
@@ -166,12 +167,12 @@ publish_release() {
 # untouched.
 write_mirror_source_assets() {
   mkdir -p \
-    "$SOURCE_ROOT/core-rules/skills/execute" \
+    "$SOURCE_ROOT/core-rules/skills/spec" \
     "$SOURCE_ROOT/core-rules/skills/herdr-foreman" \
     "$SOURCE_ROOT/core-rules/pi/extensions" \
     "$SOURCE_ROOT/core-rules/pi/agents"
-  printf '# fixture published builder skill\n' \
-    > "$SOURCE_ROOT/core-rules/skills/execute/SKILL.md"
+  printf '# fixture published spec skill\n' \
+    > "$SOURCE_ROOT/core-rules/skills/spec/SKILL.md"
   printf '# fixture private orchestration skill\n' \
     > "$SOURCE_ROOT/core-rules/skills/herdr-foreman/SKILL.md"
   printf '# fixture published pi extension\n' \
@@ -849,7 +850,7 @@ EOF
   [ "$(cat "$TEMPLATE_DIR/core-rules/VERSION")" = "$MIRROR_RELEASE" ]
   [ -f "$TEMPLATE_DIR/trellis.config.json" ]
   [ -f "$TEMPLATE_DIR/scripts/trellis" ]
-  [ -f "$TEMPLATE_DIR/core-rules/skills/execute/SKILL.md" ]
+  [ -f "$TEMPLATE_DIR/core-rules/skills/spec/SKILL.md" ]
   [ -f "$TEMPLATE_DIR/core-rules/pi/extensions/trellis.md" ]
 
   # "Excludes machine-local Trellis configuration, registry, release,
@@ -1141,6 +1142,66 @@ EOF
   wait_for_postjob > "$SANDBOX/wait.out" 2>&1 || rc=$?
   [ "$rc" -eq 1 ] && [ "$probes" -eq 1 ]
   grep -Fq 'attach postjob did not finish within 900 s' "$SANDBOX/wait.out"
+}
+
+@test "onboarding runbooks list antigravity beside claude, codex and pi, with its render and hooks" {
+  local doc stale
+  # antigravity is a first-class attach selector: every current-facing
+  # onboarding/setup list that names the other harnesses names it too,
+  # with its attach flag.
+  for doc in AGENT_ONBOARD_PROJECT.md AGENT_SETUP.md AGENT_UPGRADE.md AGENT_PI_SETUP.md README.md; do
+    grep -Fq -- '--harness antigravity' "$REPO_ROOT/$doc" || { echo "$doc does not list --harness antigravity"; return 1; }
+  done
+  grep -Fq 'claude|codex|pi|antigravity' "$REPO_ROOT/engineering-process.md" || { echo "engineering-process.md does not list antigravity in the attach selector"; return 1; }
+  # The runbooks document what the antigravity selection renders and the
+  # hooks it registers, not just the flag.
+  for doc in AGENT_ONBOARD_PROJECT.md AGENT_SETUP.md README.md; do
+    grep -Fq '.agents/hooks.json' "$REPO_ROOT/$doc" || { echo "$doc does not document the antigravity hooks render"; return 1; }
+    grep -Fq 'PreInvocation' "$REPO_ROOT/$doc" || { echo "$doc does not document the antigravity hook events"; return 1; }
+  done
+  # Every attach/onboard command block, not just the file as a whole, must
+  # carry the flag: one block keeping it while a sibling block drops it is
+  # exactly the drift a whole-file grep cannot see.
+  for doc in AGENT_ONBOARD_PROJECT.md AGENT_SETUP.md AGENT_UPGRADE.md README.md; do
+    awk '
+      /^```bash/ { in_block = 1; pending = 0; have = 0; next }
+      /^```/ {
+        if (in_block && pending && !have) bad = 1
+        in_block = 0; pending = 0; have = 0; next
+      }
+      in_block && /\$TRELLIS_CLI" (attach|onboard)[[:space:]]/ { pending = 1 }
+      in_block && /\$TRELLIS" (attach|onboard)[[:space:]]/ { pending = 1 }
+      in_block && /--harness antigravity/ { have = 1 }
+      END { exit bad }
+    ' "$REPO_ROOT/$doc" || { echo "$doc has an attach/onboard block without --harness antigravity"; return 1; }
+  done
+  # Lowercase antigravity only (the mirror-lint whole-token rule): no
+  # capitalised spelling of the harness name in the current-facing docs. The
+  # spellings are assembled at run time because the mirror lint rejects them
+  # in this published file too.
+  name=antigravity
+  upper="$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')"
+  for doc in AGENT_ONBOARD_PROJECT.md AGENT_SETUP.md AGENT_UPGRADE.md AGENT_PI_SETUP.md README.md engineering-process.md; do
+    for stale in "A${name#a}" "A${name:1:3}G${name:5}" "$upper"; do
+      if grep -Fq "$stale" "$REPO_ROOT/$doc"; then
+        echo "$doc spells the harness $stale instead of lowercase antigravity"
+        return 1
+      fi
+    done
+  done
+  # Principle 4 names every manifest harness, antigravity included.
+  grep -Fq 'Claude Code, Codex, Pi, and antigravity leaves' "$REPO_ROOT/engineering-process.md" || { echo "engineering-process.md principle 4 omits antigravity leaves"; return 1; }
+  grep -Fq 'Codex, Pi, antigravity, and opencode draw on' "$REPO_ROOT/engineering-process.md" || { echo "engineering-process.md principle 4 omits the shared .agents consumers"; return 1; }
+  # The retired three-harness framing must not creep back into the
+  # onboarding runbooks.
+  for doc in AGENT_ONBOARD_PROJECT.md AGENT_SETUP.md README.md engineering-process.md; do
+    for stale in 'three-harness' 'all-three-harness' 'all three harnesses' 'all three supported harnesses' 'the three attached harnesses'; do
+      if grep -Fq "$stale" "$REPO_ROOT/$doc"; then
+        echo "$doc still carries stale harness framing: $stale"
+        return 1
+      fi
+    done
+  done
 }
 
 @test "postjob status wait does not let a failed sibling bypass a running receipt" {

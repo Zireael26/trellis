@@ -17,13 +17,50 @@ MSG_FILE="$1"
 HEADER="$(grep -vE '^[[:space:]]*#' "$MSG_FILE" | grep -vE '^[[:space:]]*$' | head -n 1)"
 [ -n "$HEADER" ] || exit 0
 
-# The root rule "no Co-authored-by: Claude or
-# Generated with Claude Code footers" as a check. Comment lines and anything
-# under a scissors line are not part of the message. Both footers must open
-# their line (after any bullet or emoji), so prose that names them passes.
-if awk '/^# -+ >8 -+$/{exit} /^[[:space:]]*#/{next} {print}' "$MSG_FILE" \
-  | grep -qiE '^[[:space:]]*co-authored-by:.*(claude|noreply@anthropic\.com)|^[[:space:]]*([^[:alnum:][:space:]]+[[:space:]]*)*generated with \[?claude code'; then
-  echo "[commit-msg] AI attribution footer found (Co-authored-by: Claude or Generated with Claude Code); Trellis commits carry none." >&2
+# No AI attribution (owner rule). The whole message is checked, comment lines
+# included: `git commit -m` keeps "#" lines (cleanup=whitespace). Only Git's
+# own verbose scissors block (the scissors line followed by "Do not modify or
+# remove the line above.") ends the message.
+# AI attribution, normalised first: NFKC, format characters (zero-width and
+# the like) dropped, Unicode dashes folded to "-", inline HTML tags and the
+# Markdown wrappers (asterisk, underscore, tilde, backtick, quotes, brackets,
+# parentheses) turned into spaces, whitespace collapsed, casefolded. python3
+# does this; without it a sed pass handles the ASCII part only. The forms then
+# match where they open a line (after any bullet, emoji or punctuation): a
+# Co-authored-by naming an AI or a bot, an AI or agent session line,
+# "Generated/written/... with/by <AI or agent>" (vendor words such as github
+# or google may come between), or a robot-emoji footer. Names match as whole
+# words, with an optional version or code/bot/agent suffix (claude3.5, gpt4,
+# claudecode, cursorbot).
+AI_NORM_PY='
+import re, sys, unicodedata
+dash = dict.fromkeys(map(ord, "‐‑‒–—―−﹘﹣－"), "-")
+tag = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(\s[^<>@]*)?/?>")
+wrap = re.compile(r"[*_~\x60\x22\x27()\[\]]")
+for raw in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    text = unicodedata.normalize("NFKC", raw)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf").translate(dash)
+    text = wrap.sub(" ", tag.sub(" ", text))
+    print(re.sub(r"\s+", " ", text).strip().casefold())
+'
+AI_LEAD='^[^[:alnum:]]*'
+AI_NAME='(claude|anthropic|codex|openai|chatgpt|gpt|gemini|google[ -]?ai|copilot|cursor|cursoragent|muse|meta[ -]?ai|llama|aider|windsurf|codeium|amazon[ -]?q)(code|bot|agent|[0-9][0-9.]*)?'
+AI_RE="${AI_LEAD}co[ -]?authored[ -]?by ?:(.*[^[:alnum:]])?(${AI_NAME}|bot|ai[ -]?(agent|assistant))([^[:alnum:]]|$)"
+AI_RE="${AI_RE}|${AI_LEAD}co[ -]?authored[ -]?by ?:.*@(anthropic|openai)\.com"
+AI_RE="${AI_RE}|${AI_LEAD}(${AI_NAME}|ai|agent)[ -]?session ?:"
+AI_RE="${AI_RE}|${AI_LEAD}(generated|written|created|authored|produced|coded|drafted|built|made)( [a-z]+ly)? (with|by|using|via) ((the|an?|help|of|github|google|anthropic|openai|meta|amazon|microsoft|my|our|s) )*[^[:alnum:]]*(${AI_NAME}|ai|llm|agent|bot)([^[:alnum:]]|$)"
+AI_RE="${AI_RE}|${AI_LEAD}🤖"
+AI_TEXT="$(awk '{ l[NR] = $0 } END { for (i = 1; i <= NR; i++) { if (l[i] == "# ------------------------ >8 ------------------------" && l[i + 1] == "# Do not modify or remove the line above.") break; print l[i] } }' "$MSG_FILE")"
+if command -v python3 >/dev/null 2>&1; then
+  AI_NORM="$(printf '%s\n' "$AI_TEXT" | python3 -I -c "$AI_NORM_PY")"
+else
+  AI_NORM="$(printf '%s\n' "$AI_TEXT" | sed -E -e 's#</?[A-Za-z][A-Za-z0-9-]*([[:space:]][^<>@]*)?/?>#  #g' | tr -d '\r' | tr '*_~"()\133\135\140\047\t' ' ' | tr -s ' ' | sed -e 's/^ //' -e 's/ $//' | tr '[:upper:]' '[:lower:]')"
+fi
+AI_HIT="$(printf '%s\n' "$AI_NORM" | grep -nE -- "$AI_RE" || true)"
+if [ -n "$AI_HIT" ]; then
+  AI_HIT="$(printf '%s\n' "$AI_HIT" | head -n 1)"
+  echo "[commit-msg] AI attribution found; Trellis commits carry none (no AI or bot Co-authored-by, session line, Generated/written-by-AI line or robot-emoji footer)." >&2
+  echo "  line: $(printf '%s\n' "$AI_TEXT" | sed -n "${AI_HIT%%:*}p")" >&2
   exit 1
 fi
 
@@ -74,12 +111,6 @@ case "$HEADER" in
     if generated_header_allowed; then exit 0; fi ;;
 esac
 
-# commitlint remains authoritative for ordinary authored headers. Its default
-# text-only ignores cannot override the context check for special headers.
-if [ "$special_header" -eq 0 ] && command -v node >/dev/null 2>&1 && [ -x ./node_modules/.bin/commitlint ]; then
-  exec ./node_modules/.bin/commitlint --edit "$MSG_FILE"
-fi
-
 TYPES='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test|draft|merge'
 
 fail() {
@@ -95,11 +126,18 @@ fail() {
   exit 1
 }
 
+# The 72-character limit holds whether or not commitlint is installed.
+[ "${#HEADER}" -le 72 ] \
+  || fail "header is ${#HEADER} chars; the limit is 72."
+
+# commitlint remains authoritative for ordinary authored headers. Its default
+# text-only ignores cannot override the context check for special headers.
+if [ "$special_header" -eq 0 ] && command -v node >/dev/null 2>&1 && [ -x ./node_modules/.bin/commitlint ]; then
+  exec ./node_modules/.bin/commitlint --edit "$MSG_FILE"
+fi
+
 echo "$HEADER" | grep -qE "^($TYPES)(\([a-z0-9._/-]+\))?!?: .+" \
   || fail "not a conventional commit."
-
-[ "${#HEADER}" -le 100 ] \
-  || fail "header is ${#HEADER} chars; the limit is 100."
 
 SUBJECT="${HEADER#*: }"
 [ -n "$SUBJECT" ] || fail "description is empty."

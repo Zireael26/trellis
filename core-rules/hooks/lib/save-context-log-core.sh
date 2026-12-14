@@ -50,15 +50,44 @@ fi
 # to PROJECT_DIR outside a git repo (no worktree concern there).
 REPO_ROOT=$(_se_repo_root "$PROJECT_DIR")
 
-OUT="${REPO_ROOT}/context-log.md"
+# Per-branch log under the canonical root (spec 087 W10): concurrent
+# worktrees keep their own log, and removing a worktree cannot delete it.
+_SCL_RAW_NAME=$(_se_context_log_raw_name "$PROJECT_DIR")
+_SCL_HASH8=$(_se_context_log_hash8 "$_SCL_RAW_NAME" || printf '00000000')
+OUT="${REPO_ROOT}/.claude/context-log/$(_se_context_log_filename "$_SCL_RAW_NAME")"
+# Never write through a link: a symlinked .claude or .claude/context-log
+# would send the log (and its temp directory) outside the repository.
+_scl_unsafe_dir() {
+  local d
+  for d in "${REPO_ROOT}/.claude" "${OUT%/*}"; do
+    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+if _scl_bad=$(_scl_unsafe_dir); then
+  echo "save-context-log: $_scl_bad is a symlink or not a directory; context log not saved" >&2
+  exit 0
+fi
+mkdir -p "${OUT%/*}" 2>/dev/null || {
+  echo "save-context-log: failed to create context-log directory for $OUT" >&2
+  exit 0
+}
+if _scl_bad=$(_scl_unsafe_dir); then
+  echo "save-context-log: $_scl_bad is a symlink or not a directory; context log not saved" >&2
+  exit 0
+fi
 
 # Stop fires on every turn, and the log only changes when the transcript grew
-# (spec 072 U8). Skip the rewrite when the transcript and context-log.md are
-# exactly as this hook's last write left them; no transcript, no state, or any
-# stat failure writes as before.
+# (spec 072 U8). Skip the rewrite when the transcript and this branch's log
+# are exactly as this hook's last write left them; no transcript, no state,
+# or any stat failure writes as before. The stop-skip state key gains the
+# branch hash, so one branch's skip never suppresses another's write.
 SCL_STATE=""
-if [ "$2" = codex ] && [ -n "$TRANSCRIPT" ] && SCL_STATE=$(_se_turn_state_dir "$PROJECT_DIR"); then
-  SCL_STATE="${SCL_STATE%/turn-baseline/*}/context-log/${SCL_STATE##*/}"
+if [ "$2" = codex ] && [ -n "$TRANSCRIPT" ] && SCL_STATE=$(_se_stop_state_dir "$PROJECT_DIR"); then
+  SCL_STATE="${SCL_STATE%/stop-verify/*}/context-log/${SCL_STATE##*/}-${_SCL_HASH8}"
   if [ -f "$OUT" ] && SCL_KEY=$(_se_stat_lines "s:$TRANSCRIPT" "l:$OUT") \
      && [ "$(cat "$SCL_STATE" 2>/dev/null)" = "$SCL_KEY" ]; then
     exit 0
@@ -117,8 +146,21 @@ _WRITE_FAILED=0
         if [ -z "$_entry" ]; then
           continue
         fi
+        # Porcelain paths are repo-relative ("?? .claude/context-log/…"),
+        # so match the path part too, not only a leading-slash spelling.
+        # A bare collapsed "?? .claude/" (no tracked file under .claude/)
+        # is skipped only when context-log is its only untracked content;
+        # any other untracked file under .claude/ must still be listed.
         case "$_entry" in
-          *context-log.md.tmp.*) continue ;;
+          *" .claude/")
+            if [ -d "$PROJECT_DIR/.claude/context-log" ] \
+               && [ -z "$(find "$PROJECT_DIR/.claude" \( -type f -o -type l \) ! -path "*/context-log/*" 2>/dev/null | head -n 1)" ]; then
+              continue
+            fi
+            ;;
+        esac
+        case "$_entry" in
+          .claude/context-log/*|*context-log.md.tmp.*|*" .claude/context-log/"*|*"/.claude/context-log/"*) continue ;;
         esac
         case "$_prev_status" in
           R*|C*)

@@ -868,22 +868,16 @@ try:
         if not nonempty_string(family) or family == implementer_family:
             reject()
         verdict_families[role] = family
-    if (
-        verdict_families.get("security_reviewer") is not None
-        and verdict_families.get("security_reviewer") == verdict_families.get("reviewer")
-    ):
-        reject()
-    # Spec 052 rules 1 and 2 bind every eligible verdict fallback, not only
-    # the chosen row.
+    # Portable security is filtered only against the producer's family and
+    # may share the bounded reviewer's family, matching the resolver's
+    # portable roster; the machine roster keeps its distinct second
+    # opinion in the resolver itself.
+    # Spec 052 rule 1 binds every eligible verdict fallback, not only the
+    # chosen row.
     for role in SINGLE_VERDICT_ROLES:
         for entry in roles[role]["trail"]:
             family = families.get(entry.get("agent"))
             if not nonempty_string(family) or family == implementer_family:
-                reject()
-            if (
-                role == "security_reviewer"
-                and family == verdict_families.get("reviewer")
-            ):
                 reject()
 
     resolved = roles["refuter"]
@@ -978,18 +972,20 @@ reviewer_model_allowed() {
   [ -n "$model" ] || return 1
   lower="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
   provider="${lower%%/*}"
-  case "$provider" in
-    agy|agy-*|google|google-*|*antigravity*)
-      printf '%s\n' 'code-reviewer: resolved model uses a retired pi route; refusing.' >&2
-      return 1
-      ;;
-  esac
-  case "${lower#*/}" in
-    *gemini*)
-      printf '%s\n' 'code-reviewer: resolved model uses a retired pi route; refusing.' >&2
-      return 1
-      ;;
-  esac
+  if [ "$provider" != "google-ai-ultra" ]; then
+    case "$provider" in
+      agy|agy-*|google|google-*|*antigravity*|openai|openai-*|codex)
+        printf '%s\n' 'code-reviewer: resolved model uses a retired pi route; refusing.' >&2
+        return 1
+        ;;
+    esac
+    case "${lower#*/}" in
+      *gemini*|*gpt-*)
+        printf '%s\n' 'code-reviewer: resolved model uses a retired pi route; refusing.' >&2
+        return 1
+        ;;
+    esac
+  fi
   case "$lower" in
     *claude*|*anthropic*|*opus*)
       printf 'code-reviewer: resolved model "%s" looks Anthropic; refusing.\n' "$model" >&2

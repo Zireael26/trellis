@@ -25,7 +25,7 @@ from urllib.request import urlopen
 DEFAULT_URL = "http://127.0.0.1:6736/v1/limits"
 DEFAULT_TIMEOUT = 10.0
 STALE_AFTER_SECONDS = 90 * 60
-RETIRED_PROVIDER = "antigravity"
+RETIRED_PROVIDERS = frozenset({"antigravity", "codex", "openai", "openai-codex"})
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
@@ -69,8 +69,9 @@ def _fetch(url: str, timeout: float) -> dict | None:
 def _retired_provider(key: object) -> bool:
     if not isinstance(key, str):
         return False
-    provider = key.casefold().partition("@")[0].removeprefix("google-")
-    return provider == RETIRED_PROVIDER
+    raw = key.casefold().partition("@")[0]
+    provider = raw.removeprefix("google-")
+    return raw in RETIRED_PROVIDERS or provider in RETIRED_PROVIDERS
 
 def _active_providers(providers: object) -> dict:
     if not isinstance(providers, dict):

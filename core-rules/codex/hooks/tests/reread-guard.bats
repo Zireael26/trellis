@@ -165,7 +165,7 @@ warn_rows() {
   local dir="$BATS_TEST_TMPDIR/deploy/hooks" event
   mkdir -p "$dir/lib"
   cp "$GUARD" "$dir/reread-guard.sh"
-  cp "$HOOKS_DIR/lib/deps.sh" "$HOOKS_DIR/lib/deps-heavy.sh" "$HOOKS_DIR/lib/autonomy.sh" "$HOOKS_DIR/lib/guard-rules.sh" "$dir/lib/"
+  cp "$HOOKS_DIR/lib/deps.sh" "$HOOKS_DIR/lib/deps-heavy.sh" "$HOOKS_DIR/lib/guard-rules.sh" "$dir/lib/"
   cp "$HOOKS_DIR/../../hooks/lib/reread-guard-core.sh" "$dir/lib/"
   event="$(jq -nc --arg tp "$TP" --arg t "$PROJECT_DIR/new.txt" \
     '{transcript_path:$tp,tool_name:"Write",tool_input:{file_path:$t}}')"

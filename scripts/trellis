@@ -53,6 +53,7 @@ Existing commands:
   reread        Write a short-lived, logged reread-guard override (reread override --session ID --reason WHY)
   heavy         Run a test command in one of the machine's heavy (or --light) slots (--check, --status)
   bench         Measure Trellis hook, lifecycle and gate latency in a sandbox (--suite hooks|lifecycle|gate, --n N)
+  merge         Merge a PR the Trellis way: queue it for the laptop merge queue, or run the full gate (--wait, --status)
 EOF
 }
 
@@ -255,6 +256,7 @@ case "$cmd" in
                   "TRELLIS_BENCH_CALLER_PATH=${TRELLIS_ATTACH_CALLER_PATH-}" \
                   python3 -I "$SCRIPT_DIR/bench/trellis-latency.py" "$@"
                 ;;
+  merge)        shift; exec "$SCRIPT_DIR/trellis-merge.sh" "$@" ;;
   pi-spill-watchdog) shift; exec "$SCRIPT_DIR/pi-spill-watchdog.sh" "$@" ;;
   help|-h|--help) usage ;;
   *)            usage >&2; exit 2 ;;

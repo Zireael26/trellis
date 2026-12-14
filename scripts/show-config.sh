@@ -154,7 +154,9 @@ show_config_note_failure() {
 
 # This is intentionally limited to display-safe tracked policy fields.
 # Machine-local fields remain forbidden because they never authorize local
-# selection, attachment, or autonomy resolution.
+# selection or attachment. Legacy autonomy_default / mandatory_pipeline
+# keys stay usable (1.6.x compat) but are accepted-and-ignored: 1.7.0 has
+# no autonomy level or mandatory pipeline to display.
 show_config_tracked_policy_is_usable() {
   local policy="$1"
   jq -e '
@@ -216,86 +218,6 @@ show_config_registry_matches() {
         and .root == $root
         and .checkout_id == $checkout
         and .worktree_id == $worktree)]'
-}
-
-show_config_valid_autonomy_level() {
-  case "${1:-}" in
-    1|2|3|4|5) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-show_config_preset_has_frontmatter() {
-  local file="$1"
-  awk '
-    NR == 1 {
-      sub(/\r$/, "")
-      if ($0 != "---") exit 1
-      next
-    }
-    {
-      sub(/\r$/, "")
-    }
-    $0 == "---" {
-      valid = 1
-      exit
-    }
-    END {
-      exit(valid ? 0 : 1)
-    }
-  ' "$file" >/dev/null 2>&1
-}
-
-show_config_preset_frontmatter_value() {
-  local file="$1" key="$2"
-  awk -v wanted="$key" '
-    NR == 1 {
-      sub(/\r$/, "")
-      if ($0 != "---") exit
-      in_frontmatter = 1
-      next
-    }
-    in_frontmatter {
-      sub(/\r$/, "")
-      if ($0 == "---") exit
-      line = $0
-      if (line ~ "^[[:space:]]*" wanted ":[[:space:]]*") {
-        sub("^[[:space:]]*" wanted ":[[:space:]]*", "", line)
-        sub(/[[:space:]]*$/, "", line)
-        print line
-        exit
-      }
-    }
-  ' "$file" 2>/dev/null
-}
-
-SHOW_CONFIG_PRESET_ERROR=""
-show_config_validate_active_presets() {
-  local manifest="$1" policy_root="$2" preset preset_file preset_default preset_ceiling
-  SHOW_CONFIG_PRESET_ERROR=""
-  while IFS= read -r preset; do
-    [ -n "$preset" ] || continue
-    preset_file="$policy_root/core-rules/presets/$preset.md"
-    if [ -L "$preset_file" ] || [ ! -f "$preset_file" ]; then
-      SHOW_CONFIG_PRESET_ERROR="active preset $preset is missing from the verified immutable payload"
-      return 1
-    fi
-    if ! show_config_preset_has_frontmatter "$preset_file"; then
-      SHOW_CONFIG_PRESET_ERROR="active preset $preset has malformed frontmatter in the verified immutable payload"
-      return 1
-    fi
-    preset_default="$(show_config_preset_frontmatter_value "$preset_file" autonomy_default)"
-    preset_ceiling="$(show_config_preset_frontmatter_value "$preset_file" autonomy_ceiling)"
-    if [ -n "$preset_default" ] && ! show_config_valid_autonomy_level "$preset_default"; then
-      SHOW_CONFIG_PRESET_ERROR="active preset $preset has an invalid autonomy_default in the verified immutable payload"
-      return 1
-    fi
-    if [ -n "$preset_ceiling" ] && ! show_config_valid_autonomy_level "$preset_ceiling"; then
-      SHOW_CONFIG_PRESET_ERROR="active preset $preset has an invalid autonomy_ceiling in the verified immutable payload"
-      return 1
-    fi
-  done < <(jq -r '.presets[]? | strings' "$manifest" 2>/dev/null)
-  return 0
 }
 
 command -v jq >/dev/null 2>&1 || { echo 'show-config: jq is required' >&2; exit "$TRELLIS_EX_UNAVAILABLE"; }
@@ -460,8 +382,6 @@ echo '=== Tracked portable policy ==='
 if [ -f "$POLICY" ] && [ ! -L "$POLICY" ] && show_config_tracked_policy_is_usable "$POLICY"; then
   printf '  policy file:          %s\n' "$POLICY"
   printf '  harnesses:            %s\n' "$(jq -r '(.harnesses // []) | join(", ")' "$POLICY")"
-  printf '  policy default level: L%s\n' "$(jq -r '.autonomy_default // 3' "$POLICY")"
-  printf '  mandatory pipeline:   %s\n' "$(jq -r '.mandatory_pipeline.enabled // false' "$POLICY")"
 else
   echo '  policy file:          unavailable or invalid'
   show_config_note_failure "$TRELLIS_EX_STATE"
@@ -540,7 +460,6 @@ MANIFEST_PATH=""
 MANIFEST_STATE="not-applicable"
 MANIFEST_PROJECT_ID=""
 MANIFEST_PRESETS=""
-MANIFEST_REGISTRY_CONFLICT=0
 if [ -n "$PROJECT_ROOT" ]; then
   MANIFEST_PATH="$PROJECT_ROOT/.trellis.json"
   if [ -L "$MANIFEST_PATH" ] || { [ -e "$MANIFEST_PATH" ] && [ ! -f "$MANIFEST_PATH" ]; }; then
@@ -567,9 +486,6 @@ CHECKOUT_ID=""
 WORKTREE_ID=""
 ATTACHMENT_ID=""
 ATTACHMENT_RELEASE=""
-ATTACHMENT_RELEASE_PATH=""
-ATTACHMENT_CONTEXT=0
-ATTACHMENT_VALID=0
 
 echo '=== Checkout/worktree context (local registry) ==='
 if [ "$PROJECT_ROOT_STATE" = outside ]; then
@@ -733,12 +649,10 @@ else
 
     if [ "$FLEET" != "$SELECTED_FLEET" ]; then
       REGISTRY_STATE="error"
-      ATTACHMENT_CONTEXT=1
       printf '  registry:              fleet conflict (selected %s, authoritative %s)\n' "$SELECTED_FLEET" "$FLEET"
       printf '  registry move:         detach, then reattach with --fleet %s; current binding remains authoritative\n' "$SELECTED_FLEET"
       show_config_note_failure "$TRELLIS_EX_CONFLICT"
     elif [ "$REGISTRY_STATUS" != "active" ] || [ "$REGISTRY_EXCLUDED" != "false" ]; then
-      ATTACHMENT_CONTEXT=1
       echo '  attachment:            registry status/exclusion does not authorize a local attachment'
       show_config_note_failure "$TRELLIS_EX_STATE"
     else
@@ -766,15 +680,11 @@ else
       if [ "$ATTACHMENT_HEALTH_RC" -eq "$HC_OK" ] &&
          [ "$HC_PORTABLE_ATTACHMENT_STATE" = attached ] &&
          [ -n "$HC_PORTABLE_ATTACHMENT_RELEASE_PATH" ]; then
-        ATTACHMENT_CONTEXT=1
-        ATTACHMENT_VALID=1
-        ATTACHMENT_RELEASE_PATH="$HC_PORTABLE_ATTACHMENT_RELEASE_PATH"
         printf '  attachment:            valid strict local attachment (%s)\n' "$OWNER"
         printf '  attachment release:    %s (verified immutable attachment selection)\n' "$ATTACHMENT_RELEASE"
       elif [ "$HC_PORTABLE_OWNER_STATE" = "missing" ] && [ -z "$ATTACHMENT_ID" ]; then
         echo '  attachment:            no valid local owner record (portable project may be inert)'
       else
-        ATTACHMENT_CONTEXT=1
         printf '  attachment:            invalid local attachment (%s)\n' "${ATTACHMENT_DETAIL:-strict local verification failed}"
         echo '  attachment release:    unavailable (requires exact registry, owner, native surfaces, excludes, and managed hooks)'
         case "$HC_PORTABLE_OWNER_STATE" in
@@ -793,12 +703,10 @@ case "$MANIFEST_STATE" in
     printf '  manifest:              %s/.trellis.json (portable tracked policy)\n' "$PROJECT_ROOT"
     printf '  project ID:            %s\n' "$MANIFEST_PROJECT_ID"
     printf '  presets:               %s\n' "${MANIFEST_PRESETS:-(none)}"
-    printf '  autonomy override:     %s\n' "$(jq -r '.autonomy // "(unset)"' "$MANIFEST_PATH")"
     echo '  machine fields:        absent by schema; fleet/release/paths stay local'
     if [ -n "$REGISTRY_PROJECT" ] && [ "$MANIFEST_PROJECT_ID" != "$REGISTRY_PROJECT" ]; then
       printf '  registry identity:     conflict (manifest project ID %s != registry project %s)\n' \
         "$MANIFEST_PROJECT_ID" "$REGISTRY_PROJECT"
-      MANIFEST_REGISTRY_CONFLICT=1
       show_config_note_failure "$TRELLIS_EX_CONFLICT"
     fi
     ;;
@@ -813,126 +721,6 @@ case "$MANIFEST_STATE" in
     ;;
 esac
 echo
-
-echo '=== Active preset autonomy ==='
-AUTONOMY_READY=0
-AUTONOMY_POLICY_ROOT=""
-AUTONOMY_POLICY_LABEL=""
-AUTONOMY_UNAVAILABLE=""
-if [ "$MANIFEST_STATE" != "valid" ]; then
-  AUTONOMY_UNAVAILABLE='a valid portable project manifest is required'
-elif [ "$MANIFEST_REGISTRY_CONFLICT" -eq 1 ]; then
-  AUTONOMY_UNAVAILABLE='the portable manifest and local registry identify different projects'
-elif [ "$REGISTRY_STATE" = "error" ]; then
-  AUTONOMY_UNAVAILABLE='local registry state is not trustworthy'
-elif [ "$ATTACHMENT_VALID" -eq 1 ]; then
-  AUTONOMY_POLICY_ROOT="$ATTACHMENT_RELEASE_PATH/payload"
-  AUTONOMY_POLICY_LABEL="verified immutable attachment payload $AUTONOMY_POLICY_ROOT"
-elif [ "$ATTACHMENT_CONTEXT" -eq 1 ]; then
-  AUTONOMY_UNAVAILABLE='a local attachment exists but does not pass strict local verification'
-else
-  AUTONOMY_UNAVAILABLE='no exact verified immutable attachment payload is available for autonomy resolution'
-fi
-
-if [ -n "$AUTONOMY_POLICY_ROOT" ]; then
-  AUTONOMY_RESOLVER="$AUTONOMY_POLICY_ROOT/core-rules/hooks/lib/autonomy.sh"
-  # shellcheck disable=SC1090  # AUTONOMY_RESOLVER is resolved at runtime from the verified
-  # payload; a constant path would defeat the point of sourcing the installed release.
-  if [ -L "$AUTONOMY_RESOLVER" ] || [ ! -f "$AUTONOMY_RESOLVER" ]; then
-    AUTONOMY_UNAVAILABLE='the selected immutable payload has no usable autonomy resolver'
-    show_config_note_failure "$TRELLIS_EX_STATE"
-  elif ! show_config_validate_active_presets "$MANIFEST_PATH" "$AUTONOMY_POLICY_ROOT"; then
-    AUTONOMY_UNAVAILABLE="$SHOW_CONFIG_PRESET_ERROR"
-    show_config_note_failure "$TRELLIS_EX_STATE"
-  elif ! . "$AUTONOMY_RESOLVER"; then
-    AUTONOMY_UNAVAILABLE='the selected immutable payload autonomy resolver is malformed'
-    show_config_note_failure "$TRELLIS_EX_STATE"
-  elif ! type _se_resolve_autonomy >/dev/null 2>&1 ||
-       ! type _se_autonomy_frontmatter_value >/dev/null 2>&1 ||
-       ! type _se_valid_autonomy_level >/dev/null 2>&1; then
-    AUTONOMY_UNAVAILABLE='the selected immutable payload autonomy resolver is incomplete'
-    show_config_note_failure "$TRELLIS_EX_STATE"
-  else
-    # Runtime policy and resolver both come from this exact verified payload;
-    # the mutable show-config checkout and configured source are display-only.
-    TRELLIS_ROOT="$AUTONOMY_POLICY_ROOT"
-    export TRELLIS_ROOT
-    if ! _se_resolve_autonomy "$PROJECT_ROOT"; then
-      AUTONOMY_UNAVAILABLE='project autonomy policy is unreadable'
-      show_config_note_failure "$TRELLIS_EX_STATE"
-    else
-    AUTONOMY_READY=1
-
-    printf '  policy source:         %s\n' "$AUTONOMY_POLICY_LABEL"
-    ACTIVE_PRESETS="$(jq -r '.presets[]? | strings' "$MANIFEST_PATH")"
-    if [ -z "$ACTIVE_PRESETS" ]; then
-      echo '  active presets:        (none)'
-    else
-      echo '  active presets:'
-      while IFS= read -r PRESET; do
-        [ -n "$PRESET" ] || continue
-        PRESET_FILE="$AUTONOMY_POLICY_ROOT/core-rules/presets/$PRESET.md"
-        PRESET_DEFAULT="$(_se_autonomy_frontmatter_value "$PRESET_FILE" autonomy_default)"
-        PRESET_CEILING="$(_se_autonomy_frontmatter_value "$PRESET_FILE" autonomy_ceiling)"
-        if [ -n "$PRESET_DEFAULT" ]; then
-          PRESET_DEFAULT_DISPLAY="L$PRESET_DEFAULT"
-        else
-          PRESET_DEFAULT_DISPLAY='(none)'
-        fi
-        if [ -n "$PRESET_CEILING" ]; then
-          PRESET_CEILING_DISPLAY="L$PRESET_CEILING"
-        else
-          PRESET_CEILING_DISPLAY='(none)'
-        fi
-        printf '    %s: default=%s ceiling=%s\n' "$PRESET" "$PRESET_DEFAULT_DISPLAY" "$PRESET_CEILING_DISPLAY"
-      done <<EOF
-$ACTIVE_PRESETS
-EOF
-    fi
-    printf '  effective ceiling:     L%s\n' "$AUTONOMY_CEILING"
-    if [ -n "$AUTONOMY_LIMITING_PRESET" ]; then
-      printf '  limiting preset:       %s\n' "$AUTONOMY_LIMITING_PRESET"
-    else
-      echo '  limiting preset:       (none; hard ceiling L5)'
-    fi
-    fi
-  fi
-fi
-if [ "$AUTONOMY_READY" -ne 1 ]; then
-  printf '  resolution:            unavailable (%s)\n' "$AUTONOMY_UNAVAILABLE"
-fi
-echo
-
-echo '=== Resolved autonomy level (this turn) ==='
-if [ "$AUTONOMY_READY" -eq 1 ]; then
-  SESSION_FILE="$PROJECT_ROOT/.claude/session-autonomy"
-  if [ -f "$SESSION_FILE" ]; then
-    SESSION_OVERRIDE="$(head -1 "$SESSION_FILE" 2>/dev/null | tr -d '[:space:]')"
-    if _se_valid_autonomy_level "$SESSION_OVERRIDE"; then
-      printf '  session override:      L%s (%s)\n' "$SESSION_OVERRIDE" "$SESSION_FILE"
-    else
-      printf '  session override:      invalid (%s; ignored by resolver)\n' "$SESSION_FILE"
-    fi
-  else
-    echo '  session override:      (unset — no /autonomy run yet this session)'
-  fi
-  printf '  requested level:       L%s\n' "$AUTONOMY_REQUESTED_LEVEL"
-  printf '  effective level:       L%s (%s)\n' "$AUTONOMY_LEVEL" "$AUTONOMY_NAME"
-  if [ "$AUTONOMY_CLAMPED" -eq 1 ]; then
-    printf '  clamp:                 requested L%s -> effective L%s (preset %s)\n' \
-      "$AUTONOMY_REQUESTED_LEVEL" "$AUTONOMY_LEVEL" "$AUTONOMY_LIMITING_PRESET"
-  else
-    echo '  clamp:                 not needed'
-  fi
-  printf '  effective ceiling:     L%s\n' "$AUTONOMY_CEILING"
-  if [ -n "$AUTONOMY_LIMITING_PRESET" ]; then
-    printf '  limiting preset:       %s\n' "$AUTONOMY_LIMITING_PRESET"
-  else
-    echo '  limiting preset:       (none; hard ceiling L5)'
-  fi
-else
-  printf '  resolution:            unavailable (%s)\n' "$AUTONOMY_UNAVAILABLE"
-fi
 
 return "$SHOW_CONFIG_EXIT"
 }

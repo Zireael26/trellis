@@ -242,7 +242,7 @@ PY
   # Pi reserves .pi/hooks: attach renders nothing there.
   [ ! -e "$PROJECT/.pi/hooks" ]
   [ ! -L "$PROJECT/.pi/hooks" ]
-  [ -L "$PROJECT/.pi/agents/sol-rw.md" ]
+  [ -L "$PROJECT/.pi/agents/haiku-xhigh.md" ]
   [ ! -e "$PROJECT/.agents/agents" ]
   [ ! -L "$PROJECT/.agents/agents" ]
   [ -L "$PROJECT/AGENTS.md" ]
@@ -267,8 +267,8 @@ PY
   if [ -d "$PROJECT/.pi" ]; then
     [ -z "$(find "$PROJECT/.pi" \( -type l -o -type f \) -print)" ]
   fi
-  [ ! -e "$PROJECT/.agents/agents/sol-rw.md" ]
-  [ ! -L "$PROJECT/.agents/agents/sol-rw.md" ]
+  [ ! -e "$PROJECT/.agents/agents/haiku-xhigh.md" ]
+  [ ! -L "$PROJECT/.agents/agents/haiku-xhigh.md" ]
   [ ! -e "$PROJECT/.agents/rules/trellis.md" ]
   [ ! -L "$PROJECT/.agents/rules/trellis.md" ]
   [ ! -e "$PROJECT/AGENTS.md" ]
@@ -328,7 +328,7 @@ PY
     | any(startswith(".claude/")) and any(startswith(".pi/")) and any(startswith(".agents/")) and any(. == "AGENTS.md")' "$owner" >/dev/null
   [ -L "$PROJECT/.claude/rules/trellis.md" ]
   [ -L "$PROJECT/.pi/extensions/trellis.ts" ]
-  [ -L "$PROJECT/.pi/agents/sol-rw.md" ]
+  [ -L "$PROJECT/.pi/agents/haiku-xhigh.md" ]
   [ ! -e "$PROJECT/.pi/hooks" ]
   [ ! -L "$PROJECT/.pi/hooks" ]
   [ -L "$PROJECT/.agents/rules/trellis.md" ]
@@ -355,7 +355,7 @@ PY
   jq -e 'all(.artifacts[], .pre_existing[]?; (.path | startswith(".pi/")) | not)' "$owner" >/dev/null
   [ -L "$PROJECT/.codex/hooks/lib/action-normalize.sh" ]
   [ ! -L "$PROJECT/.pi/extensions/trellis.ts" ]
-  [ ! -L "$PROJECT/.pi/agents/sol-rw.md" ]
+  [ ! -L "$PROJECT/.pi/agents/haiku-xhigh.md" ]
   [ -L "$PROJECT/.agents/rules/trellis.md" ]
   [ -L "$PROJECT/.trellis/runtime" ]
 }

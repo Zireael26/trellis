@@ -51,6 +51,38 @@ recover_with() {
   assert_detached || { echo "recover by $1 after $2 left attachment state"; false; }
 }
 
+# The managed hooks dir as path, mode and digest lines; empty once it is gone.
+managed_hooks_digest() {
+  local dir entry
+  for dir in "$TRELLIS_HOME/state/git-hooks"/*/; do
+    [ -d "$dir" ] || continue
+    for entry in "$dir"* "$dir".[!.]*; do
+      [ -e "$entry" ] || continue
+      printf '%s %s %s\n' "${entry#"$TRELLIS_HOME/"}" "$(stat -c %a "$entry" 2>/dev/null || stat -f %Lp "$entry")" \
+        "$(detach_journal_sha256 "$entry")"
+    done
+  done
+}
+
+# 1.5.0 cannot finish detaching a 1.7.0 attachment (UPGRADING, 1.7.0, Roll
+# back): it compares each managed shim with the plain body only after its other
+# steps, and the commit-msg shim carries the check. So it exits 3 at the managed
+# hooks with the journal still pending and the hooks dir as it was, and this
+# release's recover finishes the detach.
+base_recover_refuses() {
+  local before
+  before="$(managed_hooks_digest)"
+  [ -n "$before" ] || { echo "after $1: no managed hooks before 1.5.0 ran"; false; }
+  run --separate-stderr "$BASE_ATTACH" recover --home "$TRELLIS_HOME" "$PROJECT"
+  [ "$status" -eq 3 ] || { echo "1.5.0 recover after $1: status $status, stderr: $stderr"; false; }
+  [[ "$stderr" == *"trellis attach: refusing to remove managed hooks: "*" no longer matches the recorded dispatcher; run trellis doctor --fix, then rerun" ]] ||
+    { echo "1.5.0 recover after $1: $stderr"; false; }
+  [ -n "$(detach_journal_path)" ] || { echo "1.5.0 recover after $1 left no journal"; false; }
+  [ "$(managed_hooks_digest)" = "$before" ] || { echo "1.5.0 recover after $1 changed the managed hooks"; false; }
+  recover_with "$NEW_ATTACH" "1.5.0's refusal after $1"
+  [ -z "$(managed_hooks_digest)" ] || { echo "the managed hooks remain after $1"; false; }
+}
+
 # The journal a killed native commit leaves is a valid v1 detach journal.
 assert_v1_journal() {
   local journal
@@ -119,14 +151,14 @@ RENDER_STEPS="attachment_detach_render_stage attachment_detach_render_claim atta
   assert_detached
 }
 
-@test "1.5.0 recovers a journal the native render restore left at every render kill point" {
+@test "1.5.0 stops at the managed hooks of a journal the native render restore left at every render kill point; this release finishes" {
   local point nth
   have_base || skip "1.5.0 ($BASE_REV) is not in this clone"
   for point in $RENDER_STEPS; do
     for nth in 1 2; do
       detach_journal_setup
       kill_detach_at "$point" "$nth"
-      recover_with "$BASE_ATTACH" "native $point #$nth"
+      base_recover_refuses "native $point #$nth"
     done
   done
 }
@@ -157,14 +189,14 @@ RENDER_STEPS="attachment_detach_render_stage attachment_detach_render_claim atta
   done
 }
 
-@test "1.5.0 recovers a journal the native commit left at every kind of step" {
+@test "1.5.0 stops at the managed hooks of a journal the native commit left at every kind of step; this release finishes" {
   local point nth
   have_base || skip "1.5.0 ($BASE_REV) is not in this clone"
   for nth in 1 2; do
     for point in $STEPS; do
       detach_journal_setup
       kill_detach_at "$point" "$nth"
-      recover_with "$BASE_ATTACH" "native $point #$nth"
+      base_recover_refuses "native $point #$nth"
     done
   done
 }
@@ -174,7 +206,7 @@ RENDER_STEPS="attachment_detach_render_stage attachment_detach_render_claim atta
 # the phase-0 preflight refuses that leaf forever. 1.5.1 never leaves that
 # state (owner ruling 2026-11-11, option A); a journal 1.5.0 left in it needs
 # the manual step written in the 1.5.1 detach report, exercised here.
-@test "a kill at the first clear recovers; the 1.5.0 journal stuck there recovers after the manual step" {
+@test "a kill at the first clear recovers, 1.5.0 stopping at the managed hooks; the 1.5.0 journal stuck there recovers after the manual step" {
   local journal first tmp
   kill_detach_at clear 1
   journal="$(detach_journal_path)"
@@ -183,7 +215,7 @@ RENDER_STEPS="attachment_detach_render_stage attachment_detach_render_claim atta
   if have_base; then
     detach_journal_setup
     kill_detach_at clear 1
-    recover_with "$BASE_ATTACH" "native clear #1"
+    base_recover_refuses "native clear #1"
 
     detach_journal_setup
     ATTACH="$BASE_ATTACH" kill_detach_at clear 1

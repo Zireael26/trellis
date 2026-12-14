@@ -243,54 +243,16 @@ PY
   assert_record feature/b main "$M0" manual
 }
 
-@test "new-feature --from creates and records an explicitly stacked branch" {
-  run bash "$FEATURE" stacked --from feature/a
-  [ "$status" -eq 0 ]
-  [ "$(git symbolic-ref --short HEAD)" = feature/stacked ]
-  [ "$(git rev-parse HEAD)" = "$ATIP" ]
-  assert_record feature/stacked feature/a "$ATIP" new-feature
-  [ -f "$REPO/specs/001-stacked/spec.md" ]
-}
-
-@test "new-feature --from bypasses only the default branch guard" {
-  git checkout -qb third main
-  git commit --allow-empty -qm third
-  run bash "$FEATURE" stacked --from=feature/a
-  [ "$status" -eq 0 ]
-  [ "$(git rev-parse HEAD)" = "$ATIP" ]
-  assert_record feature/stacked feature/a "$ATIP" new-feature
-}
-
-@test "new-feature without --from still refuses off main" {
+@test "new-feature scaffolds spec without creating a branch or touching creation records" {
   git checkout -q feature/a
-  run bash "$FEATURE" refused
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"expected main/master"* ]] || false
+  printf 'dirty\n' >> tracked.txt
+  run bash "$FEATURE" one-file-spec
+  [ "$status" -eq 0 ]
   [ "$(git symbolic-ref --short HEAD)" = feature/a ]
-  [ ! -e "$REPO/specs/001-refused" ]
-}
-
-@test "new-feature default creation records main" {
-  run bash "$FEATURE" unstacked
-  [ "$status" -eq 0 ]
-  assert_record feature/unstacked main "$M0" new-feature
-}
-
-@test "new-feature --from preserves a pre-existing record" {
-  git config branch.feature/stacked.trellisParent main
-  git config branch.feature/stacked.trellisBase "$M0"
-  git config branch.feature/stacked.trellisSource manual
-  run bash "$FEATURE" stacked --from feature/a
-  [ "$status" -eq 0 ]
-  assert_record feature/stacked main "$M0" manual
-}
-
-@test "new-feature rejects --from without a parent or with --no-branch" {
-  run bash "$FEATURE" missing --from
+  [ "$(git rev-parse HEAD)" = "$ATIP" ]
+  [ -f "$REPO/specs/001-one-file-spec/spec.md" ]
+  run git config --local --get branch.feature/one-file-spec.trellisParent
+  [ "$status" -eq 1 ]
+  run bash "$FEATURE" bad-flag --from feature/a
   [ "$status" -eq 2 ]
-  [[ "$output" == *"--from requires a parent ref"* ]] || false
-  run bash "$FEATURE" conflicting --from feature/a --no-branch
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"--from cannot be combined with --no-branch"* ]] || false
-  [ "$(git symbolic-ref --short HEAD)" = main ]
 }

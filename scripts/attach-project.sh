@@ -3902,7 +3902,7 @@ attach_hooks_create() {
   }
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous") || {
+    shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous" "$payload") || {
       rc=$?
       rm -rf "$temporary"
       return "$TRELLIS_EX_STATE"
@@ -3926,24 +3926,33 @@ attach_hooks_create() {
 }
 # Replace only a digest-pinned released shim. Swap leaves the old inode in the
 # stage until it has been rechecked, so an unexpected file is never discarded.
-attach_hooks_upgrade_released_shim() (
-  local managed=$1 name=$2 parent_id=$3 entry="$1/$2" stage="" old_id new_id body
-  _attachment_hooks_released_shim_matches "$entry" "$name" || return "$TRELLIS_EX_CONFLICT"
+attach_hooks_upgrade_released_shim() {
+  local body
+  body=$(_attachment_hooks_shim_body_for "$2" recorded "${4:-}") || return "$TRELLIS_EX_STATE"
+  attach_hooks_swap_shim "$1" "$2" "$3" "$body" _attachment_hooks_released_shim_matches "$2"
+}
+
+# attach_hooks_swap_shim MANAGED NAME PARENT_ID BODY GUARD GUARD_ARG: replace
+# MANAGED/NAME, which GUARD PATH GUARD_ARG must accept before and (as the
+# swapped-out inode) after the exchange, with BODY in one rename swap, so the
+# hook is never absent.
+attach_hooks_swap_shim() (
+  local managed=$1 name=$2 parent_id=$3 body=$4 guard=$5 guard_arg=${6:-} entry="$1/$2" stage="" old_id new_id
+  "$guard" "$entry" "$guard_arg" || return "$TRELLIS_EX_CONFLICT"
   old_id=$(_attachment_fs_identity "$entry") || return "$TRELLIS_EX_CONFLICT"
-  body=$(_attachment_hooks_passthrough_shim_body "$name") || return "$TRELLIS_EX_STATE"
   stage=$(mktemp "$managed/.trellis-shim-upgrade.XXXXXX") || return "$TRELLIS_EX_UNAVAILABLE"
   new_id=$(_attachment_fs_identity "$stage") || return "$TRELLIS_EX_CONFLICT"
   trap 'if [ -n "$stage" ] && _attachment_identity_matches "$stage" "$new_id" file; then rm -f "${stage:?}"; fi' EXIT
   chmod 700 "$stage" && printf '%s\n' "$body" > "$stage" || return "$TRELLIS_EX_UNAVAILABLE"
   [ "$(release_store_directory_identity "$managed")" = "$parent_id" ] || return "$TRELLIS_EX_CONFLICT"
   _attachment_identity_matches "$entry" "$old_id" file &&
-    _attachment_hooks_released_shim_matches "$entry" "$name" &&
+    "$guard" "$entry" "$guard_arg" &&
     _attachment_identity_matches "$stage" "$new_id" file &&
     _attachment_hooks_file_matches "$stage" "$body" 700 || return "$TRELLIS_EX_CONFLICT"
   release_store_rename_swap "$stage" "$entry" || return "$?"
   if ! { [ "$(release_store_directory_identity "$managed")" = "$parent_id" ] &&
     _attachment_identity_matches "$stage" "$old_id" file &&
-    _attachment_hooks_released_shim_matches "$stage" "$name" &&
+    "$guard" "$stage" "$guard_arg" &&
     _attachment_identity_matches "$entry" "$new_id" file &&
     _attachment_hooks_file_matches "$entry" "$body" 700; }; then
     # Put an unexpected swapped inode back when our replacement is still there.
@@ -3958,7 +3967,7 @@ attach_hooks_upgrade_released_shim() (
 )
 
 attach_hooks_upgrade_released_shims() {
-  local managed=$1 previous=${2:-} parent_id entry name body
+  local managed=$1 previous=${2:-} payload=${3:-} parent_id entry name body
   # Default hooks dir shims (no recorded predecessor) were never released.
   [ -n "$previous" ] || return 0
   parent_id=$(release_store_directory_identity "$managed") || return "$TRELLIS_EX_CONFLICT"
@@ -3966,15 +3975,15 @@ attach_hooks_upgrade_released_shims() {
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name=${entry##*/}
     _attachment_hooks_is_passthrough_name "$name" || continue
-    body=$(_attachment_hooks_passthrough_shim_body "$name") || return "$TRELLIS_EX_STATE"
+    body=$(_attachment_hooks_shim_body_for "$name" recorded "$payload") || return "$TRELLIS_EX_STATE"
     _attachment_hooks_file_matches "$entry" "$body" 700 && continue
-    attach_hooks_upgrade_released_shim "$managed" "$name" "$parent_id" || return "$?"
+    attach_hooks_upgrade_released_shim "$managed" "$name" "$parent_id" "$payload" || return "$?"
   done
 }
 
 attach_hooks_recreate_missing_dispatchers() {
   local managed="$1" previous="$2" payload="$3" source="$4" manifest="$5" root="$6"
-  local entry base missing=false dispatcher_missing=false shim_stale=false shim_legacy=false post_checkout pre_push managed_dev_ino current_dev_ino expected_shims name shim_body
+  local entry base missing=false dispatcher_missing=false shim_stale=false shim_legacy=false commit_msg_legacy=false post_checkout pre_push managed_dev_ino current_dev_ino expected_shims name shim_body
   [ -n "${root:-}" ] || return "$TRELLIS_EX_CONFLICT"
   [ -d "$managed" ] && [ ! -L "$managed" ] || return "$TRELLIS_EX_CONFLICT"
   _attachment_canonical_dir "$managed" || return "$TRELLIS_EX_CONFLICT"
@@ -4013,8 +4022,13 @@ attach_hooks_recreate_missing_dispatchers() {
     if [ ! -e "$managed/$name" ] && [ ! -L "$managed/$name" ]; then
       missing=true
     else
-      shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous") || return "$TRELLIS_EX_STATE"
+      shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous" "$payload") || return "$TRELLIS_EX_STATE"
       if ! _attachment_hooks_file_matches "$managed/$name" "$shim_body" 700; then
+        # A commit-msg shim from before the check is replaced below.
+        if [ "$name" = commit-msg ] && _attachment_hooks_legacy_commit_msg_shim_matches "$managed/$name" "$previous"; then
+          commit_msg_legacy=true
+          continue
+        fi
         # Only a recorded predecessor's shim was ever released.
         [ -n "$previous" ] && _attachment_hooks_released_shim_matches "$managed/$name" "$name" ||
           return "$TRELLIS_EX_CONFLICT"
@@ -4032,10 +4046,11 @@ attach_hooks_recreate_missing_dispatchers() {
     if printf '%s\n' "$expected_shims" | grep -Fxq -- "$base"; then
       continue
     fi
-    _attachment_hooks_shim_matches_for "$managed/$base" "$base" "$previous" || return "$TRELLIS_EX_CONFLICT"
+    _attachment_hooks_shim_matches_for "$managed/$base" "$base" "$previous" "$payload" || return "$TRELLIS_EX_CONFLICT"
     shim_stale=true
   done
-  [ "$missing" = true ] || [ "$shim_stale" = true ] || [ "$shim_legacy" = true ] || return "$TRELLIS_EX_CONFLICT"
+  [ "$missing" = true ] || [ "$shim_stale" = true ] || [ "$shim_legacy" = true ] || [ "$commit_msg_legacy" = true ] ||
+    return "$TRELLIS_EX_CONFLICT"
   managed_dev_ino="$(release_store_directory_identity "$managed")" || return "$TRELLIS_EX_CONFLICT"
   if [ "$dispatcher_missing" = true ]; then
     [ -x /usr/bin/python3 ] || return "$TRELLIS_EX_UNAVAILABLE"
@@ -4181,8 +4196,14 @@ PY
   fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
+    if [ "$name" = commit-msg ] && [ "$commit_msg_legacy" = true ]; then
+      shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous" "$payload") || return "$TRELLIS_EX_STATE"
+      attach_hooks_swap_shim "$managed" "$name" "$managed_dev_ino" "$shim_body" \
+        _attachment_hooks_legacy_commit_msg_shim_matches "$previous" || return "$?"
+      continue
+    fi
     if [ ! -e "$managed/$name" ] && [ ! -L "$managed/$name" ]; then
-      shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous") || return "$TRELLIS_EX_STATE"
+      shim_body=$(_attachment_hooks_shim_body_for "$name" "$previous" "$payload") || return "$TRELLIS_EX_STATE"
       current_dev_ino="$(release_store_directory_identity "$managed")" || return "$TRELLIS_EX_CONFLICT"
       [ "$current_dev_ino" = "$managed_dev_ino" ] || return "$TRELLIS_EX_CONFLICT"
       attach_hooks_write_file "$managed/$name" "$shim_body" 700 || return "$?"
@@ -4198,12 +4219,12 @@ PY
     if printf '%s\n' "$expected_shims" | grep -Fxq -- "$base"; then
       continue
     fi
-    _attachment_hooks_shim_matches_for "$managed/$base" "$base" "$previous" || return "$TRELLIS_EX_CONFLICT"
+    _attachment_hooks_shim_matches_for "$managed/$base" "$base" "$previous" "$payload" || return "$TRELLIS_EX_CONFLICT"
     current_dev_ino="$(release_store_directory_identity "$managed")" || return "$TRELLIS_EX_CONFLICT"
     [ "$current_dev_ino" = "$managed_dev_ino" ] || return "$TRELLIS_EX_CONFLICT"
     rm -f "$managed/$base" || return "$TRELLIS_EX_UNAVAILABLE"
   done
-  attach_hooks_upgrade_released_shims "$managed" "$previous" || return "$?"
+  attach_hooks_upgrade_released_shims "$managed" "$previous" "$payload" || return "$?"
 }
 
 
@@ -4296,7 +4317,7 @@ attach_hooks_install() {
     if [ "$state_status" -ne 0 ]; then
       attach_hooks_recreate_missing_dispatchers "$managed" "$previous" "$payload" "$source" "$manifest" "$root" || return "$?"
     else
-      attach_hooks_upgrade_released_shims "$managed" "$previous" || return "$?"
+      attach_hooks_upgrade_released_shims "$managed" "$previous" "$payload" || return "$?"
     fi
   fi
   if [ "$current" != "$managed" ]; then

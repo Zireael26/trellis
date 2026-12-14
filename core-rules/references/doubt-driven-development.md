@@ -3,7 +3,7 @@
 A bounded, adversarial self-check applied to a claim before you act on it or
 ship it. Consolidates the adversarial-review spirit that was scattered across
 `advisor` usage, the `orchestrate` adversarial-verify pattern, and the
-`code-review-subagent` into one named loop you can invoke by hand or reference
+fresh-context review into one named loop you can invoke by hand or reference
 from a skill. Folded in from the `addyosmani/agent-skills`
 `doubt-driven-development` skill (2026-07), adapted to Trellis's cross-harness
 setup.
@@ -32,12 +32,13 @@ setup.
 
 ## When to use
 
-- Before acting on a **hard / `critical`** finding (run it through the
-  `code-review-subagent` floor and, where a second-model opinion is wanted,
-  route the review leg to another model per `docs/codex-routing.md` §2).
+- Before acting on a **hard / `critical`** finding (run it through one
+  fresh-context review per change at the final commit — re-review only new
+  commits; three rounds then reconsider — and, where a second-model opinion is
+  wanted, route the review leg to another model per `docs/codex-routing.md` §2).
 - Before shipping a claim whose being-wrong is expensive (a security assertion, a
   "this is backward-compatible", a "the tests prove X").
-- Inside `analyze` / `security-gate` where a verdict must survive an adversary.
+- Inside `security-gate` where a verdict must survive an adversary.
 
 Not for routine low-stakes work — three refutation cycles on a typo fix is
 waste. Reserve it for claims that carry cost.
@@ -72,8 +73,9 @@ cheapest *before* the work rather than after it.
 - **Interview, ordered by architectural impact** (known unknowns). When the agent
   questions you, the questions worth asking are the ones **where your answer
   would change the architecture** — data models, type interfaces, UX flows.
-  Mechanical detail can be decided in-flight. `clarify` and `brainstorming` are
-  the Trellis surfaces; this is the ordering rule they should apply.
+  Mechanical detail can be decided in-flight. Ask these of the user directly
+  (or record them under Open questions in the one-file spec); this is the
+  ordering rule to apply.
 - **Reference over description** (unknown knowns). A working implementation is a
   better spec than English — "this crate has the exact semantics I want; read it
   and reimplement in our language" beats a paragraph describing the semantics.
@@ -96,7 +98,7 @@ treat the agent as a thought partner rather than an executor.
 ## Relationship to other surfaces
 
 - `advisor` — a single stronger-reviewer DOUBT pass over your whole transcript.
-- `code-review-subagent` — the automated DOUBT pass over an edit-heavy diff.
+- One fresh-context review per change — the automated DOUBT pass over a change at its final commit.
 - `source-driven-development` — DOUBT specialized to framework claims (verify
   against official docs).
 

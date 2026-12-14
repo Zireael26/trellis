@@ -18,23 +18,6 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "__TRELLIS_LAUNCHER__",
-            "args": [
-              "hook",
-              "event",
-              "codex",
-              "UserPromptSubmit"
-            ],
-            "timeout": 30
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "matcher": "Read|Write|Edit|MultiEdit|Bash",

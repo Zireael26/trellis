@@ -1,0 +1,32 @@
+# Trellis laptop merge-check watcher systemd user unit template (Spec 087 §6.15 W15).
+# Install to ~/.config/systemd/user/trellis-merge-check-watch.service (replacing
+# __TRELLIS_REPO_ROOT__ with the laptop Trellis checkout or active payload path),
+# then enable with:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now trellis-merge-check-watch.service
+#
+# Toolchain PATH setting & required binaries:
+#   Requires `gh`, `jq`, `git`, `python3`, and `perl` on PATH.
+#   Default PATH includes user-managed toolchains (%h/.local/bin, %h/.local/share/pnpm,
+#   %h/.bun/bin, %h/.cargo/bin) alongside /usr/local/bin:/usr/bin:/bin.
+#   For host-specific toolchain paths (e.g. a pinned nvm Node bin dir, uv, Go, or
+#   alert hooks), place `PATH=...` or `TRELLIS_MERGE_WATCH_ALERT_CMD=...` in
+#   ~/.config/trellis/merge-check-watch.env (loaded via optional EnvironmentFile=-).
+
+[Unit]
+Description=Trellis laptop merge-check watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="PATH=%h/.local/bin:%h/.local/share/pnpm:%h/.bun/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="HUSKY=0"
+EnvironmentFile=-%h/.config/trellis/merge-check-watch.env
+ExecStart=/bin/bash __TRELLIS_REPO_ROOT__/scripts/merge-check-watch.sh --interval 60 --repos-file %h/.config/trellis/merge-check-repos.conf --state-dir %h/.local/state/trellis-merge-check
+Restart=on-failure
+RestartSec=15
+Nice=10
+
+[Install]
+WantedBy=default.target

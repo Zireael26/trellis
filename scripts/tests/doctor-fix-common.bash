@@ -55,8 +55,8 @@ load helpers/doctor-payload-libs
 # shellcheck disable=SC2034
 LIVE_CANON="$(CDPATH='' cd "$REPO_ROOT" && pwd -P)"
 
-CANON_SKILLS="process-gate security-gate aeo-gate clarify spec plan tasks analyze execute brainstorming orchestrate debrief writing wiki-maintain wiki-skill-propose"
-CANON_COMMANDS="primer primer-refresh primer-check explore autonomy surgical"
+CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writing wiki-maintain wiki-skill-propose"
+CANON_COMMANDS="primer primer-refresh primer-check explore autonomy"
 
 setup() {
   SANDBOX="$(mktemp -d)"
@@ -472,7 +472,7 @@ EOF
   printf '# fixture rules\n' > "$repo/core-rules/AGENTS.md"
   printf '# fixture rules\n' > "$repo/core-rules/CLAUDE.md"
   printf -- '---\nname: fixture\ndescription: fixture\n---\n' > "$repo/core-rules/skills/fixture/SKILL.md"
-  for command_name in fixture primer primer-refresh primer-check explore surgical lean-sweep red-team test-cleanup de-slop; do
+  for command_name in fixture primer primer-refresh primer-check explore lean-sweep red-team test-cleanup de-slop; do
     printf '# fixture command %s\n' "$command_name" > "$repo/core-rules/commands/$command_name.md"
   done
   printf '# primer\n' > "$repo/core-rules/commands/templates/primer-index-template.md"

@@ -1,0 +1,24 @@
+# Trellis laptop nightly full-suite systemd user unit template (Spec 087 §6.15 W15).
+# Install next to trellis-merge-check-watch.service as
+# ~/.config/systemd/user/trellis-nightly-suite.service (replacing
+# __TRELLIS_REPO_ROOT__ as for the watcher), with trellis-nightly-suite.timer, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now trellis-nightly-suite.timer
+#
+# Runs scripts/nightly-suite.sh over the watcher's repo list: the full check on
+# each default tip, flake-aware bisect (3 runs per step) on a new failure, and a
+# revert PR on a new branch. It never pushes to a default branch. Same PATH,
+# binaries and optional env file as the watcher unit.
+
+[Unit]
+Description=Trellis laptop nightly full suite
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="PATH=%h/.local/bin:%h/.local/share/pnpm:%h/.bun/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="HUSKY=0"
+EnvironmentFile=-%h/.config/trellis/merge-check-watch.env
+ExecStart=/bin/bash __TRELLIS_REPO_ROOT__/scripts/nightly-suite.sh --repos-file %h/.config/trellis/merge-check-repos.conf --state-dir %h/.local/state/trellis-merge-check --runs 3
+Nice=15

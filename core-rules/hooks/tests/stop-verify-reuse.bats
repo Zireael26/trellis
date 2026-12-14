@@ -126,25 +126,32 @@ hook_for() {
   if [ "$1" = codex ]; then printf '%s' "$CODEX_HOOKS_DIR/stop-verify.sh"; else printf '%s' "$HOOKS_DIR/stop-verify.sh"; fi
 }
 
-# run_stop <claude|codex> [VAR=value...]
+# run_stop <claude|codex> [VAR=value...] — an ordinary Stop: with no
+# last-verified.json yet, one stands for a Stop at HEAD (seed_last_verified),
+# so the uncommitted changes are what the Stop checks.
 run_stop() {
   local hook; hook="$(hook_for "$1")"; shift
+  seed_last_verified
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 \
     FAKE_STATE="$FAKE_STATE" "$@" bash "$hook" <<< '{}'
 }
 
-publish_fixture_baseline() {
-  local h="$1" sid="$2" hook
-  hook="$(hook_for "$h")"
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" \
-    CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
-    bash "${hook%/*}/turn-baseline.sh" <<<"{\"session_id\":\"$sid\"}"
-  [ "$status" -eq 0 ] || { echo "$h prompt failed: $output"; return 1; }
+# point_record_off_history — rewrite last-verified.json so its HEAD is a commit
+# that is not an ancestor of HEAD (as after a rebase or a reset): the commits
+# since that record are then unknown.
+point_record_off_history() {
+  local lv orphan
+  lv="$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)"
+  [ -n "$lv" ] || { echo 'no last-verified.json'; return 1; }
+  orphan="$(git -C "$PROJECT_DIR" commit-tree -m orphan "$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null)")"
+  jq --arg o "$orphan" '.head = $o | .tree_fingerprint = ($o + " " + (.tree_fingerprint | split(" ")[1]))' "$lv" > "$lv.next"
+  chmod 600 "$lv.next" && mv "$lv.next" "$lv"
 }
 
 run_stop_with_session() {
   local h="$1" sid="$2"
+  seed_last_verified
   run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 FAKE_STATE="$FAKE_STATE" \
     bash "$(hook_for "$h")" <<<"{\"session_id\":\"$sid\"}"
@@ -247,70 +254,30 @@ assert_exec_mode_never_reuses() {
   printf '%s' "$output" | jq -e '.systemMessage | test("checks reused, not re-run")' >/dev/null
 }
 
-# Seed a genuinely reusable pass, then poison one session without changing
-# any check/key input. A degraded Stop must run the real checks again.
-assert_degraded_never_reuses_pass() {
-  local h="$1" hooks="$HOOKS_DIR" settings sid='t30-degraded-reuse' state key baseline
-  if [ "$h" = codex ]; then hooks="$CODEX_HOOKS_DIR"; settings="$PROJECT_DIR/.codex/hooks.json"
-  else settings="$PROJECT_DIR/.claude/settings.local.json"; fi
-  mkdir -p "${settings%/*}"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$settings"
-  printf '/%s\n' "${settings#"$PROJECT_DIR"/}" >> "$PROJECT_DIR/.git/info/exclude"
-  seed_ruff
-  publish_fixture_baseline "$h" control-a
-  publish_fixture_baseline "$h" control-b
-  printf '# changed after both prompts\n' >> "$PROJECT_DIR/app.py"
-  run_stop_with_session "$h" control-a
-  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h initial check: $output"; return 1; }
-  run_stop_with_session "$h" control-b
-  [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 1 ] || { echo "$h control pass did not reuse: $output"; return 1; }
-  baseline="$hooks/turn-baseline.sh"
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
-    CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" bash "$baseline" <<<"{\"session_id\":\"$sid\"}"
-  [ "$status" -eq 0 ] || { echo "$h prompt failed: $output"; return 1; }
-  state="$(bash -c 'source "$1"; _se_turn_state_dir "$2"' _ "$hooks/lib/deps.sh" "$PROJECT_DIR")"
-  key="$(bash -c 'source "$1"; _se_state_key "" "$2"' _ "$hooks/lib/deps.sh" "$sid")"
-  mkdir "$state/.nonces.lock"
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} TRELLIS_ROOT="$HOOKS_DIR/../.." PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
-    CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" bash "$baseline" <<<"{\"session_id\":\"$sid\"}"
-  rmdir "$state/.nonces.lock"
-  [ "$status" -eq 0 ] && [ -n "$(find "$state" -name ".poison.$h.$key.*" -print -quit)" ] || { echo "$h failed to poison session: $output"; return 1; }
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
-    CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 FAKE_STATE="$FAKE_STATE" bash "$(hook_for "$h")" <<<"{\"session_id\":\"$sid\"}"
-  [ "$status" -eq 0 ] && ! reused && [ "$(calls ruff)" -eq 2 ] || { echo "$h degraded Stop reused a prior pass: $output; calls=$(calls ruff)"; return 1; }
-  [[ "$output" == *'checks for committed paths deferred to the gate'* ]] || { echo "$output"; return 1; }
-}
-@test "T30 Claude degraded Stop cannot reuse an existing pass" { assert_degraded_never_reuses_pass claude; }
-@test "T30 Codex degraded Stop cannot reuse an existing pass" { assert_degraded_never_reuses_pass codex; }
-
 # A deferral leaves part of the lane unchecked. Beside a successful,
 # cache-eligible check it alone must stop a seeded pass receipt or structural
-# record from being reused, and stop the run from writing either. An unknown
-# turn range defers committed paths without changing the plan or its key.
+# record from being reused, and stop the run from writing either. A record
+# whose HEAD left the history defers committed paths without changing the
+# plan or its key.
 assert_deferral_never_reuses_or_writes_pass() {
-  local h="$1" settings evidence
-  if [ "$h" = codex ]; then settings="$PROJECT_DIR/.codex/hooks.json"
-  else settings="$PROJECT_DIR/.claude/settings.local.json"; fi
-  mkdir -p "${settings%/*}"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' > "$settings"
-  printf '/%s\n' "${settings#"$PROJECT_DIR"/}" >> "$PROJECT_DIR/.git/info/exclude"
+  local h="$1" evidence
   seed_ruff
-  publish_fixture_baseline "$h" seed-a
-  publish_fixture_baseline "$h" seed-b
-  printf '# changed after both prompts\n' >> "$PROJECT_DIR/app.py"
   run_stop_with_session "$h" seed-a
   [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h seed check: $output"; return 1; }
+  printf '# changed after the seed\n' >> "$PROJECT_DIR/app.py"
   run_stop_with_session "$h" seed-b
-  [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 1 ] || { echo "$h seed pass is not reusable: $output"; return 1; }
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] || { echo "$h seed check: $output"; return 1; }
+  run_stop_with_session "$h" seed-c
+  [ "$status" -eq 0 ] && reused && [ "$(calls ruff)" -eq 2 ] || { echo "$h seed pass is not reusable: $output"; return 1; }
   evidence="$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)"
   [ -n "$(receipt_files)" ] && [ -n "$evidence" ] || { echo "$h: no seeded pass or structural record"; return 1; }
+  point_record_off_history
   run_stop_with_session "$h" unknown-turn
-  [ "$status" -eq 0 ] && ! reused && [ "$(calls ruff)" -eq 2 ] || { echo "$h deferred Stop reused the seeded pass: $output"; return 1; }
+  [ "$status" -eq 0 ] && ! reused && [ "$(calls ruff)" -eq 3 ] || { echo "$h deferred Stop reused the seeded pass: $output"; return 1; }
   [[ "$output" == *'checks for committed paths deferred to the gate'* ]] || { echo "$output"; return 1; }
-  # The seeded verified record still matches this tree. With the receipts
-  # gate on, the deferral passes on its own terms (option A, 2026-12-08): it
-  # names the deferral and replaces the record with an unverified deferred
-  # one, never accepting the match.
+  # With the receipts gate on, the deferral passes on its own terms (option A,
+  # 2026-12-08): it names the deferral and replaces the record with an
+  # unverified deferred one.
   [ -f "$evidence" ] || { echo "$h: the seeded structural record is gone"; return 1; }
   run_stop_receipts() {
     run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
@@ -318,16 +285,18 @@ assert_deferral_never_reuses_or_writes_pass() {
       bash "$(hook_for "$h")" <<<"{\"session_id\":\"$1\",\"last_assistant_message\":\"Done.\"}"
   }
   run_stop_receipts unknown-turn-3
-  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 3 ] || { echo "$h: $output; calls=$(calls ruff)"; return 1; }
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 4 ] || { echo "$h: $output; calls=$(calls ruff)"; return 1; }
   [[ "$output" == *'receipt recorded as unverified (deferred to the push gate)'* ]] \
     || { echo "$h deferred Stop accepted the seeded record: $output"; return 1; }
   jq -e '.checks_run == 0 and .unverified == "deferred to the push gate" and .deferred == ["checks for committed paths"]' "$evidence" >/dev/null \
     || { echo "$h: record after the deferral: $(cat "$evidence")"; return 1; }
   # In an empty store, the deferred Stop writes no pass receipt and no
   # verified record: only the unverified deferred one.
-  rm -f "$TRELLIS_HOME/state/stop-receipts/"* "$evidence"
+  rm -f "$TRELLIS_HOME/state/stop-receipts/"*
+  printf '# changed again\n' >> "$PROJECT_DIR/app.py"
+  point_record_off_history
   run_stop_receipts unknown-turn-2
-  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 4 ] || { echo "$h: $output; calls=$(calls ruff)"; return 1; }
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 5 ] || { echo "$h: $output; calls=$(calls ruff)"; return 1; }
   [ -z "$(receipt_files)" ] || { echo "$h deferred Stop wrote a pass receipt"; return 1; }
   jq -e '.checks_run == 0 and .unverified == "deferred to the push gate"' "$evidence" >/dev/null \
     || { echo "$h deferred Stop wrote a verified record: $(cat "$evidence" 2>/dev/null)"; return 1; }
@@ -358,7 +327,7 @@ assert_deferral_never_reuses_or_writes_pass() {
       ! reused || { echo "$layout $h reused a pass: $output"; return 1; }
       [ "$(calls ruff)" -eq "$runs" ] || { echo "$layout $h: ruff ran $(calls ruff) of $runs times"; return 1; }
       [ -z "$(receipt_files)" ] || { echo "$layout $h wrote a pass receipt"; return 1; }
-      [ -z "$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)" ] || { echo "$layout $h wrote a structural record"; return 1; }
+      seed_record_intact || { echo "$layout $h wrote a structural record"; return 1; }
     done
   done
 }
@@ -373,7 +342,7 @@ assert_deferral_never_reuses_or_writes_pass() {
     [ "$status" -eq 0 ] || { echo "$h: $output"; return 1; }
     note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: pytest.' || { echo "$h: $output"; return 1; }
     [ -z "$(receipt_files)" ] || { echo "$h wrote a pass receipt"; return 1; }
-    [ -z "$(find "$PROJECT_DIR/.git" -name last-verified.json -print -quit)" ] || { echo "$h wrote a structural record"; return 1; }
+    seed_record_intact || { echo "$h wrote a structural record"; return 1; }
   done
 }
 
@@ -438,24 +407,6 @@ assert_malformed_hash_never_reuses() {
 }
 @test "malformed sha256sum without shasum cannot reuse (claude)" { assert_malformed_hash_never_reuses claude; }
 @test "malformed sha256sum without shasum cannot reuse (codex)" { assert_malformed_hash_never_reuses codex; }
-
-assert_arming_hint_is_not_inherited_by_checks() {
-  local h="$1"
-  seed_ruff
-  cat > "$FAKE_BIN/ruff" <<'EOF'
-#!/usr/bin/perl
-if (@ARGV && $ARGV[0] eq '--version') { print "ruff 1\n"; exit 0 }
-open(my $f, '>', "$ENV{FAKE_STATE}/arming-env") or die $!;
-print $f exists($ENV{TRELLIS_NATIVE_STOP_ARMING}) ? "present\n" : "absent\n";
-close $f;
-EOF
-  chmod +x "$FAKE_BIN/ruff"
-  run_stop "$h" TRELLIS_NATIVE_STOP_ARMING=unarmed
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ "$(<"$FAKE_STATE/arming-env")" = absent ] || { echo 'native arming hint leaked into check'; return 1; }
-}
-@test "native arming hint does not reach Claude checks" { assert_arming_hint_is_not_inherited_by_checks claude; }
-@test "native arming hint does not reach Codex checks" { assert_arming_hint_is_not_inherited_by_checks codex; }
 
 assert_private_bridge_scratch() {
   local h="$1" dir="$BATS_TEST_TMPDIR/bridge-stop-work"
@@ -620,6 +571,8 @@ EOF
   [ "$status" -eq 2 ]
   [ "$(printf '%s' "$output" | jq -r '.reason')" = "lint (ruff): boom" ]
   [ -z "$(receipt_files)" ]
+  # Not a repeat on the same file set, which would escape (B-ESC).
+  rm -f "$PROJECT_DIR/.claude/.fail-counter"
   run_stop claude
   [ "$status" -eq 2 ]
   [ "$(calls ruff)" -eq 2 ]
@@ -631,6 +584,7 @@ EOF
   printf 3 > "$FAKE_STATE/ruff.exit"
   run_stop codex
   [ "$(printf '%s' "$output" | jq -r '.decision')" = block ]
+  rm -f "$PROJECT_DIR/.codex/.fail-counter"
   run_stop codex
   [ "$(printf '%s' "$output" | jq -r '.decision')" = block ]
   [ "$(calls ruff)" -eq 2 ]
@@ -641,7 +595,7 @@ EOF
 # interrupted pass must not publish a reusable receipt; a subsequent complete
 # check must run, earn one, and then actually be reused.
 assert_interrupted_check_is_not_reused() {
-  local h="$1" hook prompt settings baseline pid i rc started=0
+  local h="$1" hook pid i rc started=0
   seed_ruff
   cat > "$FAKE_BIN/ruff" <<'EOF'
 #!/usr/bin/perl
@@ -655,23 +609,6 @@ unless (-e "$ENV{FAKE_STATE}/allow-finish") {
 EOF
   chmod +x "$FAKE_BIN/ruff"
   hook="$(hook_for "$h")"
-  if [ "$h" = claude ]; then
-    settings=.claude/settings.local.json
-    prompt="$HOOKS_DIR/turn-baseline.sh"
-  else
-    settings=.codex/hooks.json
-    prompt="$CODEX_HOOKS_DIR/turn-baseline.sh"
-  fi
-  mkdir -p "$PROJECT_DIR/${settings%/*}"
-  printf '%s\n' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}' > "$PROJECT_DIR/$settings"
-  printf '/%s\n' "$settings" >> "$PROJECT_DIR/.git/info/exclude"
-  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
-    CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_ROOT="$HOOKS_DIR/../.." bash "$prompt" <<<'{"session_id":"interrupted"}'
-  [ "$status" -eq 0 ] || { echo "$h: prompt failed: $output"; return 1; }
-  baseline="$(find "$TRELLIS_HOME/state/turn-baseline" -type f -name "$h.*")"
-  [ -f "$baseline" ] || { echo "$h: prompt baseline missing"; return 1; }
-  publish_fixture_baseline "$h" retry-after-interrupt
-  publish_fixture_baseline "$h" reuse-after-interrupt
   printf 'changed after prompt\n' >> "$PROJECT_DIR/app.py"
   env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
     CODEX_PROJECT_DIR="$PROJECT_DIR" PROCESS_GATE_NO_RECEIPTS=1 FAKE_STATE="$FAKE_STATE" \
@@ -693,7 +630,6 @@ EOF
   [ "$rc" -eq 143 ] || { echo "$h: interrupted wrapper exit $rc"; return 1; }
   [ "$(calls ruff)" -eq 1 ] || { echo "$h: interrupted check did not run"; return 1; }
   [ -z "$(receipt_files)" ] || { echo "$h: interrupted check wrote a pass receipt"; return 1; }
-  [ ! -e "$baseline" ] || { echo "$h: interrupted check published a carry"; return 1; }
   : > "$FAKE_STATE/allow-finish"
   run_stop_with_session "$h" retry-after-interrupt
   [ "$status" -eq 0 ] || { echo "$h: retry failed: $output"; return 1; }
@@ -1799,7 +1735,7 @@ EOF
   [ -z "$(receipt_files)" ]
 }
 
-# --- incremental fingerprint (turn-baseline / stop-verify) --------------------
+# --- incremental fingerprint (stop-verify) ------------------------------------
 
 fp() { bash -c '. "$1"; _se_tree_fingerprint "$2" "$3"' _ "$HOOKS_DIR/lib/deps.sh" "$PROJECT_DIR" "${1:-}"; }
 
@@ -1880,8 +1816,8 @@ fp() { bash -c '. "$1"; _se_tree_fingerprint "$2" "$3"' _ "$HOOKS_DIR/lib/deps.s
   git -C "$PROJECT_DIR" commit -qm unlink
   mkdir -p "$PROJECT_DIR/.claude"
   # Hook state the hook itself leaves alone, so the link never dangles.
-  printf '1\n' > "$PROJECT_DIR/.claude/spec-gate-audit.log"
-  ln -s .claude/spec-gate-audit.log "$PROJECT_DIR/state-link"
+  printf '1\n' > "$PROJECT_DIR/.claude/session-surgical"
+  ln -s .claude/session-surgical "$PROJECT_DIR/state-link"
   run_stop claude
   run_stop claude
   [ "$(calls ruff)" -eq 6 ] || { echo "a link into hook state the fingerprint leaves out was reused"; false; }
@@ -1995,7 +1931,7 @@ fp() { bash -c '. "$1"; _se_tree_fingerprint "$2" "$3"' _ "$HOOKS_DIR/lib/deps.s
   [ "$status" -eq 0 ]
   [ "$(calls ruff)" -eq 2 ] || { echo "a symlink under a hook-state glob was reused"; false; }
   mv "$PROJECT_DIR/.claude/.review-done-link" "$BATS_TEST_TMPDIR/review-done-link.moved"
-  ln -s "$out/file" "$PROJECT_DIR/.claude/spec-gate-audit.log"
+  ln -s "$out/file" "$PROJECT_DIR/.claude/session-surgical"
   run_stop claude
   run_stop claude
   [ "$(calls ruff)" -eq 4 ] || { echo "a symlink at a literal hook-state path was reused"; false; }
@@ -2018,4 +1954,174 @@ fp() { bash -c '. "$1"; _se_tree_fingerprint "$2" "$3"' _ "$HOOKS_DIR/lib/deps.s
   run_stop claude
   run_stop claude
   [ "$(calls ruff)" -eq 2 ] || { echo "a conflicted tree was reused"; false; }
+}
+
+# --- N-TB: Stop compares HEAD and the tree with last-verified.json ----------
+# The last recorded Stop decision is the only state; there is no prompt
+# baseline. Each case runs on both adapters with the receipts gate on.
+
+run_stop_gate() {
+  local hook; hook="$(hook_for "$1")"; shift
+  rm -f "$PROJECT_DIR/.claude/.fail-counter" "$PROJECT_DIR/.codex/.fail-counter"
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" "$@" bash "$hook" <<< '{"session_id":"ntb"}'
+}
+
+lv_record() { find "$PROJECT_DIR/.git" -name last-verified.json -print -quit; }
+
+# A Python project whose ruff is the only check, committed, clean tree.
+seed_committed_ruff() {
+  seed_ruff
+  git -C "$PROJECT_DIR" add ruff.toml app.py && git -C "$PROJECT_DIR" commit -qm ruff
+}
+
+assert_commit_then_clean_stop_runs_checks() {
+  local h="$1"
+  seed_committed_ruff
+  [ -z "$(lv_record)" ] || { echo "$h: fixture already has a record"; return 1; }
+  # No record: what was committed is unknown, so the Stop cannot pass it
+  # silently; the file-scoped check goes to the push gate, named and recorded.
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [[ "$output" == *'checks for committed paths deferred to the gate'* ]] \
+    || { echo "$h: no-record clean Stop: $output"; return 1; }
+  jq -e '.unverified == "deferred to the push gate" and .tree_clean == true' "$(lv_record)" >/dev/null \
+    || { echo "$h: no deferred record: $(cat "$(lv_record)" 2>/dev/null)"; return 1; }
+  # A verified record exists after a dirty Stop; a committed code change then
+  # leaves the tree clean and is checked from the record's HEAD.
+  echo 'y = 2' > "$PROJECT_DIR/app.py"
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h: dirty Stop: $output"; return 1; }
+  git -C "$PROJECT_DIR" commit -qam 'code'
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] || { echo "$h: commit-then-clean Stop: $output; calls=$(calls ruff)"; return 1; }
+  jq -e --arg head "$(git -C "$PROJECT_DIR" rev-parse HEAD)" '.head == $head and .checks_run > 0' "$(lv_record)" >/dev/null \
+    || { echo "$h: record after the committed change: $(cat "$(lv_record)")"; return 1; }
+}
+@test "N-TB Claude commit-then-Stop on a clean tree runs the checks" { assert_commit_then_clean_stop_runs_checks claude; }
+@test "N-TB Codex commit-then-Stop on a clean tree runs the checks" { assert_commit_then_clean_stop_runs_checks codex; }
+
+assert_verified_dirty_tree_is_not_rerun() {
+  local h="$1"
+  seed_ruff
+  # A Stop at HEAD came before: the dirty tree is what this Stop verifies.
+  seed_last_verified
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h: first Stop: $output"; return 1; }
+  jq -e '.checks_run > 0 and (has("unverified") | not) and .commands != []' "$(lv_record)" >/dev/null || { echo "$h: no verified record"; return 1; }
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h: read-only Stop reran: $output"; return 1; }
+  # An edit made outside any turn is verified once, then reused.
+  echo 'x = 3' > "$PROJECT_DIR/app.py"
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] || { echo "$h: user edit not verified: $output"; return 1; }
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] || { echo "$h: verified user edit reran: $output"; return 1; }
+}
+@test "N-TB Claude a read-only Stop on a verified dirty tree, and after a user edit, verifies once" { assert_verified_dirty_tree_is_not_rerun claude; }
+@test "N-TB Codex a read-only Stop on a verified dirty tree, and after a user edit, verifies once" { assert_verified_dirty_tree_is_not_rerun codex; }
+
+assert_escaped_tree_passes_read_only() {
+  local h="$1"
+  seed_ruff
+  printf 'app.py:1:1: E999\n' > "$FAKE_STATE/ruff.out"
+  printf '1' > "$FAKE_STATE/ruff.exit"
+  run_stop_gate "$h"
+  [ "$status" -eq 2 ] || [[ "$output" == *'"decision":"block"'* ]] || { echo "$h: first failure did not block: $output"; return 1; }
+  # The counter decides the escape: keep it this time.
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" bash "$(hook_for "$h")" <<< '{"session_id":"ntb"}'
+  [ "$status" -eq 0 ] && [[ "$output" == *'escaped after 2 blocks'* ]] || { echo "$h: no escape: $output"; return 1; }
+  jq -e '.unverified == "escaped after 2 blocks"' "$(lv_record)" >/dev/null || { echo "$h: no escaped record"; return 1; }
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] || { echo "$h: read-only Stop after the escape reran or blocked: $output; calls=$(calls ruff)"; return 1; }
+  [[ "$output" == *'recorded this tree as unverified (escaped after 2 blocks'* ]] || { echo "$h: no unverified advisory: $output"; return 1; }
+  jq -e '.unverified == "escaped after 2 blocks"' "$(lv_record)" >/dev/null || { echo "$h: the escape record was replaced"; return 1; }
+}
+@test "N-TB Claude a read-only Stop after an escape passes with the unverified advisory and keeps the record" { assert_escaped_tree_passes_read_only claude; }
+@test "N-TB Codex a read-only Stop after an escape passes with the unverified advisory and keeps the record" { assert_escaped_tree_passes_read_only codex; }
+
+assert_committed_range_classification() {
+  local h="$1"
+  seed_ruff
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h: seed: $output"; return 1; }
+  git -C "$PROJECT_DIR" add ruff.toml app.py && git -C "$PROJECT_DIR" commit -qm ruff
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] || { echo "$h: committed code was not checked: $output"; return 1; }
+  # Doc-only commits since the record's HEAD keep the doc-only skip.
+  printf '# notes\n' > "$PROJECT_DIR/NOTES.md"
+  git -C "$PROJECT_DIR" add NOTES.md && git -C "$PROJECT_DIR" commit -qm notes
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 2 ] && [[ "$output" != *deferred* ]] \
+    || { echo "$h: doc-only commit ran or deferred checks: $output; calls=$(calls ruff)"; return 1; }
+  # A record whose HEAD left the history: the commits since are unknown.
+  point_record_off_history
+  run_stop_gate "$h"
+  [[ "$output" == *'checks for committed paths deferred to the gate'* ]] || { echo "$h: non-ancestor record skipped the checks: $output"; return 1; }
+  jq -e '.unverified == "deferred to the push gate"' "$(lv_record)" >/dev/null || { echo "$h: record: $(cat "$(lv_record)")"; return 1; }
+}
+@test "N-TB Claude doc-only commits keep the doc skip; a non-ancestor record runs the checks" { assert_committed_range_classification claude; }
+@test "N-TB Codex doc-only commits keep the doc skip; a non-ancestor record runs the checks" { assert_committed_range_classification codex; }
+
+@test "N-TB hook state churn does not alter the fingerprint but a real rule edit does" {
+  local before after path
+  before="$(fp)"
+  mkdir -p "$PROJECT_DIR/.claude/.reread-state" "$PROJECT_DIR/.pi/.reread-state"
+  for path in .claude/.fail-counter .claude/.reread-state/turn \
+    .claude/.review-done-123 .claude/session-surgical \
+    .pi/.reread-state/turn; do
+    printf 'first\n' > "$PROJECT_DIR/$path"
+  done
+  after="$(fp)"
+  [ "$after" = "$before" ] || { echo "hook state changed fingerprint"; return 1; }
+  printf 'second\n' > "$PROJECT_DIR/.claude/.reread-state/turn"
+  [ "$(fp)" = "$before" ]
+  printf 'real change\n' > "$PROJECT_DIR/.claude/rules.json"
+  [ "$(fp)" != "$before" ]
+}
+
+assert_docs_only_ignores_mode_bits() {
+  local h="$1" path visible
+  printf '# before\n' > "$PROJECT_DIR/README.md"
+  git -C "$PROJECT_DIR" add README.md && git -C "$PROJECT_DIR" commit -qm readme
+  git -C "$PROJECT_DIR" config core.fileMode false
+  while IFS= read -r -d '' path; do chmod 755 "$PROJECT_DIR/$path"; done < <(git -C "$PROJECT_DIR" ls-files -z)
+  printf '# after\n' > "$PROJECT_DIR/README.md"
+  mkdir -p "$PROJECT_DIR/.claude/.reread-state"
+  printf 'state\n' > "$PROJECT_DIR/.claude/.reread-state/turn"
+  visible="$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=all -- . ':!.claude' ':!.fakebin')"
+  [ "$visible" = ' M README.md' ] || { echo "fixture is not docs-only under Git config: $visible"; return 1; }
+  make_fake_tool ruff
+  printf '' > "$PROJECT_DIR/ruff.toml"
+  printf '/ruff.toml\n' >> "$PROJECT_DIR/.git/info/exclude"
+  run_stop_gate "$h"
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 0 ] || { echo "$h: docs-only Stop: $output; calls=$(calls ruff)"; return 1; }
+  [[ "$output" != *'"decision"'* ]] || { echo "$h: docs-only Stop blocked: $output"; return 1; }
+}
+@test "N-TB Claude docs-only dirt with hook state churn respects core.fileMode false" { assert_docs_only_ignores_mode_bits claude; }
+@test "N-TB Codex docs-only dirt with hook state churn respects core.fileMode false" { assert_docs_only_ignores_mode_bits codex; }
+
+assert_no_record_hook_state_never_hides_committed_code() {
+  local h="$1"
+  seed_committed_ruff
+  # Hook state is not a dirty tree: with no record the committed range stays
+  # unknown and its checks are named and deferred, never passed silently.
+  mkdir -p "$PROJECT_DIR/.codex/.reread-state" "$PROJECT_DIR/.claude/.reread-state"
+  printf '1\n' > "$PROJECT_DIR/.codex/.reread-state/prior.epoch"
+  printf '1\n' > "$PROJECT_DIR/.claude/.reread-state/prior.epoch"
+  run_stop_gate "$h"
+  [[ "$output" == *'checks for committed paths deferred to the gate'* ]] || { echo "$h: hook state hid the commits: $output"; return 1; }
+  jq -e '.unverified == "deferred to the push gate"' "$(lv_record)" >/dev/null || { echo "$h: record: $(cat "$(lv_record)" 2>/dev/null)"; return 1; }
+}
+@test "N-TB Claude with no record, hook state never hides committed code" { assert_no_record_hook_state_never_hides_committed_code claude; }
+@test "N-TB Codex with no record, hook state never hides committed code" { assert_no_record_hook_state_never_hides_committed_code codex; }
+
+@test "N-TB with no record and no checks configured, a clean Stop passes with the no-checks record" {
+  local h
+  for h in claude codex; do
+    rm -f "$(lv_record)"
+    run_stop_gate "$h"
+    [ "$status" -eq 0 ] && [[ "$output" == *'no typecheck/lint/test configured'* ]] || { echo "$h: $output"; return 1; }
+    jq -e '.unverified == "no checks configured"' "$(lv_record)" >/dev/null || { echo "$h: record: $(cat "$(lv_record)" 2>/dev/null)"; return 1; }
+  done
 }

@@ -44,10 +44,35 @@ type GuardRule = {
   id: string; effect: "warn" | "deny"; reason?: string; message?: string;
   message_by_engine?: Partial<Record<RuleEngine, string>>;
   ignore_case?: boolean; match: string[]; unless?: string[]; exempt?: GuardExemption;
+  input?: "unquoted"; loose?: string[]; or_multiline?: true;
 };
 type GuardRules = ReturnType<typeof loadGuardRules>;
 
 const asciiLower = (text: string) => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+
+// The views of a command some rules read (rules/destructive.json "semantics";
+// _gr_unquoted and _gr_loose_of in lib/guard-rules.sh and unquoted_text and
+// loose_text in native proto_rules.rs are the same functions).
+const pctDecode = (text: string) => text.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => {
+  const code = parseInt(hex, 16);
+  return code >= 1 && code <= 127 ? String.fromCharCode(code) : "";
+});
+export const unquotedText = (text: string) =>
+  pctDecode(text.replace(/['"]/g, "")).split("/").filter((piece, index) => !index || (piece !== "" && piece !== ".")).join("/");
+export function looseText(text: string): string {
+  const decoded = text.split("\\").map((piece, index) => {
+    if (!index) return piece;
+    if (piece.startsWith("\n")) return piece.slice(1);
+    const escape = /^(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3})/.exec(piece);
+    if (!escape) return piece;
+    const code = /^[xuU]/.test(escape[1]) ? parseInt(escape[1].slice(1), 16) : parseInt(escape[1], 8);
+    return (code >= 1 && code <= 127 ? String.fromCharCode(code) : "") + piece.slice(escape[1].length);
+  }).join("");
+  const braces = pctDecode(decoded).split("{");
+  return braces.map((piece, index) => index && braces[index - 1].endsWith("$")
+    ? piece.replace(/^[#!]?[A-Za-z0-9_]*(:?[-=+?])?/, "") : piece).join("")
+    .replace(/['"$}]/g, "").replace(/[ \t\n]+/g, " ").replace(/^ | $/g, "");
+}
 
 // Match LF-delimited lines without JS's Unicode case folding or multiline mode.
 // C-locale character classes and all policy patterns stay in the shared JSON.
@@ -95,19 +120,21 @@ export function loadGuardRules(directory = guardRulesDirectory()) {
   const reread = JSON.parse(readFileSync(resolve(directory, "reread.json"), "utf8"));
   checkKeys(destructive, ["schema_version", "guard", "description", "semantics", "rules"]);
   checkKeys(reread, ["schema_version", "guard", "description", "warn_budget", "messages", "edit_failure_markers"]);
-  checkKeys(reread.warn_budget, ["default", "by_level"]);
-  checkKeys(reread.warn_budget.by_level, [], ["1", "2", "3", "4", "5"]);
+  checkKeys(reread.warn_budget, ["default"]);
   checkKeys(reread.messages, ["warn", "block"]);
   checkKeys(reread.edit_failure_markers, ["ignore_case", "pattern"], ["why"]);
   if (destructive.schema_version !== 1 || destructive.guard !== "block-destructive" || !Array.isArray(destructive.rules) || destructive.rules.length === 0
       || reread.schema_version !== 1 || reread.guard !== "reread-guard"
       || !Number.isInteger(reread.warn_budget?.default) || reread.warn_budget.default < 1
-      || !reread.warn_budget.by_level || Object.values(reread.warn_budget.by_level).some(value => !Number.isInteger(value) || Number(value) < 1)
       || typeof reread.messages?.warn !== "string" || typeof reread.messages?.block !== "string"
       || typeof reread.edit_failure_markers?.pattern !== "string") throw new Error("invalid Trellis guard rules");
   const seen = new Set<string>();
   const rules = (destructive.rules as GuardRule[]).map(rule => {
-    checkKeys(rule, ["id", "effect", "match"], ["reason", "message", "message_by_engine", "ignore_case", "unless", "exempt"]);
+    checkKeys(rule, ["id", "effect", "match"], ["reason", "message", "message_by_engine", "ignore_case", "unless", "exempt", "input", "loose", "or_multiline"]);
+    if ((rule.input !== undefined && (rule.input !== "unquoted" || rule.exempt !== undefined))
+        || ((rule.loose !== undefined || rule.or_multiline !== undefined) && (rule.exempt !== undefined || rule.ignore_case || rule.input !== undefined))
+        || (rule.loose !== undefined && (!Array.isArray(rule.loose) || !rule.loose.length || !rule.loose.every(pattern => typeof pattern === "string" && pattern.length > 0)))
+        || (rule.or_multiline !== undefined && rule.or_multiline !== true)) throw new Error("invalid destructive rule view");
     if (typeof rule.id !== "string" || !/^[a-z0-9-]+$/.test(rule.id) || seen.has(rule.id) || !["warn", "deny"].includes(rule.effect)
         || (rule.ignore_case !== undefined && typeof rule.ignore_case !== "boolean") || !Array.isArray(rule.match) || !rule.match.length
         || !rule.match.every(pattern => typeof pattern === "string" && pattern.length > 0)
@@ -119,6 +146,7 @@ export function loadGuardRules(directory = guardRulesDirectory()) {
       ...rule,
       matches: rule.match.map(pattern => rulePattern(pattern, rule.ignore_case)),
       exceptions: (rule.unless ?? []).map(pattern => rulePattern(pattern, rule.ignore_case)),
+      loosePatterns: (rule.loose ?? []).map(pattern => rulePattern(pattern)),
       exemption: rule.exempt !== undefined ? compileExemption(rule.exempt, rule.ignore_case ?? false) : undefined,
     };
   });
@@ -181,12 +209,15 @@ function exemptLines(lines: string[], exempt: ReturnType<typeof compileExemption
 
 export function destructiveMatches(policy: GuardRules, command: string, engine: RuleEngine = "codex") {
   const events: { id: string; effect: "warn" | "deny"; reason: string }[] = [];
+  let loose: string | undefined;
   for (const rule of policy.rules) {
-    let lines = command.split("\n");
+    let lines = (rule.input === "unquoted" ? unquotedText(command) : command).split("\n");
     if (rule.ignore_case) lines = lines.map(asciiLower);
     if (rule.exemption?.engines.includes(engine)) lines = exemptLines(lines, rule.exemption);
-    if (!rule.matches.every(pattern => lines.some(line => pattern.test(line)))
-        || rule.exceptions.some(pattern => lines.some(line => pattern.test(line)))) continue;
+    if (!(rule.matches.every(pattern => lines.some(line => pattern.test(line)))
+          || (rule.or_multiline && lines.filter(line => line).length > 1))
+        || rule.exceptions.some(pattern => lines.some(line => pattern.test(line)))
+        || !rule.loosePatterns.every(pattern => pattern.test(loose ??= looseText(command)))) continue;
     events.push({ id: rule.id, effect: rule.effect, reason: (rule.effect === "deny" ? rule.reason : rule.message_by_engine?.[engine] ?? rule.message)! });
     if (rule.effect === "deny") break;
   }
@@ -229,7 +260,7 @@ function deny(reason: string): Decision {
 }
 
 // Match _se_repo_root's git-common-dir parent without adding a hot-path process.
-function autonomyRoot(root: string): string {
+function commonRepoRoot(root: string): string {
   let candidate = root;
   for (;;) {
     const marker = resolve(candidate, ".git");
@@ -263,52 +294,6 @@ function worktreeRoot(start: string): string | undefined {
     if (parent === candidate) return undefined;
     candidate = parent;
   }
-}
-
-// Port of the shared autonomy resolver, using only project data and runtime presets.
-// Malformed/unreadable state refuses instead of restoring a permissive default.
-export function rereadBudget(root: string, rules: GuardRules): number {
-  const json = (path: string): Record<string, unknown> | undefined => {
-    if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
-    const value: unknown = JSON.parse(readFileSync(path, "utf8"), (key: string, value: unknown, context?: { source?: string }) => {
-      // jq preserves numeric lexemes: 3.0 is not the shell's accepted token 3.
-      if ((key === "autonomy" || key === "autonomy_default") && typeof value === "number") {
-        if (!context?.source) throw new Error("autonomy numeric spelling unavailable");
-        return context.source;
-      }
-      return value;
-    });
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid autonomy policy");
-    return value as Record<string, unknown>;
-  };
-  const valid = (value: unknown): value is number | string => (typeof value === "number" || typeof value === "string") && /^[1-5]$/.test(String(value).replace(/\n+$/, ""));
-  const projectRoot = autonomyRoot(root);
-  const runtime = json(resolve(root, ".trellis/runtime/trellis.config.json"));
-  const canonical = json(resolve(projectRoot, ".trellis.json"));
-  const legacy = json(resolve(projectRoot, ".trellis.config.json"));
-  const project = canonical && "autonomy" in canonical ? canonical : legacy;
-  const presets = canonical && "presets" in canonical ? canonical.presets : legacy?.presets;
-  let level = valid(runtime?.autonomy_default) ? Number(runtime.autonomy_default) : 3;
-  let ceiling = 5;
-  let presetDefault: number | undefined;
-  if (Array.isArray(presets)) for (const preset of presets) {
-    if (typeof preset !== "string" || !/^[A-Za-z0-9._-]+$/.test(preset)) continue;
-    const path = resolve(root, ".trellis/runtime/core-rules/presets", `${preset}.md`);
-    if (!lstatSync(path, { throwIfNoEntry: false })) continue;
-    const frontmatter = (readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? "").replace(/\r$/gm, "");
-    const field = (name: string) => frontmatter.match(new RegExp(`^[ \\t]*${name}:[ \\t]*([^\\r\\n]*?)[ \\t]*$`, "m"))?.[1];
-    const def = field("autonomy_default"), cap = field("autonomy_ceiling");
-    if (presetDefault === undefined && valid(def)) presetDefault = Number(def);
-    if (valid(cap)) ceiling = Math.min(ceiling, Number(cap));
-  }
-  if (!(project && "autonomy" in project) && presetDefault !== undefined) level = presetDefault;
-  if (valid(project?.autonomy)) level = Number(project.autonomy);
-  const sessionPath = resolve(projectRoot, ".claude/session-autonomy");
-  if (lstatSync(sessionPath, { throwIfNoEntry: false })) {
-    const override = readFileSync(sessionPath, "utf8").split(/\r?\n/)[0].replace(/[ \t\r\n\f\v]/g, "");
-    if (valid(override)) level = Number(override);
-  }
-  return rules.reread.warn_budget.by_level[String(Math.min(level, ceiling))] ?? rules.reread.warn_budget.default;
 }
 
 function skillManifestReason(path: string): string | undefined {
@@ -407,7 +392,7 @@ function guardedInode(path: string): "reread-overrides" | "gate-verdicts" | unde
   return (["reread-overrides", "gate-verdicts"] as const).find(directory => holds(resolve(home, "state", directory), 0));
 }
 
-function localPreAction(pi: ExtensionAPI, action: NormalizedAction["action"], cwd: string, root: string, state: ReadState, rules: GuardRules): Decision {
+function localPreAction(pi: ExtensionAPI, action: NormalizedAction["action"], cwd: string, state: ReadState, rules: GuardRules): Decision {
   if (action.tool_name === "powershell") return deny("Trellis PowerShell destructive protection is unavailable; refusing pre-action execution");
   if (action.tool_name === "bash") {
     if (typeof action.input.command !== "string") return deny("Trellis shell command is unavailable; refusing pre-action execution");
@@ -459,9 +444,9 @@ function localPreAction(pi: ExtensionAPI, action: NormalizedAction["action"], cw
     if (!statSync(path).isFile()) return deny("reread-guard: mutation target is not a regular file");
     if (state.known.has(path)) return { schema_version: 1, capability_status: "enforced", decision: "allow" };
     // Native Pi deliberately does not honor an ambient shell override.
-    return rereadDecision(rules, path, state, rereadBudget(root, rules));
+    return rereadDecision(rules, path, state, rules.reread.warn_budget.default);
   } catch {
-    return deny("reread-guard: target or autonomy state is unreadable; refusing mutation");
+    return deny("reread-guard: target state is unreadable; refusing mutation");
   }
 }
 
@@ -806,7 +791,7 @@ const PRETTIER_CONFIGS = [
 
 function formatOnSaveEnabled(cwd: string): boolean {
   let repo = cwd;
-  try { repo = autonomyRoot(cwd); } catch { /* fall back to cwd */ }
+  try { repo = commonRepoRoot(cwd); } catch { /* fall back to cwd */ }
   const seen = new Set<string>();
   for (const name of [".trellis.json", ".trellis.config.json", "trellis.config.json"]) {
     for (const dir of [cwd, repo]) {
@@ -1052,10 +1037,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
   const pendingKey = (epoch: number, ctx: HandlerContext, id: string) => JSON.stringify([epoch, ctx.session_id, ctx.cwd, id]);
   let pendingContext: { identity: string; text: string } | undefined;
   let lifecycleEpoch = 0;
-  // A failed or interrupted prompt must never let an older carry stand in for
-  // this turn. The native verifier treats false as unknown, not as an opt-out.
-  let allowTurnBaseline = false;
-  let baselineAttempt = 0;
   let attemptedAction = false;
   let providerFailedBeforeTools = false;
   let shutdownTask: { identity: string; task: Promise<void> } | undefined;
@@ -1086,8 +1067,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
 
   function resetSession() {
     lifecycleEpoch++;
-    baselineAttempt++;
-    allowTurnBaseline = false;
     attemptedAction = false;
     providerFailedBeforeTools = false;
     shutdownTask = undefined;
@@ -1136,8 +1115,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
       }
     } catch { restored = undefined; }
     completion = restored ?? freshCompletion(binding);
-    // Only an accepted prior completion may have published a usable carry.
-    allowTurnBaseline = completion.status === "accepted";
   }
 
   // Unknown enforcement denies covered actions; a known project-check failure
@@ -1160,7 +1137,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
   }
 
   function blockSettle(event: AgentBeforeSettleEvent, ctx: HandlerContext | undefined, reason: string, unknown: boolean): BoundaryResult {
-    allowTurnBaseline = false;
     const same = completion.status === "blocked" && completion.reason === reason;
     completion = { ...completion, status: "blocked", unknown, reason, noProgress: same ? completion.noProgress + 1 : 0 };
     const canContinue = event.context?.canContinue === true && completion.continuations < MAX_CONTINUATIONS && completion.noProgress < MAX_NO_PROGRESS;
@@ -1184,13 +1160,9 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     // Keep needs_check (or the standing block), never accept or stamp it. Once
     // tools were attempted, the full gate still owns any unfinished work.
     providerFailedBeforeTools = event.outcome === "error" && !attemptedAction;
-    if (providerFailedBeforeTools) {
-      allowTurnBaseline = false;
-      return undefined;
-    }
+    if (providerFailedBeforeTools) return undefined;
     const decision = await dispatch(pi, { schema_version: 1, harness: "pi", phase: "agent_before_settle", ...session(ctx),
       turn_id: `${ctx.session_id}:${completion.turn}`, generation: completion.turn,
-      allow_turn_baseline: allowTurnBaseline,
       can_continue: event.context?.canContinue === true, last_assistant_message: lastAssistantText(event),
       // Pi has no host-reentrant Stop: a continuation this gate requested is a
       // fresh attempt, and reentry would short-circuit the mandatory checks.
@@ -1201,9 +1173,13 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     // Accepted: finalized once here; the native batch already ran stamp-turn
     // only because it accepted. Settled notifications never change this.
     completion = { ...freshCompletion(readBinding(ctx.cwd)), status: "accepted", turn: completion.turn };
-    allowTurnBaseline = true;
     persistCompletion();
-    if (decision.decision === "warn") show(ctx, decision);
+    // A warning's text may be member advice only (stop-verify's B-ESC escape
+    // carries no reason): show it either way.
+    if (decision.decision === "warn") {
+      const note = decision.reason || decision.context;
+      if (note) ctx.notify(note, "warning");
+    }
     return undefined;
   }
 
@@ -1248,7 +1224,7 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     } catch { return { block: true, reason: "Trellis Pi dispatcher is missing or invalid in the attached immutable runtime" }; }
     const state = readState(ctx);
     const envelope: NormalizedAction = { schema_version: 1, harness: "pi", phase: "pre_action", native_event: "tool_call", ...session(ctx), action, result: null };
-    let decision = localPreAction(pi, action, ctx.cwd, root, state, policy);
+    let decision = localPreAction(pi, action, ctx.cwd, state, policy);
     if (decision.decision !== "deny" && action.tool_name === "bash" && mayCreatePr(action.input.command)) {
       const advisory = await dispatch(pi, envelope, ctx);
       decision = { ...advisory, reason: [decision.reason, advisory.reason].filter(Boolean).join("\n") };
@@ -1319,7 +1295,7 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     }
     const action = actionFor(pi, event.cwd, `user-bash:${++userBashSequence}`, "bash", { command: event.command });
     const envelope: NormalizedAction = { schema_version: 1, harness: "pi", phase: "pre_action", native_event: "user_bash", ...session(ctx), cwd: event.cwd, action, result: null };
-    let decision = localPreAction(pi, action, event.cwd, root, readState({ ...ctx, cwd: event.cwd }), policy);
+    let decision = localPreAction(pi, action, event.cwd, readState({ ...ctx, cwd: event.cwd }), policy);
     if (decision.decision !== "deny" && mayCreatePr(event.command)) {
       const advisory = await dispatch(pi, envelope, ctx, event.cwd);
       decision = { ...advisory, reason: [decision.reason, advisory.reason].filter(Boolean).join("\n") };
@@ -1360,34 +1336,6 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
       ctx.ui.notify(reason, "error");
       pi.sendMessage({ customType: "trellis-context", content: reason, display: true });
       return { action: "handled" as const };
-    }
-  });
-
-  // Publish before the user-started run can execute tools. This is a separate
-  // handler so policy assembly remains synchronous; Pi awaits both handlers.
-  // Do not rebaseline a standing failed completion: doing so could launder the
-  // failing tree into a no-edit turn. Retries and custom starts use the carry.
-  pi.on("before_agent_start", async (event, nativeContext) => {
-    if (event.messageType !== "user") return;
-    const attempt = ++baselineAttempt;
-    allowTurnBaseline = false;
-    if (completion.status === "blocked") return;
-    try {
-      const ctx = snapshot(nativeContext), epoch = lifecycleEpoch, identity = lifecycleIdentity(ctx);
-      const decision = await lifecycle("before_agent_start", ctx);
-      if (attempt !== baselineAttempt || epoch !== lifecycleEpoch) return;
-      if (identity && !currentLifecycle(ctx, identity, epoch)) return;
-      if (identity && decision.decision === "allow" && decision.capability_status === "enforced") {
-        allowTurnBaseline = true;
-        return;
-      }
-      const text = `Trellis turn baseline unavailable; Stop will conservatively re-verify: ${decision.reason ?? "publication failed"}`;
-      ctx.notify(text, "warning");
-      return { message: { customType: "trellis-context", content: text, display: false } };
-    } catch (error) {
-      const text = `Trellis turn baseline unavailable; Stop will conservatively re-verify: ${error instanceof Error ? error.message : String(error)}`;
-      try { nativeContext.ui.notify(text, "warning"); } catch { /* retain the model-visible warning */ }
-      return { message: { customType: "trellis-context", content: text, display: false } };
     }
   });
 

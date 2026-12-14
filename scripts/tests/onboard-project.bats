@@ -64,7 +64,6 @@ build_canonical_tree() {
   printf 'x\n' > "$CANON/core-rules/commands/primer-check.md"
   printf 'x\n' > "$CANON/core-rules/commands/explore.md"
   printf 'x\n' > "$CANON/core-rules/commands/autonomy.md"
-  printf 'x\n' > "$CANON/core-rules/commands/surgical.md"
   printf '# primer index template\n' \
     > "$CANON/core-rules/commands/templates/primer-index-template.md"
 }

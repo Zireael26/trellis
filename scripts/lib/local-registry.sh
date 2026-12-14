@@ -3011,6 +3011,7 @@ local_registry_manifest_project_id() {
       and ((has("budget_ceiling_usd") | not) or (.budget_ceiling_usd | type == "number" and . >= 0))
       and ((has("usd_per_mtok") | not) or (.usd_per_mtok | type == "number" and . > 0))
       and ((has("codex_usd_per_mtok") | not) or (.codex_usd_per_mtok | type == "number" and . > 0));
+    # Legacy mandatory_pipeline: accepted-and-ignored since 1.7.0 (no spec gate).
     def pipeline: type == "object" and ((keys_unsorted - ["enabled", "spec_required_diff_lines", "surgical_max_diff_lines"]) | length == 0)
       and ((has("enabled") | not) or (.enabled | type == "boolean"))
       and ((has("spec_required_diff_lines") | not) or (.spec_required_diff_lines | type == "number" and floor == . and . >= 1))
@@ -3038,6 +3039,7 @@ local_registry_manifest_project_id() {
     and .schema_version == 1 and (.project_id | project)
     and ((has("$schema") | not) or (."$schema" | safe))
     and ((has("presets") | not) or (.presets | type == "array" and all(.[]; preset) and ((unique | length) == length)))
+    # Legacy autonomy: accepted-and-ignored since 1.7.0 (valid 1-5 for 1.6.x compat).
     and ((has("autonomy") | not) or (.autonomy | type == "number" and floor == . and . >= 1 and . <= 5))
     and ((has("package_manager") | not) or (.package_manager == "auto" or .package_manager == "pnpm" or .package_manager == "npm" or .package_manager == "bun" or .package_manager == "yarn"))
     and ((has("loop_safety") | not) or (.loop_safety | loop))

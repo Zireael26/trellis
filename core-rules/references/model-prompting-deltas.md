@@ -11,7 +11,7 @@ here, phrased as a rule an agent can apply *without knowing which model it is*.
 
 Claude rows are sourced from Anthropic's Claude-5-generation prompting docs, distilled in
 `docs/research/2026-07-25-claude-5-prompting-corpus.md` and refreshed for 2026-11 (`ai-dev-trends` `2026-11-17`). Rows without a primary
-source say so. GPT-6.2 Sol/Astra and GPT-6.1 Terra guidance was checked against [OpenAI's model guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra). Model capabilities do not establish a performance ranking for Trellis workloads.
+source say so. Model capabilities do not establish a performance ranking for Trellis workloads.
 
 ## Per-model deltas
 
@@ -21,8 +21,6 @@ source say so. GPT-6.2 Sol/Astra and GPT-6.1 Terra guidance was checked against 
 | **Claude Fable 5 / Mythos 5** | Brief instructions beat enumerations — one short instruction steers a whole behavior class. Give the *reason*, not only the request. | **`high` is the default and the Trellis cap** — never `xhigh`; `medium`/`low` for routine. Lower Fable tiers often exceed `xhigh` on prior models. At higher effort it over-gathers and over-tidies — pair with the surgical-scope block. | Single turns run for minutes and autonomous runs for hours: check in **asynchronously** via a scheduled job, never by blocking. Dispatches parallel subagents readily and sustains them dependably; long-lived subagents that keep context across subtasks are the cheap shape. Ground every progress claim against a tool result from the same session. When the user is thinking out loud, the deliverable is the assessment — report and stop. **Never instruct it to echo, transcribe, or explain its internal reasoning as response text** — that trips the `reasoning_extraction` refusal class and falls back to Opus 4.8. Adaptive thinking is the only mode. |
 | **Claude Sonnet 5 / 5.5** | Clear headings, explicit scope, concrete acceptance checks. Apply § Cross-model below. | `high`, for latency-bound interactive helpers only — speed, not cost. Sonnet `xhigh`/`max` cost about what Opus does at a lower score, so never pick Sonnet to save money (`model-routing.md`). | The generation-wide structural facts hold (`budget_tokens` returns 400; adaptive thinking is the recommended mode). Use it where a human waits on time-to-first-token or throughput, not as a cost-saving implementation or review seat; pair with deterministic gates rather than self-critique instructions. |
 | **Claude Haiku 5.5 (and legacy 4.5)** | Direct, single-purpose work orders with explicit output format. | `xhigh` for mechanical units with a deterministic check (search, extraction, classification, log triage) and a context at or under 100K tokens; `max` once if quality dips (`model-routing.md`). Haiku 4.5 takes `budget_tokens` rather than `effort`. | Reach for it on high-volume mechanical fan-out or read-only codebase search where a wrong answer is cheap to catch; do not assign architectural judgment or security verdicts to it. |
-| **GPT-6.2 Sol / Astra & GPT-6.1 Terra** | State the objective, boundaries, expected evidence, and output style. Make user-request precedence over skill guidance explicit; resolve routine choices and persist through authorized work. Audit conflicting instructions before adding more. | Preserve effective effort during migration; move `none`/`minimal` to `low`. The API documents `low`, `medium`, `high`, `xhigh`, `max`; Trellis's direct-dispatch house band remains §3 of `docs/codex-routing.md`. Host-specific modes require runtime verification. | Can plan, implement, browse, and orchestrate when its host exposes those tools. Specify when delegation helps; reuse agents with related context. Calibrate tests to the change and stop repeating passing checks without a reason. Give concise prose guidance explicitly. Strong cross-family reviewer/refuter counterparty for Claude, Muse, and DeepSeek authors. |
-| **Other Codex / GPT models** | Concise work orders: scope, constraints, proof obligation, expected output. Verify the selected model rather than assuming an operator pin. | The direct-dispatch ladder is operator policy in `docs/codex-routing.md` §3. Preserve workload cost and latency roles; do not replace every worker with the flagship. | A selected lane fails visibly; only explicit re-selection changes it. A direct worker's no-collaboration constraint applies to that worker, not to a user-selected Codex orchestrator. |
 
 This table is model-specific: pi can host actively routed provider models through
 workflow/subagent surfaces and therefore does not get a synthetic harness row.
@@ -46,8 +44,8 @@ Two pieces of official guidance look contradictory:
   self-critique"* on long-running tasks.
 
 For those Claude rows, run length and context freshness reconcile the advice.
-Astra's separate guidance is to scope verification to the change and complete
-required checks, then stop unless new evidence justifies more. Across models:
+Across models, scope verification to the change, complete required checks, and
+stop unless new evidence justifies more:
 
 1. **Short run, one context window.** The work you would be checking is still in
    your context. Verify directly against the task's acceptance criteria and
@@ -95,4 +93,4 @@ Refresh this doc whenever the ai-dev-trends weekly digest reports a **new model*
 semi-annual re-verify cadence the frontend references carry. These deltas age
 fast; treat an un-refreshed row as a hypothesis, not a fact.
 
-Last refreshed: `2026-11-18` (`ai-dev-trends` audit + GPT-6.2 Sol/Astra roster cutover — closed Sonnet 5.5, Haiku 5.5, GPT-6.2 Sol/Astra, and GPT-6.1 Terra rows).
+Last refreshed: `2026-12-11` (post-1.6.2 roster cutover — Claude 5/5.5 rows active; pi hosts `google-ai-ultra` Gemini 4, Muse Ember, and OpenCode Go models).

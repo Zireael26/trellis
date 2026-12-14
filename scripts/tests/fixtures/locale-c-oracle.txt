@@ -147,45 +147,6 @@ pg_audit_dir_values() {
   done
 }
 
-resolve_analyze_report() {
-  local spec_dir="$1"
-  local selected=""
-  local highest_round="0"
-  local candidate name suffix round
-  local LC_ALL=C
-
-  if [ -f "$spec_dir/analyze.md" ]; then
-    selected="$spec_dir/analyze.md"
-    highest_round="1"
-  fi
-
-  for candidate in "$spec_dir"/analyze-*.md; do
-    [ -f "$candidate" ] || continue
-    name="${candidate##*/}"
-    suffix="${name#analyze-}"
-    suffix="${suffix%.md}"
-    case "$suffix" in
-      ''|*[!0-9]*) continue ;;
-    esac
-
-    round="$suffix"
-    while [ "${round#0}" != "$round" ]; do
-      round="${round#0}"
-    done
-    [ -n "$round" ] || round="0"
-
-    # Equal-length normalized digit strings compare lexically without integer overflow.
-    # shellcheck disable=SC2071
-    if [ "${#round}" -gt "${#highest_round}" ] \
-      || { [ "${#round}" -eq "${#highest_round}" ] && [[ "$round" > "$highest_round" ]]; }; then
-      selected="$candidate"
-      highest_round="$round"
-    fi
-  done
-
-  [ -n "$selected" ] && printf '%s\n' "$selected"
-}
-
 sg_parse_local_config() {
   local LC_ALL=C line key val n=0
   local re_assign='^([A-Z][A-Z0-9_]*)=(.*)$'

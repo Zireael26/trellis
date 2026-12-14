@@ -44,6 +44,9 @@ REREAD_PATH = "core-rules/hooks/rules/reread.json"
 # Every =~ site in scripts/lib/guard-rules-runtime.bash, in order. Adding a new
 # runtime =~ fails closed until reviewed and registered here.
 CORE_SITES = (
+    # A fixed escape test on at most 9 bytes of one piece.
+    ("_gr_loose_of", "^(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3})", "loose-escape"),
+    ("_gr_loose_m", "$1", "generated-loose"),
     ("_gr_m", "$1", "generated-match"),
     ("_gr_m", "$2", "generated-text"),
     ("_gr_m", "$1", "generated-match"),
@@ -290,9 +293,9 @@ def emitted_calls(text):
             while end < len(text) and (text[end].isalnum() or text[end] == "_"):
                 end += 1
             word = text[pos:end]
-            if word in ("_gr_m", "_gr_exempt"):
+            if word in ("_gr_m", "_gr_exempt", "_gr_loose_m"):
                 args = []
-                for _ in range(2 if word == "_gr_m" else 6):
+                for _ in range({"_gr_m": 2, "_gr_exempt": 6, "_gr_loose_m": 1}[word]):
                     value, end = shell_word(text, end)
                     args.append(value)
                 calls.append((word, tuple(args)))
@@ -388,6 +391,9 @@ def inventory():
             expected_calls.append(("_gr_m", (pat, txt)))
             add_pattern(f"{rid}:unless[{idx}]", "line", pat, icase)
             add_pattern(f"{rid}:unless[{idx}]", "text", txt, icase)
+        for idx, pat in enumerate(rule["loose"]):
+            expected_calls.append(("_gr_loose_m", (pat,)))
+            add_pattern(f"{rid}:loose[{idx}]", "line", pat, icase)
 
     m_pat = reread["markers"]["pattern"]
     m_txt = gen.text_pattern(reread["marker_tokens"])

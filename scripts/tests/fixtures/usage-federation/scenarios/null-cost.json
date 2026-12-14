@@ -28,7 +28,7 @@
     "status": "partial",
     "lanes": [
       {
-        "lane_id": "openai-codex",
+        "lane_id": "google-ai-ultra",
         "spend": {
           "notional_nanos": {
             "status": "unreported",

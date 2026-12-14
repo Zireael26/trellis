@@ -990,6 +990,10 @@ sub _git_identity_fast {
   return undef;
 }
 
+# A probe that completes with a non-identity error (e.g. safe.directory exit
+# 128 or a deleted worktree, as opposed to a timeout or signal) retries for a
+# bounded number of polls before falling back to an unattributed primary.
+my $GATE_IDENTITY_MAX_COMPLETED_FAILURES = 15;
 sub gate_identity {
   my $git_override = test_knob('TRELLIS_HEAVY_TEST_GIT');
   my $identity = (defined $git_override && length $git_override) ? undef : _git_identity_fast();
@@ -999,27 +1003,58 @@ sub gate_identity {
     my $git = (defined $git_override && length $git_override)
       ? $git_override
       : (-x '/usr/bin/git' ? '/usr/bin/git' : '/bin/git');
-    my $out = _pp_exec(16384, $git, 'rev-parse', '--path-format=absolute',
-      '--is-inside-work-tree', '--show-toplevel', '--git-common-dir');
-    return undef unless defined $out && $out =~ m{\Atrue\n(/[\x20-\x7e]+)\n(/[\x20-\x7e]+)\n\z};
+    pipe(my $er, my $ew) or return undef;
+    my $pid = open(my $fh, '-|');
+    if (!defined $pid) {
+      close $er;
+      close $ew;
+      return undef;
+    }
+    if ($pid == 0) {
+      close $er;
+      open(STDERR, '>&', $ew) or POSIX::_exit(127);
+      close $ew;
+      exec {$git} $git, 'rev-parse', '--path-format=absolute',
+        '--is-inside-work-tree', '--show-toplevel', '--git-common-dir' or POSIX::_exit(127);
+    }
+    close $ew;
+    my $out = _pp_slurp($fh, 16384);
+    my $err = _pp_slurp($er, 4096);
+    close $er;
+    $! = 0;
+    my $ok = close($fh);
+    my ($close_errno, $status) = (0 + $!, $?);
+    if (!$ok) {
+      return undef unless $close_errno == 0 && ($status & 127) == 0;
+      # Settle only when LC_ALL=C stderr (or --is-inside-work-tree) confirms
+      # cwd is outside a work tree; unrelated fatal exits (OOM, safe.directory,
+      # I/O) count as completed failures and retry up to the hold-off bound.
+      return 'non-repo' if ($status >> 8) == 128 && ((defined $out && $out =~ /\Afalse\n/)
+        || (defined $err && $err =~ /^fatal: (?:not a git repository\b|this operation must be run in a work tree\b)/im));
+      return 'completed-error';
+    }
+    return defined $out && $out =~ /\Afalse\n/ ? 'non-repo' : 'completed-error'
+      unless defined $out && $out =~ m{\Atrue\n(/[\x20-\x7e]+)\n(/[\x20-\x7e]+)\n\z};
     my ($tree_path, $common_path) = ($1, $2);
     my ($worktree, $common) = (Cwd::abs_path($tree_path), Cwd::abs_path($common_path));
-    return undef unless defined $worktree && defined $common && -d $worktree && -d $common;
-    my @st = stat($common) or return undef;
+    return 'completed-error' unless defined $worktree && defined $common && -d $worktree && -d $common;
+    my @st = stat($common) or return 'completed-error';
     return "$st[0]:$st[1]\n$worktree";
   });
+  return (undef, undef, 1, 0) if defined $identity && $identity eq 'non-repo';
+  return (undef, undef, 0, 1) if defined $identity && $identity eq 'completed-error';
   return unless defined $identity && $identity =~ m{\A([0-9]+:[0-9]+)\n(/[\x20-\x7e]*)\z};
-  return ($1, $2);
+  return ($1, $2, 1, 0);
 }
 
 sub gate_disk_paths {
   my ($worktree) = @_;
-  return undef unless defined $worktree;
+  return (undef, 1) unless defined $worktree;
   my $tmpdir = $caller{TMPDIR} // '/tmp';
   my $scratch = [];
   if (exists $caller{TRELLIS_HEAVY_GATE_SCRATCH_DIRS}) {
     $scratch = eval { JSON::PP->new->utf8->decode($caller{TRELLIS_HEAVY_GATE_SCRATCH_DIRS}) };
-    return undef unless ref($scratch) eq 'ARRAY' && @$scratch <= 16;
+    return (undef, 1) unless ref($scratch) eq 'ARRAY' && @$scratch <= 16;
   }
   my $docker_host = $caller{DOCKER_HOST} // '';
   my $local_sock;
@@ -1029,38 +1064,40 @@ sub gate_disk_paths {
     # TRELLIS_HEAVY_GATE_SCRATCH_DIRS names their backing storage; local
     # unix:/// sockets (e.g. Colima/Docker Desktop injected by pre-push) resolve
     # to their local storage directory so pressure_probe checks its host volume.
-    return undef unless $docker_host =~ m{\Aunix://(/[\x20-\x7e]+)\z};
+    return (undef, 1) unless $docker_host =~ m{\Aunix://(/[\x20-\x7e]+)\z};
     $local_sock = $1;
-    return undef if $local_sock =~ m{/\z};
+    return (undef, 1) if $local_sock =~ m{/\z};
   }
   my $out = _pp_bounded(24000, sub {
     my @extra = @$scratch;
     if (defined $local_sock) {
       my $target = $local_sock;
       if (-e $local_sock || -l $local_sock) {
-        return undef unless -S $local_sock;
+        return 'invalid' unless -S $local_sock;
         $target = Cwd::abs_path($local_sock);
-        return undef unless defined $target && $target =~ m{\A/[\x20-\x7e]+\z};
+        return 'invalid' unless defined $target && $target =~ m{\A/[\x20-\x7e]+\z};
       }
       my $sock_dir = $target;
       $sock_dir =~ s{/[^/]+\z}{};
       $sock_dir = '/' unless length($sock_dir);
       if ($^O eq 'linux' && $sock_dir =~ m{\A/run(?:/|\z)}) {
-        return undef unless -d '/var/lib/docker';
+        return 'invalid' unless -d '/var/lib/docker';
         $sock_dir = '/var/lib/docker';
       }
       push @extra, $sock_dir;
     }
     my @paths;
     for my $path ($worktree, $dir, $tmpdir, @extra) {
-      return undef unless defined $path && !ref($path) && $path =~ m{\A/[\x20-\x7e]*\z} && -d $path;
+      return 'invalid' unless defined $path && !ref($path) && $path =~ m{\A/[\x20-\x7e]*\z} && -d $path;
       my $real = Cwd::abs_path($path);
-      return undef unless defined $real && $real =~ m{\A/[\x20-\x7e]*\z};
+      return 'invalid' unless defined $real && $real =~ m{\A/[\x20-\x7e]*\z};
       push @paths, $real;
     }
-    return join("\n", @paths);
+    return "ok\n" . join("\n", @paths);
   });
-  return defined $out ? [split /\n/, $out] : undef;
+  return (undef, 0) unless defined $out;
+  return (undef, 1) unless $out =~ s/\Aok\n//;
+  return ([split /\n/, $out], 1);
 }
 
 # Process-gate overflow tuning (spec 054 Amendment A3), re-read on every poll
@@ -1236,8 +1273,14 @@ my $problem = prepare_dir();
 fail($EX_CONFIG, $problem) if $problem;
 
 my ($slot, $gate_position, $gate_capped, $admission, @extra_locks);
-my ($repo, $worktree) = $gate ? gate_identity() : ();
-my $gate_paths = $gate ? gate_disk_paths($worktree) : undef;
+my $identity_fail_cap = test_knob('TRELLIS_HEAVY_TEST_IDENTITY_FAIL_CAP');
+$identity_fail_cap = ($identity_fail_cap // '') =~ /\A[1-9][0-9]{0,3}\z/
+  ? 0 + $identity_fail_cap
+  : $GATE_IDENTITY_MAX_COMPLETED_FAILURES;
+my ($repo, $worktree, $repo_settled, $repo_completed_err) = $gate ? gate_identity() : ();
+my $repo_completed_failures = $repo_completed_err ? 1 : 0;
+my ($gate_paths, $paths_settled) = $gate && defined $worktree ? gate_disk_paths($worktree) : ();
+my $identity_probed = 1;
 sub exit_for_signal {
   unlink @published;
   POSIX::_exit(128 + $SIGNUM{$pending});
@@ -1331,7 +1374,12 @@ sub gate_acquire {
     }
   }
   if (!$reason) {
-    my ($repo_lock, $repo_state) = defined $repo ? try_slot('repo', $repo) : ();
+    if ($n->{gate} == 2 && !$repo_settled && $repo_completed_failures < $identity_fail_cap) {
+      ($reason, $detail) = ('probe-unknown', 'repo identity unavailable');
+    } elsif ($n->{gate} == 2 && defined $worktree && !$paths_settled) {
+      ($reason, $detail) = ('probe-unknown', 'disk paths unavailable');
+    }
+    my ($repo_lock, $repo_state) = !$reason && defined $repo ? try_slot('repo', $repo) : ();
     if ($repo_state) {
       ($reason, $detail) = $repo_state eq 'held'
         ? ('same-repo', 'repo already holds a gate')
@@ -1394,6 +1442,14 @@ if (!$nested) {
     exit_for_signal() if $pending;
     my ($n, $why) = read_slots();
     fail($EX_CONFIG, $why) unless $n;
+    if ($gate && !$identity_probed) {
+      if (!$repo_settled) {
+        ($repo, $worktree, $repo_settled, my $completed_err) = gate_identity();
+        $repo_completed_failures++ if $completed_err;
+      }
+      ($gate_paths, $paths_settled) = gate_disk_paths($worktree) if defined $worktree && !$paths_settled;
+    }
+    $identity_probed = 0;
     my ($probe_denial, $probe_detail, $tuning_off);
     if ($gate && $n->{gate} == 2) {
       my $tuning = gate_tuning();

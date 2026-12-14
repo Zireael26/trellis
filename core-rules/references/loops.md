@@ -4,8 +4,8 @@ A selection guide for agent loops. A **loop** is an agent repeating cycles of
 work until a real stop condition is met. Trellis already answers *how any loop
 halts* — `loop-safety.md` is the canonical halting contract (three ceilings, a
 progress-signal catalog, a structured halt report). Pieces of *selection*
-guidance are scattered too — verifiable-goal framing (`CLAUDE.md` § Planning),
-the delegation rule (`CLAUDE.md` § Context management), the
+guidance are scattered too — verifiable-goal framing (`root-detail.md` § Planning),
+the delegation rule (`root-detail.md` § Context management), the
 `orchestrate` pattern catalog. What was missing is a single **unified taxonomy**
 that names the loop types and maps each to a Trellis primitive. This file is
 that. Consult it when a task looks repetitive, scheduled, goal-shaped, or
@@ -32,7 +32,16 @@ not just a turn cap).
 Every loop below **inherits the halting contract**: declare `max_iterations`,
 `no_progress_iterations`, and `budget_ceiling_usd`, halt on any one. Do not
 restate ceilings inline — see `loop-safety.md` § "The three ceilings" and pick a
-signal from its progress-signal catalog.
+signal from its progress-signal catalog. The loop starter records run inputs
+with `scripts/run-state.sh begin <project-root>` **before launching the
+run's session** (a state file under `<TRELLIS_HOME>/state/run/`, because
+the launcher's scrubbed environment cannot carry them to session-start;
+the first session gets its start line only when `begin` preceded its
+launch), and clears them with `scripts/run-state.sh end <project-root>`
+when the run ends or halts. Each iteration also checks the
+resource signals (`loop-safety.md` § "Resource signals"; elapsed time, budget
+against its ceiling, model quota remaining, free disk) and prints them only
+when a threshold trips; the halt report carries all four values.
 
 - **Turn-based** → just a turn. Stop = you judge it done *and* `stop-verify` passes (`stop-verify` blocks a turn whose checks fail). No ceilings to declare; a turn is one iteration.
 - **Goal-based** → the verifiable-goal pattern. Give it a **deterministic** exit criterion — tests passing, a score threshold, a count reaching zero — not a qualitative one, plus a max-turn cap. Where the harness exposes `/goal`, use it (`/goal … stop after N tries`); the portable part is the criterion, not the command. The goal *is* the progress signal.
@@ -63,7 +72,8 @@ default recovery.
 - **Check on a long run asynchronously.** For runs measured in hours, a scheduled
   check-in beats a blocking wait — the orchestrator stays free while the run
   proceeds. Same discipline for subagents: dispatch, keep working, intervene when
-  one goes off track rather than waiting on each in turn.
+  one goes off track rather than waiting on each in turn. Same-family helpers use
+  native subagents and worktrees; hc stays for cross-family and laptop work.
 
 ## Context budget is the operator's readout, not the loop's stop condition
 
@@ -91,8 +101,8 @@ and it is never surfaced to a working agent as a countdown.
 The blog's operating advice maps onto machinery Trellis already ships — reference it, don't duplicate it:
 
 - **Verification** ("don't hand back partially verified work") → `stop-verify` + the push gate (`CLAUDE.md` § Definition of done); prefer **quantitative** checks (tests, scores) an agent can *observe*, over qualitative ones.
-- **Adversarial review** ("use a fresh second agent") → the `code-review-subagent` floor, the **skeptical evaluator** (`orchestrate` references/skeptical-evaluator.md), and cross-model review — beyond a single reviewer.
-- **Encode the fix for all future iterations** → `gotchas.md` + the `propose-rules` hook + the rule-of-three promotion; a fix that only patches one iteration is half-done.
+- **Adversarial review** ("use a fresh second agent") → one fresh-context review per change at the final commit (re-review only new commits; three rounds then reconsider), the **skeptical evaluator** (`orchestrate` references/skeptical-evaluator.md), and cross-model review — beyond a single reviewer.
+- **Encode the fix for all future iterations** → `gotchas.md` + rule promotion (`core-rules/references/rule-governance.md`); a fix that only patches one iteration is half-done.
 - **Budget / stop awareness** → the three ceilings; `budget_ceiling_usd` is dollar-native. The **operator** watches `/usage`, `/workflows`, and `/goal`'s token readout; the running agent honors the declared ceilings and does not reason about its own remaining context (see § Context budget is the operator's readout).
 
 ## Start simplest

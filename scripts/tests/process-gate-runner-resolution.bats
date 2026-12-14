@@ -422,16 +422,15 @@ PY
   done
 }
 
-@test "item8: early spec-gate failure still checks authority and prints restore" {
+@test "item8: early adapter command resetting hooksPath still checks authority and prints restore" {
   install_husky_prepare_fixture
-  mkdir -p "$MAIN/.claude/hooks"
-  printf '#!/bin/bash\npnpm run verify\n' > "$MAIN/.claude/hooks/spec-gate.sh"
+  mkdir -p "$MAIN/.claude/hooks/lib"
+  printf '#!/bin/bash\npnpm run verify\n' > "$MAIN/.claude/hooks/lib/aeo-gate-warn.sh"
   export PNPM_RESET=1 PNPM_EXIT=1
   for hook in "$PRE_PUSH" "$HUSKY_PRE_PUSH"; do
     git -C "$MAIN" config core.hooksPath "$MANAGED_HOOKS"
     run_managed_carrier "$hook"
     assert_hook_authority_failure
-    [[ "$output" == *"spec-gate blocked this push"* ]] || false
     [ "$(cat "$PNPM_CAPTURE")" = '0|<unset>|error' ]
   done
 }

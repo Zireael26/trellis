@@ -165,8 +165,12 @@ EOF
 # --- Context-log injection size sanity ---
 
 @test "M2.1: 5K context-log → injection keeps the full 1200-byte log window" {
-  # Build a 5K context-log.md whose body is line-numbered so we can prove
+  # Build a 5K context log whose body is line-numbered so we can prove
   # the 1200-byte window surfaces meaningful content past the header.
+  # Spec 087 T35: the log is per branch under .claude/context-log/.
+  local log
+  log="$(ctx_log_path "$PROJECT_DIR")"
+  mkdir -p "${log%/*}"
   {
     printf '# Context log\n_Saved: 2026-05-20T00:00:00Z_\n\n'
     i=0
@@ -174,7 +178,7 @@ EOF
       printf 'line %03d body content for read-window verification\n' "$i"
       i=$((i + 1))
     done
-  } > "$PROJECT_DIR/context-log.md"
+  } > "$log"
   ctx="$(extract_ctx "$(run_hook "$HOOK")")"
   [[ "$ctx" == *"context-log.md (previous session)"* ]] || { echo "$ctx"; false; }
   # The whole 1200-byte window must reach the injection. Measure only the log

@@ -28,7 +28,7 @@
     <string>--safe-only</string>
     <string>--dehydrate</string>
     <string>--scopes</string>
-    <string>worktrees,caches,docker,releases,release-tmp,pi,tmp</string>
+    <string>worktrees,caches,docker,releases,release-tmp,pi,tmp,context-logs</string>
   </array>
 
   <key>RunAtLoad</key>

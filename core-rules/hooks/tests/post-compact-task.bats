@@ -6,6 +6,8 @@
 # absent, which previously produced no event at all. Fixtures come from the
 # real accepted task-state primitive; assertions read the real envelope.
 
+load helpers
+
 CLAUDE_HOOKS="$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)"
 CODEX_HOOKS="$(cd "$BATS_TEST_DIRNAME/../../codex/hooks" && pwd -P)"
 CLAUDE_HOOK="$CLAUDE_HOOKS/post-compact-context.sh"
@@ -23,6 +25,13 @@ setup() {
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
   export CODEX_PROJECT_DIR="$PROJECT_DIR"
   export TRELLIS_ROOT="${CLAUDE_HOOKS%/core-rules/hooks}"
+  # Spec 087 T35: the log is per branch under .claude/context-log/.
+  CTX_LOG="$(ctx_log_path "$PROJECT_DIR")"
+}
+
+seed_log() {  # <content>
+  mkdir -p "${CTX_LOG%/*}"
+  printf '%b' "$1" > "$CTX_LOG"
 }
 
 teardown() {
@@ -62,7 +71,7 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
 @test "compact: Claude keeps context-log recovery AND adds the task summary" {
   list_tasks
   capture
-  printf '# Context log\nprevious-session-marker\n' > "$PROJECT_DIR/context-log.md"
+  seed_log '# Context log\nprevious-session-marker\n'
   run bash "$CLAUDE_HOOK" <<<'{"source":"compact"}'
   [ "$status" -eq 0 ]
   [ "$(event_name)" = "SessionStart" ]
@@ -75,7 +84,7 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
 @test "compact: Claude still emits the task summary when context-log.md is absent" {
   list_tasks
   capture
-  [ ! -f "$PROJECT_DIR/context-log.md" ]
+  [ ! -f "$CTX_LOG" ]
   run bash "$CLAUDE_HOOK" <<<'{"source":"compact"}'
   [ "$status" -eq 0 ]
   [ -n "$output" ]
@@ -87,7 +96,7 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
 @test "compact: Codex still emits the task summary when context-log.md is absent" {
   list_tasks
   capture
-  [ ! -f "$PROJECT_DIR/context-log.md" ]
+  [ ! -f "$CTX_LOG" ]
   run bash "$CODEX_HOOK" <<<'{"source":"compact"}'
   [ "$status" -eq 0 ]
   [ -n "$output" ]
@@ -98,7 +107,7 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
 @test "compact: Codex keeps context-log recovery AND adds the task summary" {
   list_tasks
   capture
-  printf '# Context log\ncodex-previous-session-marker\n' > "$PROJECT_DIR/context-log.md"
+  seed_log '# Context log\ncodex-previous-session-marker\n'
   run bash "$CODEX_HOOK" <<<'{"source":"compact"}'
   [ "$status" -eq 0 ]
   ctx | grep -q 'codex-previous-session-marker'
@@ -108,7 +117,7 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
 @test "compact: an empty context-log.md does not suppress the task summary" {
   list_tasks
   capture
-  : > "$PROJECT_DIR/context-log.md"
+  seed_log ''
   run bash "$CLAUDE_HOOK" <<<'{"source":"compact"}'
   [ "$status" -eq 0 ]
   [ -n "$output" ]
@@ -140,7 +149,7 @@ event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'
 @test "source guard: a startup event produces no post-compact output on either harness" {
   list_tasks
   capture
-  printf 'log\n' > "$PROJECT_DIR/context-log.md"
+  seed_log 'log\n'
   run bash "$CLAUDE_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
   [ -z "$output" ]

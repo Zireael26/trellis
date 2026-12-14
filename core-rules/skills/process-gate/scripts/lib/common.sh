@@ -366,6 +366,12 @@ pg_load_config() {
   fi
   range="$(pg_parse_range "$@")" || return 1
   PG_CONFIG_BASE="$(pg_range_base "$pdir" "$range")" || PG_CONFIG_BASE=""
+  # run-all.sh --config-base=left: the left side of a...b, never further back.
+  if [ "${PG_CONFIG_BASE_SIDE:-}" = left ]; then
+    case "$range" in
+      *...*) PG_CONFIG_BASE="$(git -C "$pdir" rev-parse --verify --quiet "${range%%...*}^{commit}" 2>/dev/null)" || PG_CONFIG_BASE="" ;;
+    esac
+  fi
   if [ -z "$PG_CONFIG_BASE" ]; then
     pg_config_fail "process-gate cannot resolve the base of range $range; local config not loaded"
     return 1
@@ -483,9 +489,9 @@ pg_resolve_diff_base() {
   DB_REASON="no derivable base; D1 fallback gates every commit not on $DB_BASE_REF"
 }
 
-# Parse --mode=<push|merge> from "$@" -> echo the mode.
+# Parse --mode=<push|merge|checks|review> from "$@" -> echo the mode.
 # Defaults to "merge" (the fail-closed / strict choice) when not provided or
-# when the value is anything other than the literal "push". A parse miss MUST
+# when the value is anything other than a recognised literal. A parse miss MUST
 # land in the strict mode, never the lenient one.
 pg_parse_mode() {
   local mode=""
@@ -495,8 +501,8 @@ pg_parse_mode() {
     esac
   done
   case "$mode" in
-    push) printf "push" ;;
-    *)    printf "merge" ;;
+    push|checks|review) printf "%s" "$mode" ;;
+    *)                  printf "merge" ;;
   esac
 }
 
@@ -596,4 +602,61 @@ pg_exit_code() {
     fail) return 1 ;;
     *)    return 1 ;;
   esac
+}
+
+# pg_md_section <name>: print the lines of the Markdown section on stdin whose
+# heading (any level, case-insensitive, a trailing colon and closing hashes
+# dropped) is <name>, up to the next heading of the same or a higher level;
+# CRs are dropped. A line inside a fenced code block (``` or ~~~) or an HTML
+# comment is never a heading, though it is printed as section content. Non-zero
+# when no such heading exists. Callers feed it a here-string: it stops reading
+# at the section's end.
+pg_md_section() {
+  local want line level text found=0 section_level=0 fence="" in_comment=0 rest heading
+  want="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    heading=0
+    if [ -n "$fence" ]; then
+      case "${line#"${line%%[![:space:]]*}"}" in "$fence"*) fence="" ;; esac
+    elif [ "$in_comment" -eq 1 ]; then
+      case "$line" in *'-->'*) in_comment=0 ;; esac
+    else
+      case "${line#"${line%%[![:space:]]*}"}" in
+        '```'*) fence='```' ;;
+        '~~~'*) fence='~~~' ;;
+        *)
+          rest="$line"
+          while :; do
+            case "$rest" in
+              *'<!--'*)
+                rest="${rest#*<!--}"
+                case "$rest" in *'-->'*) rest="${rest#*-->}" ;; *) in_comment=1; break ;; esac
+                ;;
+              *) break ;;
+            esac
+          done
+          [[ "$line" =~ ^\ {0,3}(#{1,6})[[:space:]]+(.*)$ ]] && heading=1
+          ;;
+      esac
+    fi
+    if [ "$heading" -eq 1 ]; then
+      level="${#BASH_REMATCH[1]}"
+      text="${BASH_REMATCH[2]}"
+      if [ "$found" -eq 1 ]; then
+        [ "$level" -gt "$section_level" ] || return 0
+      else
+        text="${text%"${text##*[![:space:]#]}"}"
+        text="${text%:}"
+        text="$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')"
+        if [ "$text" = "$want" ]; then
+          found=1
+          section_level="$level"
+        fi
+        continue
+      fi
+    fi
+    [ "$found" -eq 0 ] || printf '%s\n' "$line"
+  done
+  [ "$found" -eq 1 ]
 }

@@ -32,7 +32,6 @@ EOF
   cp "$BATS_TEST_TMPDIR/bin/pnpm" "$BATS_TEST_TMPDIR/bin/npx"
   printf '{}\n' > "$PROJECT_DIR/tsconfig.json"
   : > "$CALL_LOG"
-  RECEIPT='<!-- dod-receipt cmd="fixture" exit=0 diff="+1/-0 (1 files)" -->'
 }
 
 run_hook() {
@@ -429,11 +428,13 @@ EOF
   done
 }
 
-@test "U3 unavailable blocks a code change as receipts even with a filled receipt marker" {
+@test "U3 unavailable blocks a code change as receipts" {
   local candidate msg input
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
-    for msg in "$RECEIPT <!-- follow-ups: none -->" ''; do
+    for msg in "Done." ''; do
       input="$(jq -nc --arg msg "$msg" '{last_assistant_message:$msg}')"
+      # Each run blocks afresh; a repeat on one file set would escape (B-ESC).
+      rm -f "$PROJECT_DIR/.claude/.fail-counter" "$PROJECT_DIR/.codex/.fail-counter"
       run_hook "$input"
       assert_block 'receipts:'
       [[ "$output" == *'dependencies not installed'* ]] || false

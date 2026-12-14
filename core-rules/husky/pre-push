@@ -6,7 +6,7 @@
 #    TRELLIS_ALLOW_MAIN_PUSH=1 git push
 # 2. Invokes the process-gate aggregator (run-all.sh) in the right mode:
 #    merge (strict) when a ref targets template.branch, else push (PR-shape
-#    downgrade). run-all wraps tests + secrets + security-diff + analyze etc.,
+#    downgrade). run-all wraps tests + secrets + security-diff + anti-slop etc.,
 #    so this hook no longer carries standalone typecheck/test/security blocks.
 #
 # POSIX sh: no bashisms (no arrays, no [[ ]], no 'local'). The bash gate
@@ -15,7 +15,7 @@
 
 set -e
 
-# Every bash this hook starts (the gate, spec-gate, the authority check) runs
+# Every bash this hook starts (the gate, the authority check) runs
 # without an inherited startup file: a caller's BASH_ENV/ENV could otherwise
 # run before the gate and print a verdict of its own.
 unset BASH_ENV ENV
@@ -83,8 +83,9 @@ trap 'managed_hooks_postcheck 143' TERM
 # RANGE. It runs after runner discovery (classify_refs below): a first push
 # resolves through the selected runner's diff-base.sh.
 #   - MODE=merge if any pushed ref targets a protected branch, else push.
-#     Protected = main, master, the remote default tree's template.branch and
-#     the pushed tree's: a pushed tree can add protection, never remove it.
+#     Protected = main, master, the remote's default branch, the remote default
+#     tree's template.branch and the pushed tree's: a pushed tree can add
+#     protection, never remove it.
 #   - Every pushed ref derives its own range, so the gate judges only what this
 #     push adds, never the branch's whole history:
 #       update      -> <remote_sha>..<local_sha>, when remote_sha is present
@@ -108,12 +109,11 @@ trap 'managed_hooks_postcheck 143' TERM
 #       branch's range, which would then go ungated). Tags and deletes never
 #       count toward branch ambiguity.
 #       R31: gate the branch plus every tag range not inside the branch range;
-#       tag-only pushes gate each tag range in turn and skip spec-gate. Refuse
+#       tag-only pushes gate each tag range in turn. Refuse
 #       any underivable tag before running gates; never fall back to a checkout
 #       scan for tags. Branches retain R4's refusal for differing ranges or an
-#       unresolved default. Spec-gate, AEO and run-all share the selected
-#       branch range, and spec-gate gets that branch's --ref/--head, never a
-#       tag. A tag-only push has no branch range: AEO falls back to its default.
+#       unresolved default. AEO and run-all share the selected branch range; a
+#       tag-only push has no branch range, so AEO falls back to its default.
 MODE=push
 RANGE=""
 MAIN_RANGE=""
@@ -136,6 +136,7 @@ GATE_REF=""
 GATE_HEAD=""
 RECEIPT=""
 GATE_UNPUSHED=""
+FAST_ELIGIBLE_REMOTE=""
 
 # Echo the remote's default-branch ref, or nothing when it cannot be resolved.
 default_branch_ref() {
@@ -247,8 +248,20 @@ classify_refs() {
 # The protected branch comes from the remote default's tree (the base side);
 # without one, main/master and the pushed tree's policy still apply.
 BASE_POLICY=""
+DEFAULT_BRANCH=""
+SYMREF_BRANCH=""
+if git remote get-url "$REMOTE_NAME" >/dev/null 2>&1 &&
+   sym_head=$(git symbolic-ref -q "refs/remotes/$REMOTE_NAME/HEAD" 2>/dev/null) &&
+   git rev-parse -q --verify "$sym_head^0" >/dev/null 2>&1; then
+  SYMREF_BRANCH=${sym_head#"refs/remotes/$REMOTE_NAME/"}
+fi
 base_policy_ref=$(default_branch_ref)
-[ -z "$base_policy_ref" ] || BASE_POLICY=$(ref_policy "$base_policy_ref")
+if [ -n "$base_policy_ref" ]; then
+  DEFAULT_BRANCH=${base_policy_ref#"refs/remotes/$REMOTE_NAME/"}
+  BASE_POLICY=$(ref_policy "$base_policy_ref")
+fi
+FAST_ELIGIBLE_OK=0
+[ -z "$SYMREF_BRANCH" ] || FAST_ELIGIBLE_OK=1
 while read -r local_ref local_sha remote_ref remote_sha; do
   REFS_SEEN=1
   case "$local_sha" in
@@ -280,10 +293,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   esac
   ref_class="$remote_ref"
   case "$remote_ref" in
-    refs/heads/main|refs/heads/master|"refs/heads/$BASE_POLICY"|"refs/heads/$ref_policy_branch") ref_class=protected ;;
+    refs/heads/main|refs/heads/master|"refs/heads/$DEFAULT_BRANCH"|"refs/heads/$BASE_POLICY"|"refs/heads/$ref_policy_branch") ref_class=protected ;;
   esac
   case "$ref_class" in
     protected)
+      FAST_ELIGIBLE_OK=0
       # Target is the merge boundary: strict gate regardless of policy override.
       MODE=merge
       # R38: a second protected target on another range is never dropped.
@@ -317,6 +331,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       fi
       ;;
     *)
+      if [ -n "$SYMREF_BRANCH" ] && [ "$remote_ref" = "refs/heads/$SYMREF_BRANCH" ]; then
+        FAST_ELIGIBLE_OK=0
+      fi
       if [ -n "$ref_derived" ]; then
         if [ -z "$BRANCH_RANGE" ]; then
           BRANCH_RANGE="$ref_derived"
@@ -399,6 +416,10 @@ else
     GATE_UNPUSHED="$BRANCH_UNPUSHED"
   fi
 fi
+if [ "$FAST_ELIGIBLE_OK" = 1 ] && [ "$MODE" = push ] && [ "$BRANCH_SEEN" = 1 ] &&
+   [ "$MAIN_SEEN" = 0 ] && [ -z "$TAG_RANGES" ]; then
+  FAST_ELIGIBLE_REMOTE="$REMOTE_NAME"
+fi
 # No ref lines at all (direct invocation, up-to-date push) keeps the default gate.
 if [ "$REFS_SEEN" = "1" ] && [ "$BRANCH_SEEN" = "0" ] && [ -z "$TAG_RANGES" ]; then
   echo "[pre-push] no new commits to gate (deletes only)."
@@ -406,27 +427,10 @@ if [ "$REFS_SEEN" = "1" ] && [ "$BRANCH_SEEN" = "0" ] && [ -z "$TAG_RANGES" ]; t
 fi
 }
 
-# --- spec-gate (mandatory-pipeline, spec 006) — LOAD-BEARING teeth ---
-# Blocks a push whose branch carries over-floor feature code with no spec triad,
-# no size-capped /surgical declaration, and no emergency override. Deterministic
-# (git/fs state only) => equal on Claude + Codex. Readable disabled/absent
-# mandatory_pipeline policy is a no-op; unreadable policy (including missing jq)
-# fails closed rather than guessing it is disabled. Locate the harness-neutral
-# entrypoint: .claude first, .agents fallback.
-#
 # An attached checkout owns one immutable runtime anchor. Do not let a stale or
 # broken anchor silently downgrade its policy: it must resolve to a runtime
 # directory carrying the policy snapshot before the gate can run.
 PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || printf '')
-
-SPECGATE=""
-if [ -f .claude/hooks/spec-gate.sh ]; then
-  SPECGATE=.claude/hooks/spec-gate.sh
-elif [ -f .codex/hooks/spec-gate.sh ]; then
-  SPECGATE=.codex/hooks/spec-gate.sh
-elif [ -f .agents/hooks/spec-gate.sh ]; then
-  SPECGATE=.agents/hooks/spec-gate.sh
-fi
 
 # --- AEO gate (spec 033) — instance-only, disabled-default, warn-only ---
 # The adapter owns relevance checks and always exits zero. A configured result
@@ -587,11 +591,15 @@ fi
 # force the entire push full whenever ANY tag is present. Never trust ambient
 # scope from the caller; only an observed branch-only push may use the selector.
 # Merge mode keeps its existing docs-only policy unless tags require full tests.
-unset PG_PUSH_TEST_SCOPE
+unset PG_PUSH_TEST_SCOPE PG_FAST_PUSH_ELIGIBLE_REMOTE
 if [ -n "$TAG_RANGES" ]; then
   PG_PUSH_TEST_SCOPE=full
 elif [ "$MODE" = push ] && [ "$BRANCH_SEEN" = 1 ]; then
   PG_PUSH_TEST_SCOPE=branch
+  if [ -n "$FAST_ELIGIBLE_REMOTE" ]; then
+    PG_FAST_PUSH_ELIGIBLE_REMOTE="$FAST_ELIGIBLE_REMOTE"
+    export PG_FAST_PUSH_ELIGIBLE_REMOTE
+  fi
 fi
 if [ -n "${PG_PUSH_TEST_SCOPE:-}" ]; then export PG_PUSH_TEST_SCOPE; fi
 
@@ -599,24 +607,6 @@ echo "[pre-push] Trellis verification starting (mode=$MODE)..."
 [ -z "$RECEIPT" ] || printf '%s\n' "$RECEIPT"
 
 # Run gate subprocesses only after installing the managed authority post-check.
-if [ -n "$SPECGATE" ] && [ "$TAG_ONLY" = "1" ]; then
-  # R31: a tag-only push integrates no branch; run-all gates each tag range.
-  echo "[pre-push] spec-gate: skipped (tag-only push)"
-elif [ -n "$SPECGATE" ]; then
-  set -- --gate
-  if [ -n "$GATE_REF" ]; then
-    set -- "$@" --ref "$GATE_REF" --head "$GATE_HEAD"
-  fi
-  if [ -n "$RANGE" ]; then
-    set -- "$@" --range "$RANGE"
-  fi
-  if bash -p "$SPECGATE" "$@"; then
-    :
-  else
-    echo "[pre-push] spec-gate blocked this push (mandatory pipeline). Resolve per the remedies above, or override for a true emergency with /surgical --emergency." >&2
-    exit 1
-  fi
-fi
 if [ -n "$AEOGATE" ]; then
   AEO_GATE_RANGE="${RANGE:-origin/main..HEAD}" bash -p "$AEOGATE" || true
 fi
@@ -729,8 +719,7 @@ fi
 
 # Tag-only: every range. Branch+tag: omit only tag ranges inside the gated
 # branch range; all other ranges run separately, in stdin order, each with its
-# own receipt. Warns continue; the first block refuses the push. Tag names reach
-# only the resolver's receipt, never spec-gate --ref.
+# own receipt. Warns continue; the first block refuses the push.
 for tag_entry in $TAG_RANGES; do
   trange="${tag_entry#*:}"
   if [ "$TAG_ONLY" != "1" ] && [ -n "$RANGE" ] &&

@@ -216,9 +216,9 @@ SH
     "HOME=$canonical_home" \
     "TRELLIS_HOME=$canonical_trellis_home" \
     'PATH=/usr/bin:/bin:/usr/sbin:/sbin' \
-    /bin/bash --noprofile --norc "$canonical_home/.local/bin/trellis" disk-janitor --report --scopes caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts
+    /bin/bash --noprofile --norc "$canonical_home/.local/bin/trellis" disk-janitor --report --scopes caches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ "$(cat "$canonical_home/launchd-argv")" = "$(printf 'disk-janitor\n--report\n--scopes\ncaches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts')" ]
+  [ "$(cat "$canonical_home/launchd-argv")" = "$(printf 'disk-janitor\n--report\n--scopes\ncaches,worktrees,stores,docker,releases,release-tmp,pi,orphans,logs,tmp,transcripts,context-logs')" ]
   grep -Fx "HOME=$canonical_home" "$canonical_home/launchd-env"
   grep -Fx "TRELLIS_HOME=$canonical_trellis_home" "$canonical_home/launchd-env"
   grep -Fx 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' "$canonical_home/launchd-env"
@@ -761,14 +761,15 @@ EOF
   [ "$dehydrate_flag" = true ] || { echo "missing --dehydrate"; false; }
   [ "$scopes_flag" = true ] || { echo "missing --scopes"; false; }
 
-  # Validate scopes: must be a subset of safe set {worktrees, caches, docker, releases, release-tmp, pi, tmp}
+  # Validate scopes: must be a subset of safe set {worktrees, caches, docker, releases, release-tmp, pi, tmp, context-logs}
   # (stores stays attended so unattended nightly runs never prune caches under a
-  # live install/test; --safe-only still gates worktree reap; Docker volumes are never deleted).
+  # live install/test; --safe-only still gates worktree reap; Docker volumes are never deleted;
+  # context-logs re-proves gone-branch + >14d + hash-match per file before any removal).
   for scope in "${scopes[@]}"; do
     case "$scope" in
-      worktrees|caches|docker|releases|release-tmp|pi|tmp) ;;
+      worktrees|caches|docker|releases|release-tmp|pi|tmp|context-logs) ;;
       *)
-        echo "scope '$scope' is outside the safe set (worktrees, caches, docker, releases, release-tmp, pi, tmp)"
+        echo "scope '$scope' is outside the safe set (worktrees, caches, docker, releases, release-tmp, pi, tmp, context-logs)"
         false
         ;;
     esac

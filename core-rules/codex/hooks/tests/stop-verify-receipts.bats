@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Deployed Codex Stop adapter: envelope aliases, nullable fields, todo location
 # and output schema. Shared gate policy is covered in the Claude-tree suites.
-# Chat receipt markers are inert: the receipt is what stop-verify records.
+# The receipt is what stop-verify itself records.
 load helpers
 
 setup() {
@@ -9,7 +9,6 @@ setup() {
   mkdir -p "$HOME"
   setup_deployed_hook
   printf 'function add(a, b) { return a + b; }\n' > "$PROJECT_DIR/app.js"
-  RECEIPT='<!-- dod-receipt cmd="npm test" exit=0 diff="+1/-0 (1 files)" -->'
 }
 
 stop_input() {
@@ -52,6 +51,7 @@ assert_block() {
   printf '%s\n' '[{"status":"pending","content":"shared project todo"}]' > "$PROJECT_DIR/.claude/todos.json"
   printf '%s\n' '[]' > "$PROJECT_DIR/.codex/todos.json"
   make_checks_passing
+  seed_last_verified
   local input
   input="$(stop_input '"Done."' null)"
   run bash "$HOOK" <<<"$input"
@@ -66,20 +66,19 @@ assert_block() {
   run bash "$HOOK" <<<"$(stop_input null null)"
   [ "$status" -eq 0 ]
   printf '%s' "$output" | jq -se 'length == 1 and (.[0] | keys == ["systemMessage"] and (.systemMessage | contains("receipt recorded as unverified")))' >/dev/null
+  # A check that cannot run now exists: the same tree passes only as the
+  # unverified tree it was recorded as; a change meets the check.
   make_checks_unrunnable
   run bash "$HOOK" <<<"$(stop_input null null)"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -se 'length == 1 and (.[0] | keys == ["systemMessage"] and (.systemMessage | contains("recorded this tree as unverified (no checks configured)")))' >/dev/null
+  printf '// edited\n' >> "$PROJECT_DIR/app.js"
+  run bash "$HOOK" <<<"$(stop_input null null)"
   assert_block 'receipts:'
+  # A repeat on the same file set would escape (B-ESC); this checks the source.
+  rm -f "$PROJECT_DIR/.codex/.fail-counter"
   run bash "$HOOK" <<<"$(stop_input '"All done."' null)"
   assert_block 'receipts:'
-}
-
-@test "Codex filled receipt marker in last_assistant_message no longer satisfies the gate" {
-  make_checks_unrunnable
-  local input
-  input="$(stop_input null null | jq --arg msg "$RECEIPT <!-- follow-ups: none -->" '.last_assistant_message = $msg')"
-  run bash "$HOOK" <<<"$input"
-  assert_block 'receipts:'
-  printf '%s' "$output" | jq -e '.reason | contains("dependencies not installed")' >/dev/null
 }
 
 @test "Codex continuationActive is a Boolean alias, not an override of explicit false" {
@@ -98,6 +97,7 @@ assert_block() {
   mkdir -p "$PROJECT_DIR/node_modules"
   printf '{"name":"deferred-fx","scripts":{"test":"node -e \\"process.exit(0)\\""}}\n' > "$PROJECT_DIR/package.json"
   printf 'node_modules/\npackage.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+  seed_last_verified
   run bash "$HOOK" <<<"$(stop_input '"Done."' null)"
   [ "$status" -eq 0 ]
   printf '%s' "$output" | jq -se 'length == 1 and (.[0] | keys == ["systemMessage"]
@@ -127,10 +127,8 @@ EOF
 
 @test "Codex untracked fail-counter from a prior block keeps tree_clean true on a clean commit" {
   mkdir -p "$PROJECT_DIR/.codex" "$PROJECT_DIR/node_modules"
-  printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"x/turn-baseline.sh"}]}]}}\n' \
-    > "$PROJECT_DIR/.codex/hooks.json"
   printf '{"name":"deferred-fx","scripts":{"test":"node -e \\"process.exit(0)\\""}}\n' > "$PROJECT_DIR/package.json"
-  printf '/.codex/hooks.json\nnode_modules/\npackage.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+  printf 'node_modules/\npackage.json\n' >> "$PROJECT_DIR/.git/info/exclude"
   git -C "$PROJECT_DIR" add app.js
   git -C "$PROJECT_DIR" -c user.name='Trellis CI' -c user.email=ci-bats@trellis.test commit -qm code
   # Stop 1 blocks on an open todo and writes an untracked .codex/.fail-counter.

@@ -1,5 +1,8 @@
 ---
-autonomy_ceiling: 2
+always_ask_add:
+  - architectural changes (ADR first, see Additions)
+  - production deploys
+  - external or customer-facing changes
 ---
 
 # Preset: compliance-strict
@@ -30,4 +33,4 @@ This preset has no carve-outs. It is strictly additive on top of parent discipli
 - Two-human sign-off is enforced at GitHub branch-protection level, not at hook level (Trellis doesn't intercept the PR merge button). Project must configure branch protection separately; this preset documents the requirement.
 - The "no `--no-verify` ever" rule requires either editing the project's `.husky/pre-push` to strip the override OR setting `TRELLIS_ALLOW_MAIN_PUSH` to an empty string in CI. Project-local enforcement detail.
 - If a project under this preset finds itself needing a carve-out, it probably belongs in a sibling preset (e.g., `compliance-strict-with-fast-fix`), not as a hole in this one.
-- **Autonomy ceiling: L2.** Compliance-strict requires human-in-the-loop on every non-trivial decision; two-human PR sign-off cannot exist if one of the two is the agent acting autonomously. Sessions cannot exceed L2 even via `/autonomy N` slash override; the command clamps and warns.
+- **Always ask, broadly.** This preset's frontmatter adds architectural changes, production deploys, and external or customer-facing changes to the always-ask list (`core-rules/autonomy.md`). Compliance-strict requires human-in-the-loop on the consequential calls; two-human PR sign-off cannot exist if one of the two is the agent acting alone.
