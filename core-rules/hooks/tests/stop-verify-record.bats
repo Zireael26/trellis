@@ -106,3 +106,72 @@ assert_hook_state_adds_no_deferral() {
 }
 @test "M2 Claude hook state beside a verified clean tree adds no deferral advisory" { assert_hook_state_adds_no_deferral claude; }
 @test "M2 Codex hook state beside a verified clean tree adds no deferral advisory" { assert_hook_state_adds_no_deferral codex; }
+
+assert_repeat_same_tree_unverified_is_silent_after_first() {
+  local h="$1" record marker mode
+  # Stop 1: no prior record, clean tree with commits -> writes deferred unverified record.
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  jq -e '.unverified == "deferred to the push gate"' "$(lv_file)" >/dev/null || { echo "$h stop1: $(cat "$(lv_file)" 2>/dev/null)"; return 1; }
+  record="$(cat "$(lv_file)")"
+
+  # Stop 2 (first TURN_STATE=same on this fingerprint): emits advisory once, persists owner-only marker.
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'recorded this tree as unverified (deferred to the push gate)'* ]] || { echo "$h stop2: $output"; return 1; }
+  [ "$(cat "$(lv_file)")" = "$record" ] || { echo "$h stop2: last-verified.json changed"; return 1; }
+  marker="$PROJECT_DIR/.git/trellis-local/unverified-advised"
+  [ -f "$marker" ] && [ ! -L "$marker" ] || { echo "$h stop2: missing marker beside last-verified.json"; return 1; }
+  mode="$(stat -f '%Lp' "$marker" 2>/dev/null || stat -c '%a' "$marker" 2>/dev/null)"
+  [ "$mode" = "600" ] || { echo "$h stop2: marker mode=$mode (expected 600)"; return 1; }
+
+  # Stop 3 (repeat TURN_STATE=same on the SAME tree): passes quietly, keeping last-verified.json intact.
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$h stop3 expected silent, got: $output"; return 1; }
+  [ "$(cat "$(lv_file)")" = "$record" ] || { echo "$h stop3: last-verified.json changed"; return 1; }
+
+  # Unsafe marker permissions (group-readable) are not trusted: advisory fires again and rewrites 0600.
+  chmod 640 "$marker"
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'recorded this tree as unverified (deferred to the push gate)'* ]] || { echo "$h unsafe mode: $output"; return 1; }
+
+  # After a real tree change that records a new unverified fingerprint, the first repeat advises once again.
+  printf 'x = 2\n' > "$PROJECT_DIR/good.py"
+  git -C "$PROJECT_DIR" rm -q ruff.toml
+  git -C "$PROJECT_DIR" commit -qam 'drop ruff'
+  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  jq -e '.unverified == "no checks configured"' "$(lv_file)" >/dev/null || { echo "$h new fp: $(cat "$(lv_file)" 2>/dev/null)"; return 1; }
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'recorded this tree as unverified (no checks configured)'* ]] || { echo "$h new fp repeat1: $output"; return 1; }
+  run_stop "$h"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$h new fp repeat2 expected silent, got: $output"; return 1; }
+}
+@test "u173 Claude repeat same-tree Stop on unverified tree is silent after the first" { assert_repeat_same_tree_unverified_is_silent_after_first claude; }
+@test "u173 Codex repeat same-tree Stop on unverified tree is silent after the first" { assert_repeat_same_tree_unverified_is_silent_after_first codex; }
+
+assert_fifo_marker_advises() {
+  local h="$1" marker="$PROJECT_DIR/.git/trellis-local/unverified-advised"
+  git -C "$PROJECT_DIR" rm -q ruff.toml good.py
+  git -C "$PROJECT_DIR" commit -qm 'drop checks'
+  run_stop "$h"
+  jq -e '.unverified == "no checks configured"' "$(lv_file)" >/dev/null
+  cp "$(lv_file)" "$FAKE_STATE/before"
+  mkfifo -m 600 "$marker"
+
+  # Use the portable process-group watchdog so a blocked reader cannot outlive the test.
+  . "$HOOKS_DIR/lib/ui-verify-core.sh"
+  run run_with_timeout 4 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+    PATH="$FAKE_BIN:$PATH" CODEX_PROJECT_DIR="$PROJECT_DIR" FAKE_STATE="$FAKE_STATE" \
+    bash "$(hook_for "$h")" <<< '{"session_id":"record"}'
+  [ "$status" -eq 0 ] || { echo "$h watchdog status=$status $output"; return 1; }
+  [[ "$output" == *'recorded this tree as unverified (no checks configured)'* ]] || return 1
+  cmp "$FAKE_STATE/before" "$(lv_file)"
+}
+@test "C4 Claude treats a FIFO marker with no writer as absent" { assert_fifo_marker_advises claude; }
+@test "C4 Codex treats a FIFO marker with no writer as absent" { assert_fifo_marker_advises codex; }

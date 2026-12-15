@@ -100,6 +100,8 @@ VERDICT_JSON=$(
 VERDICT=$(printf '%s' "$VERDICT_JSON" | jq -r '.verdict // "skip"' 2>/dev/null)
 REASON=$(printf '%s' "$VERDICT_JSON" | jq -r '.reason // ""' 2>/dev/null)
 ARTIFACT=$(printf '%s' "$VERDICT_JSON" | jq -r '.artifacts[0] // ""' 2>/dev/null)
+ARTIFACT_COUNT=$(printf '%s' "$VERDICT_JSON" | jq -r '(.artifacts // []) | length' 2>/dev/null)
+ARTIFACTS_LINE=$(printf '%s' "$VERDICT_JSON" | jq -r '(.artifacts // []) | join(", ")' 2>/dev/null)
 
 # Unparseable verdict (jq failed → empty VERDICT) → fail-open.
 [ -n "$VERDICT" ] || exit 0
@@ -113,7 +115,18 @@ case "$VERDICT" in
     exit 0
     ;;
   pass)
-    jq -nc --arg ctx "ui-verify: screenshot saved to ${ARTIFACT}" '{additionalContext: $ctx}'
+    case "$REASON" in
+      "ui-verify: static "*|*"The hook ignored ui_verify settings"*)
+        jq -nc --arg ctx "${REASON} (saved to ${ARTIFACTS_LINE})" '{additionalContext: $ctx}'
+        ;;
+      *)
+        if [ "${ARTIFACT_COUNT:-0}" -gt 1 ]; then
+          jq -nc --arg ctx "${REASON} (saved to ${ARTIFACTS_LINE})" '{additionalContext: $ctx}'
+        else
+          jq -nc --arg ctx "ui-verify: screenshot saved to ${ARTIFACT}" '{additionalContext: $ctx}'
+        fi
+        ;;
+    esac
     exit 0
     ;;
   block)

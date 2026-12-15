@@ -3033,9 +3033,15 @@ local_registry_manifest_project_id() {
     def post_edit:
       type == "object" and ((keys_unsorted - ["format_on_save"]) | length == 0)
       and ((has("format_on_save") | not) or (.format_on_save | type == "boolean"));
+    def ui_verify:
+      type == "object" and ((keys_unsorted - ["port", "path", "static", "exclude"]) | length == 0)
+      and ((has("port") | not) or (.port | type == "number" and floor == . and . >= 1 and . <= 65535))
+      and ((has("path") | not) or (.path | safe and test("^/[^\\s]*$")))
+      and ((has("static") | not) or (.static == true or .static == false or .static == "auto"))
+      and ((has("exclude") | not) or (.exclude | type == "array" and all(.[]; safe and length >= 1) and ((unique | length) == length)));
     (if length == 1 then .[0] else null end) |
     type == "object"
-    and ((keys_unsorted - ["$schema", "schema_version", "project_id", "presets", "autonomy", "package_manager", "loop_safety", "mandatory_pipeline", "gate", "security_gate", "post_edit", "gate_profiles"]) | length == 0)
+    and ((keys_unsorted - ["$schema", "schema_version", "project_id", "presets", "autonomy", "package_manager", "loop_safety", "mandatory_pipeline", "gate", "security_gate", "post_edit", "ui_verify", "gate_profiles"]) | length == 0)
     and .schema_version == 1 and (.project_id | project)
     and ((has("$schema") | not) or (."$schema" | safe))
     and ((has("presets") | not) or (.presets | type == "array" and all(.[]; preset) and ((unique | length) == length)))
@@ -3047,6 +3053,7 @@ local_registry_manifest_project_id() {
     and ((has("gate") | not) or (.gate | gate))
     and ((has("security_gate") | not) or (.security_gate | security_gate))
     and ((has("post_edit") | not) or (.post_edit | post_edit))
+    and ((has("ui_verify") | not) or (.ui_verify | ui_verify))
     and ((has("gate_profiles") | not) or (.gate_profiles | type == "object" and all(.[]; type == "object")))
   ' "$manifest" >/dev/null 2>&1; then
     local_registry_err "project manifest failed schema-aware validation: $manifest"

@@ -41,11 +41,19 @@ ALLOWLISTED_DATED_PREFIXES = (
     "core-rules/skills/herdr-foreman/scripts/resolve-roles.py",
     "core-rules/skills/orchestrate/recipes/conductor.wf.js",
 )
+# The owner-approved 2026-12-14 concrete model roster lives in model-roster.md
+# and intentionally names current and retired seats; live resolver/pi surfaces
+# stay guarded here until roles.json is updated in its own lane.
+EXCLUDED_PATHS = {
+    "core-rules/references/model-roster.md",
+}
 
 
 def scan_tree(base: Path, rel_paths: list[str], allow_dated: tuple[str, ...] = ()) -> list[str]:
     hits: list[str] = []
     for rel in sorted(set(rel_paths)):
+        if rel in EXCLUDED_PATHS:
+            continue
         path = base / rel
         if not path.is_file():
             continue

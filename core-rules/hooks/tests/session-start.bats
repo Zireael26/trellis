@@ -67,6 +67,95 @@ dispatch() {
     env "$@" bash "$PAYLOAD/$harness_dir/session-start.sh" "$SANDBOX/project link"
 }
 
+check_roster_envelope() {
+  local harness_dir="$1" source="$2" roster="$3" out
+  out="$(dispatch "$harness_dir" "$source" PATH="$SANDBOX/bin:/usr/bin:/bin:/usr/sbin:/sbin")"
+  jq -e --arg roster "$roster" '
+    .hookSpecificOutput | .hookEventName == "SessionStart" and
+    (.additionalContext |
+      (split("\n\n") | any(startswith("--- Roster (Trellis ") and utf8bytelength < 700)) and
+      ([split("\n")[] | select(contains("model-roster.md") or startswith("Model roster"))] ==
+       (if $roster == "" then [] else ["Model roster (updated 2031-04-07): " + $roster] end)))
+  ' <<< "$out" >/dev/null || { echo "$harness_dir $source: $out"; return 1; }
+}
+
+check_dispatched_roster() {
+  local harness_dir="$1" roster="$PAYLOAD/core-rules/references/model-roster.md"
+  mkdir -p "${roster%/*}"
+  printf '# Model roster\n\nUpdated: 2031-04-07 (fixture)\n' > "$roster"
+  check_roster_envelope "$harness_dir" startup "$roster"
+  check_roster_envelope "$harness_dir" resume "$roster"
+  mv "$roster" "$SANDBOX/outside"
+  check_roster_envelope "$harness_dir" startup ""
+  ln -s "$SANDBOX/outside" "$roster"
+  check_roster_envelope "$harness_dir" startup ""
+  unlink "$roster"
+  mv "${roster%/*}" "$SANDBOX/references"
+  mv "$SANDBOX/outside" "$SANDBOX/references/model-roster.md"
+  ln -s "$SANDBOX/references" "${roster%/*}"
+  check_roster_envelope "$harness_dir" startup ""
+}
+
+@test "Claude SessionStart delivers one contained model roster pointer outside Herdr" {
+  check_dispatched_roster core-rules/hooks
+}
+
+@test "Codex SessionStart delivers one contained model roster pointer outside Herdr" {
+  check_dispatched_roster core-rules/codex/hooks
+}
+
+@test "SessionStart points out of temporary launcher snapshots and native lifecycle bundles" {
+  local installed="$TRELLIS_HOME/releases/9.8.7/payload" rel=core-rules/references/model-roster.md
+  local snapshot="$TRELLIS_HOME/releases/.tmp.9.8.7.exec.test" warm
+  mkdir -p "$installed/core-rules/references" "$TRELLIS_HOME/state" "$snapshot"
+  printf '9.8.7\n' > "$PAYLOAD/core-rules/VERSION"
+  printf 'Updated: 2031-04-07\n' > "$installed/$rel"
+  cp -R "$installed/core-rules/references" "$PAYLOAD/core-rules/"
+  mv "$PAYLOAD" "$snapshot/"
+  PAYLOAD="$snapshot/payload"
+  check_roster_envelope core-rules/hooks startup "$installed/$rel"
+  warm="$TRELLIS_HOME/releases/.exec/9.8.7-$(printf '%064d' 0)"
+  mkdir -p "$warm"
+  mv "$PAYLOAD" "$warm/"
+  PAYLOAD="$warm/payload"
+  check_roster_envelope core-rules/codex/hooks startup "$installed/$rel"
+
+  # Pi and antigravity run the Codex twin with a private copy of the
+  # verified header. Its temporary directory disappears on hook exit.
+  mv "$PAYLOAD" "$TRELLIS_HOME/state/.native-pi-life-123-0"
+  PAYLOAD="$TRELLIS_HOME/state/.native-pi-life-123-0"
+  export TRELLIS_VERIFIED_PAYLOAD="$installed"
+  check_roster_envelope core-rules/codex/hooks startup "$installed/$rel"
+}
+
+@test "trailing slashes in TRELLIS_HOME keep the roster on the installed release" {
+  local installed="$TRELLIS_HOME/releases/9.8.7/payload" rel=core-rules/references/model-roster.md
+  local bundle="$TRELLIS_HOME/state/.native-pi-life-999-0" snapshot="$TRELLIS_HOME/releases/.tmp.9.8.7.exec.test"
+  mkdir -p "$installed/core-rules/references" "$TRELLIS_HOME/state" "$snapshot"
+  printf '9.8.7\n' > "$PAYLOAD/core-rules/VERSION"
+  printf 'Updated: 2031-04-07\n' > "$installed/$rel"
+  cp -R "$installed/core-rules/references" "$PAYLOAD/core-rules/"
+  mv "$PAYLOAD" "$bundle"
+  PAYLOAD="$bundle"
+  export TRELLIS_VERIFIED_PAYLOAD="$installed" TRELLIS_HOME="$TRELLIS_HOME/"
+  check_roster_envelope core-rules/codex/hooks startup "$installed/$rel"
+  unset TRELLIS_VERIFIED_PAYLOAD
+  mv "$PAYLOAD" "$snapshot/payload"
+  PAYLOAD="$snapshot/payload"
+  export TRELLIS_HOME="$TRELLIS_HOME//"
+  check_roster_envelope core-rules/hooks startup "$installed/$rel"
+}
+
+@test "a long payload path keeps the complete roster reference within the digest budget" {
+  local long rel=core-rules/references/model-roster.md
+  long="$SANDBOX/$(printf '%0160d' 0)"
+  mv "$PAYLOAD" "$long"
+  PAYLOAD="$long"
+  mkdir -p "$PAYLOAD/core-rules/references"
+  printf 'Updated: 2031-04-07\n' > "$PAYLOAD/$rel"
+  check_roster_envelope core-rules/hooks startup "$rel"
+}
+
 @test "startup and resume run session-context only, compact runs post-compact-context, clear runs nothing" {
   stub_context_hooks
   for harness_dir in core-rules/hooks core-rules/codex/hooks; do

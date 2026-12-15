@@ -224,3 +224,42 @@ assert_undecided() {
     [ "$(cksum <"$target")" = "$(cksum <"$SC7_DIR/a.json")" ] || { echo "symlink target modified"; false; }
   done
 }
+
+@test "model roster pointer prints when present in the active release payload and is absent when missing" {
+  local hook payload roster outside
+  payload="$FAKE_HOME/.trellis/releases/1.2.3/payload"
+  roster="$payload/core-rules/references/model-roster.md"
+  outside="$BATS_TEST_TMPDIR/outside-roster.md"
+
+  # Absent when missing from the active release payload.
+  for hook in "${SESSION_HOOKS[@]}"; do
+    rm -f "$ROLE_STATE" "$roster"
+    run_session "$hook"
+    assert_undecided "$hook"
+    [[ "$output" != *"Model roster"* ]] || { echo "$hook printed unexpected roster line: $output"; false; }
+  done
+
+  # Present early with updated date and release payload path when the file exists.
+  mkdir -p "$(dirname "$roster")"
+  cp "$REPO_ROOT/core-rules/references/model-roster.md" "$roster"
+  for hook in "${SESSION_HOOKS[@]}"; do
+    rm -f "$ROLE_STATE"
+    run_session "$hook"
+    assert_undecided "$hook"
+    [[ "${lines[0]}" == "Model roster (updated 2026-12-14): $roster — read before choosing a model for delegated work." ]] || {
+      echo "$hook missing/wrong roster pointer line[0]: ${lines[0]} (full output: $output)"
+      false
+    }
+  done
+
+  # Absent (and hook still exits 0) if the roster symlink escapes the release payload.
+  cp "$REPO_ROOT/core-rules/references/model-roster.md" "$outside"
+  rm -f "$roster"
+  ln -s "$outside" "$roster"
+  for hook in "${SESSION_HOOKS[@]}"; do
+    rm -f "$ROLE_STATE"
+    run_session "$hook"
+    assert_undecided "$hook"
+    [[ "$output" != *"Model roster"* ]] || { echo "$hook followed escaping roster symlink: $output"; false; }
+  done
+}

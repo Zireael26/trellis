@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Mode 2 — diff scan against the latest baseline.
 # Scoped to files changed in the push range. Findings already known to the
-# baseline JSON are skipped. Emits a verdict block in the same shape as
+# baseline JSON are skipped, except Semgrep findings without a proven
+# unchanged start line. Emits a verdict block in the same shape as
 # process-gate. Exit codes:
 #   0  MERGEABLE          — no new Critical/High findings
 #   2  NEEDS CHANGES      — only new Medium/Low findings
@@ -352,6 +353,7 @@ resolve_engine SEMGREP_BIN semgrep
 resolve_engine SHELLCHECK_BIN shellcheck
 resolve_engine GITLEAKS_BIN gitleaks
 resolve_engine GH_BIN gh
+resolve_engine GIT_BIN git
 # python3 is run as the real binary behind any shim (lib/engine.sh).
 _sg_py_rc=0
 PYTHON3_BIN="$(sg_resolve_python "$PROJECT_DIR")" || _sg_py_rc=$?
@@ -1188,9 +1190,10 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
   SG_SHELL_SCOPE="$WORK/semgrep.shell-scope" SG_PARSE_NOTICE="$WORK/semgrep.parse-notice" \
     SG_BASE_STATE="$BASE_STATE" SG_BASE_RC="$BASE_RC" SG_BASE_RAW="$BASE_RAW" \
     SG_BASE_TREE="$BASE_TREE" SG_BASE_SCOPE="$BASE_SCOPE_FILE" \
+    SG_GIT_BIN="$GIT_BIN" SG_RANGE_BASE="$RANGE_BASE" SG_RANGE_HEAD="$RANGE_HEAD" \
     SG_PARSE_DONE="$WORK/semgrep.done" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$WORK/semgrep.scanned" "$COVERED_EXTENSIONS" "$WORK/semgrep.reason" "${SCOPE_FILES[@]}" >"$SEMGREP_OUT" 2>/dev/null <<'PY'
 from collections import Counter
-import json, sys, os
+import json, os, re, subprocess, sys
 raw, root = sys.argv[1], os.path.abspath(sys.argv[2])
 sev_map = {"ERROR": "high", "WARNING": "medium", "INFO": "low"}
 try:
@@ -1212,26 +1215,28 @@ missing = [os.path.relpath(path, root) for path in sys.argv[6:]
            if path.endswith(tuple(covered)) and os.path.abspath(path) not in scanned]
 targets = {os.path.abspath(path) for path in sys.argv[6:]}
 parse_types = {"Syntax error", "PartialParsing", "Lexical error"}
+HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 def is_line_int(val):
     return isinstance(val, int) and not isinstance(val, bool) and val >= 1
 
-def read_lines(file_path, cache):
-    if file_path not in cache:
+raw_cache = {}
+
+def read_raw_lines(file_path):
+    if file_path not in raw_cache:
         try:
             with open(file_path, "rb") as fh:
-                raw_bytes = fh.read()
+                raw_lines = fh.readlines()  # Git counts LF only. Preserve exact bytes.
         except OSError:
-            cache[file_path] = None
+            raw_cache[file_path] = None
         else:
-            if not raw_bytes:
-                cache[file_path] = []
-            else:
-                parts = raw_bytes.split(b"\n")
-                if parts[-1] == b"":
-                    parts.pop()
-                cache[file_path] = [p[:-1] if p.endswith(b"\r") else p for p in parts]
-    return cache[file_path]
+            starts = []
+            off = 0
+            for ln in raw_lines:
+                starts.append(off)
+                off += len(ln)
+            raw_cache[file_path] = (raw_lines, starts)
+    return raw_cache[file_path]
 
 def regular_file_under(root_dir, rel):
     cur = root_dir
@@ -1247,87 +1252,258 @@ def resolve_rel_in(root_dir, raw_path, allowed_rels):
     rel = os.path.relpath(os.path.abspath(os.path.join(root_dir, raw_path)), root_dir)
     return rel if rel in allowed_rels else None
 
-def finding_span_key(root_dir, result, allowed_rels, line_cache):
+def finding_span_key(root_dir, result, allowed_rels):
     check_id = result.get("check_id")
     if not isinstance(check_id, str) or not check_id:
-        return None, None, False
+        return None, None, None, False
     rel = resolve_rel_in(root_dir, result.get("path"), allowed_rels)
     if rel is None:
-        return None, None, False
+        return None, None, None, False
     start_obj = result.get("start")
     start_ln = start_obj.get("line") if isinstance(start_obj, dict) else None
     if not is_line_int(start_ln):
-        return None, None, False
+        return None, None, None, False
     end_obj = result.get("end")
     if end_obj is None:
         end_ln = start_ln
     elif isinstance(end_obj, dict):
         end_ln = start_ln if "line" not in end_obj else end_obj.get("line")
         if not is_line_int(end_ln) or end_ln < start_ln:
-            return None, None, False
+            return None, None, None, False
     else:
-        return None, None, False
+        return None, None, None, False
     full = regular_file_under(root_dir, rel)
     if full is None:
-        return None, None, False
-    lines = read_lines(full, line_cache)
-    if lines is None or end_ln > len(lines):
-        return None, None, False
-    norm = b" ".join(b" ".join(lines[start_ln - 1:end_ln]).split())
+        return None, None, None, False
+    info = read_raw_lines(full)
+    if info is None or end_ln > len(info[0]):
+        return None, None, None, False
+    norm = b" ".join(b"".join(info[0][start_ln - 1:end_ln]).split())
     if not norm:
-        return None, start_ln, True
-    return (check_id, rel, norm), start_ln, True
+        return None, start_ln, end_ln, True
+    return (check_id, rel, norm, end_ln - start_ln), start_ln, end_ln, True
+
+def canonical_span(span, lines, starts):
+    # Line-relative bounds survive insertions before the gap. Never clamp a
+    # malformed location to the file or interpret an absent span as zero bytes.
+    s, e = span.get("start"), span.get("end")
+    if not isinstance(s, dict) or not isinstance(e, dict):
+        return None
+    first, last = s.get("line"), e.get("line")
+    if not (is_line_int(first) and is_line_int(last) and first <= last <= len(lines)):
+        return None
+    left, right = s.get("col"), e.get("col")
+    offsets = s.get("offset"), e.get("offset")
+    if any(v is not None and (type(v) is not int or v < -1) for v in offsets):
+        return None
+    # pysemgrep sometimes supplies two dummy zero offsets alongside real
+    # columns. Otherwise any supplied offsets must agree with the location.
+    if offsets not in ((None, None), (-1, -1), (0, 0)):
+        if any(v is None or v < 0 for v in offsets):
+            return None
+        cols = offsets[0] - starts[first - 1] + 1, offsets[1] - starts[last - 1] + 1
+        if left is None and right is None:
+            left, right = cols
+        elif (left, right) != cols:
+            return None
+    if left is None and right is None:
+        # Line-only evidence covers the complete line range.
+        if offsets == (0, 0):
+            return None
+    elif (not is_line_int(left) or not is_line_int(right)
+          or left > len(lines[first - 1].rstrip(b"\r\n")) + 1
+          or right > len(lines[last - 1].rstrip(b"\r\n")) + 1
+          or (first == last and right <= left)):
+        return None
+    return first, last, left, right
 
 def scoped_parse_error(root_dir, error, allowed_rels, scanned_abs):
     if not isinstance(error, dict):
-        return None, None
-    raw_kind = error.get("type")
-    raw_path = error.get("path")
-    if isinstance(raw_kind, str):
-        kind = " ".join(raw_kind.split())
+        return None
+    kind = error.get("type")
+    groups = []
+    if isinstance(kind, list):
+        if len(kind) != 2 or kind[0] != "PartialParsing" or not isinstance(kind[1], list):
+            return None
+        if not all(isinstance(span, dict) and "path" in span for span in kind[1]):
+            return None
+        groups.append(kind[1])
+        kind = kind[0]
+    elif isinstance(kind, str):
+        kind = " ".join(kind.split())
         if kind not in parse_types:
-            return None, None
-        span_paths = []
-    elif isinstance(raw_kind, list):
-        if (len(raw_kind) != 2 or raw_kind[0] != "PartialParsing"
-                or not isinstance(raw_kind[1], list)):
-            return None, None
-        kind = "PartialParsing"
-        span_paths = []
-        for span in raw_kind[1]:
-            sp = span.get("path") if isinstance(span, dict) else None
-            if not isinstance(sp, str) or not sp or "\0" in sp:
-                return None, None
-            span_paths.append(sp)
+            return None
     else:
-        return None, None
-    if raw_path is None or raw_path == "":
-        candidates = span_paths
-    elif isinstance(raw_path, str) and "\0" not in raw_path:
-        candidates = [raw_path] + span_paths
-    else:
-        return None, None
-    if not candidates:
-        return None, None
-    abs_set = {os.path.abspath(os.path.join(root_dir, c)) for c in candidates}
-    if len(abs_set) != 1:
-        return None, None
-    target = next(iter(abs_set))
-    if target not in scanned_abs:
-        return None, None
-    rel = os.path.relpath(target, root_dir)
-    if rel not in allowed_rels or regular_file_under(root_dir, rel) is None:
-        return None, None
-    return kind, rel
+        return None
+    if error.get("spans") is not None:
+        groups.append(error["spans"])
+    if not groups:
+        return None
+    paths = [] if error.get("path") in (None, "") else [error["path"]]
+    for group in groups:
+        if not isinstance(group, list) or not group:
+            return None
+        for span in group:
+            if not isinstance(span, dict):
+                return None
+            paths.extend(span[k] for k in ("path", "file") if k in span)
+    rels = {resolve_rel_in(root_dir, path, allowed_rels) for path in paths}
+    if len(rels) != 1 or None in rels:
+        return None
+    rel = rels.pop()
+    full = regular_file_under(root_dir, rel)
+    if full is None or full not in scanned_abs:
+        return None
+    info = read_raw_lines(full)
+    if info is None:
+        return None
+    # type[1] and spans are two encodings of the same diagnostic. Their
+    # order can differ, but their locations and multiplicities must agree.
+    gaps = None
+    for group in groups:
+        locations = Counter(canonical_span(span, *info) for span in group)
+        if None in locations or (gaps is not None and gaps != locations):
+            return None
+        gaps = locations
+    return rel, kind, gaps
+
+def parse_diff_hunks(diff_bytes):
+    if not diff_bytes:
+        return None
+    saw_diff_header = False
+    file_headers = []
+    in_header = True
+    rem_old = 0
+    rem_new = 0
+    hunks = []
+    diff_lines = diff_bytes.splitlines()
+    for raw_line in diff_lines:
+        if not in_header and (rem_old > 0 or rem_new > 0):
+            if raw_line.startswith(b"-") and rem_old > 0:
+                rem_old -= 1
+                continue
+            if raw_line.startswith(b"+") and rem_new > 0:
+                rem_new -= 1
+                continue
+            if raw_line.startswith(b"\\"):
+                continue
+            return None
+        if not in_header and raw_line.startswith(b"\\"):
+            continue
+        if in_header:
+            if raw_line.startswith(b"diff --git "):
+                if saw_diff_header:
+                    return None
+                saw_diff_header = True
+                continue
+            if raw_line.startswith(b"Binary files ") or raw_line == b"GIT binary patch":
+                return None
+            if raw_line.startswith(b"--- ") or raw_line.startswith(b"+++ "):
+                file_headers.append(raw_line[:4])
+                continue
+        m = HUNK_RE.match(raw_line)
+        if m:
+            if not saw_diff_header or file_headers != [b"--- ", b"+++ "]:
+                return None
+            in_header = False
+            os_ = int(m.group(1))
+            oc = 1 if m.group(2) is None else int(m.group(2))
+            ns = int(m.group(3))
+            nc = 1 if m.group(4) is None else int(m.group(4))
+            if hunks:
+                prev_ns, prev_nc = hunks[-1][2], hunks[-1][3]
+                prev_end = prev_ns + prev_nc if prev_nc > 0 else prev_ns
+                if ns < prev_end:
+                    return None
+            hunks.append((os_, oc, ns, nc))
+            rem_old = oc
+            rem_new = nc
+            continue
+        if in_header:
+            if raw_line.startswith((b"index ", b"old mode ", b"new mode ", b"new file mode ", b"deleted file mode ")):
+                continue
+            return None
+        return None
+    if rem_old != 0 or rem_new != 0 or not saw_diff_header:
+        return None
+    if not hunks and diff_lines[1:] not in (
+        [b"old mode 100644", b"new mode 100755"],
+        [b"old mode 100755", b"new mode 100644"],
+    ):
+        return None
+    return hunks
+
+def unchanged_runs(hunks, base_lines, head_lines):
+    # A successful diff can still be truncated. Verify every unchanged run,
+    # including the tail (the entire file for a mode-only diff), byte for byte.
+    runs = []
+    old = new = 0
+    for os_, oc, ns, nc in hunks:
+        # A zero-count range names the line BEFORE the insertion/deletion.
+        left = os_ - 1 if oc else os_
+        right = ns - 1 if nc else ns
+        if (not (oc or nc) or left < old or right < new
+                or left + oc > len(base_lines) or right + nc > len(head_lines)
+                or base_lines[old:left] != head_lines[new:right]):
+            return None
+        if right > new:
+            runs.append((new + 1, right, old - new))
+        old, new = left + oc, right + nc
+    if base_lines[old:] != head_lines[new:]:
+        return None
+    if new < len(head_lines):
+        runs.append((new + 1, len(head_lines), old - new))
+    return runs
+
+git_bin = os.environ.get("SG_GIT_BIN", "")
+range_base_sha = os.environ.get("SG_RANGE_BASE", "")
+range_head_sha = os.environ.get("SG_RANGE_HEAD", "")
+
+run_cache = {}
+
+def file_runs(rel):
+    if not git_bin or not range_base_sha or not range_head_sha:
+        return None
+    try:
+        proc = subprocess.run(
+            [git_bin, "-C", root, "--literal-pathspecs", "diff", "-U0",
+             "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+             f"{range_base_sha}..{range_head_sha}", "--", rel],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        return None
+    hunks = parse_diff_hunks(proc.stdout) if proc.returncode == 0 else None
+    if hunks is None:
+        return None
+    base_path = regular_file_under(base_root, rel)
+    head_path = regular_file_under(root, rel)
+    if not base_path or not head_path:
+        return None
+    base = read_raw_lines(base_path)
+    head = read_raw_lines(head_path)
+    if base is None or head is None:
+        return None
+    return unchanged_runs(hunks, base[0], head[0])
+
+def map_head_to_base(rel, start, end):
+    if rel not in run_cache:
+        run_cache[rel] = file_runs(rel)
+    for first, last, delta in run_cache[rel] or ():
+        if first <= start <= end <= last:
+            return start + delta
+    return None
 
 # Compare touched files against their RANGE_BASE regular blobs. Any failure in
 # staging or parsing the base scan fails closed: nothing is suppressed.
 base_state = os.environ.get("SG_BASE_STATE", "unavailable")
 base_unavailable = False
 base_rel_set = set()
-base_counts = Counter()
 base_line_counts = Counter()
-base_parse_errors = set()
+base_errors = Counter()
+base_gaps = Counter()
 if base_state == "scanned":
     base_root = os.path.abspath(os.environ.get("SG_BASE_TREE", ""))
     try:
@@ -1362,25 +1538,26 @@ if base_state == "scanned":
                 base_unavailable = True
             if not base_unavailable:
                 for err in base_data.get("errors", []):
-                    b_kind, b_rel = scoped_parse_error(base_root, err, base_rel_set, base_scanned)
-                    if b_kind is None:
+                    parsed = scoped_parse_error(base_root, err, base_rel_set, base_scanned)
+                    if parsed is None:
                         base_unavailable = True
                         break
-                    base_parse_errors.add((b_rel, b_kind))
+                    rel, kind, gaps = parsed
+                    base_errors[rel, kind] += 1
+                    for gap, count in gaps.items():
+                        base_gaps[rel, kind, gap] += count
             if not base_unavailable:
-                base_line_cache = {}
                 for r in base_data["results"]:
-                    key, start_ln, ok = finding_span_key(base_root, r, base_rel_set, base_line_cache)
+                    key, start_ln, _, ok = finding_span_key(base_root, r, base_rel_set)
                     if not ok:
                         base_unavailable = True
                         break
                     if key is not None:
-                        base_counts[key] += 1
                         base_line_counts[(key, start_ln)] += 1
     if base_unavailable:
-        base_counts.clear()
         base_line_counts.clear()
-        base_parse_errors.clear()
+        base_errors.clear()
+        base_gaps.clear()
 elif base_state != "empty":
     base_unavailable = True
 
@@ -1400,32 +1577,28 @@ for target in targets & scanned:
             bundle_paths[spelling] = target
 
 suppressed_findings = 0
-suppressed_idx = set()
-if not base_unavailable and base_counts:
-    head_line_cache = {}
-    head_keys = [finding_span_key(root, r, base_rel_set, head_line_cache) for r in data["results"]]
-    for idx, (key, start_ln, _) in enumerate(head_keys):
-        if key is not None and base_counts[key] > 0 and base_line_counts[(key, start_ln)] > 0:
-            base_counts[key] -= 1
-            base_line_counts[(key, start_ln)] -= 1
-            suppressed_idx.add(idx)
-            suppressed_findings += 1
-    for idx, (key, _, _) in enumerate(head_keys):
-        if idx not in suppressed_idx and key is not None and base_counts[key] > 0:
-            base_counts[key] -= 1
-            suppressed_idx.add(idx)
-            suppressed_findings += 1
-
 emitted = 0
-for idx, r in enumerate(data["results"]):
-    if idx in suppressed_idx:
-        continue
+for r in data["results"]:
+    audit_eligible = False
+    if base_state == "scanned" and not base_unavailable:
+        key, start_ln, end_ln, _ = finding_span_key(root, r, base_rel_set)
+        if key is not None:
+            mapped = map_head_to_base(key[1], start_ln, end_ln)
+            if mapped is not None and base_line_counts[(key, mapped)] > 0:
+                base_line_counts[(key, mapped)] -= 1
+                suppressed_findings += 1
+                continue
+            # A scan of this file outranks any older audit, including after
+            # consuming all matching occurrences. An audit uses fixed lines.
+            audit_eligible = (mapped == start_ln and
+                              os.path.join(base_root, key[1]) not in base_scanned)
     emitted += 1
     sev = sev_map.get((r.get("extra", {}).get("severity") or "").upper(), "low")
     path = r.get("path") or ""
     if path.startswith(root + os.sep): path = path[len(root) + 1:]
     print(json.dumps({
         "id": f"semgrep-diff-{emitted:04d}",
+        "audit_eligible": audit_eligible,
         "tool": "semgrep",
         "rule": r.get("check_id", "unknown"),
         "severity": sev,
@@ -1440,6 +1613,7 @@ with open(os.environ["SG_SHELL_SCOPE"], "rb") as fh:
 shell_parse_errors = 0
 bundle_parse_paths = set()
 base_parse_paths = set()
+unmatched_parse_paths = set()
 types = set()
 def error_in_shell_scope(err_path, raw_kind):
     if not shell_scope:
@@ -1465,6 +1639,22 @@ def error_in_shell_scope(err_path, raw_kind):
     return (isinstance(err_path, str) and bool(err_path)
             and os.path.abspath(os.path.join(root, err_path)) in shell_scope)
 
+def matches_base_error(rel, kind, gaps):
+    # Consume each diagnostic and span at most once. Per-kind limits also
+    # bound the file total. One byte-identical run must cover the entire gap.
+    if base_errors[rel, kind] <= 0:
+        return False
+    base_errors[rel, kind] -= 1
+    for (first, last, left, right), count in gaps.items():
+        mapped = map_head_to_base(rel, first, last)
+        if mapped is None:
+            return False
+        key = rel, kind, (mapped, mapped + last - first, left, right)
+        if base_gaps[key] < count:
+            return False
+        base_gaps[key] -= count
+    return True
+
 for error in data.get("errors", []):
     raw_kind = error.get("type") if isinstance(error, dict) else None
     path = error.get("path") if isinstance(error, dict) else None
@@ -1484,17 +1674,20 @@ for error in data.get("errors", []):
     if kind in parse_types and error_in_shell_scope(path, raw_kind):
         shell_parse_errors += 1
         continue
-    if not base_unavailable and base_parse_errors:
-        err_kind, err_rel = scoped_parse_error(root, error, base_rel_set, scanned)
-        if err_kind is not None and (err_rel, err_kind) in base_parse_errors:
-            base_parse_paths.add(err_rel)
-            continue
+    if base_errors:
+        parsed = scoped_parse_error(root, error, base_rel_set, scanned)
+        if parsed is not None:
+            if matches_base_error(*parsed):
+                base_parse_paths.add(parsed[0])
+                continue
+            unmatched_parse_paths.add(parsed[0])
     types.add(kind[:64] or "unknown")
 notices = []
 if base_unavailable:
     notices.append("semgrep: base comparison unavailable; pre-existing findings not filtered\n")
 if suppressed_findings:
     notices.append(f"semgrep: {suppressed_findings} finding(s) also present at base, not counted\n")
+base_parse_paths -= unmatched_parse_paths
 if base_parse_paths:
     notices.append(f"semgrep: parse error also present at base (pre-existing parser gap): {len(base_parse_paths)} target(s)\n")
 if shell_parse_errors:
@@ -1726,7 +1919,9 @@ except Exception:
 for p in parts:
     for f in load_jsonl(p):
         key = (f.get("tool",""), f.get("rule",""), f.get("file",""), f.get("line", 0))
-        if key in known: continue
+        audit_eligible = f.pop("audit_eligible", False)
+        if key in known and (f.get("tool") != "semgrep" or audit_eligible):
+            continue
         print(json.dumps(f, ensure_ascii=False))
 open(__import__("os").environ["SG_PARSE_DONE"], "w").close()
 PY

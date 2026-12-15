@@ -237,7 +237,7 @@ Goal: catch "claims done but isn't" before the turn ends. Runs exactly once per 
 - **No checks configured (owner ruling 2026-12-07):** a code change in a repository where `stop-verify` plans no check does not block. It writes `last-verified.json` with `checks_run: 0` and `"unverified": "no checks configured"`, and passes with the advisory that completion is unverified. That record never counts as verification. The Stop still blocks as `receipts` when checks are configured but cannot run (dependencies not installed, a tool missing), when the run was scoped to a subtree with no checks of its own, or when the turn edited a tracked check configuration file (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `tsconfig*.json`, lint configs, `.trellis.json` and the other files `stop-verify` reads) or committed one.
 - **Block condition:** any step fails OR todos are open
 - **Two-block escape (B-ESC):** blocks are counted per changed file set in `.claude/.fail-counter` (`.codex/` for Codex and Pi, `.agents/` for antigravity). The first block on a set blocks. The second consecutive block on the same set lets the Stop through with an advisory that repeats the block reason and says the work is unverified, and writes `last-verified.json` in the no-checks shape with `"unverified": "escaped after 2 blocks"`, `"block_reason"` (the block text, cut at 4000 characters) and `"tree_clean"`. That record never matches as a pass: a later Stop with no change passes again with an advisory that repeats it (receipt trigger below), and one after a change runs the checks again and, while they still fail, escapes again. The push gate refuses a head it speaks for (see the pre-push Stop escape guard). TodoWrite and attachment-check refusals never escape and keep the "re-read top-down" escalation, and so does a Stop that cannot record the escape (unreadable change set, no fingerprint, failed write). A different file set resets the count; a passing Stop removes the counter.
-- **Receipt trigger (N-TB, 1.7.0):** Stop compares HEAD and the tree with its last recorded decision, `last-verified.json`; there is no prompt baseline, nonce or carry. The fingerprint covers HEAD, the index, and the content of every changed or untracked non-ignored path (including tracked files hidden by Git's assume-unchanged or skip-worktree flags, inspected through a private index copy). It is incremental: `fp-cache` in `<TRELLIS_HOME or ~/.trellis>/state/stop-verify/<worktree hash>/` (0700) keeps each dirty file's blob id under its lstat identity (device, inode, mode, size, mtime, ctime), so only files that changed since the last fingerprint are re-read; an entry is cached only once its mtime and ctime are over two seconds old, and the hash equals an uncached one. When the record's fingerprint equals the tree now: a record stamped unverified (no checks, deferred, escaped) passes again with an advisory that repeats it, and the push gate still refuses its head; a verified record goes through pass reuse above. Otherwise the paths committed since the record's HEAD join the changed set, so a commit that left the tree clean is checked and docs-only commits keep the doc-only skip. When the record's HEAD is not an ancestor of HEAD now (reset, rebase, another branch), when the record exists but cannot be trusted (corrupt, symlinked, wrong owner or mode), or when there is no record and HEAD has any commit, those commits are unknown: they count as code, checks run on the uncommitted changes, and the checks for committed paths are deferred to the push gate, which the deferred record then holds to them. Only a repository with no commit and no record has no committed range. Attachment and TodoWrite refusals still run first. The Pi completion uses the same rule; the fingerprint covers the shared worktree, not an edit's author, so another session changing the checkout conservatively triggers checks.
+- **Receipt trigger (N-TB, 1.7.0):** Stop compares HEAD and the tree with its last recorded decision, `last-verified.json`; there is no prompt baseline, nonce or carry. The fingerprint covers HEAD, the index, and the content of every changed or untracked non-ignored path (including tracked files hidden by Git's assume-unchanged or skip-worktree flags, inspected through a private index copy). It is incremental: `fp-cache` in `<TRELLIS_HOME or ~/.trellis>/state/stop-verify/<worktree hash>/` (0700) keeps each dirty file's blob id under its lstat identity (device, inode, mode, size, mtime, ctime), so only files that changed since the last fingerprint are re-read; an entry is cached only once its mtime and ctime are over two seconds old, and the hash equals an uncached one. When the record's fingerprint equals the tree now: a record stamped unverified (no checks, deferred, escaped) passes again, emitting its unverified advisory once per tree fingerprint (persisting an owner-only `0600` `unverified-advised` marker beside `last-verified.json`) and passing quietly on later Stops for the same tree while keeping `last-verified.json` and the push gate's refusal unchanged; a verified record goes through pass reuse above. Otherwise the paths committed since the record's HEAD join the changed set, so a commit that left the tree clean is checked and docs-only commits keep the doc-only skip. When the record's HEAD is not an ancestor of HEAD now (reset, rebase, another branch), when the record exists but cannot be trusted (corrupt, symlinked, wrong owner or mode), or when there is no record and HEAD has any commit, those commits are unknown: they count as code, checks run on the uncommitted changes, and the checks for committed paths are deferred to the push gate, which the deferred record then holds to them. Only a repository with no commit and no record has no committed range. Attachment and TodoWrite refusals still run first. The Pi completion uses the same rule; the fingerprint covers the shared worktree, not an edit's author, so another session changing the checkout conservatively triggers checks.
 - **Residual (accepted, N-TB):** `last-verified.json` is an ordinary file owned by the agent's own user. An agent that deliberately rewrites it with the current fingerprint can suppress the receipt demand; the 0600 mode in a 0700 directory stops only accidental or lazy tampering. The demand is a nudge, and real verification stays in the pre-push and merge gates. An edit that is exactly reverted reads as unchanged, because the check compares end states. A repository with no checks configured and no record (the file absent, not untrusted) passes its first clean Stop with the no-checks record. Guard 2 leaves hook state out of its status, as the fingerprint does.
 - **Error slicing on failure:**
   - Typecheck / lint output → **first 30 lines** (compile errors are at the top; the rest is cascade noise)
@@ -353,11 +353,13 @@ Claude-only path.
 ### ui-verify decision core (`lib/ui-verify-core.sh`)
 
 Refines `ui-verify`. The realized core **ignores stdin** and decides from git state +
-env, not from the hook envelope (reading stdin in a sourced lib would hang). It emits one
-line — `{"verdict":"skip|advisory|block|pass","reason":"…","artifacts":["…"]}` — and the
+project `.trellis.json` `ui_verify` settings + env, not from the hook envelope (reading
+stdin in a sourced lib would hang). It emits one line —
+`{"verdict":"skip|advisory|block|pass","reason":"…","artifacts":["…"]}` — and the
 caller maps `verdict=="block"` to its own `emit_block` (Claude Stop exits 2;
-Codex Stop exits 0 with block JSON). `artifacts` is `[]`
-except on `pass`, where it holds the screenshot path. The core itself always exits 0.
+Codex Stop exits 0 with block JSON). `artifacts` is `[]` except on `pass`, where it holds
+the captured screenshot path(s) (1 for the server path, up to 3 for static `.html`
+captures). The core itself always exits 0.
 
 Committed UI paths come from the same record: the wrappers diff `last-verified.json`'s HEAD
 to HEAD and the core adds those paths to the current worktree's. With no record, only the
@@ -367,33 +369,63 @@ stop-verify runs before ui-verify and may already have replaced the record, so a
 committed in the same Stop window can be missed there (accepted; the native batch reads
 the record before it publishes).
 
+**Project settings** live in the `ui_verify` object of the project's tracked
+`.trellis.json`. Native hook entries run under `env -i` with a fixed allowlist that
+excludes `UI_*` environment variables. The hook accepts a regular file matching the
+current checkout's HEAD blob and validates one JSON document with the registry rules.
+If the manifest is untracked, modified, symlinked or invalid, the hook uses the
+defaults and any explicit environment overrides. When verification applies, the
+hook warns only if it can read a top-level `ui_verify` key from the ignored regular
+file. A failed capture still blocks.
+
+- `port`: integer `1..65535` (default `3000`)
+- `path`: `/`-prefixed route with no whitespace (default `"/"`)
+- `static`: `true`, `false`, or `"auto"` (default `"auto"`). In `"auto"`, when the dev
+  server is unreachable and the changed UI set contains existing `.html` files in the
+  worktree, the core captures up to 3 of them (sorted order) via `file://` using their
+  canonical realpaths inside the project root (refusing symlink escapes outside the root
+  or into `.git/`). `true` skips the dev-server probe and uses static `.html` capture
+  directly; `false` disables static `file://` capture.
+- `exclude`: array of unique non-empty glob strings (e.g. `["dist/**", "docs/artifacts/**"]`)
+  filtered out of the changed UI set before presence gating and static selection.
+
+The hook selects pages from the full sorted set of raw Git names. It escapes names
+for display and limits the changed-file list to 50 entries. Both capture modes check
+that the screenshot directory resolves inside the project before writing. A valid
+artifact is a nonempty, single-link regular file inside the project.
+
 Decision table (first matching row wins):
 
 | Condition | Verdict |
 |---|---|
-| No UI files changed (worktree, and commits since the last recorded Stop) | `skip` |
+| Invalid `UI_REGEX` | `advisory` |
 | Commits since the last recorded Stop unknown, and no visible UI worktree change | `advisory` |
+| No non-excluded UI files changed (worktree, and commits since the last recorded Stop) | `skip` |
 | UI changed, but **no** visual tool available (`UI_SHOT_CMD` unset and `npx --no-install playwright` not found) | `advisory` |
-| UI changed, visual tool present, but **dev server not reachable** at `http://localhost:$UI_PORT$UI_PATH` | `advisory` |
-| UI changed, tool present, server up, but the screenshot command **timed out** (perl-alarm 142) | `advisory` |
-| UI changed, tool present, server up, command ran, **non-empty screenshot produced** | `pass` |
-| UI changed, tool present, server up, command ran (not a timeout), yet **produced no artifact** | `block` |
+| Cannot safely create a screenshot inside the project root | `advisory` |
+| UI changed, tool present, `static != true`, dev server up: screenshot timed out (142) / valid artifact / missing or invalid artifact | `advisory` / `pass` / `block` |
+| UI changed, tool present, `static != false` (server down or `static: true`), existing in-root `.html` files found (up to 3 sorted): timed out (142) / all artifacts valid / any missing or invalid | `advisory` / `pass` / `block` |
+| UI changed, tool present, static `.html` targets all refused as symlink escapes outside the project root | `advisory` |
+| UI changed, tool present, dev server not reachable (or `static: true`) and no eligible `.html` files (e.g. CSS-only) | `advisory` |
 
 The narrow `block` surface is the key refinement over the Tier-2 prose:
 
-- **`block` fires only when a visual tool IS present and the dev server is up, yet the
-  capture produced nothing.** "Tool can't be attempted" is never a block.
-- **Server-down is `advisory`, not `block`** — an intentional divergence from the old
-  `ui-verify.sh`, which blocked on server-down. "Could not attempt verification" fails
-  open; only "attempted and got nothing back" gates.
+- **`block` fires only when a visual tool IS present and an eligible target (reachable dev
+  server or in-root static `.html` page) was attempted, yet the capture produced no valid artifact.**
+  "Tool can't be attempted" is never a block.
+- **Server-down with no eligible static `.html` pages is `advisory`, not `block`** — an
+  intentional divergence from the old `ui-verify.sh`, which blocked on server-down. "Could
+  not attempt verification" fails open; only "attempted and got nothing back" gates.
 - **There is no "claimed a UI change without running the hook" detection.** Because the
   core decides from git state rather than from a stdin claim, that third block condition
   from the prose above does not exist in the realized core.
 
-**Env knobs:** `UI_REGEX` (UI-extension egrep; default `\.(tsx|jsx|vue|svelte|html|css)$`),
-`UI_PORT` (default `3000`), `UI_PATH` (default `/`), `UI_SHOT_CMD` (override screenshot
-command, receives `<url> <out>`; also forces tool detection to report `custom`),
-`UI_VERIFY_TIMEOUT` (bounded-probe wall-clock seconds; default `20`), and the
+**Env overrides (for local wrappers/tests; `.trellis.json` `ui_verify` is the durable
+per-project surface):** `UI_REGEX` (case-insensitive POSIX extended regular expression, default
+`\.(tsx|jsx|vue|svelte|html|css)$`), `UI_PORT` (overrides `ui_verify.port`), `UI_PATH`
+(overrides `ui_verify.path`), `UI_STATIC` (overrides `ui_verify.static`), `UI_SHOT_CMD`
+(override screenshot command, receives `<url> <out>`; also forces tool detection to report
+`custom`), `UI_VERIFY_TIMEOUT` (bounded-probe wall-clock seconds; default `20`), and the
 `CODEX_PROJECT_DIR` / `CLAUDE_PROJECT_DIR` / `$PWD` project-dir fallback chain.
 
 ---

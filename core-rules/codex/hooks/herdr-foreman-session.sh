@@ -185,6 +185,51 @@ RELEASE_PAYLOAD=""
 if [ -n "$ACTIVE_RELEASE" ]; then
   RELEASE_PAYLOAD="$TRELLIS_ROOT/releases/$ACTIVE_RELEASE/payload"
 fi
+MODEL_ROSTER="$RELEASE_PAYLOAD/core-rules/references/model-roster.md"
+if [ -n "$RELEASE_PAYLOAD" ] && [ -f "$MODEL_ROSTER" ]; then
+  "$TRELLIS_PYTHON" - "$RELEASE_PAYLOAD" "$MODEL_ROSTER" <<'PY' 2>/dev/null || true
+import os
+import re
+import sys
+
+payload_arg, roster_arg = sys.argv[1:3]
+try:
+    payload = os.path.realpath(payload_arg)
+    if not payload_arg or not os.path.isdir(payload):
+        raise SystemExit(0)
+    resolved = os.path.realpath(roster_arg)
+    if not os.path.isfile(resolved) or os.path.commonpath((payload, resolved)) != payload:
+        raise SystemExit(0)
+    lines = []
+    with open(resolved, encoding="utf-8", errors="replace") as fh:
+        for _ in range(10):
+            line = fh.readline()
+            if not line:
+                break
+            lines.append(line)
+except OSError:
+    raise SystemExit(0)
+
+updated = None
+for line in lines:
+    if line.lstrip().lower().startswith("updated:"):
+        match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", line)
+        if match:
+            updated = match.group(1)
+            break
+if updated is None:
+    for line in lines:
+        match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", line)
+        if match:
+            updated = match.group(1)
+            break
+
+if updated:
+    print(f"Model roster (updated {updated}): {roster_arg} — read before choosing a model for delegated work.")
+else:
+    print(f"Model roster: {roster_arg} — read before choosing a model for delegated work.")
+PY
+fi
 R="$RELEASE_PAYLOAD/core-rules/skills/herdr-foreman/scripts/resolve-roles.py"
 POLICY="$RELEASE_PAYLOAD/core-rules/skills/herdr-foreman/roles.json"
 if ! "$TRELLIS_PYTHON" - "$RELEASE_PAYLOAD" "$R" "$POLICY" <<'PY'

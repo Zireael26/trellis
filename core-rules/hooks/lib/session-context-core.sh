@@ -776,6 +776,52 @@ Scratch: scratchpad or ~/scratch/<project>/<YYYYMMDD>-<topic>/, never a new ~/ d
 ROSTER
 }
 # END GENERATED roster digest
+
+# Append to the digest, outside the log window. Read only from the adapter's
+# physical payload, never from the project or a caller-supplied runtime anchor.
+_se_add_roster_pointer() {
+  local LC_ALL=C payload="${1%/scripts/lib}" version="$2" rel=core-rules/references/model-roster.md
+  local home="${TRELLIS_HOME:-}" file display line i updated="" label="Model roster"
+  [ -n "$payload" ] || return 0
+  while [ "$home" != "/" ] && [ "${home%/}" != "$home" ]; do home="${home%/}"; done
+  file="$payload/$rel"
+  [ ! -L "$payload/core-rules" ] && [ ! -L "$payload/core-rules/references" ] &&
+    [ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 0
+
+  # Only the displayed path changes for temporary execution trees. Native
+  # lifecycle bundles carry the proven header and supply the lasting root.
+  display="$payload"
+  case "$payload" in
+    "$home"/state/.native-pi-life-*) display="${TRELLIS_VERIFIED_PAYLOAD:-}" ;;
+    "$home/releases/.exec/$version-"*/payload|"$home/releases/.tmp.$version.exec."*/payload)
+      display="$home/releases/$version/payload" ;;
+  esac
+  _se_wt_safe_abs "$display" || return 0
+
+  # Bash builtins only. Bound even a malformed header with no newlines.
+  for ((i=0; i<10; i++)); do
+    IFS= read -r -n 256 line || [ -n "$line" ] || break
+    if [[ "$line" =~ ^[[:space:]]*[Uu]pdated:[[:space:]]*([0-9]{4}-[0-9]{2}-[0-9]{2})([^0-9]|$) ]]; then
+      updated="${BASH_REMATCH[1]}"
+      break
+    fi
+    [ "${#line}" -lt 256 ] || break
+  done 2>/dev/null < "$file" || return 0
+  [ -z "$updated" ] || label="Model roster (updated $updated)"
+
+  # For unusually long installation paths keep the payload-relative reference
+  # intact. Count the separator, colon, space and final newline in the budget.
+  local path="$display/$rel" budget=$((700 - ${#ROSTER_CTX} - ${#label} - 4))
+  if (( ${#path} > budget )); then
+    case "$display" in
+      "$home"/releases/*/payload) path="\$TRELLIS_HOME${display#"$home"}/$rel" ;;
+    esac
+    if (( ${#path} > budget )); then path="$rel"; fi
+  fi
+  ROSTER_CTX="$ROSTER_CTX
+$label: $path"
+}
+
 trellis_session_context() (
   local PROJECT_DIR="$1" scripts_lib="$2" task_lib="$3" receipt_lib="$4" hookspath_lib="$5"
   local REPO_ROOT CTX CTX_TAIL TASK_CTX BRANCH DIRTY COMMITS
@@ -861,7 +907,11 @@ $(_se_task_context_block "$PROJECT_DIR" "$task_lib")
 
 "
 
-  ROSTER_CTX="$(_se_roster_digest "$(_se_release_version "$scripts_lib")")
+  local version
+  version="$(_se_release_version "$scripts_lib")"
+  ROSTER_CTX="$(_se_roster_digest "$version")"
+  _se_add_roster_pointer "$scripts_lib" "$version"
+  ROSTER_CTX="$ROSTER_CTX
 
 "
 

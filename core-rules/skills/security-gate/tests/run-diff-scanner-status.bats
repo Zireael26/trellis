@@ -1551,8 +1551,8 @@ SH
   git -C "$PROJECT" add src/app.py
   git -C "$PROJECT" commit -qm "seed pre-existing finding"
 
-  # Line shifts and whitespace changes; normalized source of start..end matches.
-  printf 'import os\n\n\ndef helper():\n    curve =   ec.SECP256R1()  \n    return curve\n' > "$PROJECT/src/app.py"
+  # Line shifts as unrelated lines are added; unchanged finding line lies outside changed hunks.
+  printf 'import os\n\n\ndef helper():\n    curve = ec.SECP256R1()\n    return curve\n' > "$PROJECT/src/app.py"
   git -C "$PROJECT" add src/app.py
   git -C "$PROJECT" commit -qm "touch unrelated lines"
 
@@ -1692,14 +1692,13 @@ PY
     python3 - "$kind" "$TEST_ROOT/semgrep.base.json" "$TEST_ROOT/semgrep.json" "$PROJECT/posting.go" <<'PY'
 import json, sys
 kind, base_out, head_out, head_p = sys.argv[1:]
-base_k = ["PartialParsing", [{"path": "posting.go"}]] if kind == "PartialParsing" else kind
-head_k = ["PartialParsing", [{"path": head_p}]] if kind == "PartialParsing" else kind
-with open(base_out, "w") as fh:
-    json.dump({"results": [], "errors": [{"type": base_k, "path": "posting.go"}],
-               "paths": {"scanned": ["posting.go"]}}, fh)
-with open(head_out, "w") as fh:
-    json.dump({"results": [], "errors": [{"type": head_k, "path": head_p}],
-               "paths": {"scanned": [head_p]}}, fh)
+for out, path in ((base_out, "posting.go"), (head_out, head_p)):
+    span = {"path": path, "start": {"line": 2, "col": 7}, "end": {"line": 2, "col": 14}}
+    error = {"type": kind, "path": path, "spans": [span]}
+    if kind == "PartialParsing":
+        error["type"] = [kind, [span]]
+    with open(out, "w") as fh:
+        json.dump({"results": [], "errors": [error], "paths": {"scanned": [path]}}, fh)
 PY
     run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
     assert_mergeable
@@ -1798,4 +1797,390 @@ PY
   assert_mergeable
   [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
     || { echo "$output"; false; }
+}
+
+@test "semgrep parse-error waiver allows equal-or-smaller sets and blocks a new or grown region" {
+  printf 'package core\nfunc a[T int](v T) T { return v }\nvar ok = 1\nfunc b[T string](v T) T {\n\treturn v\n}\n' > "$PROJECT/posting.go"
+  git -C "$PROJECT" add posting.go
+  git -C "$PROJECT" commit -qm "seed base file with two parser gaps"
+
+  printf '// header comment\npackage core\nfunc a[T int](v T) T { return v }\nvar ok = 1\nfunc b[T string](v T) T {\n\treturn v\n}\n' > "$PROJECT/posting.go"
+  git -C "$PROJECT" add posting.go
+  git -C "$PROJECT" commit -qm "shift lines down without growing parser gaps"
+
+  # Equal parse-error count and span size (shifted down by 1 line) IS waived.
+  python3 - "$TEST_ROOT/semgrep.base.json" "$TEST_ROOT/semgrep.json" "$PROJECT/posting.go" <<'PY'
+import json, sys
+base_out, head_out, head_p = sys.argv[1:]
+base_spans = [
+    {"path": "posting.go", "start": {"line": 2, "col": 1}, "end": {"line": 2, "col": 34}},
+    {"path": "posting.go", "start": {"line": 4, "col": 1}, "end": {"line": 6, "col": 2}},
+]
+head_spans = [
+    {"path": head_p, "start": {"line": 3, "col": 1}, "end": {"line": 3, "col": 34}},
+    {"path": head_p, "start": {"line": 5, "col": 1}, "end": {"line": 7, "col": 2}},
+]
+with open(base_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": ["PartialParsing", base_spans], "path": "posting.go"}],
+               "paths": {"scanned": ["posting.go"]}}, fh)
+with open(head_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": ["PartialParsing", head_spans], "path": head_p}],
+               "paths": {"scanned": [head_p]}}, fh)
+PY
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [[ "$output" == *"semgrep: parse error also present at base (pre-existing parser gap): 1 target(s)"* ]] \
+    || { echo "equal set: $output"; false; }
+
+  # Smaller parse-error set (1 span instead of 2) IS waived.
+  python3 - "$TEST_ROOT/semgrep.json" "$PROJECT/posting.go" <<'PY'
+import json, sys
+head_out, head_p = sys.argv[1:]
+head_spans = [
+    {"path": head_p, "start": {"line": 3, "col": 1}, "end": {"line": 3, "col": 34}},
+]
+with open(head_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": ["PartialParsing", head_spans], "path": head_p}],
+               "paths": {"scanned": [head_p]}}, fh)
+PY
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [[ "$output" == *"semgrep: parse error also present at base (pre-existing parser gap): 1 target(s)"* ]] \
+    || { echo "smaller set: $output"; false; }
+
+  # A new parse error region in a file that already had one (1 span -> 2 spans) is NOT waived.
+  python3 - "$TEST_ROOT/semgrep.base.json" "$TEST_ROOT/semgrep.json" "$PROJECT/posting.go" <<'PY'
+import json, sys
+base_out, head_out, head_p = sys.argv[1:]
+base_spans = [
+    {"path": "posting.go", "start": {"line": 2, "col": 1}, "end": {"line": 2, "col": 34}},
+]
+head_spans = [
+    {"path": head_p, "start": {"line": 3, "col": 1}, "end": {"line": 3, "col": 34}},
+    {"path": head_p, "start": {"line": 5, "col": 1}, "end": {"line": 7, "col": 2}},
+]
+with open(base_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": ["PartialParsing", base_spans], "path": "posting.go"}],
+               "paths": {"scanned": ["posting.go"]}}, fh)
+with open(head_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": ["PartialParsing", head_spans], "path": head_p}],
+               "paths": {"scanned": [head_p]}}, fh)
+PY
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (PartialParsing)"* ]] || { echo "new region: $output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "new region wrongly waived: $output"; false; }
+
+  # Same span count (1 -> 1) but grown unparsed span size is NOT waived.
+  python3 - "$TEST_ROOT/semgrep.json" "$PROJECT/posting.go" <<'PY'
+import json, sys
+head_out, head_p = sys.argv[1:]
+head_spans = [
+    {"path": head_p, "start": {"line": 3, "col": 1}, "end": {"line": 7, "col": 2}},
+]
+with open(head_out, "w") as fh:
+    json.dump({"results": [], "errors": [{"type": ["PartialParsing", head_spans], "path": head_p}],
+               "paths": {"scanned": [head_p]}}, fh)
+PY
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (PartialParsing)"* ]] || { echo "grown span: $output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "grown span wrongly waived: $output"; false; }
+
+  # The same two measured gaps split into two diagnostics still grow the error count.
+  cat > "$TEST_ROOT/semgrep.base.json" <<'JSON'
+{"results":[],"paths":{"scanned":["posting.go"]},"errors":[
+  {"type":"Syntax error","path":"posting.go","spans":[{"start":{"line":2},"end":{"line":2}},{"start":{"line":4},"end":{"line":4}}]}]}
+JSON
+  cat > "$TEST_ROOT/semgrep.json" <<'JSON'
+{"results":[],"paths":{"scanned":["posting.go"]},"errors":[
+  {"type":"Syntax error","path":"posting.go","spans":[{"start":{"line":3},"end":{"line":3}}]},
+  {"type":"Syntax error","path":"posting.go","spans":[{"start":{"line":5},"end":{"line":5}}]}]}
+JSON
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (Syntax error)"* ]] || { echo "extra count: $output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "extra count wrongly waived: $output"; false; }
+}
+
+@test "semgrep suppresses unchanged-line findings but keeps an identical finding added in a changed hunk" {
+  # Pre-existing finding in an unchanged (shifted) line IS suppressed.
+  printf 'def keep():\n    return ec.SECP256R1()\n' > "$PROJECT/unchanged.py"
+  git -C "$PROJECT" add unchanged.py
+  git -C "$PROJECT" commit -qm "seed unchanged finding"
+
+  printf 'import os\n\ndef keep():\n    return ec.SECP256R1()\n# tail\n' > "$PROJECT/unchanged.py"
+  git -C "$PROJECT" add unchanged.py
+  git -C "$PROJECT" commit -qm "insert lines around unchanged finding"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"unchanged.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["unchanged.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"unchanged.py","start":{"line":4},"end":{"line":4},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["unchanged.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "unchanged: $output"; false; }
+  [[ "$output" != *"semgrep/crypto.weak-curve"* ]] || { echo "unchanged: $output"; false; }
+
+  # Identical finding added in a changed hunk while an old copy is removed elsewhere is NOT suppressed.
+  printf 'def old():\n    return ec.SECP256R1()\n\ndef target():\n    return None\n' > "$PROJECT/moved.py"
+  git -C "$PROJECT" add moved.py
+  git -C "$PROJECT" commit -qm "seed old finding copy"
+
+  printf 'def old():\n    return None\n\ndef target():\n    return ec.SECP256R1()\n' > "$PROJECT/moved.py"
+  git -C "$PROJECT" add moved.py
+  git -C "$PROJECT" commit -qm "remove old copy and add identical finding in changed hunk"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"moved.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["moved.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"moved.py","start":{"line":5},"end":{"line":5},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["moved.py"]}}' \
+    > "$TEST_ROOT/semgrep.json"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "moved rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "moved: $output"; false; }
+  [[ "$output" == *"semgrep/crypto.weak-curve"* ]] || { echo "moved: $output"; false; }
+  [[ "$output" != *"also present at base, not counted"* ]] || { echo "moved wrongly suppressed: $output"; false; }
+}
+
+stub_hunk_diff() {
+  local real_git
+  real_git="$(readlink "$BIN/git")"
+  rm "$BIN/git"
+  cat > "$BIN/git" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "-U0" ]; then
+    case "\${HUNK_FAIL_MODE:-error}" in
+      error) exit 1 ;;
+      truncated) printf 'diff --git a/changed.ts b/changed.ts\n'; exit 0 ;;
+      mode) printf 'diff --git a/changed.ts b/changed.ts\nold mode 100644\nnew mode 100755\n'; exit 0 ;;
+      binary) printf 'diff --git a/hunkfail.py b/hunkfail.py\nBinary files a/hunkfail.py and b/hunkfail.py differ\n'; exit 0 ;;
+    esac
+  fi
+done
+exec "$real_git" "\$@"
+SH
+  chmod +x "$BIN/git"
+}
+
+@test "semgrep suppresses nothing for a file when its diff hunk map cannot be computed" {
+  printf 'def keep():\n    return ec.SECP256R1()\n' > "$PROJECT/hunkfail.py"
+  git -C "$PROJECT" add hunkfail.py
+  git -C "$PROJECT" commit -qm "seed finding for hunk failure test"
+
+  printf 'def keep():\n    return ec.SECP256R1()\n# touched\n' > "$PROJECT/hunkfail.py"
+  git -C "$PROJECT" add hunkfail.py
+  git -C "$PROJECT" commit -qm "touch line below unchanged finding"
+
+  printf '%s\n' '{"results":[{"check_id":"crypto.weak-curve","path":"hunkfail.py","start":{"line":2},"end":{"line":2},"extra":{"severity":"ERROR","message":"weak curve"}}],"errors":[],"paths":{"scanned":["hunkfail.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  cp "$TEST_ROOT/semgrep.base.json" "$TEST_ROOT/semgrep.json"
+
+  stub_hunk_diff
+  local mode
+  for mode in error binary; do
+    run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling HUNK_FAIL_MODE="$mode"
+    [ "$status" -eq 1 ] || { echo "$mode: rc=$status; $output"; false; }
+    [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$mode: $output"; false; }
+    [[ "$output" == *"semgrep/crypto.weak-curve"* ]] || { echo "$mode: $output"; false; }
+    [[ "$output" != *"also present at base, not counted"* ]] || { echo "$mode wrongly suppressed: $output"; false; }
+  done
+}
+
+commit_ts_edit() {
+  printf '%s\n' "${1:-export const changed  = true;}" > "$PROJECT/changed.ts"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "seed changed.ts"
+  commit_change ts
+}
+
+assert_parse_gap_blocked() {
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty ($1)"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"pre-existing parser gap"* ]] || { echo "$output"; false; }
+}
+
+assert_demo_blocked() {
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* && "$output" == *"semgrep/demo"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"also present at base, not counted"* ]] || { echo "$output"; false; }
+}
+
+stub_demo_finding() {
+  printf '{"results":[{"check_id":"demo","path":"changed.ts","start":{"line":%s},"end":{"line":%s},"extra":{"severity":"ERROR","message":"sample"}}],"errors":[],"paths":{"scanned":["changed.ts"]}}\n' \
+    "${1:-1}" "${2:-1}" > "$TEST_ROOT/semgrep.json"
+}
+
+@test "semgrep A1 duplicate diagnostic encodings cannot cover a larger span" {
+  commit_ts_edit
+  cat > "$TEST_ROOT/semgrep.base.json" <<'JSON'
+{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":["PartialParsing",[{"path":"changed.ts","start":{"line":1,"col":1},"end":{"line":1,"col":3}}]],"path":"changed.ts","spans":[{"file":"changed.ts","start":{"line":1,"col":1},"end":{"line":1,"col":3}}]}]}
+JSON
+  cat > "$TEST_ROOT/semgrep.json" <<'JSON'
+{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"PartialParsing","spans":[{"file":"changed.ts","start":{"line":1,"col":1},"end":{"line":1,"col":5}}]}]}
+JSON
+  run_diff
+  assert_parse_gap_blocked PartialParsing
+}
+
+@test "semgrep A2 a missing head span cannot shrink a measured gap to zero" {
+  commit_ts_edit
+  printf '%s\n' '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"Syntax error","path":"changed.ts","spans":[{"file":"changed.ts","start":{"line":1,"col":1},"end":{"line":1,"col":3}}]}]}' > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"Syntax error","path":"changed.ts"}]}' > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_parse_gap_blocked 'Syntax error'
+}
+
+@test "semgrep A3 a header-only diff cannot prove a line unchanged" {
+  commit_ts_edit
+  stub_demo_finding
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+  stub_hunk_diff
+  run_diff HUNK_FAIL_MODE=truncated
+  assert_demo_blocked
+  run_diff HUNK_FAIL_MODE=mode
+  assert_demo_blocked
+}
+
+audit_demo_line() {
+  cat > "$PROJECT/audits/2026-01-01-baseline-project.json" <<JSON
+{"schema":"security-gate.baseline.v2","profile":"web-next","complete":true,
+ "engines":{"semgrep":{"status":"ok","exit":0},"osv-scanner":{"status":"ok","exit":0},"gitleaks":{"status":"ok","exit":0}},
+ "findings":[{"tool":"semgrep","rule":"demo","file":"changed.ts","line":$1}],"historical_findings":[]}
+JSON
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+}
+
+commit_demo_pair() {
+  printf '%s\n' "$1" > "$PROJECT/changed.ts"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "seed demo"
+  printf '%s\n' "$2" > "$PROJECT/changed.ts"
+  git -C "$PROJECT" commit -qam "edit demo"
+}
+
+@test "semgrep A4 an edited interior line invalidates a multiline audit match" {
+  audit_demo_line 1
+  commit_demo_pair $'export function f() {\n  return safe();\n}' $'export function f() {\n  return evil();\n}'
+  stub_demo_finding 1 3
+  run_diff
+  assert_demo_blocked
+}
+
+@test "semgrep A4 shifting onto a deleted line cannot inherit its audit entry" {
+  audit_demo_line 2
+  commit_demo_pair $'sink(x);\nconst old = 2;' $'const x = req.query.q;\nsink(x);'
+  stub_demo_finding 2 2
+  run_diff
+  assert_demo_blocked
+}
+
+@test "semgrep A4 normalized text cannot hide a changed final line from the base comparison" {
+  commit_demo_pair $'if (ready) {\n  sink(x);\n}' $'if (ready) {\nsink(x);\n}'
+  stub_demo_finding 1 2
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+  run_diff
+  assert_demo_blocked
+}
+
+@test "semgrep A4 equal normalized text must also match the mapped end line" {
+  commit_demo_pair $'sink(x);\n\n// before' $'sink(x);\n\n// after'
+  stub_demo_finding 1 1
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+  stub_demo_finding 1 2
+  run_diff
+  assert_demo_blocked
+}
+
+@test "semgrep A4 an audit entry cannot hide a changed-line finding with a clean range base" {
+  audit_demo_line 1
+  commit_ts_edit 'export const changed = false;'
+  stub_demo_finding
+  run_diff
+  [[ "$output" == *"complete — 2026-01-01-baseline-project.json"* ]] || { echo "$output"; false; }
+  assert_demo_blocked
+
+  # Even an unchanged line cannot override a clean range-base scan.
+  echo '// unrelated' >> "$PROJECT/changed.ts"
+  git -C "$PROJECT" commit -qam "touch unrelated line"
+  run_diff
+  assert_demo_blocked
+
+  # A matching finding at the range base still counts with a valid map.
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+  run_diff
+  assert_mergeable
+  [[ "$output" == *"1 finding(s) also present at base"* ]]
+  stub_hunk_diff
+  run_diff HUNK_FAIL_MODE=error
+  assert_demo_blocked
+}
+
+@test "semgrep A5 an equal-sized replacement parser gap is new" {
+  printf 'x = 1\nthis is !! bad\nprint(3)\n' > "$PROJECT/a.py"
+  git -C "$PROJECT" add a.py
+  git -C "$PROJECT" commit -qm "seed Python parser gap"
+  printf 'x = 1\nprint(2)\nprint(3)\nthat is $$ bad\n' > "$PROJECT/a.py"
+  git -C "$PROJECT" commit -qam "replace parser gap"
+  printf '%s\n' '{"results":[],"paths":{"scanned":["a.py"]},"errors":[{"type":["PartialParsing",[{"path":"a.py","start":{"line":2,"col":9},"end":{"line":2,"col":11}}]]}]}' > "$TEST_ROOT/semgrep.base.json"
+  printf '%s\n' '{"results":[],"paths":{"scanned":["a.py"]},"errors":[{"type":["PartialParsing",[{"path":"a.py","start":{"line":4,"col":9},"end":{"line":4,"col":11}}]]}]}' > "$TEST_ROOT/semgrep.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_parse_gap_blocked PartialParsing
+}
+
+@test "semgrep A1 compares both encodings once and rejects contradictory spans" {
+  commit_change ts
+  echo '// unrelated' >> "$PROJECT/changed.ts"
+  git -C "$PROJECT" commit -qam "touch unrelated line"
+  local span other
+  span='{"path":"changed.ts","start":{"line":1,"col":1},"end":{"line":1,"col":3}}'
+  other='{"file":"changed.ts","start":{"line":1,"col":4},"end":{"line":1,"col":6}}'
+  printf '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":["PartialParsing",[%s]]}]}\n' "$span" > "$TEST_ROOT/semgrep.base.json"
+  printf '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":["PartialParsing",[%s]],"spans":[%s]}]}\n' "$span" "$span" > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_mergeable
+  [[ "$output" == *"pre-existing parser gap"* ]]
+  # A different interval on that same unchanged line is still a new gap.
+  printf '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"PartialParsing","spans":[%s]}]}\n' "$other" > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_parse_gap_blocked PartialParsing
+  # Even a matching interval cannot be trusted if the base encodings disagree.
+  printf '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":["PartialParsing",[%s]],"spans":[%s]}]}\n' "$span" "$other" > "$TEST_ROOT/semgrep.base.json"
+  run_diff
+  assert_parse_gap_blocked PartialParsing
+}
+
+@test "semgrep A2 unlocated diagnostics on both sides are not evidence of an unchanged gap" {
+  commit_change ts
+  echo '// unrelated' >> "$PROJECT/changed.ts"
+  git -C "$PROJECT" commit -qam "touch unrelated line"
+  printf '%s\n' '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"Syntax error","path":"changed.ts"}]}' > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_parse_gap_blocked 'Syntax error'
+}
+
+@test "semgrep A3 a real mode-only change preserves unchanged findings" {
+  commit_change ts
+  git -C "$PROJECT" update-index --chmod=+x changed.ts
+  git -C "$PROJECT" commit -qm "change only executable bit"
+  stub_demo_finding
+  run_diff
+  assert_mergeable
+  [[ "$output" == *"1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+  stub_hunk_diff
+  run_diff HUNK_FAIL_MODE=truncated
+  assert_demo_blocked
+}
+
+@test "semgrep A5 every line of a multiline gap must map to contiguous unchanged lines" {
+  printf 'start\nold\nend\n' > "$PROJECT/changed.ts"
+  git -C "$PROJECT" add changed.ts
+  git -C "$PROJECT" commit -qm "seed multiline parser gap"
+  printf 'start\nnew\nend\n' > "$PROJECT/changed.ts"
+  git -C "$PROJECT" commit -qam "edit middle of parser gap"
+  printf '%s\n' '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"Syntax error","path":"changed.ts","spans":[{"start":{"line":1},"end":{"line":3}}]}]}' > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_parse_gap_blocked 'Syntax error'
 }

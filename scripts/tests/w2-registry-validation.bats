@@ -112,6 +112,38 @@ setup() {
   [ "$status" -ne 0 ] || { echo "accepted extra key in post_edit"; false; }
 }
 
+@test "manifest validator accepts valid ui_verify settings and rejects invalid shapes" {
+  local manifest="$SANDBOX/manifest.json" body
+  for body in \
+    '{}' \
+    '{"port":4321,"path":"/app","static":"auto","exclude":["dist/**","docs/artifacts/**"]}' \
+    '{"static":true}' \
+    '{"static":false}' \
+    '{"port":1,"path":"/"}' \
+    '{"port":65535,"exclude":[]}'; do
+    printf '{"schema_version":1,"project_id":"uiv-ok","ui_verify":%s}\n' "$body" > "$manifest"
+    run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
+    [ "$status" -eq 0 ] && [ "$output" = "uiv-ok" ] || { echo "refused ui_verify=$body: $output"; false; }
+  done
+  for body in \
+    '[]' \
+    '{"port":0}' \
+    '{"port":65536}' \
+    '{"port":"3000"}' \
+    '{"path":"no-slash"}' \
+    '{"path":"/has space"}' \
+    '{"static":"yes"}' \
+    '{"static":1}' \
+    '{"exclude":"dist/**"}' \
+    '{"exclude":[""]}' \
+    '{"exclude":["dist/**","dist/**"]}' \
+    '{"extra":true}'; do
+    printf '{"schema_version":1,"project_id":"uiv-bad","ui_verify":%s}\n' "$body" > "$manifest"
+    run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
+    [ "$status" -ne 0 ] || { echo "accepted invalid ui_verify=$body"; false; }
+  done
+}
+
 # The harness union has two readers: the registry schema on disk, and the
 # preload fallback a bundled verified command needs because a bundle has no
 # payload pathname. If they can disagree, one of them eventually will — that is

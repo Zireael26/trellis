@@ -1,5 +1,8 @@
 # model-routing — which model gets which unit
 
+The concrete model roster lives in `core-rules/references/model-roster.md` and
+wins over older routing notes in this file.
+
 *Whether* to delegate is decided in `core-rules/references/root-detail.md` § Context management.
 *How* a delegated unit reaches a lane is in `core-rules/references/model-lanes.md`.
 This file explains the properties supplied to task classification or an explicit

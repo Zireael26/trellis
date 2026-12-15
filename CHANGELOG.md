@@ -6,6 +6,24 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-15
+
+1.7.3 hardens the Semgrep diff comparison that 1.7.2 introduced (found by an automated security review and two cross-family review rounds), delivers the model roster to every session at start on every harness, lets ui-verify check static HTML sites with per-project `ui_verify` settings in `.trellis.json`, and shows the unchanged-tree unverified notice once per tree instead of on every Stop. Projects on 1.7.0 to 1.7.2 keep working when a machine moves to 1.7.3.
+
+### Added
+
+- **Model roster and SessionStart pointer.** The 2026-12-14 [model roster](core-rules/references/model-roster.md) lists routing choices, retired and overflow models, the Astra 3x allowance rule and bake-off candidates. [Model routing](core-rules/references/model-routing.md) links to the roster. Both Herdr hooks and the Claude and Codex `session-context` hooks show its date and path when available. The native Pi and Antigravity lifecycle hooks verify the roster against the release and show the installed payload path even when running from a temporary bundle.
+
+### Security
+
+- **Semgrep diff comparison.** The [diff gate](core-rules/skills/security-gate/scripts/run-diff.sh) maps each full span to contiguous, byte-for-byte unchanged lines at the range base. It waives parser diagnostics only on an exact one-to-one match of diagnostic kind and mapped spans, including column bounds. Each matching base finding can suppress one finding at its mapped location. An older audit entry requires the same line number and cannot override a successful scan of the file at the range base.
+
+### Fixed
+
+- **`ui-verify` static HTML verification and `.trellis.json` `ui_verify` settings (`core-rules/hooks/lib/ui-verify-core.sh`, `core-rules/hooks/ui-verify.sh`, `core-rules/codex/hooks/ui-verify.sh`, `scripts/lib/trellis.project.schema.json`, `scripts/lib/local-registry.sh`, `core-rules/hooks.md`):** when the dev server is unreachable (or `ui_verify.static` is `true`) and the changed UI set includes existing `.html` files in the worktree, `ui-verify` now captures up to 3 of them in sorted order via `file://` using canonical realpaths strictly inside the project root (refusing symlink escapes outside the root or into `.git/`), with the same tool, timeout, and pass/block/advisory contract as the server path while keeping CSS-only changes advisory. Portable project settings (`ui_verify.port`, `ui_verify.path`, `ui_verify.static` (`true`/`false`/`"auto"`), and `ui_verify.exclude` globs) are now parsed as data from `.trellis.json` so they reach hooks running under `env -i`, and server-unreachable advisories point to `ui_verify` in `.trellis.json`.
+- **Quieter repeat `stop-verify` Stops on an unchanged unverified tree (`core-rules/hooks/lib/stop-verify-core.sh`, `core-rules/hooks.md`):** when `TURN_STATE=same` matches an unverified `last-verified.json` record, `stop-verify` now emits the unverified advisory once per tree fingerprint (persisting an owner-only `0600` `unverified-advised` marker beside `last-verified.json`) and passes quietly on subsequent Stops for the same tree without changing `last-verified.json` or push-gate refusal.
+- **Native companions rebuilt for 1.7.3:** the session-context and ui-verify hook sources, the native Pi and Antigravity lifecycle and `core-rules/VERSION` are sealed inputs, so both targets are rebuilt.
+
 ## [1.7.2] - 2026-12-14
 
 1.7.2 fixes five process-gate and security-gate false blocks that a fleet project hit on 1.7.0. Hooks, rules and commands are unchanged; the fixes are in gate scripts, so a project picks them up when it adopts 1.7.2. Projects on 1.7.0 or 1.7.1 keep working when a machine moves to 1.7.2.

@@ -361,3 +361,405 @@ SH
   run run_with_timeout abc sleep 25
   [ "$status" -eq 142 ]
 }
+
+@test "u173: static HTML with no server passes via file:// and captures up to 3 sorted pages" {
+  local tools="$BATS_TEST_TMPDIR/static-tools" log="$BATS_TEST_TMPDIR/shot.log"
+  local proj_real
+  mkdir -p "$tools" "$PROJECT_DIR/sub"
+  proj_real="$(CDPATH='' cd -P "$PROJECT_DIR" && pwd -P)"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  cat > "$tools/shot" <<'SH'
+#!/bin/sh
+printf '%s\t%s\n' "$1" "$2" >> "$SHOT_LOG"
+printf 'pngdata' > "$2"
+SH
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '<h1>a</h1>\n' > "$PROJECT_DIR/a.html"
+  printf '<h1>b</h1>\n' > "$PROJECT_DIR/b.html"
+  printf '<h1>c</h1>\n' > "$PROJECT_DIR/c.html"
+  printf '<h1>d</h1>\n' > "$PROJECT_DIR/sub/d.html"
+  : > "$log"
+
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_LOG="$log"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "pass" ]
+  [ "$(json_field '.artifacts | length')" -eq 3 ]
+  [ "$(wc -l < "$log" | tr -d ' ')" -eq 3 ]
+  grep -q "^file://${proj_real}/a.html	" "$log"
+  grep -q "^file://${proj_real}/b.html	" "$log"
+  grep -q "^file://${proj_real}/c.html	" "$log"
+  ! grep -q "sub/d.html" "$log"
+  local reason
+  reason="$(json_field '.reason')"
+  [[ "$reason" == *"a.html"* && "$reason" == *"b.html"* && "$reason" == *"c.html"* ]] || { echo "$reason"; false; }
+  local art
+  for art in $(printf '%s' "$output" | jq -r '.artifacts[]'); do
+    [ -s "$art" ]
+  done
+}
+
+@test "u173: static HTML capture through Claude and Codex wrappers reports captured pages" {
+  local tools="$BATS_TEST_TMPDIR/static-wrap-tools" harness hook
+  mkdir -p "$tools"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  printf '#!/bin/sh\nprintf pngdata > "$2"\n' > "$tools/shot"
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '<h1>page</h1>\n' > "$PROJECT_DIR/index.html"
+
+  for harness in claude codex; do
+    if [ "$harness" = claude ]; then
+      hook="$(deploy_wrapper claude "$CANONICAL_HOOK" "$HOOKS_DIR/lib/deps.sh")"
+    else
+      hook="$(deploy_wrapper codex "$CODEX_HOOK" "$CODEX_HOOKS_DIR/lib/deps.sh")"
+    fi
+    run_wrapper "$hook" "$tools" UI_SHOT_CMD="$tools/shot"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"index.html"* && "$output" == *"static"* && "$output" == *"saved to"* ]] || { echo "$harness: $output"; false; }
+  done
+}
+
+@test "u173: static HTML capture that produces no artifact blocks like the server path" {
+  local tools="$BATS_TEST_TMPDIR/static-block-tools"
+  mkdir -p "$tools"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  chmod +x "$tools/curl"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '<h1>page</h1>\n' > "$PROJECT_DIR/index.html"
+
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD=/usr/bin/true UI_VERIFY_TIMEOUT=5
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "block" ]
+  [[ "$(json_field '.reason')" == *"screenshot produced no artifact"* ]] || { echo "$output"; false; }
+}
+
+@test "u173: CSS-only change with no server stays advisory and names .trellis.json ui_verify" {
+  local tools="$BATS_TEST_TMPDIR/css-tools" marker="$BATS_TEST_TMPDIR/css-shot-called"
+  mkdir -p "$tools"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  printf '#!/bin/sh\n: > "$SHOT_CALLED"\nprintf pngdata > "$2"\n' > "$tools/shot"
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf 'body { color: red; }\n' > "$PROJECT_DIR/styles.css"
+
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_CALLED="$marker"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  [ ! -e "$marker" ]
+  local reason
+  reason="$(json_field '.reason')"
+  [[ "$reason" == *".trellis.json"* && "$reason" == *"ui_verify"* ]] || { echo "$reason"; false; }
+  [[ "$reason" != *"set UI_PORT/UI_PATH"* ]] || { echo "$reason"; false; }
+}
+
+@test "u173: static verification refuses symlink escapes outside project root" {
+  local tools="$BATS_TEST_TMPDIR/sym-tools" outside="$BATS_TEST_TMPDIR/outside" marker="$BATS_TEST_TMPDIR/sym-shot-called"
+  mkdir -p "$tools" "$outside"
+  printf '<h1>secret</h1>\n' > "$outside/secret.html"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  printf '#!/bin/sh\n: > "$SHOT_CALLED"\nprintf pngdata > "$2"\n' > "$tools/shot"
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  ln -s "$outside/secret.html" "$PROJECT_DIR/escape.html"
+
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_CALLED="$marker"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  [ ! -e "$marker" ]
+  [[ "$(json_field '.reason')" == *"outside"* || "$(json_field '.reason')" == *"symlink"* ]] || { echo "$output"; false; }
+
+  # Directory symlink escape is also refused.
+  rm -f "$PROJECT_DIR/escape.html"
+  ln -s "$outside" "$PROJECT_DIR/linked"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_CALLED="$marker"
+  # Untracked directory symlink: git ls-files reports "linked" (not .html), so also test tracked nested file via dir symlink.
+  rm -f "$PROJECT_DIR/linked"
+  mkdir -p "$PROJECT_DIR/sub"
+  printf '<h1>ok</h1>\n' > "$PROJECT_DIR/sub/page.html"
+  git -C "$PROJECT_DIR" add sub/page.html
+  git -C "$PROJECT_DIR" -c user.name=test -c user.email=test@example.com commit -qm sub
+  rm -rf "$PROJECT_DIR/sub"
+  ln -s "$outside" "$PROJECT_DIR/sub"
+  printf '<h1>secret</h1>\n' > "$outside/page.html"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_CALLED="$marker"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  [ ! -e "$marker" ]
+}
+
+@test "u173: ui_verify.exclude globs in .trellis.json exclude generated UI paths" {
+  local tools="$BATS_TEST_TMPDIR/excl-tools" log="$BATS_TEST_TMPDIR/excl-shot.log"
+  mkdir -p "$tools" "$PROJECT_DIR/dist" "$PROJECT_DIR/docs/artifacts" "$PROJECT_DIR/studios/a/web-astra/dist" "$PROJECT_DIR/src"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  cat > "$tools/shot" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$SHOT_LOG"
+printf 'pngdata' > "$2"
+SH
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '{"schema_version":1,"project_id":"ui-excl","ui_verify":{"exclude":["dist/**","docs/artifacts/**","studios/*/web-astra/dist/**"]}}\n' \
+    > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  printf '<h1>gen</h1>\n' > "$PROJECT_DIR/dist/index.html"
+  printf 'body{}\n' > "$PROJECT_DIR/docs/artifacts/report.css"
+  printf '<h1>gen2</h1>\n' > "$PROJECT_DIR/studios/a/web-astra/dist/page.html"
+
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_LOG="$log"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "skip" ]
+  [ ! -e "$log" ]
+
+  # A non-excluded source HTML file is still captured while excluded ones are skipped.
+  printf '<h1>src</h1>\n' > "$PROJECT_DIR/src/index.html"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 SHOT_LOG="$log"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "pass" ]
+  [ "$(wc -l < "$log" | tr -d ' ')" -eq 1 ]
+  grep -q '/src/index.html$' "$log"
+  ! grep -q '/dist/' "$log"
+}
+
+@test "u173: ui_verify port, path, and static settings are read from .trellis.json without env vars" {
+  local tools="$BATS_TEST_TMPDIR/cfg-tools" curl_log="$BATS_TEST_TMPDIR/curl.log" shot_log="$BATS_TEST_TMPDIR/cfg-shot.log"
+  mkdir -p "$tools"
+  cat > "$tools/curl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CURL_LOG"
+exit 7
+SH
+  cat > "$tools/shot" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$SHOT_LOG"
+printf 'pngdata' > "$2"
+SH
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '<h1>home</h1>\n' > "$PROJECT_DIR/index.html"
+
+  # static: false disables static file:// capture and probes configured port/path.
+  printf '{"schema_version":1,"project_id":"ui-cfg","ui_verify":{"port":4321,"path":"/app","static":false}}\n' \
+    > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  : > "$curl_log"
+  run_core -u UI_PORT -u UI_PATH -u UI_STATIC PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 CURL_LOG="$curl_log" SHOT_LOG="$shot_log"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  grep -q 'http://localhost:4321/app' "$curl_log"
+  [ ! -e "$shot_log" ]
+  [[ "$(json_field '.reason')" == *"http://localhost:4321/app"* ]] || { echo "$output"; false; }
+
+  # static: true skips dev-server probe and captures index.html via file:// directly.
+  printf '{"schema_version":1,"project_id":"ui-cfg","ui_verify":{"port":4321,"path":"/app","static":true}}\n' \
+    > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  : > "$curl_log"
+  run_core -u UI_PORT -u UI_PATH -u UI_STATIC PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot" UI_VERIFY_TIMEOUT=5 CURL_LOG="$curl_log" SHOT_LOG="$shot_log"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "pass" ]
+  [ ! -s "$curl_log" ]
+  grep -q '/index.html$' "$shot_log"
+}
+
+commit_manifest() {
+  git -C "$PROJECT_DIR" add .trellis.json
+  git -C "$PROJECT_DIR" -c user.name=test -c user.email=test@example.com commit -qm manifest
+}
+
+setup_capture() {
+  local tools="$BATS_TEST_TMPDIR/tools"
+  mkdir -p "$tools"
+  export SHOT_LOG="$BATS_TEST_TMPDIR/shots" UI_SHOT_CMD="$tools/shot" PATH="$tools:$PATH"
+  unset UI_PORT UI_PATH UI_STATIC
+  printf '#!/bin/sh\nexit 0\n' > "$tools/curl"
+  cat > "$tools/shot" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$SHOT_LOG"
+case "$SHOT_MODE" in
+  static-only) case "$1" in file://*) ;; *) exit 1 ;; esac ;;
+  link) ln -sf "$OUTSIDE" "$2"; exit $? ;;
+esac
+printf png > "$2"
+SH
+  chmod +x "$tools/curl" "$tools/shot"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  : > "$PROJECT_DIR/view.html"
+}
+
+assert_policy_ignored() {
+  run_core SHOT_MODE=static-only
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = block ]
+  [ "$(tail -1 "$SHOT_LOG")" = http://localhost:3000/ ]
+  [[ "$(json_field '.reason')" == *"ignored"*".trellis.json"* ]] || return 1
+}
+
+@test "C1 an integer-valued decimal port reaches the server before static fallback" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"port":3000.0}}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  cat > "$BATS_TEST_TMPDIR/tools/curl" <<'SH'
+#!/bin/sh
+case "$*" in *http://localhost:3000/*) exit 0 ;; *) exit 7 ;; esac
+SH
+  run_core SHOT_MODE=static-only
+  echo "$output"
+  [ "$(json_field '.verdict')" = block ]
+  [ "$(cat "$SHOT_LOG")" = http://localhost:3000/ ]
+}
+
+@test "C1 ignored UI settings cannot turn a no-change skip into advice" {
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"static":true}}' > "$PROJECT_DIR/.trellis.json"
+  run_core
+  echo "$output"
+  [ "$(json_field '.verdict')" = skip ]
+  [[ "$(json_field '.reason')" != *"ignored"* ]]
+}
+
+@test "C1 unrelated manifests preserve both wrappers' single screenshot message" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"fx"}' > "$PROJECT_DIR/.trellis.json"
+  local hook
+  for hook in "$(deploy_wrapper claude "$CANONICAL_HOOK" "$HOOKS_DIR/lib/deps.sh")" \
+              "$(deploy_wrapper codex "$CODEX_HOOK" "$CODEX_HOOKS_DIR/lib/deps.sh")"; do
+    run_wrapper "$hook" "$BATS_TEST_TMPDIR/tools" UI_SHOT_CMD="$UI_SHOT_CMD" CODEX_PROJECT_DIR="$PROJECT_DIR"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    local msg
+    msg=$(json_field '.additionalContext // .systemMessage')
+    [[ "$msg" == "ui-verify: screenshot saved to "*".png" ]]
+    [ -s "${msg#ui-verify: screenshot saved to }" ]
+  done
+}
+
+@test "C1 an invalid tracked manifest without a top-level UI key needs no warning" {
+  setup_capture
+  printf '%s\n' '{"metadata":{"ui_verify":{}}}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  run_core
+  echo "$output"
+  [ "$(json_field '.verdict')" = pass ]
+  [[ "$(json_field '.reason')" != *"ignored"* ]]
+}
+
+@test "C1 untracked settings cannot switch a blocked server capture to static or skip" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"static":true}}' > "$PROJECT_DIR/.trellis.json"
+  assert_policy_ignored
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"exclude":["**"]}}' > "$PROJECT_DIR/.trellis.json"
+  assert_policy_ignored
+  printf '#!/bin/sh\nexit 7\n' > "$BATS_TEST_TMPDIR/tools/curl"
+  run_core UI_STATIC=false
+  [ "$(json_field '.verdict')" = advisory ]
+  [[ "$(json_field '.reason')" == *"ignored"*".trellis.json"* ]] || false
+}
+
+@test "C1 unstaged, staged and assume-unchanged edits cannot supply exclusions" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"test"}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"exclude":["**"]}}' > "$PROJECT_DIR/.trellis.json"
+  assert_policy_ignored
+  git -C "$PROJECT_DIR" add .trellis.json
+  assert_policy_ignored
+  git -C "$PROJECT_DIR" restore --staged .trellis.json
+  git -C "$PROJECT_DIR" update-index --assume-unchanged .trellis.json
+  assert_policy_ignored
+}
+
+@test "C1 tracked duplicate exclusions cannot suppress the capture" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"exclude":["**","**"]}}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  assert_policy_ignored
+}
+
+@test "C1 multiple documents and registry-invalid manifests cannot supply settings" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"static":true}}' '{}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  assert_policy_ignored
+  printf '%s\n' '{"schema_version":1,"project_id":"test","gate":false,"ui_verify":{"static":true}}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  assert_policy_ignored
+}
+
+@test "C1 both wrappers show ignored policy alongside a successful server screenshot" {
+  setup_capture
+  printf '%s\n' '{"schema_version":1,"project_id":"test","ui_verify":{"exclude":["**"]}}' > "$PROJECT_DIR/.trellis.json"
+  local hook
+  for hook in "$(deploy_wrapper claude "$CANONICAL_HOOK" "$HOOKS_DIR/lib/deps.sh")" \
+              "$(deploy_wrapper codex "$CODEX_HOOK" "$CODEX_HOOKS_DIR/lib/deps.sh")"; do
+    run_wrapper "$hook" "$BATS_TEST_TMPDIR/tools" UI_SHOT_CMD="$UI_SHOT_CMD" CODEX_PROJECT_DIR="$PROJECT_DIR"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ignored"*".trellis.json"*"saved to"* ]] || { echo "$output"; false; }
+  done
+}
+
+@test "C2 select the first three eligible pages beyond 50 displayed CSS names" {
+  setup_capture
+  local i name
+  for ((i=1; i<=51; i++)); do
+    printf -v name 'a%02d.css' "$i"
+    : > "$PROJECT_DIR/$name"
+  done
+  ln -s "$BATS_TEST_TMPDIR/other.html" "$PROJECT_DIR/b.html"
+  : > "$BATS_TEST_TMPDIR/other.html"
+  for i in w x y z; do : > "$PROJECT_DIR/$i.html"; done
+  run_core UI_STATIC=true
+  echo "$output"
+  [ "$(json_field '.verdict')" = pass ]
+  [ "$(sed 's|.*/||' "$SHOT_LOG")" = $'view.html\nw.html\nx.html' ]
+  [[ "$(json_field '.reason')" == *"3 of 5"*a50.css* && "$output" != *a51.css* ]] || false
+}
+
+assert_output_contained() {
+  setup_capture
+  local outside="$BATS_TEST_TMPDIR/outside"
+  mkdir -p "$PROJECT_DIR/.claude" "$outside"
+  ln -s "$outside" "$PROJECT_DIR/.claude/screenshots"
+  run_core UI_STATIC="$1"
+  echo "$output"
+  [ ! -e "$SHOT_LOG" ]
+  [ -z "$(ls -A "$outside")" ]
+  [ "$(json_field '.verdict')" = advisory ]
+  [[ "$(json_field '.reason')" == *"screenshot"*root* ]] || return 1
+  unlink "$PROJECT_DIR/.claude/screenshots"
+  rmdir "$PROJECT_DIR/.claude"
+  ln -s "$outside" "$PROJECT_DIR/.claude"
+  run_core UI_STATIC="$1"
+  [ ! -e "$SHOT_LOG" ]
+  [ -z "$(ls -A "$outside")" ]
+}
+@test "C3 static output directory cannot escape the root" { assert_output_contained true; }
+@test "C3 server output directory cannot escape the root" { assert_output_contained false; }
+
+@test "C3 neither mode accepts an artifact linked to a file outside the root" {
+  setup_capture
+  local mode
+  printf existing > "$BATS_TEST_TMPDIR/outside.png"
+  for mode in true false; do
+    run_core UI_STATIC="$mode" SHOT_MODE=link OUTSIDE="$BATS_TEST_TMPDIR/outside.png"
+    echo "$output"
+    [ "$(json_field '.verdict')" = block ]
+    [ "$(json_field '.artifacts | length')" = 0 ]
+  done
+}
+
+@test "C5 tracked and untracked control bytes survive selection and URL encoding" {
+  setup_capture
+  mv "$PROJECT_DIR/view.html" "$PROJECT_DIR/"$'page\t1.html'
+  git -C "$PROJECT_DIR" add .
+  git -C "$PROJECT_DIR" -c user.name=test -c user.email=test@example.com commit -qm page
+  printf edited > "$PROJECT_DIR/"$'page\t1.html'
+  : > "$PROJECT_DIR/"$'page\n2.html'
+  : > "$PROJECT_DIR/"'page\t1.html'
+  run_core UI_STATIC=true
+  echo "$output"
+  [ "$(json_field '.verdict')" = pass ]
+  [ "$(sed 's|.*/||' "$SHOT_LOG")" = $'page%091.html\npage%0A2.html\npage%5Ct1.html' ]
+  [[ "$(json_field '.reason')" == *'page\t1.html'*'page\n2.html'*'page\\t1.html'* ]] || false
+}

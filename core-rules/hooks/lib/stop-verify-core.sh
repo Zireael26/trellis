@@ -675,6 +675,54 @@ _se_all_doc_paths() {
   return "$docs"
 }
 
+# _sv_unverified_advised_{match,write,clear} — persist an owner-only marker
+# beside last-verified.json so repeat Stops on the same unverified tree
+# fingerprint (TURN_STATE=same) emit the unverified advisory once, then pass
+# quietly while leaving last-verified.json and push-gate refusal unchanged.
+_sv_unverified_advised_match() {
+  local lv_file marker key="$2"
+  [ -n "$key" ] || return 1
+  lv_file=$(_se_last_verified_file "$1") || return 1
+  marker="${lv_file%/*}/unverified-advised"
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MFcntl -e '
+    my ($f, $k) = @ARGV;
+    (my $d = $f) =~ s{/[^/]*$}{};
+    my @d = lstat $d;
+    exit 1 unless @d && ($d[2] & 0170000) == 0040000 && $d[4] == $< && ($d[2] & 07777) == 0700;
+    # A FIFO with no writer would otherwise block before the descriptor check.
+    sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
+    my @s = stat $h;
+    exit 1 unless @s && ($s[2] & 0170000) == 0100000 && $s[4] == $< && ($s[2] & 07777) == 0600 && $s[3] == 1 && $s[7] <= 4096;
+    my $raw = do { local $/; <$h> } // "";
+    close $h;
+    exit($raw eq "trellis-unverified-advised v1 $k\n" ? 0 : 1);
+  ' "$marker" "$key" 2>/dev/null
+}
+
+_sv_unverified_advised_write() {
+  local lv_file dir target tmp key="$2"
+  [ -n "$key" ] || return 0
+  lv_file=$(_se_last_verified_file "$1") || return 0
+  dir="${lv_file%/*}"
+  target="$dir/unverified-advised"
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$target" ] && [ ! -d "$target" ] || return 0
+  tmp=$(umask 077; mktemp "$dir/.ua.XXXXXX" 2>/dev/null) || return 0
+  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && printf 'trellis-unverified-advised v1 %s\n' "$key" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 0
+}
+
+_sv_unverified_advised_clear() {
+  local lv_file dir target
+  lv_file=$(_se_last_verified_file "$1") || return 0
+  dir="${lv_file%/*}"
+  target="$dir/unverified-advised"
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$target" ] && [ ! -L "$target" ] || return 0
+  rm -f "$target" 2>/dev/null || true
+}
+
 # --- Guard 2: no file edits this turn → pure chat; skip typecheck/lint/test.
 # The shortcut applies only to an inspectable Git worktree. Otherwise the
 # downstream receipt gate blocks when it cannot inspect changes (unless receipt
@@ -692,17 +740,23 @@ ${WORKTREE_STATUS}"
   fi
   if [ "$TURN_STATE" = "same" ]; then
     # Nothing changed since the last recorded Stop decision: no receipt is
-    # owed. A record that stamped this tree unverified says so again; the push
-    # gate still refuses its head until a Stop verifies it.
+    # owed. A record that stamped this tree unverified advises once per tree
+    # fingerprint; later Stops on the same tree pass quietly while keeping
+    # last-verified.json and the push-gate refusal unchanged.
     if [ -n "$__se_lv_unverified" ]; then
-      __se_lv_gate=""
-      case "$__se_lv_unverified" in
-        'deferred to the push gate'|'escaped after 2 blocks') __se_lv_gate=" The push gate refuses this head until a Stop verifies it." ;;
-      esac
-      _sv_advisory "stop-verify: nothing changed since the last Stop, which recorded this tree as unverified (${__se_lv_unverified}${__se_lv_block:+: $__se_lv_block}).${__se_lv_gate} Tell the user the work is unverified and why."
+      __se_ua_key="${__se_now} ${__se_lv_unverified}"
+      if ! _sv_unverified_advised_match "$PROJECT_DIR" "$__se_ua_key"; then
+        __se_lv_gate=""
+        case "$__se_lv_unverified" in
+          'deferred to the push gate'|'escaped after 2 blocks') __se_lv_gate=" The push gate refuses this head until a Stop verifies it." ;;
+        esac
+        _sv_advisory "stop-verify: nothing changed since the last Stop, which recorded this tree as unverified (${__se_lv_unverified}${__se_lv_block:+: $__se_lv_block}).${__se_lv_gate} Tell the user the work is unverified and why."
+        _sv_unverified_advised_write "$PROJECT_DIR" "$__se_ua_key"
+      fi
     fi
     exit 0
   fi
+  _sv_unverified_advised_clear "$PROJECT_DIR"
   # Git's ordinary status intentionally hides flagged tracked files. Include
   # their actual content changes before applying the clean/doc-only shortcuts.
   if ! FLAGGED_CHANGED=$(_se_flagged_changed_lines "$PROJECT_DIR"); then

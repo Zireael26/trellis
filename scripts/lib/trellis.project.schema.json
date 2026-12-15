@@ -95,6 +95,24 @@
         "format_on_save": { "type": "boolean" }
       }
     },
+    "ui_verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "path": { "type": "string", "pattern": "^/[^\\s\\u0000-\\u001F\\u007F]*$" },
+        "static": { "enum": [true, false, "auto"] },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "gate_profiles": {
       "type": "object",
       "additionalProperties": {
