@@ -25,6 +25,7 @@ shift 3
 SEMGREP_RULE_TIMEOUT=30
 TIMEOUT_ARG=""
 SHELL_SCOPE_FILE=""
+NO_GIT_IGNORE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --timeout)
@@ -41,6 +42,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --shell-scope=*)
       SHELL_SCOPE_FILE="${1#--shell-scope=}"
+      shift
+      ;;
+    --no-git-ignore)
+      NO_GIT_IGNORE=1
       shift
       ;;
     *)
@@ -125,7 +130,9 @@ trap 'rm -f "$RAW"' EXIT
 # error. Its partial output is still normalized; the stage is incomplete.
 # --metrics off: no telemetry.
 SCAN_RC=0
-"$SEMGREP_BIN" scan --json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT" "${CONFIGS[@]}" "${EXCLUDES[@]}" "$PROJECT_DIR" >"$RAW" 2>/dev/null || SCAN_RC=$?
+SCAN_FLAGS=(--json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT")
+[ "$NO_GIT_IGNORE" -ne 1 ] || SCAN_FLAGS+=(--no-git-ignore)
+"$SEMGREP_BIN" scan "${SCAN_FLAGS[@]}" "${CONFIGS[@]}" "${EXCLUDES[@]}" "$PROJECT_DIR" >"$RAW" 2>/dev/null || SCAN_RC=$?
 
 # Normalize → JSONL of {tool, rule, severity, file, line, message}
 # A report that parses can still be partial: semgrep exits 0 with a Timeout or a
@@ -239,7 +246,18 @@ for error in data.get("errors", []):
     if error_paths:
         diagnostics.update(f"{kind} at {display_path(path)}" for path in error_paths)
     else:
-        diagnostics.add(f"{kind} (path unavailable)")
+        span_paths = set()
+        if isinstance(error, dict) and isinstance(error.get("spans"), list):
+            for sp in error["spans"]:
+                if isinstance(sp, dict):
+                    for k in ("path", "file"):
+                        ap = absolute_path(sp.get(k))
+                        if ap:
+                            span_paths.add(ap)
+        if span_paths:
+            diagnostics.update(f"{kind} at {display_path(path)}" for path in span_paths)
+        else:
+            diagnostics.add(f"{kind} (path unavailable)")
 if shell_parse_errors:
     print(f"semgrep: {shell_parse_errors} shell parse errors not counted (shellcheck is the shell SAST)", file=sys.stderr)
 if bundle_parse_paths:

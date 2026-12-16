@@ -86,6 +86,9 @@ specs/047-session-efficiency-cost-transparency/|31|b69fdc0eb6c65f91|spec 047 rec
 specs/055-routed-defects/|9|fd1a5e0fc66683eb|this spec: the audit and the pattern list themselves
 specs/087-simplify-170/spec.md|7|7b1cc93cf05f0a6b|spec 087 prose: default-branch helper design and merge ancestry checks; nothing executed, no release discovery
 core-rules/skills/process-gate/tests/check-tests-docs-only.bats|3|9ea5906ea8335fb7|fixtures: tests that tag pushes and shallow clones force full tests; never discovers a release
+core-rules/skills/process-gate/references/tests.md|1|a5e78499059fe069|prose: documents PROCESS_GATE_SPLIT default-branch ls-remote verification; no consumer
+core-rules/skills/process-gate/scripts/check-tests.sh|5|0a93a174022431d9|stop deferral guard: merge-base --is-ancestor checks commit ancestry between range endpoints and recorded head; no tag involved
+core-rules/skills/process-gate/tests/check-tests.bats|1|c0b13af9851c5a0b|fixture: simulates failing git merge-base --is-ancestor in deferral-transfer test; no tag involved
 core-rules/references/gotchas-operational.md|1|0e7e164a9a48a3e7|prose: confirm a push landed by reading one refs/heads/<branch> ref with ls-remote; no tag discovery or release choice'
 
 # consumer_hits <root> <pathlist>: "<path>\t<hit line, indentation trimmed>" for

@@ -59,4 +59,82 @@ assert_state() {
 }
 
 @test "Codex Stop stores a Git-only failure counter under .codex" { assert_state codex .codex; }
+@test "Pi Stop stores a Git-only failure counter under .pi" { assert_state pi .pi; }
 @test "antigravity Stop stores a Git-only failure counter under .agents" { assert_state antigravity .agents; }
+
+@test "G3: Codex and Pi isolate their fail counters on the same changed file set" {
+  local tx="$BATS_TEST_TMPDIR/shared.jsonl"
+  printf '%s\n' '{"role":"user","content":"Fix"}' '{"role":"assistant","content":"Done"}' > "$tx"
+  printf '{"name":"unrunnable-fx","scripts":{"test":"node -e \\"process.exit(0)\\""},"devDependencies":{"left-pad":"1.3.0"}}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/.eslintrc.json"
+  seed_last_verified
+  printf '// edited\n' >> "$PROJECT_DIR/app.js"
+
+  # First failure in Codex writes .codex/.fail-counter and blocks (count 1).
+  run env TRELLIS_HARNESS=codex bash "$HOOK" <<<"$(stop_input 'Codex 1' "$tx")"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$PROJECT_DIR/.codex/.fail-counter" ] && [ ! -e "$PROJECT_DIR/.pi/.fail-counter" ]
+  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null || { echo "$output"; return 1; }
+
+  # First failure in Pi on the SAME file set must ALSO block (not escape using Codex's count)
+  # and record its own counter under .pi/.fail-counter.
+  run env TRELLIS_HARNESS=pi bash "$HOOK" <<<"$(stop_input 'Pi 1' "$tx")"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$PROJECT_DIR/.pi/.fail-counter" ] && [ -f "$PROJECT_DIR/.codex/.fail-counter" ]
+  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null \
+    || { echo "Pi escaped on Codex budget: $output"; return 1; }
+
+  # A passing Stop in Pi clears .pi/.fail-counter without clearing .codex/.fail-counter.
+  rm -f "$PROJECT_DIR/.eslintrc.json"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  printf '{"name":"passing-fx"}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/biome.json"
+  printf '#!/bin/sh\nexit 0\n' > "$PROJECT_DIR/node_modules/.bin/biome"
+  chmod +x "$PROJECT_DIR/node_modules/.bin/biome"
+  run env TRELLIS_HARNESS=pi bash "$HOOK" <<<"$(stop_input 'Pi pass' "$tx")"
+  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "$output"; return 1; }
+  [ ! -e "$PROJECT_DIR/.pi/.fail-counter" ]
+  [ -f "$PROJECT_DIR/.codex/.fail-counter" ]
+}
+
+@test "G3: pending .codex/todos.json blocks Codex without blocking Pi or antigravity" {
+  local tx="$BATS_TEST_TMPDIR/todos.jsonl"
+  printf '%s\n' '{"role":"user","content":"Check"}' '{"role":"assistant","content":"Done"}' > "$tx"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin" "$PROJECT_DIR/.codex" "$PROJECT_DIR/.pi" "$PROJECT_DIR/.agents"
+  printf '{"name":"passing-fx"}\n' > "$PROJECT_DIR/package.json"
+  printf '{}\n' > "$PROJECT_DIR/biome.json"
+  printf '#!/bin/sh\nexit 0\n' > "$PROJECT_DIR/node_modules/.bin/biome"
+  chmod +x "$PROJECT_DIR/node_modules/.bin/biome"
+  printf '.codex/todos.json\n.pi/todos.json\n.agents/todos.json\n.claude/todos.json\n' >> "$PROJECT_DIR/.git/info/exclude"
+  seed_last_verified
+  printf '%s\n' '[{"status":"pending","content":"codex-only task"}]' > "$PROJECT_DIR/.codex/todos.json"
+
+  # Codex blocks on its own pending todo.
+  run env TRELLIS_HARNESS=codex bash "$HOOK" <<<"$(stop_input 'Done' "$tx")"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("TodoWrite:"))' >/dev/null || { echo "$output"; return 1; }
+
+  # Pi and antigravity must NOT be blocked by .codex/todos.json.
+  for h in pi antigravity; do
+    run env TRELLIS_HARNESS="$h" bash "$HOOK" <<<"$(stop_input 'Done' "$tx")"
+    [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "$h blocked by .codex/todos.json: $output"; return 1; }
+  done
+
+  # Each harness still enforces its own todos file when present.
+  printf '%s\n' '[{"status":"pending","content":"pi task"}]' > "$PROJECT_DIR/.pi/todos.json"
+  run env TRELLIS_HARNESS=pi bash "$HOOK" <<<"$(stop_input 'Done' "$tx")"
+  [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("pi task"))' >/dev/null || { echo "$output"; return 1; }
+
+  printf '%s\n' '[{"status":"pending","content":"agy task"}]' > "$PROJECT_DIR/.agents/todos.json"
+  run env TRELLIS_HARNESS=antigravity bash "$HOOK" <<<"$(stop_input 'Done' "$tx")"
+  [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("agy task"))' >/dev/null || { echo "$output"; return 1; }
+
+  # Shared .claude/todos.json still acts as fallback when a harness has no own file.
+  rm -f "$PROJECT_DIR/.pi/todos.json" "$PROJECT_DIR/.agents/todos.json"
+  mkdir -p "$PROJECT_DIR/.claude"
+  printf '%s\n' '[{"status":"pending","content":"shared task"}]' > "$PROJECT_DIR/.claude/todos.json"
+  for h in pi antigravity; do
+    run env TRELLIS_HARNESS="$h" bash "$HOOK" <<<"$(stop_input 'Done' "$tx")"
+    [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.decision == "block" and (.reason | contains("shared task"))' >/dev/null || { echo "$h fallback failed: $output"; return 1; }
+  done
+}

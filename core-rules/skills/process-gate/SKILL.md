@@ -1,6 +1,6 @@
 ---
 name: process-gate
-description: Pre-PR enforcement gate for any registered Trellis project. Use before opening a PR, as the first pass when reviewing someone else's PR, and whenever an agent is unsure whether a change is mergeable. Checks PR hygiene, secrets, bypass markers, tests and coverage, docs discipline, stack-specific gates, security diff, and anti-slop. Returns a single verdict block (pass/warn/fail per category, overall MERGEABLE/NEEDS CHANGES/BLOCKED). Mandatory before merging to `main`.
+description: Pre-PR enforcement gate for any registered Trellis project. Use before opening a PR, as the first pass when reviewing someone else's PR, and whenever an agent is unsure whether a change is mergeable. Checks PR hygiene, secrets, bypass markers, tests and coverage, docs discipline, stack-specific gates, security diff, and anti-slop. Returns a single verdict block (pass/notice/warn/fail per category, overall MERGEABLE/NEEDS CHANGES/BLOCKED). Mandatory before merging to `main`.
 ---
 
 # process-gate
@@ -24,7 +24,7 @@ When in doubt, those documents win. If a rule here contradicts either, fix the r
 
 ## Gate categories
 
-Eight canonical gates, all harness-agnostic. Each has a reference file, a validator, and a `pass / warn / fail` posture.
+Eight canonical gates, all harness-agnostic. Each has a reference file, a validator, and a `pass / notice / warn / fail` posture.
 
 | # | Gate | Reference | Validator |
 |---|---|---|---|
@@ -32,7 +32,7 @@ Eight canonical gates, all harness-agnostic. Each has a reference file, a valida
 | 2 | Secrets in diff | [`references/secrets.md`](references/secrets.md) | [`scripts/check-secrets.sh`](scripts/check-secrets.sh) |
 | 3 | Bypass markers (hook registration, persistent config drift, override markers) | [`references/bypass.md`](references/bypass.md) | [`scripts/check-bypass.sh`](scripts/check-bypass.sh) |
 | 4 | Tests & coverage | [`references/tests.md`](references/tests.md) | [`scripts/check-tests.sh`](scripts/check-tests.sh) |
-| 5 | Docs discipline (CHANGELOG, gotchas, ADRs) | [`references/docs.md`](references/docs.md) | [`scripts/check-docs.sh`](scripts/check-docs.sh) |
+| 5 | Docs discipline (CHANGELOG, ADR triggers, project EPM) | [`references/docs.md`](references/docs.md) | [`scripts/check-docs.sh`](scripts/check-docs.sh) |
 | 6 | Stack-specific gates (design tokens, a11y, forbidden phrases, etc.) | [`references/stack-profiles.md`](references/stack-profiles.md) | project-local — loaded from `local.config.sh` |
 | 7 | Security (diff) | [`../security-gate/SKILL.md`](../security-gate/SKILL.md) | [`../security-gate/scripts/run-diff.sh`](../security-gate/scripts/run-diff.sh) |
 | 8 | Anti-slop (evidence doctrine in added lines; opt-in per project) | [`references/anti-slop-gate.md`](references/anti-slop-gate.md) | [`scripts/check-slop.sh`](scripts/check-slop.sh) |
@@ -87,11 +87,18 @@ PROCESS_GATE_STACK_VALIDATORS=(
 
 # Optional: stack profile name (web-next, web-vite, monorepo-pnpm, unity, native-other, n-a)
 PROCESS_GATE_STACK_PROFILE="web-next"
+
+# Optional: extra path globs excluded from tracked suite inventory (base-only;
+# vendor/, third_party/ and node_modules/ are excluded by default).
+# PROCESS_GATE_SUITE_EXCLUDE_PATHS=("assets/three/**" "external/pkg")
+
+# Optional: opt out of fast-push split (PROCESS_GATE_SPLIT defaults to 1).
+# PROCESS_GATE_SPLIT=0
 ```
 
-If `local.config.sh` is missing the canonical scripts use sensible defaults and warn that no stack profile is declared.
+If `local.config.sh` is missing or declares no stack validators, the canonical scripts use sensible defaults and the Stack profile row renders `➖ n/a`.
 
-**Push test range and receipt interface.** On an explicit `--mode=push` range (when verdict reuse is not tracking the run, including `PROCESS_GATE_FAST_TEST_CMD` under `PROCESS_GATE_SPLIT=1`), `check-tests.sh` exports `PG_TESTS_BASE` and `PG_TESTS_HEAD` (full commit SHAs of the resolved range endpoints; `a...b` uses `merge-base(a, b)`) and `PG_TESTS_RECEIPT_FILE` (a private temp path) to the test command only, clearing any caller-supplied values. The command may optionally write one newline-terminated line (`<= 128` bytes) to `PG_TESTS_RECEIPT_FILE`: `PG_TESTS_RECEIPT full`, `PG_TESTS_RECEIPT narrowed <N>` (`N >= 1`), or `PG_TESTS_RECEIPT no-tests docs-only`; malformed or multi-line receipts fail the row, and omitting a receipt keeps the default scope (`affected (fast-push)` for `PROCESS_GATE_FAST_TEST_CMD`, `full` otherwise; details in [`references/tests.md`](references/tests.md)).
+**Push test range and receipt interface.** On an explicit `--mode=push` range (when verdict reuse is not tracking the run, including `PROCESS_GATE_FAST_TEST_CMD` under `PROCESS_GATE_SPLIT=1`, the default), `check-tests.sh` exports `PG_TESTS_BASE` and `PG_TESTS_HEAD` (full commit SHAs of the resolved range endpoints; `a...b` uses `merge-base(a, b)`) and `PG_TESTS_RECEIPT_FILE` (a private temp path) to the test command only, clearing any caller-supplied values. The command may optionally write one newline-terminated line (`<= 128` bytes) to `PG_TESTS_RECEIPT_FILE`: `PG_TESTS_RECEIPT full`, `PG_TESTS_RECEIPT narrowed <N>` (`N >= 1`), or `PG_TESTS_RECEIPT no-tests docs-only`; malformed or multi-line receipts fail the row, and omitting a receipt keeps the default scope (`affected (fast-push)` for `PROCESS_GATE_FAST_TEST_CMD` or derived affected tests, `full` otherwise; details in [`references/tests.md`](references/tests.md)).
 
 ### Gate config is read from the range base, as data
 
@@ -228,12 +235,7 @@ There is no override.
 Agents merge only with `trellis merge <pr>`; `destructive.json` denies
 `gh pr merge`, `gh api` on merge, ref, status and check-run endpoints, the
 GraphQL merge mutations, and agent-written `gate-config-approved:` or
-`owner-approved:` lines (`core-rules/hooks.md`, Agent merge path). With `PROCESS_GATE_SPLIT=1` at the default tip the
-command queues the PR: the laptop queue builds the default tip plus the head as
-a `--no-ff` merge commit, runs `--mode=review` and `--mode=checks` on it, and
-fast-forwards the default branch to that tested commit. With the split off it
-runs `--mode=merge` in a clean worktree and merges through the REST endpoint
-with `merge_method=merge` and the head SHA. Squash is never used.
+`owner-approved:` lines (`core-rules/hooks.md`, Agent merge path). `PROCESS_GATE_SPLIT` defaults to `1` (opt out with `PROCESS_GATE_SPLIT=0` in base `local.config.sh`), so feature-branch pushes run the fast push profile (PR hygiene, secrets, bypass markers, plus bounded fast typecheck/lint and affected or cap-bounded tests) while merge always runs the full fail-closed gate. When `PROCESS_GATE_SPLIT` is on and `PROCESS_GATE_STATUS_POSTER` is declared at the default tip, `trellis merge` queues the PR: the laptop queue builds the default tip plus the head as a `--no-ff` merge commit, runs `--mode=review` and `--mode=checks` on it, and fast-forwards the default branch to that tested commit. When `PROCESS_GATE_SPLIT=0` or no `PROCESS_GATE_STATUS_POSTER` is declared at the default tip, `trellis merge` runs `--mode=merge` in a clean worktree and merges through the REST endpoint with `merge_method=merge` and the head SHA. Squash is never used.
 
 ## The standard run
 
@@ -247,15 +249,15 @@ When invoked, the skill:
 ```
 ## process-gate verdict
 
-PR hygiene:        ✅ pass | ⚠️ warn | ❌ fail
-Secrets:           ✅ pass | ⚠️ warn | ❌ fail
-Bypass markers:    ✅ pass | ⚠️ warn | ❌ fail
-Tests & coverage:  ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a (push already BLOCKED)
-Docs discipline:   ✅ pass | ⚠️ warn | ❌ fail
-Stack profile:     ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
-Security (diff):   ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
-Anti-slop:         ✅ pass | ⚠️ warn | ❌ fail | ➖ n/a
-Review:            ✅ pass | ⚠️ warn | ❌ fail   (merge mode only)
+PR hygiene:        ✅ pass | ℹ️  notice | ⚠️  warn | ❌ fail
+Secrets:           ✅ pass | ⚠️  warn | ❌ fail
+Bypass markers:    ✅ pass | ⚠️  warn | ❌ fail
+Tests & coverage:  ✅ pass | ⚠️  warn | ❌ fail | ➖ n/a (push already BLOCKED)
+Docs discipline:   ✅ pass | ℹ️  notice | ⚠️  warn | ❌ fail
+Stack profile:     ✅ pass | ℹ️  notice | ⚠️  warn | ❌ fail | ➖ n/a
+Security (diff):   ✅ pass | ⚠️  warn | ❌ fail | ➖ n/a
+Anti-slop:         ✅ pass | ℹ️  notice | ⚠️  warn | ❌ fail | ➖ n/a
+Review:            ✅ pass | ⚠️  warn | ❌ fail   (merge mode only)
 
 Overall: MERGEABLE | NEEDS CHANGES | BLOCKED
 
@@ -264,12 +266,15 @@ Tests: <scope>
 Security: MERGEABLE | NEEDS CHANGES | BLOCKED | not run
 ```
 
+`ℹ️  notice` is a non-blocking advisory outcome: the row and its details render in the verdict block and `## Findings`, the gate exits `0`, and `Overall:` stays `MERGEABLE` (or `CHECKS` / `REVIEW`). Only `⚠️  warn` (`NEEDS CHANGES`, exit 2) and `❌ fail` (`BLOCKED`, exit 1) change `Overall:`.
+
 `Anti-slop` renders `➖ n/a` in any project that has not declared
 `gate_profiles.anti_slop.posture` in its `.trellis.json` — which is every project
-until it opts in. It can only reach `❌ fail` at `posture: "enforced"`.
+until it opts in. `posture: "advisory"` emits `ℹ️  notice` (exit 0, non-blocking);
+only an explicit `posture: "enforced"` can block (`❌ fail`).
 
-5. For every non-pass row, includes a **Finding** block with what failed, where (`file:line` if locatable), and the exact fix.
-6. For every `⚠️ warn`, includes a **Justify or fix** note. Warnings can be accepted by a reviewer but the acceptance must be recorded in the PR description.
+5. For every non-pass, non-`n/a` row (including `ℹ️  notice`), includes a **Findings** entry with what was noted or failed, where (`file:line` if locatable), and the exact fix or reviewer prompt.
+6. For every `⚠️  warn`, includes a **Justify or fix** note. Warnings turn `Overall:` into `NEEDS CHANGES`; `ℹ️  notice` items stay informational for the reviewer and never block `trellis merge`.
 
 A `❌ fail` in any category means **BLOCKED** regardless of other rows.
 

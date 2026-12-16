@@ -438,3 +438,46 @@ test('QP H3: a local verifier launch failure warns without blocking completion',
   assert.equal(f.state().status, 'accepted');
   assert.equal(await f.fire('tool_call', f.call('bash', { command: 'ls' })), undefined);
 });
+
+test('G5: agent_before_settle leaves transport margin over the 300 s native Stop deadline', async t => {
+  const f = await gateFixture(t); if (!f) return;
+  const original = f.pi.exec;
+  let observedTimeout;
+  const withSimulatedElapsed = (elapsedMs) => {
+    f.pi.exec = async (cmd, args, opts) => {
+      observedTimeout = opts?.timeout;
+      if (typeof opts?.timeout === 'number' && opts.timeout <= elapsedMs) {
+        return { stdout: '', stderr: 'bridge timed out before delivery', code: 1, killed: true, truncated: false };
+      }
+      return original(cmd, args, opts);
+    };
+  };
+
+  // Controlled timer fixture from audit G5: 2 s bridge startup + 299 s worker = 301 s total.
+  // Outer budget must leave transport margin (310 s, matching Claude/Codex/antigravity) so
+  // a valid completion at the 300 s Stop deadline is delivered rather than killed.
+  withSimulatedElapsed(2_000 + 299_000);
+  const nearDeadline = await f.settle();
+  assert.equal(observedTimeout, 310_000, `expected 310000 ms completion dispatch budget, got ${observedTimeout}`);
+  assert.equal(nearDeadline, undefined, `valid completion lost at deadline: ${JSON.stringify(nearDeadline)}`);
+  assert.equal(f.state().status, 'accepted');
+
+  // Safeguard preserved: exceeding the full 310 s outer budget still kills and fences as unknown.
+  withSimulatedElapsed(310_500);
+  const expired = await f.settle();
+  assert.equal(f.entryState(expired).status, 'blocked');
+  assert.equal(f.entryState(expired).unknown, true);
+  assert.equal((await f.fire('tool_call', f.call('bash', { command: 'ls' }))).block, true);
+});
+
+test('G5: unavailable native asset on agent_before_settle denies with unknown enforcement', async t => {
+  const f = await gateFixture(t); if (!f) return;
+  // Remove the native manifest so dispatch.sh reports no native asset selected.
+  const { rmSync } = await import('node:fs');
+  rmSync(resolve(f.runtime, 'core-rules/native/artifacts.json'));
+  const result = await f.settle();
+  assert.equal(f.entryState(result).status, 'blocked');
+  assert.equal(f.entryState(result).unknown, true);
+  assert.match(result.entries.at(-1).content, /no native asset selected/);
+  assert.equal((await f.fire('tool_call', f.call('bash', { command: 'ls' }))).block, true);
+});

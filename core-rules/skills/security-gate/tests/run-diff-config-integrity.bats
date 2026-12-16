@@ -68,6 +68,7 @@ case "$engine" in
     printf '%s\n' '[]'
     exit 0 ;;
   osv-scanner)
+    [ "${1:-}" = "--version" ] && { echo "osv-scanner version: 2.6.0"; exit 0; }
     config="" dir=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -78,11 +79,16 @@ case "$engine" in
     done
     [ -n "$config" ] || { [ -f "$dir/osv-scanner.toml" ] && config="$dir/osv-scanner.toml"; }
     # OSV's real stderr receipt for each tracked lockfile under the root.
+    found_locks=0
     while IFS= read -r -d '' f; do
       case "${f##*/}" in
-        package-lock.json) printf 'Scanned %s/%s file and found 1 packages\n' "$dir" "$f" >&2 ;;
+        package-lock.json) printf 'Scanned %s/%s file and found 1 packages\n' "$dir" "$f" >&2; found_locks=1 ;;
       esac
     done < <(git -C "$dir" ls-files -z)
+    if [ "$found_locks" -eq 0 ] && [ "${OSV_MODE:-clean}" != vuln ]; then
+      printf 'Scanning dir %s\nStarting filesystem walk for root: /\nEnd status: 1 dirs visited, 1 inodes visited, 0 Extract calls, 1ms elapsed, 1ms wall time\nNo package sources found, --help for usage information.\n' "$dir" >&2
+      exit 128
+    fi
     if [ "${OSV_MODE:-clean}" = vuln ] && ! { [ -n "$config" ] && grep -q FIXTURE-HIGH "$config"; }; then
       printf '{"results":[{"source":{"path":"%s/package.json","type":"lockfile"},"packages":[{"package":{"name":"fixture","version":"1.0","ecosystem":"npm"},"groups":[],"vulnerabilities":[{"id":"FIXTURE-HIGH","summary":"seeded","database_specific":{"severity":"HIGH"}}]}]}]}\n' "$dir"
     else
@@ -644,18 +650,24 @@ poison_baseline() {
   [[ "$output" == *"$(push_notice "$(head_sha)")"* ]] || { echo "$output"; false; }
 }
 
-@test "a base without a baseline BLOCKS even when the range adds one" {
+@test "a base without a baseline runs bootstrap full scan and ignores a range-added baseline for dedupe" {
   git -C "$PROJECT" rm -q audits/2026-01-01-baseline-project.json
   commit_all "drop baseline"
   # git rm removed the now-empty audits/ dir with its last file.
   mkdir -p "$PROJECT/audits"
-  printf '%s\n' '{"schema":"security-gate.baseline.v2","findings":[],"historical_findings":[]}' \
+  printf '%s\n' '{"schema":"security-gate.baseline.v2","findings":[{"tool":"semgrep","rule":"detector","file":"changed.ts","line":1,"triage":"kept"}],"historical_findings":[]}' \
     > "$PROJECT/audits/2026-01-01-baseline-project.json"
   change_ts
   commit_all
+  # With a finding present, head's baseline is ignored for dedupe and blocks.
+  run_diff
+  assert_blocked_by "semgrep/detector"
+  [[ "$output" == *"## security-gate verdict (bootstrap)"* ]] || { echo "$output"; false; }
+  # Clean head passes as bootstrap in push mode with the gate-config notice.
   run_diff SEMGREP_MODE=clean
-  assert_blocked_by "no baseline JSON found"
-  [[ "$output" != *"bash "*"run-baseline.sh"* ]] || { echo "$output"; false; }
+  assert_mergeable
+  [[ "$output" == *"## security-gate verdict (bootstrap)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"$(push_notice "$(head_sha)")"* ]] || { echo "$output"; false; }
 }
 
 # --- round 2: PATH binary shadowing -----------------------------------------

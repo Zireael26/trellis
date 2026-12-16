@@ -42,6 +42,19 @@ ATTACH_EXCLUDE_END='# --- end Trellis local attachment exclude block ---'
 attach_err() {
   printf 'trellis attach: %s\n' "$*" >&2
 }
+attach_warn_multi_suite_test_cmd() {
+  local root="$1" msg="" rc=0
+  if ! declare -F hc_multi_suite_test_cmd >/dev/null 2>&1; then
+    [ -f "$SCRIPT_DIR/lib/health-checks.sh" ] || return 0
+    # shellcheck source=lib/health-checks.sh disable=SC1090,SC1091
+    . "$SCRIPT_DIR/lib/health-checks.sh" || return 0
+  fi
+  msg="$(hc_multi_suite_test_cmd "$root" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ] && [ -n "$msg" ]; then
+    printf 'trellis attach: warning: %s\n' "$msg"
+  fi
+  return 0
+}
 attach_diagnostic_escape() (
   export LC_ALL=C && printf '%q' "${1-}"
 )
@@ -5771,6 +5784,7 @@ attach_cmd_attach() (
     trellis_attach_postjob_spawn "$home" "$root" || return "$?"
     attach_await_ready "$home" "$root" || return "$?"
     printf 'already attached: %s\n' "$root"
+    attach_warn_multi_suite_test_cmd "$root" || true
     return 0
   fi
   if [ "$expected_owner_sha_seen" -eq 1 ]; then
@@ -5799,6 +5813,7 @@ attach_cmd_attach() (
       trellis_attach_postjob_spawn "$home" "$root" || return "$?"
       attach_await_ready "$home" "$root" || return "$?"
       printf 'attached (donor fast path): %s\n' "$root"
+      attach_warn_multi_suite_test_cmd "$root" || true
       return 0
       ;;
     10) ;; # No writes: run the same full preflight/transaction as before.
@@ -5949,6 +5964,7 @@ attach_cmd_attach() (
   trellis_attach_postjob_spawn "$home" "$root" || return "$?"
   attach_await_ready "$home" "$root" || return "$?"
   printf 'attached: %s\n' "$root"
+  attach_warn_multi_suite_test_cmd "$root" || true
 )
 
 attach_orphan_journal_refuse() {

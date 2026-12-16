@@ -1312,6 +1312,7 @@ try:
             '4714e988215571784c6eaacffbff30259e17065dc0aade6c14a785c21122e99e', # 1.5.x-1.6.1
             '4cf13b459cbb9f3a49773fe2323799695d25c4135f842b6ccd508027c2ee8c2f', # 1.6.2 N-REG
             '469c01d7d25362c891ada88cc72b0a51130c7ef9e48872a1dd132e92c95aeaf0', # 1.7.0 N-RG, T12, N-TB
+            '33bfd2ae35b39f9c122daa5268e3c56f9e919fb62148ffd0ecdd12919013ed84', # 1.7.4 J4 codex legacy aliases
         }
         assert hashlib.sha256(raw).hexdigest() in pinned, 'legacy provider manifest digest mismatch'
         manifest=json.loads(raw)
@@ -1461,91 +1462,8 @@ try:
                 require(type(hook) is dict and set(hook) == {'type', 'command', 'timeout'} and hook.get('type') == 'command' and hook.get('command') == agy_events[event] and type(hook.get('timeout')) is int and hook['timeout'] >= 30, 'invalid native AGY registration placeholder')
                 sentinel.append((event, hook))
     else:
-        def common_repo_root(start):
-            cur = Path(start)
-            while True:
-                marker = cur / '.git'
-                try:
-                    st = os.lstat(marker)
-                except OSError:
-                    parent = cur.parent
-                    if parent == cur:
-                        return Path(start)
-                    cur = parent
-                    continue
-                if marker.is_dir():
-                    try:
-                        return marker.resolve(strict=True).parent
-                    except OSError:
-                        return Path(start)
-                if stat.S_ISREG(st.st_mode):
-                    try:
-                        first = marker.read_text(encoding='utf-8').splitlines()[0]
-                    except (OSError, UnicodeDecodeError, IndexError):
-                        return Path(start)
-                    if not first.startswith('gitdir: '):
-                        return Path(start)
-                    gitdir = (cur / first[8:]).resolve(strict=False)
-                    cfile = gitdir / 'commondir'
-                    try:
-                        cst = os.lstat(cfile)
-                    except OSError:
-                        common = gitdir
-                    else:
-                        if not stat.S_ISREG(cst.st_mode):
-                            return Path(start)
-                        try:
-                            common = gitdir / cfile.read_text(encoding='utf-8').rstrip('\r\n')
-                        except (OSError, UnicodeDecodeError):
-                            return Path(start)
-                    try:
-                        return common.resolve(strict=True).parent
-                    except OSError:
-                        return Path(start)
-                return Path(start)
-        def format_opted_in(project_root):
-            if not project_root or not Path(project_root).is_dir():
-                return False
-            proj = Path(project_root)
-            repo = common_repo_root(proj)
-            seen = set()
-            for name in ('.trellis.json', '.trellis.config.json', 'trellis.config.json'):
-                for base_dir in (proj, repo):
-                    cand = base_dir / name
-                    if cand in seen:
-                        continue
-                    seen.add(cand)
-                    try:
-                        st = os.lstat(cand)
-                    except OSError:
-                        continue
-                    if not stat.S_ISREG(st.st_mode):
-                        continue
-                    try:
-                        cfg = json.loads(cand.read_text(encoding='utf-8'))
-                    except (OSError, UnicodeDecodeError, ValueError):
-                        return False
-                    if type(cfg) is not dict:
-                        return False
-                    if 'post_edit' not in cfg:
-                        continue
-                    pe = cfg['post_edit']
-                    return type(pe) is dict and pe.get('format_on_save') is True
-            return False
         hooks = doc.get('hooks', {}); require(type(hooks) is dict, 'invalid hook events')
         harness = 'codex' if template.endswith('/codex-hooks.local.json') else 'claude'
-        if template == 'core-rules/templates/claude-settings.local.json' and type(hooks.get('PostToolUse')) is list and not format_opted_in(root):
-            hooks['PostToolUse'] = [
-                b for b in hooks['PostToolUse']
-                if not (
-                    type(b) is dict and type(b.get('hooks')) is list and len(b['hooks']) > 0
-                    and all(
-                        type(h) is dict and h.get('async') is True
-                        and any(type(a) is str and a.endswith('/post-edit-verify.sh') for a in (h.get('args') or ()))
-                        for h in b['hooks']
-                    )
-                )
-            ]
         events = {'PreToolUse','PostToolUse','UserPromptSubmit','UserPromptExpansion','SessionStart','Stop','PreCompact','WorktreeCreate','WorktreeRemove'}
         for event, blocks in hooks.items():
             require(event in events and type(blocks) is list, 'invalid rendered hook event')
@@ -1661,22 +1579,8 @@ attachment_contextual_template_select() {
   rc=$?
   [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ] || return "$rc"
   if [ "$template" = core-rules/templates/agy-hooks.local.json ]; then
-    if [ "$rc" -ne 11 ]; then
-      _attachment_diag 'contextual registration refused: antigravity hooks require a native companion asset for this platform'
-      return 4
-    fi
-    jq -Se '
-      if type == "object" and (keys_unsorted | sort) == ["trellis"] and (.trellis | type == "object")
-         and (.trellis | keys_unsorted | sort) == ["PostToolUse","PreInvocation","PreToolUse","SessionStart","Stop"]
-      then
-        .trellis.SessionStart |= map(if .command == "__TRELLIS_SESSION_START__" then .command = "/bin/sh -c \u0027printf \"%s\\n\" \"{}\"\u0027" else error("bad marker") end)
-        | .trellis.PreInvocation |= map(if .command == "__TRELLIS_PRE_INVOCATION__" then .command = "/bin/sh -c \u0027printf \"%s\\n\" \"{}\"\u0027" else error("bad marker") end)
-        | .trellis.PreToolUse |= map(.hooks |= map(if .command == "__TRELLIS_PRE_TOOL_USE__" then .command = "/bin/sh -c \u0027printf \"%s\\n\" \"{}\"\u0027" else error("bad marker") end))
-        | .trellis.PostToolUse |= map(.hooks |= map(if .command == "__TRELLIS_POST_TOOL_USE__" then .command = "/bin/sh -c \u0027printf \"%s\\n\" \"{}\"\u0027" else error("bad marker") end))
-        | .trellis.Stop |= map(if .command == "__TRELLIS_STOP__" then .command = "/bin/sh -c \u0027printf \"%s\\n\" \"{}\"\u0027" else error("bad marker") end)
-      else error("invalid AGY fallback template") end
-    ' "$source" || return 4
-    return 0
+    _attachment_diag 'contextual registration refused: antigravity hooks require a native companion asset for this platform'
+    return 4
   fi
   provider="${source%/*}"; provider="${provider%/*}/legacy-hooks"
   fallback="$(attachment_legacy_template_file "$provider" "${template##*/}")" || return "$?"
@@ -2259,17 +2163,18 @@ fail() {
 echo "$HEADER" | grep -qE "^($TYPES)(\([a-z0-9._/-]+\))?!?: .+" \
   || fail "not a conventional commit."
 
-# Trellis subjects stay within 72 characters (merge and generated headers are
-# exempt above); push and merge only warn on long subjects.
-[ "${#HEADER}" -le 72 ] \
-  || fail "header is ${#HEADER} chars; the limit is 72."
-
 # subject-empty / subject-full-stop, the two that actually get tripped.
 SUBJECT="${HEADER#*: }"
 [ -n "$SUBJECT" ] || fail "description is empty."
 case "$SUBJECT" in
   *.) fail "description must not end with a period." ;;
 esac
+
+# Trellis subjects stay within 72 characters (merge and generated headers are
+# exempt above); over-72 subjects warn on stderr and do not block the commit.
+if [ "${#HEADER}" -gt 72 ]; then
+  echo "[commit-msg] warning: header is ${#HEADER} chars; the limit is 72." >&2
+fi
 
 exit 0
 )
@@ -2345,11 +2250,109 @@ _attachment_hooks_payload_shims_default() {
   ! _attachment_hooks_payload_declares_generator "$payload"
 }
 
+# Emit the commit-msg check shim for <payload>: in process when <payload> is
+# empty, the running payload, or a provisional payload without a bundled
+# generator; otherwise from <payload>'s own bundled scripts/lib/attachment.sh
+# in a clean shell so cross-release verify/adopt/rollback uses that release's
+# exact commit-msg check bytes.
+_attachment_hooks_commit_msg_shim_body_from_payload() {
+  local previous=${1:-} payload=${2:-}
+  local running="" generator="" depth="${TRELLIS_HOOK_GENERATOR_DEPTH:-0}" kind="default"
+  [ -z "$previous" ] || kind="recorded"
+  if [ -z "$payload" ]; then
+    if [ "$kind" = recorded ]; then
+      _attachment_hooks_passthrough_shim_body commit-msg
+    else
+      _attachment_hooks_default_passthrough_shim_body commit-msg
+    fi
+    return "$?"
+  fi
+  case "$payload" in /*/payload) ;; *) return 1 ;; esac
+  _attachment_canonical_dir "$payload" || return 1
+  case "$depth" in 0|1) ;; *) return 1 ;; esac
+  running="$(_attachment_hooks_running_payload 2>/dev/null)" || running=""
+  if [ -n "$running" ] && [ "$payload" = "$running" ]; then
+    if [ "$kind" = recorded ]; then
+      _attachment_hooks_passthrough_shim_body commit-msg
+    else
+      _attachment_hooks_default_passthrough_shim_body commit-msg
+    fi
+    return "$?"
+  fi
+  [ "$depth" = 0 ] || return 1
+  generator="$payload/scripts/lib/attachment.sh"
+  if [ -e "$generator" ] || [ -L "$generator" ]; then
+    _attachment_canonical_file "$generator" || return 1
+  else
+    if _attachment_hooks_payload_declares_generator "$payload"; then
+      return 1
+    else
+      case "$?" in
+        1) ;;
+        *) return 1 ;;
+      esac
+    fi
+    if [ "$kind" = recorded ]; then
+      _attachment_hooks_passthrough_shim_body commit-msg
+    else
+      _attachment_hooks_default_passthrough_shim_body commit-msg
+    fi
+    return "$?"
+  fi
+  /usr/bin/env -i \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    HOME=/dev/null \
+    TMPDIR=/tmp \
+    TMP=/tmp \
+    TEMP=/tmp \
+    LC_ALL=C \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    XDG_CONFIG_HOME="${XDG_CONFIG_HOME-}" \
+    XDG_CACHE_HOME="${XDG_CACHE_HOME-}" \
+    COREPACK_HOME="${COREPACK_HOME-}" \
+    TRELLIS_LIBS_PRELOADED=1 \
+    "TRELLIS_VERIFIED_PAYLOAD=$payload" \
+    TRELLIS_HOOK_GENERATOR_DEPTH=1 \
+    /bin/bash --noprofile --norc -c '
+set -u
+generator="$1"
+kind="$2"
+. "$generator" >/dev/null 2>&1 || exit $?
+case "$kind" in
+  recorded) _attachment_hooks_passthrough_shim_body commit-msg ;;
+  default) _attachment_hooks_default_passthrough_shim_body commit-msg ;;
+  *) exit 2 ;;
+esac
+' attachment-commit-msg-shim-generator "$generator" "$kind"
+}
+
+# Digest-pinned released commit-msg check shims from 1.7.0-1.7.3 (hard-fail
+# 72-char check, prior to 1.8.0's warning-only check), so payload-free drift
+# checks (detach) recognize them alongside current and legacy plain shims.
+_attachment_hooks_released_commit_msg_check_shim_matches() {
+  local path=$1 digest
+  [ -f "$path" ] && [ ! -L "$path" ] || return 1
+  _attachment_canonical_file "$path" && _attachment_mode_matches "$path" 700 || return 1
+  digest=$(_attachment_hash "$path") || return 1
+  case "$digest" in
+    451216c3afbfb1a7c21e6563f8b56abb0403f49e733414b431c973ce5ecec3e0|\
+    3948a7402f251dce80674bf86ab8147a97d073dcad4048d95dc372751cb15984) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # The shim body strict verification expects for <name> under <previous>: the
 # recorded predecessor's shim, or the default hooks dir's when none is recorded.
 _attachment_hooks_shim_body_for() {
   local variant=""
-  [ -z "${3:-}" ] || _attachment_hooks_payload_checks_commit_msg "$3" || variant=plain
+  if [ "${1:-}" = commit-msg ] && [ -n "${3:-}" ]; then
+    if _attachment_hooks_payload_checks_commit_msg "$3"; then
+      _attachment_hooks_commit_msg_shim_body_from_payload "${2:-}" "$3"
+      return "$?"
+    fi
+    variant=plain
+  fi
   if [ -n "${2:-}" ]; then
     _attachment_hooks_passthrough_shim_body "$1" "$variant"
   else
@@ -2591,8 +2594,14 @@ _attachment_hooks_known_shim_matches() {
 # current or released shim, or, with none recorded, the default hooks dir's
 # current shim. Default shims were never released, so no digest pins apply.
 _attachment_hooks_shim_matches_for() {
-  if [ "${2:-}" = commit-msg ] && [ -n "${4:-}" ] && ! _attachment_hooks_payload_checks_commit_msg "$4"; then
-    _attachment_hooks_legacy_commit_msg_shim_matches "$1" "${3:-}"
+  local expected_body=""
+  if [ "${2:-}" = commit-msg ] && [ -n "${4:-}" ]; then
+    if ! _attachment_hooks_payload_checks_commit_msg "$4"; then
+      _attachment_hooks_legacy_commit_msg_shim_matches "$1" "${3:-}"
+      return
+    fi
+    expected_body="$(_attachment_hooks_commit_msg_shim_body_from_payload "${3:-}" "$4")" || return 1
+    _attachment_hooks_file_matches "$1" "$expected_body" 700
     return
   fi
   if [ -n "${3:-}" ]; then
@@ -2607,7 +2616,7 @@ _attachment_hooks_shim_matches_for() {
 # Needs no checkout root: it validates content, not completeness, so detach
 # stays drift-tolerant.
 _attachment_hooks_present_shims_match() {
-  local managed=${1:-} entry base
+  local managed=${1:-} payload=${2:-} entry base body
   for entry in "$managed"/?* "$managed"/.[!.]* "$managed"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     base=${entry##*/}
@@ -2617,7 +2626,14 @@ _attachment_hooks_present_shims_match() {
     _attachment_hooks_is_passthrough_name "$base" || return 3
     _attachment_hooks_known_shim_matches "$entry" "$base" ||
       _attachment_hooks_file_matches "$entry" "$(_attachment_hooks_default_passthrough_shim_body "$base")" 700 ||
-      { [ "$base" = commit-msg ] && _attachment_hooks_legacy_commit_msg_shim_matches "$entry" any; } ||
+      { [ "$base" = commit-msg ] && {
+          _attachment_hooks_legacy_commit_msg_shim_matches "$entry" any ||
+          _attachment_hooks_released_commit_msg_check_shim_matches "$entry" ||
+          { [ -n "$payload" ] && _attachment_hooks_payload_checks_commit_msg "$payload" && {
+              { body="$(_attachment_hooks_commit_msg_shim_body_from_payload recorded "$payload")" && _attachment_hooks_file_matches "$entry" "$body" 700; } ||
+              { body="$(_attachment_hooks_commit_msg_shim_body_from_payload "" "$payload")" && _attachment_hooks_file_matches "$entry" "$body" 700; }
+            }; }
+        }; } ||
       return 3
   done
   return 0
@@ -3838,6 +3854,9 @@ trellis_verify_release_executed() {
   if [ -e "$payload/scripts/lib/registry_identity_batch.py" ] || [ -L "$payload/scripts/lib/registry_identity_batch.py" ]; then
     paths+=(scripts/lib/registry_identity_batch.py)
   fi
+  if [ -e "$payload/scripts/lib/suite_workspace.py" ] || [ -L "$payload/scripts/lib/suite_workspace.py" ]; then
+    paths+=(scripts/lib/suite_workspace.py)
+  fi
   # Older releases have no project-rules checker (hc_project_rules guards it
   # with [ -f ]); when present, verify its executable bytes too.
   if [ -e "$payload/scripts/check-project-agents-md.sh" ] || [ -L "$payload/scripts/check-project-agents-md.sh" ]; then
@@ -5041,6 +5060,11 @@ if [ "$reconcile_status" -ne 0 ]; then
   [ -z "$reconcile_output" ] || printf '%s\n' "$reconcile_output" >&2
   exit "$reconcile_status"
 fi
+case "$reconcile_output" in
+  *'trellis worktree: checkout has no .trellis.json manifest;'*)
+    printf '%s\n' "$reconcile_output" >&2
+    ;;
+esac
 # trellis-deferred-release-verify: the check before the reconcile covered only
 # the files it runs. The async attachment-status job (1.3.12 A4) starts the
 # full release verify here; pre-push still runs it in full before any carrier.
@@ -5194,7 +5218,7 @@ _attachment_hooks_state_owned_matches_data() {
       _attachment_hooks_verify_passthrough_shims "$managed" "$root" "$previous" "$payload" || return 3
       ;;
     *)
-      _attachment_hooks_present_shims_match "$managed" || return 3
+      _attachment_hooks_present_shims_match "$managed" "$payload" || return 3
       ;;
   esac
 }
@@ -12042,4 +12066,100 @@ attachment_verify_detach() {
   _attachment_verify_detach_impl "$@"
   status=$?
   _attachment_map_public_status "$status"
+}
+
+# Read-only Codex config-intent and project-trust observation shared by
+# release adopt and trellis doctor. Never invokes Codex and never claims
+# changed hook definitions are approved.
+attachment_codex_trust_status() {
+  local project_root="${1:-}" cfg="${2:-}" hooks_feature="unknown" project_trust="unknown" parsed
+  if [ -z "$cfg" ]; then
+    cfg="${CODEX_HOME:-${HOME:-}/.codex}/config.toml"
+  fi
+  if [ -f "$cfg" ] && [ -r "$cfg" ]; then
+    if parsed="$(awk -v root="$project_root" '
+      function strip_comment(line,    out, i, ch, in_dq, in_sq, esc) {
+        out = ""
+        in_dq = 0; in_sq = 0; esc = 0
+        for (i = 1; i <= length(line); i++) {
+          ch = substr(line, i, 1)
+          if (esc) { out = out ch; esc = 0; continue }
+          if (in_dq && ch == "\\") { out = out ch; esc = 1; continue }
+          if (!in_sq && ch == "\"") { in_dq = !in_dq; out = out ch; continue }
+          if (!in_dq && ch == "\047") { in_sq = !in_sq; out = out ch; continue }
+          if (!in_dq && !in_sq && ch == "#") break
+          out = out ch
+        }
+        gsub(/[[:space:]]+$/, "", out)
+        return out
+      }
+      {
+        clean = strip_comment($0)
+        gsub(/^[[:space:]]+/, "", clean)
+        if (clean == "") next
+        if (clean == "[features]") {
+          in_f = 1; in_p = 0; f_tables++
+          next
+        }
+        if (root != "" && (clean == "[projects.\"" root "\"]" || clean == "[projects.\047" root "\047]")) {
+          in_f = 0; in_p = 1; p_tables++
+          next
+        }
+        if (substr(clean, 1, 1) == "[") {
+          in_f = 0; in_p = 0
+          next
+        }
+        if (in_f && clean ~ /^hooks[[:space:]]*=/) {
+          f_decls++
+          if (clean ~ /^hooks[[:space:]]*=[[:space:]]*true$/) f_val = "true"
+          else if (clean ~ /^hooks[[:space:]]*=[[:space:]]*false$/) f_val = "false"
+          else f_val = "unknown"
+        }
+        if (in_p && clean ~ /^trust_level[[:space:]]*=/) {
+          p_decls++
+          if (clean ~ /^trust_level[[:space:]]*=[[:space:]]*("trusted"|\047trusted\047)$/) p_val = "trusted"
+          else if (clean ~ /^trust_level[[:space:]]*=[[:space:]]*("untrusted"|\047untrusted\047)$/) p_val = "untrusted"
+          else p_val = "unknown"
+        }
+      }
+      END {
+        h = (f_tables == 1 && f_decls == 1 ? f_val : "unknown")
+        t = (p_tables == 1 && p_decls == 1 ? p_val : "unknown")
+        printf "%s\t%s\n", t, h
+      }
+    ' "$cfg" 2>/dev/null)"; then
+      project_trust="${parsed%%$'\t'*}"
+      hooks_feature="${parsed#*$'\t'}"
+    fi
+  fi
+  [ -n "$project_trust" ] || project_trust="unknown"
+  [ -n "$hooks_feature" ] || hooks_feature="unknown"
+  printf 'project-trust=%s; hooks-feature=%s; hook-trust=unverified (confirm project trust and approve updated .codex/hooks.json in Codex)\n' \
+    "$project_trust" "$hooks_feature"
+}
+
+# Exact per-harness reload/restart step and trust status after attach or adopt.
+attachment_harness_reload_and_trust_line() {
+  local harness="$1" project_root="${2:-}" codex_cfg="${3:-}" codex_trust
+  case "$harness" in
+    claude)
+      printf '%s\n' 'claude: inspect /hooks or start a fresh Claude Code session (watched settings do not replay SessionStart); trust=workspace-settings; native-loaded=unknown'
+      ;;
+    codex)
+      codex_trust="$(attachment_codex_trust_status "$project_root" "$codex_cfg")"
+      printf 'codex: start a new Codex session or run codex resume (active sessions keep the prior hook set in memory); %s\n' "$codex_trust"
+      ;;
+    pi)
+      printf '%s\n' 'pi: run /reload in open Pi sessions or restart Pi (in-memory extension and cached rules persist until reload); trust=linked-extension; native-loaded=unknown'
+      ;;
+    antigravity)
+      printf '%s\n' 'antigravity: inspect /hooks and start a new antigravity process (no live-refresh guarantee for external edits); trust=unverified (confirm workspace hooks in /hooks and replay a harmless event)'
+      ;;
+    opencode)
+      printf '%s\n' 'opencode: instructions-only (restart session to re-read .agents/AGENTS.md); trust=instructions-only'
+      ;;
+    *)
+      printf '%s: restart active sessions to load updated registrations; trust=unknown; native-loaded=unknown\n' "$harness"
+      ;;
+  esac
 }

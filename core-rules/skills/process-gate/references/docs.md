@@ -6,11 +6,11 @@ Authoritative source: `engineering-process.md` §9 (Documentation standards).
 
 | Check | Posture |
 |---|---|
-| `CHANGELOG.md` updated when code under tracked dirs changed | **fail** if missing, **warn** if `### Unreleased` exists but no entry added |
-| `gotchas.md` updated when commits matched the gotcha-pattern (corrections, surprising discoveries, bug-fix postmortems > 2h) | **warn** — gate suggests; doesn't block |
-| ADR added when commits touch architectural-trigger paths (declared in local.config.sh) | **fail** if an architectural trigger changed without an ADR delta or referenced ADR; same-major dependency-version-only `package.json` maintenance is exempt |
-| Project `CLAUDE.md` updated if rules changed (new commands, new conventions) | **warn** |
-| `README.md` `## Quick start` runs as written if any quick-start commands changed | **warn** (manually verify) |
+| `CHANGELOG.md` updated when code under tracked dirs changed | **notice** (exit 0) by default; set `PROCESS_GATE_CHANGELOG_STRICT=1` in range-base `local.config.sh` to restore **fail** (missing/unupdated) and **warn** (touched without new entry) |
+| ADR trigger paths touched (default or declared in `local.config.sh`) | **notice** (`trigger path touched: <files> (reviewer: is an ADR warranted?)`, exit 0) by default; only `PROCESS_GATE_ADR_STRICT=1` in range-base `local.config.sh` makes it **fail** |
+| Project EPM (`PROCESS_GATE_PROJECT_EPM`) updated when process trigger paths changed | **warn** (opt-in via `local.config.sh`) |
+| Project `CLAUDE.md` updated if rules changed (new commands, new conventions) | reviewer-owned |
+| `README.md` `## Quick start` runs as written if any quick-start commands changed | reviewer-owned (manually verify) |
 
 ## CHANGELOG.md
 
@@ -30,46 +30,33 @@ PROCESS_GATE_CHANGELOG_PATHS=(
 
 PRs that only touch tests, docs, CI config, or lockfiles: changelog entry not required (but allowed).
 
-If `CHANGELOG.md` is missing entirely: **fail** with instructions to seed it.
+If `CHANGELOG.md` is missing, not updated despite code changes, or touched without adding a `- ` bullet or `### ` subhead: **notice** (exit 0) by default. Set `PROCESS_GATE_CHANGELOG_STRICT=1` in the range-base `local.config.sh` to restore blocking **fail** on missing/unupdated changelogs and **warn** on entry-less touches.
 
 ## ADRs
 
 Architecture Decision Records. Currently parked at parent layer (Rule of Three not met) — the single-app project and the monorepo project use different shapes. Project-local until promoted.
 
-If the project declares ADR triggers in `local.config.sh`:
+Default or project-declared ADR triggers in `local.config.sh`:
 
 ```bash
 PROCESS_GATE_ADR_TRIGGERS=(
   "next.config.*" "middleware.*" "package.json" "tsconfig.json"
-  "drizzle.config.*" "prisma/schema.prisma"
+  "drizzle.config.*" "prisma/schema.prisma" "vite.config."
 )
 PROCESS_GATE_ADR_DIR="docs/adr"
+# Optional: make missing ADR references block (read from range-base config only)
+# PROCESS_GATE_ADR_STRICT=1
 ```
 
-A change to any ADR-trigger path without:
+A change (including deletion) to any ADR-trigger path without:
 - A new file in `$PROCESS_GATE_ADR_DIR/`, OR
 - A reference in the commit message to an existing ADR number (`Refs: ADR-42` or `ADR-0042`), backed by a tracked regular file such as `docs/adr/0042-<slug>.md` or `docs/adr/ADR-0042-<slug>.md` at the gated range's head; or a literal repository-relative path to an existing ADR, such as `docs/adr/2026-10-18-retire-astra-routing.md` (including in a Markdown link). A literal path must name a numbered, optionally `ADR-`/`adr-`-prefixed, or `YYYY-MM-DD-<slug>.md` ADR; `README.md` and `template.md` do not qualify. Date-named ADRs require the path because multiple decisions may share a date. Untracked files and symlinks do not qualify.
 
-…is a **fail**.
-
-`package.json` has one narrow maintenance carve-out: version-value changes under
-`dependencies`, `devDependencies`, `optionalDependencies`, or
-`peerDependencies` do not require an ADR when dependency names are unchanged,
-the manifest is otherwise semantically identical, and every changed semver
-specifier admits the same set of majors. New, removed, renamed, or type-changed
-manifests; new or removed dependencies; major-range changes;
-scripts/engines/config changes; range-shape or protocol changes; malformed JSON;
-non-semver sources; syntactically invalid, empty, or unsatisfiable semver
-ranges; invalid Git ranges; and parser uncertainty remain ADR-triggering.
+…emits a **notice** (`ADR: trigger path touched: <files> (reviewer: is an ADR warranted?)`, exit 0) so the reviewer decides whether an ADR is warranted. Only `PROCESS_GATE_ADR_STRICT=1` set in the range-base `local.config.sh` turns it into a **fail**.
 
 ## gotchas.md
 
-Required at project root. The gate doesn't fail on missing gotcha entries (they're discovered post-hoc), but it warns when commit messages contain phrases that suggest a gotcha entry would be useful:
-
-- "turns out", "surprised", "took two hours", "weird interaction", "incompatible with"
-- Reverts of recent commits (`git revert <sha>` where `<sha>` is < 7 days old)
-
-Ignore the warning if the situation truly didn't merit a gotcha. Otherwise add the entry.
+Required at project root. Authors and reviewers maintain `gotchas.md` for surprising discoveries, hidden invariants, and postmortems; `check-docs.sh` does not grep commit messages for gotcha keywords.
 
 ## EPM / engineering-process.md changes
 

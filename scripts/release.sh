@@ -620,7 +620,7 @@ owner_replacement() {
   local original="$1" replacement="$2" version="$3" payload="$4" retired="$5" pruned="${6:-[]}"
   local render_plans="${7:-[]}" context="${8:-null}" introduced="${9:-}" retargeted="${10:-[]}"
   [ -n "$introduced" ] || introduced='{"link":[],"parents":[],"deferred":[]}'
-  jq --arg version "$version" --arg payload "$payload" --argjson retired "$retired" --argjson pruned "$pruned" \
+  trellis_jq --arg version "$version" --arg payload "$payload" --argjson retired "$retired" --argjson pruned "$pruned" \
     --argjson render_plans "$render_plans" --argjson context "$context" --argjson introduced "$introduced" \
     --argjson retargeted "$retargeted" '
     if ([.artifacts[] | select(.path == ".trellis/runtime" and .kind == "symlink")] | length) != 1
@@ -1679,7 +1679,7 @@ adoption_snapshot_render() {
         before_hash="$(_attachment_hash "$inverse_file")" || return 5
         before_mode="$(printf '%s\n' "$render" | jq -r --arg mode "$source_mode" '.before_mode // $mode')" || return 4
       fi
-      render="$(printf '%s\n' "$render" | jq -c --argjson exists "$before_exists" --arg bytes "$before64" \
+      render="$(printf '%s\n' "$render" | trellis_jq -c --argjson exists "$before_exists" --arg bytes "$before64" \
         --arg hash "$before_hash" --argjson mode "$(if [ "$before_mode" = null ]; then printf null; else jq -cn --arg mode "$before_mode" '$mode'; fi)" \
         '.before_exists=$exists | .before_base64=$bytes | .before_sha256=$hash | .before_mode=$mode')" || return 4
     fi
@@ -1710,7 +1710,7 @@ adoption_snapshot_render() {
       drift="$(printf '%s\n' "$keys" | jq -c '[.[] | {path:.path,state:"changed"}]')" || return "$TRELLIS_EX_STATE"
       [ "$(printf '%s\n' "$drift" | jq 'length')" -gt 0 ] || drift='[{"path":["hooks"],"state":"changed"}]'
     fi
-    render="$(printf '%s\n' "$render" | jq -c --argjson keys "$new_keys" --argjson created "$created" \
+    render="$(printf '%s\n' "$render" | trellis_jq -c --argjson keys "$new_keys" --argjson created "$created" \
       --arg after64 "$after64" --arg hash "$candidate_hash" \
       '.owned_keys=$keys | .created_paths=$created | .after_base64=$after64 | .after_sha256=$hash')" || return "$TRELLIS_EX_STATE"
     trellis_jq -cn --argjson render "$render" --arg path "$relative" --arg destination "$destination" \
@@ -2693,7 +2693,8 @@ adopt_group() (
   local owner planned_hook_authority current_hook_authority
   local lock_held=false committed=false cleanup_started=false active_plan='' active_hook_plan=''
   local durable=false exclude_applied=false replan=false
-  local -a group_owners=()
+  local adopt_root changed_harnesses_tsv changed_summary changed_h changed_surface reload_line
+  local -a group_owners=() changed_harness_list=()
 
   adopt_group_cleanup() {
     local status="${1:-$?}" cleanup_rc=0 one
@@ -2907,6 +2908,44 @@ adopt_group() (
       printf 'hook authority: operator-owned; core.hooksPath was left unchanged: %s\n' "$label"
     fi
     printf 'adopted: %s\n' "$label"
+    changed_summary=''
+    changed_harness_list=()
+    adopt_root="$(printf '%s\n' "$plan" | jq -r '.row.root')" || return "$TRELLIS_EX_STATE"
+    changed_harnesses_tsv="$(printf '%s\n' "$plan" | jq -r '
+      def surface($h):
+        if $h == "claude" then ".claude/settings.local.json"
+        elif $h == "codex" then ".codex/hooks.json"
+        elif $h == "pi" then ".pi/extensions/trellis.ts"
+        elif $h == "antigravity" then ".agents/hooks.json"
+        elif $h == "opencode" then ".opencode/opencode.json"
+        else ".trellis/runtime" end;
+      def render_changed($p):
+        any((.renders // [])[]; .path == $p and (.source_sha256 != .candidate_sha256 or ((.drift // []) | length) > 0));
+      def pi_link_changed:
+        any(((.introduced.link // []) + (.retargeted // []) + (.retired // []) + (.pruned // []))[];
+          ((.path // .destination // .) | tostring | startswith(".pi/")));
+      (.old_version != .new_version or .old_payload != .new_payload) as $runtime_changed
+      | (.binding.harnesses // [])[] as $h
+      | surface($h) as $s
+      | if ($h == "pi" and ($runtime_changed or pi_link_changed))
+           or ($h != "pi" and ($runtime_changed or render_changed($s)))
+        then [$h, $s] | @tsv
+        else empty end
+    ')" || return "$TRELLIS_EX_STATE"
+    while IFS=$'\t' read -r changed_h changed_surface; do
+      [ -n "$changed_h" ] || continue
+      changed_harness_list+=("$changed_h")
+      changed_summary="${changed_summary:+${changed_summary}, }${changed_h} (${changed_surface})"
+    done <<< "$changed_harnesses_tsv"
+    if [ "${#changed_harness_list[@]}" -eq 0 ]; then
+      printf 'harness-registrations changed (%s): none\n' "$label"
+    else
+      printf 'harness-registrations changed (%s): %s\n' "$label" "$changed_summary"
+      for changed_h in "${changed_harness_list[@]}"; do
+        reload_line="$(attachment_harness_reload_and_trust_line "$changed_h" "$adopt_root")"
+        printf 'harness-reload (%s): %s\n' "$label" "$reload_line"
+      done
+    fi
   done < "$plans"
   if [ "$durable" = true ]; then
     release_adoption_reap_completed_stages "$plans" "$common/info/exclude"

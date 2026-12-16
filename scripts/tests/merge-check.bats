@@ -95,6 +95,7 @@ init_remote_and_clone() {
   git -C "$CLONE" checkout -q -b "$def_branch"
   mkdir -p "$CLONE/.claude/skills/process-gate-local"
   cat > "$CLONE/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_STATUS_POSTER="Zireael26"
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_TYPECHECK_CMD=:
 PROCESS_GATE_LINT_CMD=:
@@ -303,6 +304,7 @@ for r in rows:
   # Fix setup on main, advance PR 7, then test non-full Tests scopes (partial, reused, not run).
   git -C "$CLONE" checkout -q main
   cat > "$CLONE/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STATUS_POSTER="Zireael26"
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_SETUP_CMD="bash $SANDBOX/setup-pass.sh"
 PROCESS_GATE_TYPECHECK_CMD=:
@@ -389,6 +391,7 @@ assert rows["trellis/security"]["state"] == "failure", rows
   # M-B (MC3): Hung dependency setup is killed by PROCESS_GATE_SETUP_TIMEOUT and posts setup timeout failure!
   git -C "$CLONE" checkout -q main
   cat > "$CLONE/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_STATUS_POSTER="Zireael26"
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_SETUP_TIMEOUT=1
 PROCESS_GATE_SETUP_CMD="sleep 30"
@@ -562,6 +565,7 @@ SH
   printf '%s\n' '{"schema":"security-gate.baseline.v2","profile":"web-next","complete":true,"engines":{"semgrep":{"status":"ok","exit":0},"osv-scanner":{"status":"ok","exit":0},"gitleaks":{"status":"ok","exit":0}},"findings":[],"historical_findings":[]}' \
     > "$CLONE/audits/2026-01-01-baseline-widget.json"
   cat > "$CLONE/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_STATUS_POSTER="Zireael26"
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_TYPECHECK_CMD=true
 PROCESS_GATE_LINT_CMD=true
@@ -716,4 +720,64 @@ EOF
   run "$MERGE_CHECK" --no-slot --repo "$CLONE" --pr 109 --head "$pr_head" --receipt-dir "$SANDBOX/state"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(wc -l < "$FAKE_STATUS_LOG" | tr -d ' ')" -eq 2 ]
+}
+
+@test "merge-check.sh: notice rows with Overall: CHECKS and Findings stay green and post success" {
+  init_remote_and_clone main
+  git -C "$CLONE" checkout -q -b feat/notice-green
+  printf 'x\n' > "$CLONE/x.txt"
+  git -C "$CLONE" add x.txt
+  git -C "$CLONE" commit -qm "feat: notice green"
+  local pr_head
+  pr_head="$(git -C "$CLONE" rev-parse HEAD)"
+  git -C "$CLONE" push -q origin "HEAD:refs/pull/110/head"
+
+  STUB_RUNALL="$SANDBOX/stub-run-all-notice.sh"
+  cat > "$STUB_RUNALL" <<'EOF'
+#!/usr/bin/env bash
+cat <<'OUT'
+## process-gate verdict (mode=checks)
+
+diff-base: stub
+
+PR hygiene:        ➖ n/a
+Secrets:           ✅ pass
+Bypass markers:    ✅ pass
+Tests & coverage:  ✅ pass — full
+Docs discipline:   ℹ️  notice
+Stack profile:     ➖ n/a
+Security (diff):   ✅ pass
+Anti-slop:         ℹ️  notice
+
+Overall: CHECKS
+
+Tests: full
+
+Security: MERGEABLE
+
+## Findings
+
+### Docs discipline
+notice Docs discipline (range=stub)
+  ADR: trigger path touched: package.json (reviewer: is an ADR warranted?)
+
+### Anti-slop
+notice Anti-slop (range=stub, posture=advisory)
+  src/x.ts:1 — ts-as-any
+OUT
+exit 0
+EOF
+  chmod +x "$STUB_RUNALL"
+  export TRELLIS_MERGE_CHECK_RUNALL="$STUB_RUNALL"
+
+  : > "$FAKE_STATUS_LOG"
+  run "$MERGE_CHECK" --no-slot --repo "$CLONE" --pr 110 --head "$pr_head" --receipt-dir "$SANDBOX/state"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 -I -c '
+import json, sys
+rows = {r["context"]: r for r in (json.loads(line) for line in open(sys.argv[1], encoding="utf-8"))}
+assert rows["trellis/merge-check"]["state"] == "success", rows
+assert rows["trellis/security"]["state"] == "success", rows
+' "$FAKE_STATUS_LOG"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
 }

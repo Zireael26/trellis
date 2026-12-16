@@ -5207,6 +5207,10 @@ launcher_main() {
       attach_environment+=("TRELLIS_ATTACH_CALLER_PATH=$launcher_attach_caller_path")
       ;;
   esac
+  if [ "${1:-}" = merge ]; then
+    # shellcheck disable=SC2154  # set by bootstrap wrapper before eval
+    attach_environment+=("TRELLIS_VERIFIED_LAUNCHER=$launcher_source")
+  fi
   if [ "${1:-}" = heavy ]; then
     attach_environment+=("TRELLIS_HEAVY_CALLER_ENV=$launcher_heavy_caller_env")
   fi

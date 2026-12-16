@@ -678,3 +678,11 @@ teardown() {
   th_lib trellis_home_resolve_fleet explicit-fleet "$config"
   [ "$status" -eq 4 ]
 }
+
+@test "release.sh render-plan and base64 jq calls use trellis_jq to avoid Linux MAX_ARG_STRLEN E2BIG" {
+  local script="$REPO_ROOT/scripts/release.sh"
+  grep -Fq 'trellis_jq --arg version "$version" --arg payload "$payload"' "$script"
+  grep -Fq 'trellis_jq -c --argjson exists "$before_exists" --arg bytes "$before64"' "$script"
+  grep -Fq 'trellis_jq -c --argjson keys "$new_keys" --argjson created "$created"' "$script"
+  ! grep -En '(^|[|[:space:]])jq[[:space:]].*(--argjson render_plans|--arg bytes "\$before64"|--arg after64 "\$after64")' "$script"
+}

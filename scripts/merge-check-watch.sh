@@ -201,12 +201,12 @@ repo_is_watch_enabled() {
     return 0
   fi
   (
-    unset PROCESS_GATE_SPLIT
+    unset PROCESS_GATE_SPLIT PROCESS_GATE_STATUS_POSTER
     CLAUDE_PROJECT_DIR="$rdir"
     export CLAUDE_PROJECT_DIR
     unset CODEX_PROJECT_DIR
     pg_load_config --range="$def_tip..$def_tip" >/dev/null 2>&1 &&
-      [ "${PROCESS_GATE_SPLIT:-0}" = "1" ]
+      [ "${PROCESS_GATE_SPLIT:-1}" = "1" ] && [ -n "${PROCESS_GATE_STATUS_POSTER:-}" ]
   )
 }
 
@@ -245,7 +245,7 @@ resolve_expected_poster() {
     export CLAUDE_PROJECT_DIR
     unset CODEX_PROJECT_DIR
     if pg_load_config --range="$def_tip..$def_tip" >/dev/null 2>&1; then
-      printf '%s\t%s\n' "${PROCESS_GATE_SPLIT:-0}" "${PROCESS_GATE_STATUS_POSTER:-}"
+      printf '%s\t%s\n' "${PROCESS_GATE_SPLIT:-1}" "${PROCESS_GATE_STATUS_POSTER:-}"
     else
       printf 'invalid\t\n'
     fi

@@ -49,6 +49,11 @@ if ! declare -F _attachment_sanitized_path >/dev/null 2>&1; then
   unset _HC_LIB_DIR
 fi
 
+# Capture this library directory once at source time so helpers located beside
+# health-checks.sh (such as suite_workspace.py) remain reachable regardless of
+# caller cwd or symlinked entrypoints.
+_HC_SCRIPT_LIB_DIR="$(CDPATH='' cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
 # Status-code constants (exported so doctor.sh can reference by name).
 HC_OK=0
 HC_ERROR=1
@@ -717,7 +722,7 @@ hc_loaded_definitions() {
           elif $ev == "UserPromptExpansion" then ["skill-slash-guard"]
           elif $ev == "PostToolUse" then
             if $tool == "Read" then ["track-read"]
-            elif ($tool == "Edit" or $tool == "MultiEdit" or $tool == "Write") then ["slop-tripwire", "track-read"]
+            elif ($tool == "Edit" or $tool == "MultiEdit" or $tool == "Write") then ["post-edit-verify", "slop-tripwire", "track-read"]
             elif $tool == "apply_patch" then ["post-edit-verify", "slop-tripwire", "track-read"]
             elif $tool == "Bash" then ["hookspath-guard"]
             else [] end
@@ -1494,7 +1499,7 @@ hc_harness_capability_observation() {
     printf 'harness-capability: %s installation=%s; native-loaded=unknown; native-exercised=unknown\n' "$harness" "$installation"
     case "$harness" in
       pi)
-        printf '%s\n' 'harness-capability: pi hard Stop=unsupported; settled/post-action=advisory; portable post-compaction recovery=unsupported'
+        printf '%s\n' 'harness-capability: pi hard Stop=unsupported (completion uses agent_before_settle refusal/continuation via .pi/extensions/trellis.ts); settled/post-action=advisory; portable post-compaction recovery=unsupported'
         ;;
       antigravity)
         printf '%s\n' 'harness-capability: antigravity hooks=.agents/hooks.json (SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop); PreCompact=unsupported; personal ~/.gemini/antigravity/skills overrides workspace .agents/skills on name collision'
@@ -1505,6 +1510,26 @@ hc_harness_capability_observation() {
     esac
   done < <(printf '%s\n' "$harnesses" | jq -r '.[]')
   return "$HC_INFO"
+}
+
+# Per-harness reload/restart instructions and trust status for attached projects.
+# Surfaces the same guidance release adopt prints without claiming live delivery.
+hc_harness_reload_and_trust() {
+  local harnesses="$1" project_root="${2:-}" codex_cfg="${3:-}"
+  local harness line rc="$HC_INFO"
+  while IFS= read -r harness; do
+    [ -n "$harness" ] || continue
+    line="$(attachment_harness_reload_and_trust_line "$harness" "$project_root" "$codex_cfg")"
+    printf 'harness-reload: %s\n' "$line"
+    if [ "$harness" = codex ]; then
+      case "$line" in
+        *project-trust=untrusted*|*hooks-feature=false*)
+          rc="$HC_WARN"
+          ;;
+      esac
+    fi
+  done < <(printf '%s\n' "$harnesses" | jq -r '.[]')
+  return "$rc"
 }
 
 hc_portable_sha256_file() {
@@ -6035,5 +6060,644 @@ hc_scratch_reap() {
   [ -n "$out" ] || return "$HC_OK"
   count="$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]')"
   echo "scratch reap: $count idle ~/scratch entr$([ "$count" -eq 1 ] && echo y || echo ies) without .keep — $(printf '%s\n' "$out" | paste -sd ';' - | sed 's/;/; /g') — add a .keep with a reason or run ~/scratch/reap.sh --apply yourself (doctor never applies it)"
+  return "$HC_WARN"
+}
+
+# _hc_suite_glob_matches <path> <pattern>
+# Segment-aware glob matcher for PROCESS_GATE_SUITE_EXCLUDE_PATHS (Bash 3.2 safe).
+_hc_suite_glob_matches() {
+  local path="$1" pattern="$2" part="${1%%/*}" glob="${2%%/*}"
+  if [ "$glob" = '**' ]; then
+    [ "$pattern" != '**' ] || return 0
+    _hc_suite_glob_matches "$path" "${pattern#*/}" && return 0
+    case "$path" in */*) _hc_suite_glob_matches "${path#*/}" "$pattern" && return 0 ;; esac
+    return 1
+  fi
+  # shellcheck disable=SC2053 # $glob is deliberately an unquoted pattern
+  [[ "$part" == $glob ]] || return 1
+  case "$pattern" in
+    */*) case "$path" in */*) _hc_suite_glob_matches "${path#*/}" "${pattern#*/}" ;; *) return 1 ;; esac ;;
+    *) [[ "$path" != */* ]] ;;
+  esac
+}
+
+# Workspace-only glob matcher with pnpm/npm dot:false semantics (wildcards do
+# not match dot-prefixed segments unless the glob segment starts with `.`).
+_hc_suite_ws_glob_matches() {
+  local path="$1" pattern="$2" part="${1%%/*}" glob="${2%%/*}"
+  if [ "$glob" = '**' ]; then
+    if [ "$pattern" = '**' ]; then
+      case "/$path" in */.*) return 1 ;; esac
+      return 0
+    fi
+    _hc_suite_ws_glob_matches "$path" "${pattern#*/}" && return 0
+    case "$part" in .*) return 1 ;; esac
+    case "$path" in */*) _hc_suite_ws_glob_matches "${path#*/}" "$pattern" && return 0 ;; esac
+    return 1
+  fi
+  case "$part" in
+    .*) case "$glob" in .*) ;; *) return 1 ;; esac ;;
+  esac
+  # shellcheck disable=SC2053 # $glob is deliberately an unquoted pattern
+  [[ "$part" == $glob ]] || return 1
+  case "$pattern" in
+    */*) case "$path" in */*) _hc_suite_ws_glob_matches "${path#*/}" "${pattern#*/}" ;; *) return 1 ;; esac ;;
+    *) [[ "$path" != */* ]] ;;
+  esac
+}
+
+_hc_load_suite_workspace_patterns() {
+  local proj="$1" helper="${_HC_SCRIPT_LIB_DIR:-}/suite_workspace.py" out="" rc=0 line saw_meta=0
+  _hc_ws_patterns=()
+  _hc_ws_uncertain=0
+  _hc_ws_nonjs_uncertain=0
+  if [ -f "$helper" ] && command -v python3 >/dev/null 2>&1; then
+    out="$(python3 -I -B "$helper" --tagged --root "$proj" 2>/dev/null)" || rc=$?
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      case "$line" in
+        $'meta\tuncertain:js') saw_meta=1; _hc_ws_uncertain=1 ;;
+        $'meta\tuncertain:other') saw_meta=1; _hc_ws_uncertain=1; _hc_ws_nonjs_uncertain=1 ;;
+        *) _hc_ws_patterns+=("$line") ;;
+      esac
+    done <<< "$out"
+    if [ "$rc" -ne 0 ] && [ "$saw_meta" -eq 0 ]; then
+      _hc_ws_uncertain=1
+      _hc_ws_nonjs_uncertain=1
+    fi
+    return 0
+  fi
+  if [ -e "$proj/pnpm-workspace.yaml" ] || [ -L "$proj/pnpm-workspace.yaml" ]; then
+    _hc_ws_uncertain=1
+  fi
+  if [ -e "$proj/Cargo.toml" ] || [ -L "$proj/Cargo.toml" ] ||
+     [ -e "$proj/go.work" ] || [ -L "$proj/go.work" ]; then
+    _hc_ws_uncertain=1
+    _hc_ws_nonjs_uncertain=1
+  fi
+  if [ -e "$proj/package.json" ] || [ -L "$proj/package.json" ]; then
+    if [ -f "$proj/package.json" ] && [ ! -L "$proj/package.json" ] && command -v jq >/dev/null 2>&1 &&
+       out="$(jq -r '
+         def safe_list:
+           if any(contains("\n") or contains("\r") or contains("\u0000") or test("^\\s|\\s$")) then error("unsafe workspace entry")
+           else .[] end;
+         if type != "object" then error("not object")
+         elif .workspaces == null then empty
+         elif (.workspaces | type == "array") and (.workspaces | all(type == "string")) then (.workspaces | safe_list)
+         elif (.workspaces | type == "object") and ((.workspaces.packages == null) or ((.workspaces.packages | type == "array") and (.workspaces.packages | all(type == "string")))) then ((.workspaces.packages // []) | safe_list)
+         else error("unsupported workspaces")
+         end
+       ' "$proj/package.json" 2>/dev/null)"; then
+      local bs='\' seen_neg=0 chk=""
+      while IFS= read -r line; do
+        [ -z "$line" ] || {
+          case "$line" in
+            '!!'*) _hc_ws_uncertain=1; continue ;;
+            '!'*) seen_neg=1; chk="${line#!}" ;;
+            *)
+              if [ "$seen_neg" -eq 1 ]; then
+                _hc_ws_uncertain=1
+                continue
+              fi
+              chk="$line"
+              ;;
+          esac
+          case "$chk" in
+            /*) _hc_ws_uncertain=1; continue ;;
+          esac
+          while [ "${chk%/}" != "$chk" ]; do chk="${chk%/}"; done
+          case "$chk" in
+            ''|'.'|*'/.'|'**'|*'/**'|*'!'*|*'?'*|*'{'*|*'}'*|*'('*|*')'*|*'['*|*']'*|*"$bs"*|*'"'*|*"'"*|*'|'*|*'`'*|*'$'*|*'//'*|*'/./'*|*'..'*)
+              _hc_ws_uncertain=1 ;;
+            *) _hc_ws_patterns+=("js	$line") ;;
+          esac
+        }
+      done <<< "$out"
+    else
+      _hc_ws_uncertain=1
+    fi
+  fi
+  return 0
+}
+
+_hc_suite_dir_has_member_manifest() {
+  local proj="$1" dir="$2" kind="$3"
+  if [ "$kind" = js ]; then
+    [ -f "$proj/$dir/package.json" ] && return 0
+    return 1
+  fi
+  [ -f "$proj/$dir/go.mod" ] || [ -f "$proj/$dir/Cargo.toml" ]
+}
+
+_hc_suite_cargo_prefix_covers() {
+  local proj="$1" prefix="$2" path="$3" helper="${_HC_SCRIPT_LIB_DIR:-}/suite_workspace.py" manifest=""
+  [ -n "$prefix" ] || return 1
+  if [ "$prefix" = "." ]; then
+    manifest="Cargo.toml"
+  else
+    manifest="$prefix/Cargo.toml"
+  fi
+  [ -f "$proj/$manifest" ] || return 1
+  if [ -f "$helper" ] && command -v python3 >/dev/null 2>&1; then
+    python3 -I -B "$helper" --root "$proj" --cargo-prefix="$prefix" --cargo-vendor-path="$path" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+_hc_suite_vendor_prefix_established() {
+  local proj="$1" prefix="$2" path="$3"
+  [ -n "$prefix" ] || return 1
+  if [ -f "$proj/$prefix/go.mod" ] && [ -f "$proj/$prefix/vendor/modules.txt" ]; then
+    return 0
+  fi
+  if [ -f "$proj/$prefix/composer.json" ] && {
+    [ -f "$proj/$prefix/vendor/autoload.php" ] || [ -d "$proj/$prefix/vendor/composer" ];
+  }; then
+    return 0
+  fi
+  if [ -f "$proj/$prefix/Gemfile" ] && [ -d "$proj/$prefix/vendor/bundle" ]; then
+    return 0
+  fi
+  _hc_suite_cargo_prefix_covers "$proj" "$prefix" "$path" && return 0
+  return 1
+}
+
+_hc_suite_cargo_any_ancestor_covers() {
+  local proj="$1" anc="$2" path="$3"
+  while [ -n "$anc" ]; do
+    _hc_suite_cargo_prefix_covers "$proj" "$anc" "$path" && return 0
+    case "$anc" in
+      */*) anc="${anc%/*}" ;;
+      *) break ;;
+    esac
+  done
+  _hc_suite_cargo_prefix_covers "$proj" "." "$path" && return 0
+  return 1
+}
+
+_hc_suite_vendor_boundary_established() {
+  local proj="$1" vendor_dir="$2" path="$3"
+  local immediate="${vendor_dir%/vendor}"
+  _hc_suite_vendor_prefix_established "$proj" "$immediate" "$path" && return 0
+  case "$immediate" in
+    */*) _hc_suite_cargo_any_ancestor_covers "$proj" "${immediate%/*}" "$path" && return 0 ;;
+    *) _hc_suite_cargo_prefix_covers "$proj" "." "$path" && return 0 ;;
+  esac
+  return 1
+}
+
+# Evaluates JS and non-JS workspace patterns independently for a single directory.
+# Sets _hc_ws_matched_js, _hc_ws_negated_js, _hc_ws_matched_other, _hc_ws_negated_other.
+_hc_suite_dir_is_workspace_member() {
+  local dir="$1" is_nm="$2" raw_pat kind pat neg
+  _hc_ws_matched_js=0
+  _hc_ws_negated_js=0
+  _hc_ws_matched_other=0
+  _hc_ws_negated_other=0
+  for raw_pat in ${_hc_ws_patterns[@]+"${_hc_ws_patterns[@]}"}; do
+    kind="other"
+    pat="$raw_pat"
+    case "$raw_pat" in
+      $'\t'*) pat="${raw_pat#$'\t'}" ;;
+      *$'\t'*) kind="${raw_pat%%$'\t'*}"; pat="${raw_pat#*$'\t'}" ;;
+    esac
+    neg=0
+    case "$pat" in
+      '!'*) neg=1; pat="${pat#!}" ;;
+    esac
+    while [ "${pat#./}" != "$pat" ]; do pat="${pat#./}"; done
+    while [ "${pat%/}" != "$pat" ]; do pat="${pat%/}"; done
+    [ -n "$pat" ] || continue
+    if [ "$is_nm" -eq 1 ] && [ "$kind" = js ]; then
+      continue
+    fi
+    if _hc_suite_ws_glob_matches "$dir" "$pat"; then
+      if [ "$kind" = js ]; then
+        if [ "$neg" -eq 1 ]; then
+          _hc_ws_matched_js=0
+          _hc_ws_negated_js=1
+        else
+          _hc_ws_matched_js=1
+          _hc_ws_negated_js=0
+        fi
+      else
+        if [ "$neg" -eq 1 ]; then
+          _hc_ws_matched_other=0
+          _hc_ws_negated_other=1
+        else
+          _hc_ws_matched_other=1
+          _hc_ws_negated_other=0
+        fi
+      fi
+    fi
+  done
+}
+
+_hc_suite_is_workspace_member() {
+  local proj="$1" path="$2" dir seg is_nm=0 js_blocked=0 other_blocked=0
+  local _hc_ws_matched_js=0 _hc_ws_negated_js=0 _hc_ws_matched_other=0 _hc_ws_negated_other=0
+  case "$path" in
+    */*) dir="${path%/*}" ;;
+    *) return 1 ;;
+  esac
+  case "$path" in
+    node_modules/*|*/node_modules/*) is_nm=1 ;;
+  esac
+  while :; do
+    _hc_suite_dir_is_workspace_member "$dir" "$is_nm"
+    if [ "$js_blocked" -eq 0 ]; then
+      if [ "$_hc_ws_matched_js" -eq 1 ] && _hc_suite_dir_has_member_manifest "$proj" "$dir" js; then
+        return 0
+      fi
+      if [ "$_hc_ws_negated_js" -eq 1 ] && _hc_suite_dir_has_member_manifest "$proj" "$dir" js; then
+        js_blocked=1
+      fi
+    fi
+    if [ "$other_blocked" -eq 0 ]; then
+      if [ "$_hc_ws_matched_other" -eq 1 ] && _hc_suite_dir_has_member_manifest "$proj" "$dir" other; then
+        return 0
+      fi
+      if [ "$_hc_ws_negated_other" -eq 1 ] && _hc_suite_dir_has_member_manifest "$proj" "$dir" other; then
+        other_blocked=1
+      fi
+    fi
+    seg="${dir##*/}"
+    case "$seg" in
+      node_modules|third_party) return 1 ;;
+      vendor)
+        case "$dir" in
+          */vendor)
+            _hc_suite_vendor_boundary_established "$proj" "$dir" "$path" && return 1 ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+    case "$dir" in
+      */*) dir="${dir%/*}" ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+_hc_suite_is_established_nested_vendor() {
+  local proj="$1" path="$2" rest="$2" prefix="" head_part=""
+  case "$path" in
+    */vendor/*)
+      _hc_suite_cargo_any_ancestor_covers "$proj" "${path%/vendor/*}" "$path" && return 0
+      ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    if [ -n "$prefix" ]; then
+      case "$rest" in
+        vendor/*)
+          prefix="$prefix/vendor"
+          _hc_suite_vendor_prefix_established "$proj" "$prefix" "$path" && return 0
+          rest="${rest#vendor/}"
+          continue
+          ;;
+      esac
+    fi
+    case "$rest" in
+      */vendor/*)
+        head_part="${rest%%/vendor/*}"
+        if [ -n "$prefix" ]; then
+          prefix="$prefix/vendor/$head_part"
+        else
+          prefix="$head_part"
+        fi
+        _hc_suite_vendor_prefix_established "$proj" "$prefix" "$path" && return 0
+        rest="${rest#*/vendor/}"
+        ;;
+      *) break ;;
+    esac
+  done
+  return 1
+}
+
+_hc_suite_is_excluded_by_config() {
+  local path="$1" pat
+  shift
+  for pat in "$@"; do
+    while [ "${pat#./}" != "$pat" ]; do pat="${pat#./}"; done
+    while [ "${pat%/}" != "$pat" ]; do pat="${pat%/}"; done
+    [ -n "$pat" ] || continue
+    case "$pat" in
+      *[*?\[]*)
+        _hc_suite_glob_matches "$path" "$pat" && return 0
+        case "$pat" in
+          *'/**') ;;
+          *) _hc_suite_glob_matches "$path" "$pat/**" && return 0 ;;
+        esac
+        ;;
+      *)
+        case "$path" in
+          "$pat"|"$pat"/*) return 0 ;;
+        esac
+        ;;
+    esac
+  done
+  return 1
+}
+
+_hc_suite_path_excluded() {
+  local proj="$1" path="$2"
+  shift 2
+  _hc_suite_is_excluded_by_config "$path" "$@" && return 0
+  _hc_suite_is_workspace_member "$proj" "$path" && return 1
+  case "$path" in
+    node_modules/*|*/node_modules/*)
+      [ "${_hc_ws_nonjs_uncertain:-0}" -eq 1 ] && return 1
+      return 0 ;;
+    vendor/*|third_party/*|*/third_party/*)
+      [ "${_hc_ws_uncertain:-0}" -eq 1 ] && return 1
+      return 0 ;;
+    */vendor/*)
+      [ "${_hc_ws_uncertain:-0}" -eq 1 ] && return 1
+      _hc_suite_is_established_nested_vendor "$proj" "$path" && return 0
+      return 1
+      ;;
+  esac
+  return 1
+}
+
+_hc_pg_config_token() {
+  local re_dq='^"([^"$`;\\]*)"(.*)$'
+  local re_sq="^'([^'\$\`;]*)'(.*)\$"
+  local re_bare='^([A-Za-z0-9_./:@%+,=-]+)(.*)$'
+  if [[ "$rest" =~ $re_dq ]] || [[ "$rest" =~ $re_sq ]] || [[ "$rest" =~ $re_bare ]]; then
+    tok="${BASH_REMATCH[1]}"
+    rest="${BASH_REMATCH[2]}"
+    return 0
+  fi
+  return 1
+}
+
+# Read PROCESS_GATE_TEST_CMD and PROCESS_GATE_SUITE_EXCLUDE_PATHS from a
+# process-gate local.config.sh strictly as data (never sourced/executed).
+# Populates caller's _hc_pg_test_cmd and _hc_pg_excludes array.
+_hc_pg_parse_config_file() {
+  local file="$1" line name="" value rest tok array_name=""
+  local re_array='^(PROCESS_GATE_[A-Z0-9_]+)=\((.*)$'
+  local re_scalar='^(PROCESS_GATE_[A-Z0-9_]+)=(.*)$'
+  local re_default='^"\$\{(PROCESS_GATE_[A-Z0-9_]+):-([^"$`;\\}]*)\}"(.*)$'
+  local re_tail='^([[:space:]]+#.*)?[[:space:]]*$'
+  local -a parsed_excludes=()
+  local parsed_test_cmd="" saw_test_cmd=0 saw_excludes=0
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [ -z "$array_name" ]; then
+      case "$line" in ''|'#'*) continue ;; esac
+      if [[ "$line" =~ $re_array ]]; then
+        array_name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
+        if [ "$array_name" = PROCESS_GATE_SUITE_EXCLUDE_PATHS ]; then
+          parsed_excludes=()
+          saw_excludes=1
+        fi
+      elif [[ "$line" =~ $re_scalar ]]; then
+        name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"; value=""
+        if [[ "$rest" =~ $re_default ]] && [ "${BASH_REMATCH[1]}" = "$name" ]; then
+          value="${BASH_REMATCH[2]}"
+          rest="${BASH_REMATCH[3]}"
+        elif [ -n "$rest" ] && [[ ! "$rest" =~ $re_tail ]]; then
+          _hc_pg_config_token || return 1
+          value="$tok"
+        fi
+        [[ "$rest" =~ $re_tail ]] || return 1
+        if [ "$name" = PROCESS_GATE_TEST_CMD ]; then
+          parsed_test_cmd="$value"
+          saw_test_cmd=1
+        elif [ "$name" = PROCESS_GATE_SUITE_EXCLUDE_PATHS ]; then
+          parsed_excludes=()
+          [ -z "$value" ] || parsed_excludes=("$value")
+          saw_excludes=1
+        fi
+        continue
+      else
+        return 1
+      fi
+    else
+      rest="$line"
+    fi
+    while :; do
+      rest="${rest#"${rest%%[![:space:]]*}"}"
+      case "$rest" in
+        ''|'#'*) break ;;
+        ')'*)
+          rest="${rest#)}"
+          [[ "$rest" =~ $re_tail ]] || return 1
+          array_name=""
+          break
+          ;;
+      esac
+      _hc_pg_config_token || return 1
+      case "$rest" in
+        ''|[[:space:]]*|')'*)
+          if [ "$array_name" = PROCESS_GATE_SUITE_EXCLUDE_PATHS ]; then
+            parsed_excludes+=("$tok")
+          fi
+          ;;
+        *) return 1 ;;
+      esac
+    done
+  done < "$file"
+  [ -z "$array_name" ] || return 1
+  [ "$saw_test_cmd" -eq 0 ] || _hc_pg_test_cmd="$parsed_test_cmd"
+  if [ "$saw_excludes" -eq 1 ]; then
+    _hc_pg_excludes=(${parsed_excludes[@]+"${parsed_excludes[@]}"})
+  fi
+  return 0
+}
+
+_hc_pytest_config() {
+  [ -f "$1" ] || return 1
+  case "${1##*/}" in
+    pytest.ini|.pytest.ini) return 0 ;;
+    pyproject.toml) grep -Eq '^[[:space:]]*\[[[:space:]]*tool\.pytest(\.ini_options)?[[:space:]]*\]' "$1" 2>/dev/null ;;
+    setup.cfg) grep -Eq '^[[:space:]]*\[tool:pytest\]' "$1" 2>/dev/null ;;
+    tox.ini) grep -Eq '^[[:space:]]*\[pytest\]' "$1" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+_hc_js_has_real_test() {
+  local pkg="$1"
+  [ -f "$pkg" ] && [ ! -L "$pkg" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -es --arg placeholder 'echo "Error: no test specified" && exit 1' '
+      if length == 1 and (.[0] | type == "object") then
+        .[0].scripts.test | type == "string" and length > 0 and . != $placeholder
+      else
+        false
+      end
+    ' "$pkg" >/dev/null 2>&1
+    return $?
+  fi
+  sed -n '/"scripts"[[:space:]]*:/,/^[[:space:]]*}/p' "$pkg" 2>/dev/null \
+    | grep -Eq '"test"[[:space:]]*:' 2>/dev/null
+}
+
+# hc_multi_suite_test_cmd <project>
+# WARN-class (prints one actionable line, returns HC_WARN) when a project's
+# tracked suite inventory has more than one first-party test suite (excluding
+# vendor/, third_party/, node_modules/ and PROCESS_GATE_SUITE_EXCLUDE_PATHS)
+# and no PROCESS_GATE_TEST_CMD is declared in process-gate-local/local.config.sh.
+# Silent HC_OK otherwise. Never mutates the project and never executes config.
+hc_multi_suite_test_cmd() {
+  local proj="$1"
+  [ -n "$proj" ] && [ -d "$proj" ] || return "$HC_OK"
+  git -C "$proj" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return "$HC_OK"
+
+  local _hc_pg_test_cmd="" cfg loaded=0
+  local -a _hc_pg_excludes=()
+  for cfg in \
+    "$proj/.agents/skills/process-gate-local/local.config.sh" \
+    "$proj/.claude/skills/process-gate-local/local.config.sh"; do
+    if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
+      if _hc_pg_parse_config_file "$cfg"; then
+        loaded=1
+      fi
+    fi
+  done
+  if [ "$loaded" -eq 0 ] && [ -f "$proj/.claude/skills/process-gate/local.config.sh" ] &&
+     [ ! -L "$proj/.claude/skills/process-gate/local.config.sh" ]; then
+    _hc_pg_parse_config_file "$proj/.claude/skills/process-gate/local.config.sh" || true
+  fi
+  if [ -n "$_hc_pg_test_cmd" ]; then
+    return "$HC_OK"
+  fi
+
+  local inv_file path dir config known
+  local root_pytest=0 root_js=0 root_go=0 root_cargo=0 root_cargo_lock=0 _hc_ws_uncertain=0 _hc_ws_nonjs_uncertain=0
+  local -a suites=() nested_pytest_roots=() nested_cargo_manifests=() cargo_members=() _hc_ws_patterns=()
+  _hc_load_suite_workspace_patterns "$proj"
+  for config in pytest.ini .pytest.ini pyproject.toml setup.cfg tox.ini; do
+    if _hc_pytest_config "$proj/$config"; then root_pytest=1; fi
+  done
+  [ ! -f "$proj/conftest.py" ] || root_pytest=1
+
+  inv_file="$(umask 077; mktemp "${TMPDIR:-/tmp}/hc-suite-inv.XXXXXXXX" 2>/dev/null)" || return "$HC_OK"
+  if ! git -C "$proj" ls-files -z -- Cargo.lock ':(glob)**/Cargo.toml' \
+      ':(glob)**/go.mod' ':(glob)**/go.work' ':(glob)**/package.json' \
+      ':(glob)**/pytest.ini' ':(glob)**/.pytest.ini' ':(glob)**/pyproject.toml' \
+      ':(glob)**/setup.cfg' ':(glob)**/tox.ini' ':(glob)**/conftest.py' \
+      ':(glob)**/test_*.py' ':(glob)**/*_test.py' \
+      > "$inv_file" 2>/dev/null; then
+    rm -f "$inv_file"
+    return "$HC_OK"
+  fi
+
+  while IFS= read -r -d '' path; do
+    _hc_suite_is_excluded_by_config "$path" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"} && continue
+    case "$path" in
+      conftest.py|test_*.py|*_test.py|*/conftest.py|*/test_*.py)
+        dir="$path"
+        local found_boundary=0 bfile="" rel_under=""
+        while [[ "$dir" = */* ]]; do
+          dir="${dir%/*}"
+          for bfile in pyproject.toml setup.cfg pytest.ini .pytest.ini tox.ini; do
+            if [ -f "$proj/$dir/$bfile" ]; then
+              found_boundary=1
+              break 2
+            fi
+          done
+        done
+        if [ "$found_boundary" -eq 1 ]; then
+          _hc_suite_is_excluded_by_config "$dir/$bfile" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"} && continue
+          rel_under="${path#"$dir"/}"
+          case "$rel_under" in
+            node_modules/*|*/node_modules/*|vendor/*|*/vendor/*|third_party/*|*/third_party/*)
+              _hc_suite_path_excluded "$proj" "$path" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"} && continue ;;
+            *)
+              if _hc_suite_path_excluded "$proj" "$path" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"} &&
+                 _hc_suite_path_excluded "$proj" "$dir/$bfile" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"}; then
+                continue
+              fi ;;
+          esac
+          for known in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
+            [ "$known" != "$dir" ] || continue 2
+          done
+          nested_pytest_roots+=("$dir")
+          continue
+        fi
+        _hc_suite_path_excluded "$proj" "$path" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"} && continue
+        root_pytest=1
+        continue
+        ;;
+    esac
+    _hc_suite_path_excluded "$proj" "$path" ${_hc_pg_excludes[@]+"${_hc_pg_excludes[@]}"} && continue
+    case "$path" in
+      Cargo.lock) root_cargo_lock=1 ;;
+      Cargo.toml) root_cargo=1 ;;
+      */Cargo.toml) nested_cargo_manifests+=("$path") ;;
+      go.mod|go.work) root_go=1 ;;
+      */go.mod) suites+=("Go (go test at ${path%/*})") ;;
+      */go.work) suites+=("Go workspace (go test at ${path%/*})") ;;
+      package.json)
+        if _hc_js_has_real_test "$proj/package.json"; then root_js=1; fi
+        ;;
+      */package.json)
+        if _hc_js_has_real_test "$proj/$path"; then
+          suites+=("JavaScript (package.json test at ${path%/*})")
+        fi
+        ;;
+      */pytest.ini|*/.pytest.ini|*/pyproject.toml|*/setup.cfg|*/tox.ini)
+        if _hc_pytest_config "$proj/$path"; then
+          dir="${path%/*}"
+          for known in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
+            [ "$known" != "$dir" ] || continue 2
+          done
+          nested_pytest_roots+=("$dir")
+        fi
+        ;;
+    esac
+  done < "$inv_file"
+  rm -f "$inv_file"
+
+  if [ "$root_cargo" -eq 1 ] && [ "$root_cargo_lock" -eq 1 ] &&
+     [ "${nested_cargo_manifests[0]+present}" = present ] && command -v cargo >/dev/null 2>&1 &&
+     command -v jq >/dev/null 2>&1; then
+    local abs_proj mpath
+    abs_proj="$(unset CDPATH; cd -P -- "$proj" 2>/dev/null && pwd -P)" || abs_proj="$proj"
+    while IFS= read -r mpath; do
+      [ -n "$mpath" ] || continue
+      mpath="${mpath#"$abs_proj"/}"
+      mpath="${mpath#"$proj"/}"
+      cargo_members+=("$mpath")
+    done < <(cd "$proj" && cargo metadata --format-version 1 --no-deps --locked --offline 2>/dev/null |
+      jq -r '.workspace_members as $m | .packages[] | select(.id as $id | $m | index($id)) | .manifest_path' 2>/dev/null || true)
+  fi
+
+  local -a all_suites=()
+  [ "$root_js" -eq 0 ] || all_suites+=("JavaScript (package.json test)")
+  [ "$root_pytest" -eq 0 ] || all_suites+=("Python (pytest)")
+  [ "$root_go" -eq 0 ] || all_suites+=("Go (go test)")
+  [ "$root_cargo" -eq 0 ] || all_suites+=("Rust (cargo test)")
+  for known in ${suites[@]+"${suites[@]}"}; do
+    all_suites+=("$known")
+  done
+  for dir in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
+    all_suites+=("Python (pytest at $dir)")
+  done
+  local cmanifest covered cmember
+  for cmanifest in ${nested_cargo_manifests[@]+"${nested_cargo_manifests[@]}"}; do
+    covered=0
+    for cmember in ${cargo_members[@]+"${cargo_members[@]}"}; do
+      if [ "$cmanifest" = "$cmember" ]; then covered=1; break; fi
+    done
+    [ "$covered" -eq 1 ] || all_suites+=("Rust (cargo test at ${cmanifest%/*})")
+  done
+
+  if [ "${#all_suites[@]}" -le 1 ]; then
+    return "$HC_OK"
+  fi
+
+  local joined="" s
+  for s in "${all_suites[@]}"; do
+    joined="${joined:+$joined, }$s"
+  done
+  printf 'process-gate test command: %d test suites detected (%s) with no PROCESS_GATE_TEST_CMD declared — set a project-wide PROCESS_GATE_TEST_CMD in .claude/skills/process-gate-local/local.config.sh\n' \
+    "${#all_suites[@]}" "$joined"
   return "$HC_WARN"
 }

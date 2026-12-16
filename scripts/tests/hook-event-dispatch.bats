@@ -194,7 +194,7 @@ t40_binary() {
   run python3 -I - "$T40_BIN" "$BATS_TEST_DIRNAME/../../core-rules/templates" <<'PY'
 import json, subprocess, sys
 binary, templates = sys.argv[1:]
-CLAUDE_WRITE = ["slop-tripwire"]
+CLAUDE_WRITE = ["post-edit-verify", "slop-tripwire"]
 WRITE = ["post-edit-verify", "slop-tripwire", "track-read"]
 # T14 amended (owner 2026-11-10): attach-verdict gates Stop first.
 STOP = ["attach-verdict", "stop-verify", "ui-verify", "stamp-turn"]
@@ -211,9 +211,14 @@ expected = {
   ("claude", "WorktreeCreate", None): ["trellis-worktree-create"], ("claude", "WorktreeRemove", None): ["trellis-worktree-remove"],
   ("codex", "PreToolUse", "Bash"): ["block-destructive", "pr-gate-shiftleft"],
   ("codex", "PreToolUse", "Edit"): ["reread-guard"], ("codex", "PreToolUse", "MultiEdit"): ["reread-guard"],
-  ("codex", "PreToolUse", "Write"): ["reread-guard"],
-  ("codex", "PostToolUse", "Read"): ["track-read"], ("codex", "PostToolUse", "Bash"): ["hookspath-guard"],
+  ("codex", "PreToolUse", "Write"): ["reread-guard"], ("codex", "PreToolUse", "apply_patch"): ["reread-guard"],
+  ("codex", "PreToolUse", "edit_file"): ["reread-guard"], ("codex", "PreToolUse", "write_file"): ["reread-guard"],
+  ("codex", "PreToolUse", "multi_edit"): ["reread-guard"],
+  ("codex", "PostToolUse", "Read"): ["track-read"], ("codex", "PostToolUse", "read_file"): ["track-read"],
+  ("codex", "PostToolUse", "view_file"): ["track-read"], ("codex", "PostToolUse", "Bash"): ["hookspath-guard"],
   ("codex", "PostToolUse", "Write"): WRITE, ("codex", "PostToolUse", "Edit"): WRITE, ("codex", "PostToolUse", "MultiEdit"): WRITE,
+  ("codex", "PostToolUse", "apply_patch"): WRITE, ("codex", "PostToolUse", "edit_file"): WRITE,
+  ("codex", "PostToolUse", "write_file"): WRITE, ("codex", "PostToolUse", "multi_edit"): WRITE,
   ("codex", "Stop", None): ["attach-verdict", "save-context-log"] + STOP[1:],
 }
 seen = set()
@@ -256,7 +261,7 @@ codex PreToolUse apply_patch|["reread-guard"]
 codex PostToolUse apply_patch|["post-edit-verify","slop-tripwire","track-read"]
 pi post_action file_mutation|["post-edit-verify","slop-tripwire","track-read"]
 pi post_action file_read|["track-read"]
-pi post_action shell|[]
+pi post_action shell|["hookspath-guard"]
 pi agent_before_settle|["stop-verify","ui-verify","stamp-turn"]
 pi session_start|["session-context"]
 pi session_compact|["task-context"]
@@ -478,4 +483,75 @@ CORE
 # END LANE C4
 
 # BEGIN LANE serial-tail
+@test "J4: legacy Codex fallback registration matches and dispatches edit_file, write_file, multi_edit, apply_patch, read_file, view_file" {
+  local repo="$BATS_TEST_DIRNAME/../.."
+  local proj="$BATS_TEST_TMPDIR/j4-proj" rendered="$BATS_TEST_TMPDIR/j4-codex.json"
+  mkdir -p "$proj/.trellis"
+  git -C "$proj" init -q
+  git -C "$proj" -c user.name=t -c user.email=t@example.invalid commit --allow-empty -qm init
+  ln -s "$repo" "$proj/.trellis/runtime"
+  printf 'x = 1\n' > "$proj/target.py"
+
+  # Render fallback Codex hooks via attachment_contextual_template_select (forced rc=10 native miss).
+  local ctx
+  ctx="$(jq -nc --arg u "$BATS_TEST_TMPDIR" --arg h "$BATS_TEST_TMPDIR/home" --arg l "$repo/scripts/trellis-launcher.sh" \
+    '{user_home:$u,trellis_home:$h,launcher:$l}')"
+  run --separate-stderr bash -c '
+    . "$1/scripts/lib/attachment.sh"
+    attachment_contextual_template_render_impl() {
+      if [ "${_j4_miss:-1}" = 1 ]; then _j4_miss=0; return 10; fi
+      cat "$1"
+    }
+    attachment_contextual_template_select "$1/core-rules/templates/codex-hooks.local.json" \
+      core-rules/templates/codex-hooks.local.json "$2" "$3"
+  ' _ "$repo" "$ctx" "$proj"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s\n' "$output" > "$rendered"
+
+  # Verify rendered fallback matchers cover all new tool aliases for PreToolUse and PostToolUse.
+  python3 -I - "$rendered" <<'PY'
+import json, re, sys
+doc = json.load(open(sys.argv[1]))
+hooks = doc["hooks"]
+def matched_cmds(event, tool):
+    out = []
+    for grp in hooks.get(event, []):
+        m = grp.get("matcher", "")
+        if m and re.fullmatch(m, tool):
+            out.extend(h["command"] for h in grp.get("hooks", []))
+    return out
+for tool in ("Edit", "MultiEdit", "Write", "apply_patch", "edit_file", "write_file", "multi_edit"):
+    pre = matched_cmds("PreToolUse", tool)
+    assert any("reread-guard.sh" in c for c in pre), f"PreToolUse {tool} missing reread-guard: {pre}"
+    post = matched_cmds("PostToolUse", tool)
+    assert any("post-edit-verify.sh" in c for c in post), f"PostToolUse {tool} missing post-edit-verify: {post}"
+    assert any("slop-tripwire.sh" in c for c in post), f"PostToolUse {tool} missing slop-tripwire: {post}"
+    assert any("track-read.sh" in c for c in post), f"PostToolUse {tool} missing track-read: {post}"
+for tool in ("Read", "read_file", "view_file"):
+    post = matched_cmds("PostToolUse", tool)
+    assert any("track-read.sh" in c for c in post), f"PostToolUse {tool} missing track-read: {post}"
+PY
+
+  # Dispatch real edit_file (PreToolUse reread-guard) and read_file (PostToolUse track-read) through the rendered fallback commands!
+  local pre_cmd track_cmd
+  pre_cmd="$(jq -r '.hooks.PreToolUse[] | select(.matcher | test("edit_file")) | .hooks[] | select(.command | contains("reread-guard.sh")) | .command' "$rendered" | head -n1)"
+  track_cmd="$(jq -r '.hooks.PostToolUse[] | select(.matcher | test("read_file")) | .hooks[] | select(.command | contains("track-read.sh")) | .command' "$rendered" | head -n1)"
+  [ -n "$pre_cmd" ] && [ -n "$track_cmd" ] || { echo "missing rendered commands"; return 1; }
+
+  local edit_ev read_ev
+  edit_ev="$(jq -nc --arg cwd "$proj" --arg p "$proj/target.py" '{cwd:$cwd,session_id:"j4-s1",tool_name:"edit_file",tool_input:{file_path:$p}}')"
+  read_ev="$(jq -nc --arg cwd "$proj" --arg p "$proj/target.py" '{cwd:$cwd,session_id:"j4-s1",tool_name:"read_file",tool_input:{file_path:$p},tool_response:{success:true}}')"
+
+  # Exhaust warn budget (2 warns) then 3rd edit_file blocks via rendered legacy reread-guard.
+  CODEX_PROJECT_DIR="$proj" /bin/sh -c "$pre_cmd" <<<"$edit_ev" >/dev/null 2>&1
+  CODEX_PROJECT_DIR="$proj" /bin/sh -c "$pre_cmd" <<<"$edit_ev" >/dev/null 2>&1
+  run env CODEX_PROJECT_DIR="$proj" /bin/sh -c "$pre_cmd" <<<"$edit_ev"
+  [ "$status" -eq 2 ] || { echo "expected block on 3rd unread edit_file, got $status: $output"; return 1; }
+
+  # Dispatch read_file via rendered legacy track-read -> next edit_file succeeds cleanly.
+  run env CODEX_PROJECT_DIR="$proj" /bin/sh -c "$track_cmd" <<<"$read_ev"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  run env CODEX_PROJECT_DIR="$proj" /bin/sh -c "$pre_cmd" <<<"$edit_ev"
+  [ "$status" -eq 0 ] || { echo "expected allow after read_file, got $status: $output"; return 1; }
+}
 # END LANE serial-tail

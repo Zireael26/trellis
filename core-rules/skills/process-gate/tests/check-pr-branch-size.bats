@@ -65,9 +65,10 @@ write_bulk() {
   [ "$status" -eq 0 ]
 }
 
-@test "branch: obsolete 'pi-agent/probe' form warns" {
+@test "branch: obsolete 'pi-agent/probe' form emits a notice (exit 0)" {
   check_branch "pi-agent/probe"
-  [ "$status" -eq 2 ]
+  [ "$status" -eq 0 ]
+  grep -Fq 'notice PR hygiene' <<<"$output"
   grep -Fq 'does not match <type>/<kebab-slug>' <<<"$output"
 }
 
@@ -76,15 +77,17 @@ write_bulk() {
   [ "$status" -eq 0 ]
 }
 
-@test "branch: 'featureish/thing' warns (allowlist is anchored, not a prefix match)" {
+@test "branch: 'featureish/thing' emits a notice (allowlist is anchored, not a prefix match)" {
   check_branch "featureish/thing"
-  [ "$status" -eq 2 ]
+  [ "$status" -eq 0 ]
+  grep -Fq 'notice PR hygiene' <<<"$output"
   grep -Fq 'does not match <type>/<kebab-slug>' <<<"$output"
 }
 
-@test "branch: 'nonsense/thing' still warns" {
+@test "branch: 'nonsense/thing' emits a notice (exit 0)" {
   check_branch "nonsense/thing"
-  [ "$status" -eq 2 ]
+  [ "$status" -eq 0 ]
+  grep -Fq 'notice PR hygiene' <<<"$output"
   grep -Fq 'does not match <type>/<kebab-slug>' <<<"$output"
 }
 
@@ -96,8 +99,10 @@ write_bulk() {
   )
   run bash -c "cd '$PROJECT_DIR' && '$SCRIPT' --range=HEAD~1..HEAD --branch=feat/clean-branch"
   [ "$status" -eq 0 ]
+  grep -Fq 'pass PR hygiene' <<<"$output"
   run bash -c "cd '$PROJECT_DIR' && '$SCRIPT' --range=HEAD~1..HEAD --branch=nonsense/thing"
-  [ "$status" -eq 2 ]
+  [ "$status" -eq 0 ]
+  grep -Fq 'notice PR hygiene' <<<"$output"
   grep -Fq 'branch:nonsense/thing — does not match <type>/<kebab-slug>' <<<"$output"
 }
 

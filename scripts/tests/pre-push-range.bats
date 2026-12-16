@@ -505,3 +505,58 @@ EOF
   }
   for_each_hook check_ok
 }
+
+@test "first push to an empty remote (all-zero remote sha) gates empty-tree..head instead of remote tip is not local" {
+  local bare="$BATS_TEST_TMPDIR/empty.git"
+  git init -q --bare "$bare"
+  git -C "$REPO" remote add origin "$bare"
+  snap init >/dev/null
+  local tip empty_tree
+  tip="$(snap second)"
+  empty_tree="$(git -C "$REPO" hash-object -t tree /dev/null)"
+
+  # Without TRELLIS_ALLOW_MAIN_PUSH=1, direct push to main is still blocked by policy.
+  check_blocked() {
+    run_hook "$1" "refs/heads/main $tip refs/heads/main $ZERO"
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"Direct push to refs/heads/main blocked by Trellis policy"* ]] || { echo "$output"; return 1; }
+    [ ! -f "$CAPTURE" ] || return 1
+  }
+  for_each_hook check_blocked
+
+  # With TRELLIS_ALLOW_MAIN_PUSH=1 on an empty remote, pre-push derives empty-tree..tip.
+  check_first_push() {
+    run_hook "$1" "refs/heads/main $tip refs/heads/main $ZERO" TRELLIS_ALLOW_MAIN_PUSH=1
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" != *"remote tip is not local"* ]] || { echo "$output"; return 1; }
+    assert_args "--mode=merge --range=$empty_tree..$tip --target=main" || return 1
+  }
+  for_each_hook check_first_push
+
+  # R33 safeguard remains intact: a non-zero remote tip missing locally still refuses.
+  check_missing_tip() {
+    run_hook "$1" "refs/heads/main $tip refs/heads/main 1111111111111111111111111111111111111111" TRELLIS_ALLOW_MAIN_PUSH=1
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"cannot derive the range for refs/heads/main: its remote tip is not local; fetch first"* ]] || { echo "$output"; return 1; }
+    [ ! -f "$CAPTURE" ] || return 1
+  }
+  for_each_hook check_missing_tip
+
+  # Non-empty remote with an unresolved default (e.g. origin/trunk exists, no origin/HEAD)
+  # refuses with the remote-default message, not "remote tip is not local".
+  git -C "$REPO" update-ref refs/remotes/origin/trunk "$tip"
+  check_nonempty_nodefault() {
+    run_hook "$1" "refs/heads/main $tip refs/heads/main $ZERO" TRELLIS_ALLOW_MAIN_PUSH=1
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"remote default does not resolve"* ]] || { echo "$output"; return 1; }
+    [[ "$output" != *"remote tip is not local"* ]] || { echo "$output"; return 1; }
+    [ ! -f "$CAPTURE" ] || return 1
+  }
+  for_each_hook check_nonempty_nodefault
+
+  # End-to-end: check-secrets.sh accepts the empty-tree..tip range cleanly.
+  run env bash -c 'cd "$1" && exec bash "$2" --range="$3"' _ \
+    "$REPO" "$REPO_ROOT/core-rules/skills/process-gate/scripts/check-secrets.sh" "$empty_tree..$tip"
+  [ "$status" -eq 0 ] || { echo "check-secrets rc=$status; $output"; false; }
+  [[ "$output" == *"pass Secrets"* ]] || { echo "$output"; false; }
+}

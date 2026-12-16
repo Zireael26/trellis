@@ -6,8 +6,8 @@
     "default": 2
   },
   "messages": {
-    "warn": "reread-guard: about to edit {path} not Read this turn (warn {count}/{budget}). Read it first, or have the operator run trellis reread override --session <id> --reason <why> (legacy shell hooks also accept TRELLIS_REREAD_OVERRIDE=1). Repeated FAILED stale edits will BLOCK.",
-    "block": "reread-guard: BLOCKED edit of {path} — it was not Read this turn and the re-read warn budget is exhausted. Read it first, or have the operator run trellis reread override --session <id> --reason <why> (legacy shell hooks also accept TRELLIS_REREAD_OVERRIDE=1)."
+    "warn": "reread-guard: about to edit {path} not Read this turn (warn {count}/{budget}). Read it with a structured Read tool first (shell commands like cat do not earn read credit), or have the operator run trellis reread override --session <id> --reason <why> (legacy shell hooks also accept TRELLIS_REREAD_OVERRIDE=1). Repeated FAILED stale edits will BLOCK.",
+    "block": "reread-guard: BLOCKED edit of {path} — it was not Read this turn and the re-read warn budget is exhausted. Read it with a structured Read tool first (shell commands like cat do not earn read credit), or have the operator run trellis reread override --session <id> --reason <why> (legacy shell hooks also accept TRELLIS_REREAD_OVERRIDE=1)."
   },
   "edit_failure_markers": {
     "why": "An edit-family tool response that is a string is an error string; one of these markers means the edit failed and must not count as a read. A Read response is file content and is never tested.",

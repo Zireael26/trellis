@@ -566,7 +566,7 @@ dispatcher_scripts() {
     case "$seen" in *" $file "*) continue ;; esac
     seen="$seen$file "
     case "$file" in
-      scripts/lib/release_verify.py|scripts/lib/registry_identity_batch.py|scripts/check-project-agents-md.sh)
+      scripts/lib/release_verify.py|scripts/lib/registry_identity_batch.py|scripts/lib/suite_workspace.py|scripts/check-project-agents-md.sh)
         # These helpers postdate some supported releases. Each is checked
         # whenever present, but an older release may legitimately lack it.
         grep -qF "paths+=($file)" "$REPO_ROOT/scripts/lib/attachment.sh" ||
@@ -707,4 +707,84 @@ dispatcher_scripts() {
 
   [ "$status" -ne 0 ] || { printf '%s\n' "$output"; false; }
   [[ "$output" == *'managed release reconciliation payload is unavailable'* ]] || { printf '%s\n' "$output"; false; }
+}
+
+@test "post-checkout skips attach with one notice when a new worktree has no .trellis.json" {
+  local orig_branch
+  orig_branch="$(git -C "$T14_PROJECT" symbolic-ref --short HEAD)"
+  # Create a branch whose commit predates Trellis (no .trellis.json in the tree).
+  git -C "$T14_PROJECT" checkout -q --orphan pre-trellis
+  git -C "$T14_PROJECT" rm -rfq .
+  printf '# pre-trellis repo\n' > "$T14_PROJECT/README.md"
+  git -C "$T14_PROJECT" add README.md
+  git -C "$T14_PROJECT" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'pre-trellis commit'
+  git -C "$T14_PROJECT" checkout -q "$orig_branch"
+
+  t14_attach
+  [ "$?" -eq 0 ]
+  managed="$(dispatcher_path)"
+  local reg_before owners_before notice_count wt
+  reg_before="$(t14_sha256_text "$(cat "$TRELLIS_HOME/registry.json")")"
+  owners_before="$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')"
+
+  wt="$T14_SANDBOX/pre-trellis-wt"
+  T14_WORKTREE="$wt"
+  run git -C "$T14_PROJECT" worktree add "$wt" pre-trellis
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" != *'attachment reconciliation failed'* ]] || { printf '%s\n' "$output"; false; }
+  [[ "$output" != *'project manifest must be a regular file'* ]] || { printf '%s\n' "$output"; false; }
+  notice_count="$(printf '%s\n' "$output" | grep -cF 'checkout has no .trellis.json manifest; skipping attach' || true)"
+  [ "$notice_count" -eq 1 ] || { printf 'expected 1 notice, got %s:\n%s\n' "$notice_count" "$output"; false; }
+
+  # Direct post-checkout invocation must exit 0 with exactly one notice and mutate nothing.
+  local head_sha
+  head_sha="$(git -C "$wt" rev-parse HEAD)"
+  run env TRELLIS_HOME="$TRELLIS_HOME" bash -c 'cd "$1" && "$2" 0000000000000000000000000000000000000000 "$3" 1' \
+    _ "$wt" "$managed/post-checkout" "$head_sha"
+  [ "$status" -eq 0 ] || { printf 'status=%s\n%s\n' "$status" "$output"; false; }
+  notice_count="$(printf '%s\n' "$output" | grep -cF 'checkout has no .trellis.json manifest; skipping attach' || true)"
+  [ "$notice_count" -eq 1 ] || { printf 'expected 1 notice, got %s:\n%s\n' "$notice_count" "$output"; false; }
+  [ "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" -eq 1 ] || { printf 'expected single-line output:\n%s\n' "$output"; false; }
+  [ ! -e "$wt/.trellis/runtime" ] && [ ! -L "$wt/.trellis/runtime" ]
+  [ ! -e "$wt/.claude" ] && [ ! -e "$wt/.codex" ] && [ ! -e "$wt/.agents" ]
+  [ -z "$(git -C "$wt" status --porcelain)" ]
+  [ "$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')" = "$owners_before" ]
+  [ "$(t14_sha256_text "$(cat "$TRELLIS_HOME/registry.json")")" = "$reg_before" ]
+}
+
+@test "post-checkout still refuses when .trellis.json exists as a symlink or non-regular file" {
+  local orig_branch
+  orig_branch="$(git -C "$T14_PROJECT" symbolic-ref --short HEAD)"
+  git -C "$T14_PROJECT" checkout -q --orphan pre-trellis-bad
+  git -C "$T14_PROJECT" rm -rfq .
+  printf '# pre-trellis repo\n' > "$T14_PROJECT/README.md"
+  git -C "$T14_PROJECT" add README.md
+  git -C "$T14_PROJECT" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'pre-trellis commit'
+  git -C "$T14_PROJECT" checkout -q "$orig_branch"
+
+  t14_attach
+  [ "$?" -eq 0 ]
+  managed="$(dispatcher_path)"
+  local wt head_sha owners_before kind
+  owners_before="$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')"
+  wt="$T14_SANDBOX/bad-manifest-wt"
+  T14_WORKTREE="$wt"
+  git -C "$T14_PROJECT" -c core.hooksPath=/dev/null worktree add -q "$wt" pre-trellis-bad
+  head_sha="$(git -C "$wt" rev-parse HEAD)"
+
+  for kind in symlink dangling-symlink directory; do
+    rm -rf "${wt:?}/.trellis.json"
+    case "$kind" in
+      symlink) ln -s "$T14_PROJECT/.trellis.json" "$wt/.trellis.json" ;;
+      dangling-symlink) ln -s "$wt/does-not-exist.json" "$wt/.trellis.json" ;;
+      directory) mkdir "$wt/.trellis.json" ;;
+    esac
+    run env TRELLIS_HOME="$TRELLIS_HOME" bash -c 'cd "$1" && "$2" 0000000000000000000000000000000000000000 "$3" 1' \
+      _ "$wt" "$managed/post-checkout" "$head_sha"
+    [ "$status" -eq 4 ] || { printf '%s: expected status 4, got %s\n%s\n' "$kind" "$status" "$output"; false; }
+    [[ "$output" == *'project manifest must be a regular file'* ]] || { printf '%s:\n%s\n' "$kind" "$output"; false; }
+    [[ "$output" != *'skipping attach'* ]] || { printf '%s:\n%s\n' "$kind" "$output"; false; }
+    [ ! -e "$wt/.trellis/runtime" ] && [ ! -L "$wt/.trellis/runtime" ]
+    [ "$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')" = "$owners_before" ]
+  done
 }

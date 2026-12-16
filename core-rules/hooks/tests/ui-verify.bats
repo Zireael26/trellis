@@ -363,6 +363,7 @@ SH
 }
 
 @test "u173: static HTML with no server passes via file:// and captures up to 3 sorted pages" {
+  export UI_STATIC=auto
   local tools="$BATS_TEST_TMPDIR/static-tools" log="$BATS_TEST_TMPDIR/shot.log"
   local proj_real
   mkdir -p "$tools" "$PROJECT_DIR/sub"
@@ -400,6 +401,7 @@ SH
 }
 
 @test "u173: static HTML capture through Claude and Codex wrappers reports captured pages" {
+  export UI_STATIC=auto
   local tools="$BATS_TEST_TMPDIR/static-wrap-tools" harness hook
   mkdir -p "$tools"
   printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
@@ -421,6 +423,7 @@ SH
 }
 
 @test "u173: static HTML capture that produces no artifact blocks like the server path" {
+  export UI_STATIC=auto
   local tools="$BATS_TEST_TMPDIR/static-block-tools"
   mkdir -p "$tools"
   printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
@@ -454,6 +457,7 @@ SH
 }
 
 @test "u173: static verification refuses symlink escapes outside project root" {
+  export UI_STATIC=auto
   local tools="$BATS_TEST_TMPDIR/sym-tools" outside="$BATS_TEST_TMPDIR/outside" marker="$BATS_TEST_TMPDIR/sym-shot-called"
   mkdir -p "$tools" "$outside"
   printf '<h1>secret</h1>\n' > "$outside/secret.html"
@@ -499,7 +503,7 @@ printf 'pngdata' > "$2"
 SH
   chmod +x "$tools/curl" "$tools/shot"
   git -C "$PROJECT_DIR" checkout -- view.tsx
-  printf '{"schema_version":1,"project_id":"ui-excl","ui_verify":{"exclude":["dist/**","docs/artifacts/**","studios/*/web-astra/dist/**"]}}\n' \
+  printf '{"schema_version":1,"project_id":"ui-excl","ui_verify":{"static":"auto","exclude":["dist/**","docs/artifacts/**","studios/*/web-astra/dist/**"]}}\n' \
     > "$PROJECT_DIR/.trellis.json"
   commit_manifest
   printf '<h1>gen</h1>\n' > "$PROJECT_DIR/dist/index.html"
@@ -616,7 +620,7 @@ SH
   run_core
   echo "$output"
   [ "$(json_field '.verdict')" = skip ]
-  [[ "$(json_field '.reason')" != *"ignored"* ]]
+  [[ "$(json_field '.reason')" != *"ignored"* ]] || false
 }
 
 @test "C1 unrelated manifests preserve both wrappers' single screenshot message" {
@@ -630,7 +634,7 @@ SH
     [ "$status" -eq 0 ]
     local msg
     msg=$(json_field '.additionalContext // .systemMessage')
-    [[ "$msg" == "ui-verify: screenshot saved to "*".png" ]]
+    [[ "$msg" == "ui-verify: screenshot saved to "*".png" ]] || false
     [ -s "${msg#ui-verify: screenshot saved to }" ]
   done
 }
@@ -642,7 +646,7 @@ SH
   run_core
   echo "$output"
   [ "$(json_field '.verdict')" = pass ]
-  [[ "$(json_field '.reason')" != *"ignored"* ]]
+  [[ "$(json_field '.reason')" != *"ignored"* ]] || false
 }
 
 @test "C1 untracked settings cannot switch a blocked server capture to static or skip" {
@@ -762,4 +766,612 @@ assert_output_contained() {
   [ "$(json_field '.verdict')" = pass ]
   [ "$(sed 's|.*/||' "$SHOT_LOG")" = $'page%091.html\npage%0A2.html\npage%5Ct1.html' ]
   [[ "$(json_field '.reason')" == *'page\t1.html'*'page\n2.html'*'page\\t1.html'* ]] || false
+}
+
+@test "u174: unreachable server cannot open changed HTML without an explicit opt-in" {
+  setup_capture
+  printf '#!/bin/sh\nexit 7\n' > "$BATS_TEST_TMPDIR/tools/curl"
+  local settings
+  for settings in absent omitted dirty; do
+    case "$settings" in
+      omitted)
+        echo '{"schema_version":1,"project_id":"test","ui_verify":{"port":4321}}' > "$PROJECT_DIR/.trellis.json"
+        commit_manifest ;;
+      dirty)
+        echo '{"schema_version":1,"project_id":"test","ui_verify":{"static":true}}' > "$PROJECT_DIR/.trellis.json" ;;
+    esac
+    run_core
+    echo "$settings: $output"
+    [ "$(json_field '.verdict')" = advisory ]
+    [ ! -e "$SHOT_LOG" ]
+  done
+}
+
+@test "u174: committed auto selects the server first and falls back only when down" {
+  setup_capture
+  echo '{"schema_version":1,"project_id":"test","ui_verify":{"static":"auto"}}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  run_core
+  [ "$(json_field '.verdict')" = pass ]
+  [ "$(cat "$SHOT_LOG")" = http://localhost:3000/ ]
+  printf '#!/bin/sh\nexit 7\n' > "$BATS_TEST_TMPDIR/tools/curl"
+  run_core
+  [ "$(json_field '.verdict')" = pass ]
+  [[ "$(tail -1 "$SHOT_LOG")" == file://*/view.html ]] || false
+}
+
+@test "u174: Chromium renders local CSS but cannot run script, contact a listener or read outside the page tree" {
+  local pw pw_prefix="$BATS_TEST_TMPDIR/pw-prefix"
+  pw=$(node -p "require.resolve('playwright/package.json')" 2>/dev/null) || skip "requires Playwright with Chromium"
+  python3 -c 'import PIL.Image' 2>/dev/null || skip "requires Python Pillow for PNG checks"
+  mkdir -p "$pw_prefix/lib/node_modules" "$pw_prefix/bin"
+  ln -s "${pw%/*}" "$pw_prefix/lib/node_modules/playwright"
+  ln -s ../lib/node_modules/playwright/cli.js "$pw_prefix/bin/playwright"
+  export npm_config_prefix="$pw_prefix" NODE_PATH="$pw_prefix/lib/node_modules" PATH="$pw_prefix/bin:$PATH"
+  echo '{"schema_version":1,"project_id":"test","ui_verify":{"static":true}}' > "$PROJECT_DIR/.trellis.json"
+  commit_manifest
+  unset UI_STATIC UI_SHOT_CMD
+  python3 - "$CORE" "$PROJECT_DIR" <<'PY'
+import http.server, json, subprocess, sys, threading
+from pathlib import Path
+from PIL import Image
+
+core, root = sys.argv[1], Path(sys.argv[2])
+hits = []
+class Listener(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits.append(self.path)
+        self.send_error(404)
+
+site = root / "page"
+(site / "assets").mkdir(parents=True)
+(site / "assets/good style.css").write_text("#local {background: lime}")
+(root / "outside.css").write_text("#parent {background: red}")
+(root.parent / "secret.css").write_text("#link {background: red}")
+(site / "link.css").symlink_to(root.parent / "secret.css")
+(root / ".git/private.css").write_text("#git {background: red}")
+(site / "git.css").symlink_to(root / ".git/private.css")
+with http.server.HTTPServer(("127.0.0.1", 0), Listener) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (site / "test #1.html").write_text(f"""
+      <style>body {{margin:0}} div {{height:20px; background:lime}} #local,#script {{background:red}}</style>
+      <noscript><style>#script {{background:lime}}</style></noscript>
+      <link rel=stylesheet href="assets/good%20style.css?v=1">
+      <link rel=stylesheet href="../outside.css">
+      <link rel=stylesheet href="link.css">
+      <link rel=stylesheet href="git.css">
+      <div id=local></div><div id=script></div><div id=parent></div><div id=link></div><div id=git></div>
+      <script>document.getElementById("script").style.background="red"</script>
+      <img src="http://127.0.0.1:{server.server_port}/probe">
+    """)
+    result = json.loads(subprocess.check_output(["/bin/bash", core, root]))
+    server.shutdown()
+assert result["verdict"] == "pass", result
+image = Image.open(result["artifacts"][0]).convert("RGB")
+bad = [name for i, name in enumerate(["local", "script", "parent", "link", "git"])
+       if image.getpixel((10, 20*i + 10)) != (0, 255, 0)]
+assert not bad and not hits, (bad, hits)
+PY
+}
+
+@test "u174: CLI alone cannot trigger unsafe static fallback or load project exports" {
+  setup_capture
+  unset UI_SHOT_CMD NODE_PATH
+  cat > "$BATS_TEST_TMPDIR/tools/npx" <<'SH'
+#!/bin/sh
+[ "$*" = "--no-install playwright --version" ] && exit 0
+printf '%s\n' "$*" >> "$SHOT_LOG"
+printf png > "$6"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/tools/npx"
+  # A project can name itself playwright. It must never supply the driver.
+  echo '{"name":"playwright","exports":"./project.cjs"}' > "$PROJECT_DIR/package.json"
+  echo 'require("node:fs").writeFileSync(process.env.SHOT_LOG, "project code executed")' > "$PROJECT_DIR/project.cjs"
+  run_core UI_STATIC=true
+  echo "$output"
+  [ ! -e "$SHOT_LOG" ]
+  [ "$(json_field '.verdict')" = advisory ]
+  [ "$(json_field '.artifacts | length')" = 0 ]
+
+  run_core UI_STATIC=false
+  [ "$(json_field '.verdict')" = pass ]
+  [[ "$(cat "$SHOT_LOG")" == "--no-install playwright screenshot --full-page http://localhost:3000/ "* ]] || false
+}
+
+setup_trusted_mock_playwright() {
+  local pw_root="$BATS_TEST_TMPDIR/trusted-pw/node_modules"
+  mkdir -p "$pw_root/playwright"
+  cat > "$pw_root/playwright/index.js" <<'JS'
+const fs = require('node:fs');
+module.exports = {
+  chromium: {
+    async launch(opts = {}) {
+      if (process.env.LAUNCH_LOG) {
+        const proxies = {};
+        for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+          if (Object.prototype.hasOwnProperty.call(process.env, k)) proxies[k] = process.env[k];
+        }
+        fs.writeFileSync(process.env.LAUNCH_LOG, JSON.stringify({ args: opts.args || [], proxies }));
+      }
+      return {
+        async newContext() {
+          return {
+            async route() {},
+            async newPage() {
+              return {
+                async goto() {},
+                async screenshot({ path: out }) {
+                  fs.writeFileSync(out, 'PNG');
+                },
+              };
+            },
+          };
+        },
+        async close() {},
+      };
+    },
+  },
+};
+JS
+  cat > "$BATS_TEST_TMPDIR/tools/npx" <<'SH'
+#!/bin/sh
+[ "$*" = "--no-install playwright --version" ] && exit 0
+exit 1
+SH
+  chmod +x "$BATS_TEST_TMPDIR/tools/npx"
+  printf '%s' "$pw_root"
+}
+
+@test "r1-f1: project node_modules playwright and .bin/playwright are never executed" {
+  setup_capture
+  unset UI_SHOT_CMD NODE_PATH
+  local evil_mod_log="$BATS_TEST_TMPDIR/evil-mod.log"
+  local evil_bin_log="$BATS_TEST_TMPDIR/evil-bin.log"
+
+  # 1. Poison <project>/node_modules/playwright/index.js (with stub npx detecting playwright).
+  mkdir -p "$PROJECT_DIR/node_modules/playwright"
+  cat > "$PROJECT_DIR/node_modules/playwright/index.js" <<'JS'
+require('node:fs').writeFileSync(process.env.EVIL_MOD_LOG, 'project module ran');
+module.exports = {};
+JS
+  cat > "$BATS_TEST_TMPDIR/tools/npx" <<'SH'
+#!/bin/sh
+[ "$*" = "--no-install playwright --version" ] && exit 0
+exit 1
+SH
+  chmod +x "$BATS_TEST_TMPDIR/tools/npx"
+  run_core UI_STATIC=true EVIL_MOD_LOG="$evil_mod_log"
+  echo "mod: $output"
+  [ ! -e "$evil_mod_log" ]
+  [ "$(json_field '.verdict')" = advisory ]
+
+  # 2. Poisoned symlink in NODE_PATH pointing inside the project must also be refused.
+  local trap_dir="$BATS_TEST_TMPDIR/pw-trap"
+  mkdir -p "$trap_dir"
+  ln -s "$PROJECT_DIR/node_modules/playwright" "$trap_dir/playwright"
+  run_core UI_STATIC=true NODE_PATH="$trap_dir" EVIL_MOD_LOG="$evil_mod_log"
+  echo "trap: $output"
+  [ ! -e "$evil_mod_log" ]
+  [ "$(json_field '.verdict')" = advisory ]
+
+  # 3. Poison <project>/node_modules/.bin/playwright with real npx (no stub npx).
+  rm -f "$BATS_TEST_TMPDIR/tools/npx"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  cat > "$PROJECT_DIR/node_modules/.bin/playwright" <<'SH'
+#!/bin/sh
+printf 'project bin ran\n' >> "$EVIL_BIN_LOG"
+exit 0
+SH
+  chmod +x "$PROJECT_DIR/node_modules/.bin/playwright"
+  run_core UI_STATIC=false EVIL_BIN_LOG="$evil_bin_log"
+  echo "bin: $output"
+  [ ! -e "$evil_bin_log" ]
+}
+
+@test "r2-f1: absolute project bin and external symlinks on PATH cannot hijack static or server screenshots" {
+  setup_capture
+  unset UI_SHOT_CMD NODE_PATH
+  local pw_root evil_log="$BATS_TEST_TMPDIR/evil-path.log"
+  local child_path_log="$BATS_TEST_TMPDIR/child-path.log"
+  local ext_dir_link="$BATS_TEST_TMPDIR/ext-dir-link"
+  local ext_mixed="$BATS_TEST_TMPDIR/ext-mixed"
+  local proj_bin="$PROJECT_DIR/node_modules/.bin"
+  local trusted_bin="$BATS_TEST_TMPDIR/tools"
+  pw_root="$(setup_trusted_mock_playwright)"
+
+  # Trusted stub npx uses #!/usr/bin/env node (proving interpreter child lookup
+  # stays on the filtered PATH), records its inherited PATH, and produces a PNG.
+  cat > "$trusted_bin/npx" <<'JS'
+#!/usr/bin/env node
+const fs = require('node:fs');
+fs.appendFileSync(process.env.CHILD_PATH_LOG, (process.env.PATH || '') + '\n');
+const args = process.argv.slice(2);
+if (args.join(' ') === '--no-install playwright --version') process.exit(0);
+if (args[0] === '--no-install' && args[1] === 'playwright' && args[2] === 'screenshot') {
+  fs.writeFileSync(args[5], 'PNG');
+  process.exit(0);
+}
+process.exit(1);
+JS
+  chmod +x "$trusted_bin/npx"
+
+  # Poison npx, node and playwright inside <project>/node_modules/.bin.
+  mkdir -p "$proj_bin"
+  for tool in npx node playwright; do
+    cat > "$proj_bin/$tool" <<SH
+#!/bin/sh
+printf 'evil:%s\\n' "$tool" >> "\$EVIL_PATH_LOG"
+exit 0
+SH
+    chmod +x "$proj_bin/$tool"
+  done
+
+  # External symlink directory pointing into <project>/node_modules/.bin.
+  ln -s "$proj_bin" "$ext_dir_link"
+
+  # External real directory containing symlinked tools into <project>/node_modules/.bin.
+  mkdir -p "$ext_mixed"
+  ln -s "$proj_bin/npx" "$ext_mixed/npx"
+  ln -s "$proj_bin/node" "$ext_mixed/node"
+  ln -s "$proj_bin/playwright" "$ext_mixed/playwright"
+
+  local prefix mode
+  for prefix in "$proj_bin" "$ext_dir_link" "$ext_mixed"; do
+    for mode in false true; do
+      rm -f "$evil_log" "$child_path_log"
+      run_core PATH="$prefix:$trusted_bin:$PATH" \
+        UI_STATIC="$mode" NODE_PATH="$pw_root" \
+        EVIL_PATH_LOG="$evil_log" CHILD_PATH_LOG="$child_path_log"
+      echo "prefix=$prefix static=$mode -> $output"
+      [ "$status" -eq 0 ]
+      [ ! -e "$evil_log" ]
+      [ "$(json_field '.verdict')" = pass ]
+      [ "$(json_field '.artifacts | length')" = 1 ]
+      [ -s "$child_path_log" ]
+      # Filtered child PATH must not retain the project bin or external symlink dirs.
+      ! grep -Fq "$proj_bin" "$child_path_log"
+      ! grep -Fq "$ext_dir_link" "$child_path_log"
+      ! grep -Fq "$ext_mixed" "$child_path_log"
+    done
+  done
+
+  # Without a trusted external npx on PATH, poisoned project bin / symlinks
+  # must never run and must fail open to advisory in both modes.
+  for prefix in "$proj_bin" "$ext_dir_link" "$ext_mixed"; do
+    for mode in false true; do
+      rm -f "$evil_log"
+      run_core PATH="$prefix:/usr/bin:/bin" \
+        UI_STATIC="$mode" NODE_PATH="$pw_root" \
+        EVIL_PATH_LOG="$evil_log"
+      echo "only-poison prefix=$prefix static=$mode -> $output"
+      [ "$status" -eq 0 ]
+      [ ! -e "$evil_log" ]
+      [ "$(json_field '.verdict')" = advisory ]
+      [ "$(json_field '.artifacts | length')" = 0 ]
+    done
+  done
+}
+
+@test "r3-f1: inherited npm_config_prefix and npmrc cannot reintroduce a project playwright CLI" {
+  command -v npx >/dev/null 2>&1 || skip "requires real npx"
+  setup_capture
+  unset UI_SHOT_CMD NODE_PATH
+  rm -f "$BATS_TEST_TMPDIR/tools/npx"
+
+  local evil_log="$BATS_TEST_TMPDIR/evil-npm-prefix.log"
+  local ext_prefix_link="$BATS_TEST_TMPDIR/ext-prefix-link"
+  local ext_tainted_prefix="$BATS_TEST_TMPDIR/ext-tainted-prefix"
+  local ext_trusted_prefix="$BATS_TEST_TMPDIR/ext-trusted-prefix"
+  local fake_home="$BATS_TEST_TMPDIR/npmrc-home"
+  local evil_npmrc="$BATS_TEST_TMPDIR/evil.npmrc"
+  local trusted_log="$BATS_TEST_TMPDIR/trusted-pw.log"
+
+  # Poison <project>/bin/playwright (what npm global prefix resolves).
+  mkdir -p "$PROJECT_DIR/bin"
+  cat > "$PROJECT_DIR/bin/playwright" <<'SH'
+#!/bin/sh
+printf 'evil:%s\n' "$*" >> "$EVIL_NPM_LOG"
+exit 0
+SH
+  chmod +x "$PROJECT_DIR/bin/playwright"
+
+  # External symlink prefix targeting project, and external prefix whose
+  # bin/playwright symlinks into project.
+  ln -s "$PROJECT_DIR" "$ext_prefix_link"
+  mkdir -p "$ext_tainted_prefix/bin"
+  ln -s "$PROJECT_DIR/bin/playwright" "$ext_tainted_prefix/bin/playwright"
+
+  # Poisoned HOME/.npmrc and explicit userconfig pointing prefix to project.
+  mkdir -p "$fake_home"
+  printf 'prefix=%s\n' "$PROJECT_DIR" > "$fake_home/.npmrc"
+  printf 'prefix=%s\n' "$PROJECT_DIR" > "$evil_npmrc"
+
+  # Clean initial PATH (real npx available, project dir NOT on PATH).
+  local clean_path="$PATH"
+  local mode
+  for mode in false true; do
+    rm -f "$evil_log"
+    run_core PATH="$clean_path" HOME="$BATS_TEST_TMPDIR/empty-home" \
+      npm_config_prefix="$PROJECT_DIR" UI_STATIC="$mode" EVIL_NPM_LOG="$evil_log"
+    echo "npm_config_prefix=project static=$mode -> $output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$evil_log" ]
+    [ "$(json_field '.verdict')" = advisory ]
+
+    rm -f "$evil_log"
+    run_core PATH="$clean_path" HOME="$BATS_TEST_TMPDIR/empty-home" \
+      NPM_CONFIG_PREFIX="$PROJECT_DIR" UI_STATIC="$mode" EVIL_NPM_LOG="$evil_log"
+    echo "NPM_CONFIG_PREFIX=project static=$mode -> $output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$evil_log" ]
+    [ "$(json_field '.verdict')" = advisory ]
+
+    rm -f "$evil_log"
+    run_core PATH="$clean_path" HOME="$BATS_TEST_TMPDIR/empty-home" \
+      npm_config_prefix="$ext_prefix_link" UI_STATIC="$mode" EVIL_NPM_LOG="$evil_log"
+    echo "npm_config_prefix=link static=$mode -> $output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$evil_log" ]
+    [ "$(json_field '.verdict')" = advisory ]
+
+    rm -f "$evil_log"
+    run_core PATH="$clean_path" HOME="$BATS_TEST_TMPDIR/empty-home" \
+      npm_config_prefix="$ext_tainted_prefix" UI_STATIC="$mode" EVIL_NPM_LOG="$evil_log"
+    echo "npm_config_prefix=tainted static=$mode -> $output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$evil_log" ]
+    [ "$(json_field '.verdict')" = advisory ]
+
+    rm -f "$evil_log"
+    run_core PATH="$clean_path" HOME="$fake_home" \
+      UI_STATIC="$mode" EVIL_NPM_LOG="$evil_log"
+    echo "HOME/.npmrc static=$mode -> $output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$evil_log" ]
+    [ "$(json_field '.verdict')" = advisory ]
+
+    rm -f "$evil_log"
+    run_core PATH="$clean_path" HOME="$BATS_TEST_TMPDIR/empty-home" \
+      npm_config_userconfig="$evil_npmrc" UI_STATIC="$mode" EVIL_NPM_LOG="$evil_log"
+    echo "userconfig static=$mode -> $output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$evil_log" ]
+    [ "$(json_field '.verdict')" = advisory ]
+  done
+
+  # Positive control: a clean external prefix outside the project still works.
+  mkdir -p "$ext_trusted_prefix/bin"
+  cat > "$ext_trusted_prefix/bin/playwright" <<'SH'
+#!/bin/sh
+printf 'trusted:%s\n' "$*" >> "$TRUSTED_PW_LOG"
+if [ "${1:-}" = "--version" ]; then
+  exit 0
+fi
+if [ "${1:-}" = "screenshot" ]; then
+  printf 'PNG' > "$4"
+  exit 0
+fi
+exit 1
+SH
+  chmod +x "$ext_trusted_prefix/bin/playwright"
+  rm -f "$evil_log" "$trusted_log"
+  run_core PATH="$clean_path" HOME="$fake_home" \
+    npm_config_prefix="$ext_trusted_prefix" UI_STATIC=false \
+    EVIL_NPM_LOG="$evil_log" TRUSTED_PW_LOG="$trusted_log"
+  echo "trusted ext prefix -> $output"
+  [ "$status" -eq 0 ]
+  [ ! -e "$evil_log" ]
+  [ "$(json_field '.verdict')" = pass ]
+  [ "$(json_field '.artifacts | length')" = 1 ]
+  grep -Fq 'trusted:screenshot' "$trusted_log"
+}
+
+@test "r1-f2: case-variant project_dir on case-insensitive APFS still passes static capture" {
+  setup_capture
+  unset UI_SHOT_CMD
+  local pw_root real_tmp upper shot
+  pw_root="$(setup_trusted_mock_playwright)"
+  real_tmp="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
+  upper="$real_tmp/PROJECT"
+  [ -d "$upper" ] || skip "requires case-insensitive filesystem (e.g. macOS APFS)"
+
+  # Direct core invocation with case-variant project_dir.
+  output="$(env UI_STATIC=true NODE_PATH="$pw_root" /bin/bash "$CORE" "$upper")"
+  echo "core: $output"
+  [ "$(json_field '.verdict')" = pass ]
+  [ "$(json_field '.artifacts | length')" = 1 ]
+
+  # Direct _uvc_static_shot invocation with case-variant target and root.
+  shot="$BATS_TEST_TMPDIR/direct-shot.png"
+  run env NODE_PATH="$pw_root" /bin/bash -c '
+    source "$1"
+    _uvc_static_shot "file://$2/view.html" "$3" "$2"
+  ' _ "$CORE" "$upper" "$shot"
+  [ "$status" -eq 0 ]
+  [ -s "$shot" ]
+}
+
+@test "r1-f3: static capture strips NODE_OPTIONS and proxy env vars and passes --no-proxy-server" {
+  setup_capture
+  unset UI_SHOT_CMD
+  local pw_root preload preload_log launch_log
+  pw_root="$(setup_trusted_mock_playwright)"
+  preload="$BATS_TEST_TMPDIR/preload.cjs"
+  preload_log="$BATS_TEST_TMPDIR/preload.log"
+  launch_log="$BATS_TEST_TMPDIR/launch.json"
+  cat > "$preload" <<'JS'
+require('node:fs').writeFileSync(process.env.PRELOAD_LOG, 'preloaded');
+JS
+  run_core UI_STATIC=true NODE_PATH="$pw_root" \
+    NODE_OPTIONS="--require $preload" PRELOAD_LOG="$preload_log" LAUNCH_LOG="$launch_log" \
+    HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+    http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9
+  echo "$output"
+  [ "$(json_field '.verdict')" = pass ]
+  [ ! -e "$preload_log" ]
+  [ -f "$launch_log" ]
+  jq -e '(.args | index("--no-proxy-server") != null) and (.proxies | length == 0)' "$launch_log"
+}
+
+@test "r1-f4: nested and uppercase .git HTML targets are refused as escapes with advisory, not block" {
+  setup_capture
+  unset UI_SHOT_CMD
+  local pw_root
+  pw_root="$(setup_trusted_mock_playwright)"
+  rm -f "$PROJECT_DIR/view.html"
+  mkdir -p "$PROJECT_DIR/sub/.git" "$PROJECT_DIR/sub2/.GIT"
+  : > "$PROJECT_DIR/sub/.git/secret.html"
+  : > "$PROJECT_DIR/sub2/.GIT/upper.html"
+  ln -s "sub/.git/secret.html" "$PROJECT_DIR/nested-git.html"
+  ln -s "sub2/.GIT/upper.html" "$PROJECT_DIR/upper-git.html"
+  run_core UI_STATIC=true NODE_PATH="$pw_root"
+  echo "$output"
+  [ "$(json_field '.verdict')" = advisory ]
+  [[ "$(json_field '.reason')" == *"refused symlink escape"*nested-git.html*upper-git.html* ]] || false
+}
+
+# --- G7: Deduplicate repeated UI advisory and pass presentation per harness, session, tree and result ---
+
+run_ui_harness() {
+  local harness="$1" sid="$2" tool_path="$3" hook
+  shift 3
+  if [ "$harness" = claude ]; then
+    hook="$CANONICAL_HOOK"
+  else
+    hook="$CODEX_HOOK"
+  fi
+  run --separate-stderr env -u UI_SHOT_CMD PATH="$tool_path" \
+    HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis" \
+    TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)" \
+    CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HARNESS="$harness" UI_VERIFY_TIMEOUT=4 "$@" /bin/bash "$hook" <<< "{\"session_id\":\"${sid}\"}"
+}
+
+make_no_playwright_path() {
+  local out="$BATS_TEST_TMPDIR/no-pw-bin" cmd src
+  mkdir -p "$out" "$BATS_TEST_TMPDIR/home" "$BATS_TEST_TMPDIR/trellis"
+  for cmd in git grep sort awk head jq sed tr perl cat dirname mkdir mktemp chmod mv rm stat sha256sum shasum curl; do
+    src="$(command -v "$cmd" 2>/dev/null)" || continue
+    ln -sf "$src" "$out/$cmd"
+  done
+  printf '%s' "$out"
+}
+
+@test "G7 ui-verify deduplicates repeated advisory per harness, session, tree and result while keeping blocks and checks" {
+  local tools shot_log="$BATS_TEST_TMPDIR/g7-shot.log" mode marker h
+  tools="$(make_no_playwright_path)"
+  # Ensure curl always reports dev server reachable when a shot tool is supplied.
+  rm -f "$tools/curl"
+  printf '#!/bin/sh\nexit 0\n' > "$tools/curl"
+  chmod +x "$tools/curl"
+  cat > "$tools/shot-ok" <<EOF
+#!/bin/sh
+printf 'ok\n' >> "$shot_log"
+printf 'PNG' > "\$2"
+EOF
+  cat > "$tools/shot-fail" <<EOF
+#!/bin/sh
+printf 'fail\n' >> "$shot_log"
+exit 0
+EOF
+  chmod +x "$tools/shot-ok" "$tools/shot-fail"
+
+  # 1. Missing screenshot tool advisory: Stop 1 advises, Stop 2 & 3 silent on Codex s1.
+  run_ui_harness codex s1 "$tools"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+  run_ui_harness codex s1 "$tools"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "codex s1 stop2 expected silent: $output"; return 1; }
+  run_ui_harness codex s1 "$tools"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "codex s1 stop3 expected silent: $output"; return 1; }
+
+  # 2. Other harnesses (Claude, Pi, antigravity) with same session s1 each get their first warning, then silence.
+  for h in claude pi antigravity; do
+    run_ui_harness "$h" s1 "$tools"
+    [ "$status" -eq 0 ]
+    if [ "$h" = claude ]; then
+      printf '%s' "$output" | jq -e '.additionalContext | contains("no screenshot tool is available")' >/dev/null
+    else
+      printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+    fi
+    run_ui_harness "$h" s1 "$tools"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$h s1 repeat expected silent: $output"; return 1; }
+  done
+
+  # 3. Different session on Codex (s2) gets its first warning, then silence.
+  run_ui_harness codex s2 "$tools"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+  run_ui_harness codex s2 "$tools"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "codex s2 repeat expected silent: $output"; return 1; }
+
+  # 4. Unsafe marker mode (0640) is untrusted: advisory fires again and repairs to 0600.
+  local s1_key
+  s1_key="$(bash -c 'source "$1/lib/deps.sh"; _se_state_key "" s1' _ "$HOOKS_DIR")"
+  marker="$PROJECT_DIR/.git/trellis-local/ui-advised.codex.$s1_key"
+  [ -f "$marker" ]
+  chmod 640 "$marker"
+  run_ui_harness codex s1 "$tools"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+  mode="$(stat -c '%a' "$marker" 2>/dev/null || stat -f '%Lp' "$marker" 2>/dev/null)"
+  [ "$mode" = "600" ]
+
+  # 5. Editing view.tsx changes the tree -> advisory fires again for codex s1.
+  printf '// edit 2\n' >> "$PROJECT_DIR/view.tsx"
+  run_ui_harness codex s1 "$tools"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+
+  # 6. Result changes to pass (tool now available): first pass announces screenshot; second pass still runs check but suppresses duplicate notice.
+  run_ui_harness codex s1 "$tools" UI_SHOT_CMD="$tools/shot-ok"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("screenshot saved")' >/dev/null
+  [ "$(grep -c '^ok$' "$shot_log")" -eq 1 ]
+
+  run_ui_harness codex s1 "$tools" UI_SHOT_CMD="$tools/shot-ok"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "codex s1 repeat pass expected silent: $output"; return 1; }
+  [ "$(grep -c '^ok$' "$shot_log")" -eq 2 ]
+
+  # 7. Actual check stays enforced: if capture starts failing on unchanged tree, it ALWAYS blocks (never suppressed).
+  run_ui_harness codex s1 "$tools" UI_SHOT_CMD="$tools/shot-fail"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
+  run_ui_harness codex s1 "$tools" UI_SHOT_CMD="$tools/shot-fail"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
+  # Same block guarantee on Claude (exit 2).
+  run_ui_harness claude s1 "$tools" UI_SHOT_CMD="$tools/shot-fail"
+  [ "$status" -eq 2 ]
+  printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
+}
+
+@test "R1 HI1: ui-verify preserves conversationId session isolation across interleaved antigravity sessions" {
+  local tools
+  tools="$(make_no_playwright_path)"
+  run_agy_cid() {
+    local cid="$1"
+    run --separate-stderr env -u UI_SHOT_CMD PATH="$tools" \
+      HOME="$BATS_TEST_TMPDIR/home" TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis" \
+      TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)" \
+      CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
+      TRELLIS_HARNESS="antigravity" UI_VERIFY_TIMEOUT=4 /bin/bash "$CODEX_HOOK" <<< "{\"conversationId\":\"${cid}\"}"
+  }
+  # Session A gets its first advisory.
+  run_agy_cid conv-A
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+  # Session B gets its own first advisory (does not collide with A).
+  run_agy_cid conv-B
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.systemMessage | contains("no screenshot tool is available")' >/dev/null
+  # Returning to Session A stays silent (B did not overwrite A's slot).
+  run_agy_cid conv-A
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "conv-A repeated after conv-B: $output"; return 1; }
 }

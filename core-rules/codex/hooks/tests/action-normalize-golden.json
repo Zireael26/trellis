@@ -354,14 +354,14 @@
     "phase": "pre_action",
     "input": "{\"hook_event_name\": \"PreToolUse\", \"cwd\": \"/w\", \"session_id\": \"s-1\", \"turn_id\": \"t-1\", \"tool_use_id\": \"c-1\", \"tool_name\": \"MultiEdit\", \"tool_input\": {\"file_path\": \"z.py\", \"edits\": [{\"file_path\": \"b.py\"}, {\"filePath\": \"a.py\"}, {\"path\": \"z.py\"}, {\"file_path\": \"\"}, {\"file_path\": \"c\\u0002.py\"}, {\"file_path\": 7}]}}",
     "status": 0,
-    "output": "{\"schema_version\":1,\"harness\":\"codex\",\"phase\":\"pre_action\",\"native_event\":\"PreToolUse\",\"cwd\":\"/w\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"action\":{\"id\":\"c-1\",\"tool_name\":\"MultiEdit\",\"family\":\"file_mutation\",\"target_coverage\":\"complete\",\"targets\":[{\"operation\":\"update\",\"path\":\"a.py\"},{\"operation\":\"update\",\"path\":\"b.py\"},{\"operation\":\"update\",\"path\":\"z.py\"}],\"input\":{\"file_path\":\"z.py\",\"edits\":[{\"file_path\":\"b.py\"},{\"filePath\":\"a.py\"},{\"path\":\"z.py\"},{\"file_path\":\"\"},{\"file_path\":\"c\\u0002.py\"},{\"file_path\":7}]},\"diagnostics\":[]},\"result\":null}"
+    "output": "{\"schema_version\":1,\"harness\":\"codex\",\"phase\":\"pre_action\",\"native_event\":\"PreToolUse\",\"cwd\":\"/w\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"action\":{\"id\":\"c-1\",\"tool_name\":\"MultiEdit\",\"family\":\"file_mutation\",\"target_coverage\":\"partial\",\"targets\":[{\"operation\":\"update\",\"path\":\"a.py\"},{\"operation\":\"update\",\"path\":\"b.py\"},{\"operation\":\"update\",\"path\":\"z.py\"}],\"input\":{\"file_path\":\"z.py\",\"edits\":[{\"file_path\":\"b.py\"},{\"filePath\":\"a.py\"},{\"path\":\"z.py\"},{\"file_path\":\"\"},{\"file_path\":\"c\\u0002.py\"},{\"file_path\":7}]},\"diagnostics\":[\"MultiEdit contains a malformed edit entry or invalid path type\"]},\"result\":null}"
   },
   {
     "name": "multiedit nested sorted unique (post)",
     "phase": "post_action",
     "input": "{\"hook_event_name\": \"PreToolUse\", \"cwd\": \"/w\", \"session_id\": \"s-1\", \"turn_id\": \"t-1\", \"tool_use_id\": \"c-1\", \"tool_name\": \"MultiEdit\", \"tool_input\": {\"file_path\": \"z.py\", \"edits\": [{\"file_path\": \"b.py\"}, {\"filePath\": \"a.py\"}, {\"path\": \"z.py\"}, {\"file_path\": \"\"}, {\"file_path\": \"c\\u0002.py\"}, {\"file_path\": 7}]}}",
     "status": 0,
-    "output": "{\"schema_version\":1,\"harness\":\"codex\",\"phase\":\"post_action\",\"native_event\":\"PreToolUse\",\"cwd\":\"/w\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"action\":{\"id\":\"c-1\",\"tool_name\":\"MultiEdit\",\"family\":\"file_mutation\",\"target_coverage\":\"complete\",\"targets\":[{\"operation\":\"update\",\"path\":\"a.py\"},{\"operation\":\"update\",\"path\":\"b.py\"},{\"operation\":\"update\",\"path\":\"z.py\"}],\"input\":{\"file_path\":\"z.py\",\"edits\":[{\"file_path\":\"b.py\"},{\"filePath\":\"a.py\"},{\"path\":\"z.py\"},{\"file_path\":\"\"},{\"file_path\":\"c\\u0002.py\"},{\"file_path\":7}]},\"diagnostics\":[]},\"result\":{\"status\":\"unknown\",\"is_error\":null,\"output\":null}}"
+    "output": "{\"schema_version\":1,\"harness\":\"codex\",\"phase\":\"post_action\",\"native_event\":\"PreToolUse\",\"cwd\":\"/w\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"action\":{\"id\":\"c-1\",\"tool_name\":\"MultiEdit\",\"family\":\"file_mutation\",\"target_coverage\":\"partial\",\"targets\":[{\"operation\":\"update\",\"path\":\"a.py\"},{\"operation\":\"update\",\"path\":\"b.py\"},{\"operation\":\"update\",\"path\":\"z.py\"}],\"input\":{\"file_path\":\"z.py\",\"edits\":[{\"file_path\":\"b.py\"},{\"filePath\":\"a.py\"},{\"path\":\"z.py\"},{\"file_path\":\"\"},{\"file_path\":\"c\\u0002.py\"},{\"file_path\":7}]},\"diagnostics\":[\"MultiEdit contains a malformed edit entry or invalid path type\"]},\"result\":{\"status\":\"unknown\",\"is_error\":null,\"output\":null}}"
   },
   {
     "name": "multiedit none (pre)",
@@ -395,15 +395,15 @@
     "name": "multiedit edits string (pre)",
     "phase": "pre_action",
     "input": "{\"hook_event_name\": \"PreToolUse\", \"cwd\": \"/w\", \"session_id\": \"s-1\", \"turn_id\": \"t-1\", \"tool_use_id\": \"c-1\", \"tool_name\": \"MultiEdit\", \"tool_input\": {\"edits\": \"x\"}}",
-    "status": 1,
-    "output": ""
+    "status": 0,
+    "output": "{\"schema_version\":1,\"harness\":\"codex\",\"phase\":\"pre_action\",\"native_event\":\"PreToolUse\",\"cwd\":\"/w\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"action\":{\"id\":\"c-1\",\"tool_name\":\"MultiEdit\",\"family\":\"file_mutation\",\"target_coverage\":\"none\",\"targets\":[],\"input\":{\"edits\":\"x\"},\"diagnostics\":[\"MultiEdit contains a malformed edit entry or invalid path type\"]},\"result\":null}"
   },
   {
     "name": "multiedit edits string (post)",
     "phase": "post_action",
     "input": "{\"hook_event_name\": \"PreToolUse\", \"cwd\": \"/w\", \"session_id\": \"s-1\", \"turn_id\": \"t-1\", \"tool_use_id\": \"c-1\", \"tool_name\": \"MultiEdit\", \"tool_input\": {\"edits\": \"x\"}}",
-    "status": 1,
-    "output": ""
+    "status": 0,
+    "output": "{\"schema_version\":1,\"harness\":\"codex\",\"phase\":\"post_action\",\"native_event\":\"PreToolUse\",\"cwd\":\"/w\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"action\":{\"id\":\"c-1\",\"tool_name\":\"MultiEdit\",\"family\":\"file_mutation\",\"target_coverage\":\"none\",\"targets\":[],\"input\":{\"edits\":\"x\"},\"diagnostics\":[\"MultiEdit contains a malformed edit entry or invalid path type\"]},\"result\":{\"status\":\"unknown\",\"is_error\":null,\"output\":null}}"
   },
   {
     "name": "bash (pre)",

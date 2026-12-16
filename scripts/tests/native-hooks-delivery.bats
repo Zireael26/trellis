@@ -810,7 +810,7 @@ PY
   run python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/generation" <<'PY'
 import contextlib,hashlib,io,json,os,pathlib,shutil,subprocess,sys
 from unittest.mock import patch
-root=pathlib.Path(sys.argv[1]); fixture=pathlib.Path(sys.argv[2])
+root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve()
 shutil.copytree(root/'native/trellis-hooks', fixture/'native/trellis-hooks', ignore=shutil.ignore_patterns('target'))
 # Mock Cargo never resolves dependencies. Keep this fixture independent of the
 # caller's registry, including its extracted source tree and cached checksums.
@@ -1021,7 +1021,7 @@ PY
   [ -x "$tools/cargo" ] && [ -x "$tools/rustc" ] || skip 'pinned native toolchain unavailable; reproducibility unverified'
   run python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/reproducibility" <<'PY'
 import json,os,pathlib,shutil,subprocess,sys
-root=pathlib.Path(sys.argv[1]); fixture=pathlib.Path(sys.argv[2]); fixture.mkdir()
+root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve(); fixture.mkdir()
 shutil.copytree(root/'native/trellis-hooks',fixture/'native/trellis-hooks',ignore=shutil.ignore_patterns('target'))
 (fixture/'scripts').mkdir(); shutil.copy2(root/'scripts/build-native-hooks.sh',fixture/'scripts/build-native-hooks.sh')
 # A checkout carries its release version (core-rules/VERSION); not an input.
@@ -1059,7 +1059,7 @@ PY
 source_verification_case() {
   python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/source-verification" "$1" <<'PY'
 import hashlib,json,os,pathlib,re,subprocess,sys
-root=pathlib.Path(sys.argv[1]); fixture=pathlib.Path(sys.argv[2]); fixture.mkdir()
+root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve(); fixture.mkdir()
 case=sys.argv[3]
 script=root/'scripts/build-native-hooks.sh'
 fixture_env={k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
@@ -1206,7 +1206,7 @@ PY
 @test "native delivery: every literal include target is declared and hashed, including B2 launcher" {
   run python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/include-inputs" <<'PY'
 import hashlib,json,pathlib,subprocess,sys
-root=pathlib.Path(sys.argv[1]); fixture=pathlib.Path(sys.argv[2]); fixture.mkdir()
+root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve(); fixture.mkdir()
 script=(root/'scripts/build-native-hooks.sh').read_text().split("<<'PY'\n",1)[1].rsplit('\nPY',1)[0]
 ns={}; saved=sys.argv; sys.argv=['build-native-hooks',str(fixture)]
 try: exec(compile(script.split('\ntry:\n',1)[0],'build-native-hooks.sh','exec'),ns)
@@ -1283,7 +1283,7 @@ PY
 @test "native delivery: include discovery fails closed on computed, escaped-root and symlink targets" {
   run python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/include-refusals" <<'PY'
 import pathlib,subprocess,sys
-root=pathlib.Path(sys.argv[1]); fixture=pathlib.Path(sys.argv[2]); fixture.mkdir()
+root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve(); fixture.mkdir()
 script=(root/'scripts/build-native-hooks.sh').read_text().split("<<'PY'\n",1)[1].rsplit('\nPY',1)[0]
 ns={}; saved=sys.argv; sys.argv=['build-native-hooks',str(fixture)]
 try: exec(compile(script.split('\ntry:\n',1)[0],'build-native-hooks.sh','exec'),ns)
@@ -1312,7 +1312,7 @@ PY
 @test "native delivery: out-of-crate module declarations cannot hide compiler inputs" {
   run python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/external-modules" <<'PY'
 import pathlib,subprocess,sys
-root=pathlib.Path(sys.argv[1]); fixture=pathlib.Path(sys.argv[2]); fixture.mkdir()
+root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve(); fixture.mkdir()
 script=(root/'scripts/build-native-hooks.sh').read_text().split("<<'PY'\n",1)[1].rsplit('\nPY',1)[0]
 ns={}; saved=sys.argv; sys.argv=['build-native-hooks',str(fixture)]
 try: exec(compile(script.split('\ntry:\n',1)[0],'build-native-hooks.sh','exec'),ns)

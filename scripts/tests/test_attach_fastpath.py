@@ -278,6 +278,54 @@ class FastInventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.module.current_inventory(self.donor, str(self.payload), ['claude'], [])
 
+    def test_native_shaped_recognizes_all_shipped_native_templates(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        for name in ('claude-settings', 'codex-hooks', 'agy-hooks'):
+            template_path = repo_root / 'core-rules/templates' / f'{name}.local.json'
+            with self.subTest(template=name):
+                self.assertTrue(self.module.native_shaped(json.loads(template_path.read_text())))
+        self.assertFalse(self.module.native_shaped({'guard': '__TRELLIS_HOME__'}))
+        # antigravity donor inventory must defer .agents/hooks.json to the canonical renderer, never plain substitution.
+        agy_tpl = 'core-rules/templates/agy-hooks.local.json'
+        (self.payload / 'core-rules/templates').mkdir(parents=True, exist_ok=True)
+        agy_bytes = (repo_root / agy_tpl).read_bytes()
+        (self.payload / agy_tpl).write_bytes(agy_bytes)
+        (self.payload / agy_tpl).chmod(0o444)
+        (self.donor_root / '.agents').mkdir(exist_ok=True)
+        agy_dest = self.donor_root / '.agents/hooks.json'
+        agy_dest.write_text('{"trellis":{}}\n')
+        agy_dest.chmod(0o600)
+        self.manifest = {
+            'schema_version': 3,
+            'harnesses': {
+                'antigravity': {
+                    'links': [],
+                    'render': [{'template': agy_tpl, 'destination': '.agents/hooks.json',
+                                'merge': 'explicit-json', 'mode': '0600', 'required': True}],
+                },
+                'shared_agents': {'links': [], 'render': []},
+            },
+        }
+        self.save_manifest()
+        agy_donor = {
+            'worktree_root': str(self.donor_root),
+            'render_context': {'trellis_home_shell': "'fixture home'"},
+            'artifacts': [
+                {'path': '.trellis/runtime', 'kind': 'symlink', 'target': str(self.payload)},
+                {'path': '.agents/hooks.json', 'kind': 'file', 'mode': '0600',
+                 'sha256': hashlib.sha256(agy_dest.read_bytes()).hexdigest()},
+            ],
+        }
+        native = []
+        self.assertEqual(
+            self.module.current_inventory(agy_donor, str(self.payload), ['antigravity'], native),
+            ['core-rules/inheritance-manifest.json', agy_tpl],
+        )
+        self.assertEqual(
+            native,
+            [{'template': agy_tpl, 'destination': '.agents/hooks.json', 'mode': '0600', 'merge': 'explicit-json'}],
+        )
+
     def test_render_miss_labels_name_the_host_difference(self):
         def doc(*targets):
             return {'hooks': {'Stop': [{'hooks': [{'command': '/h/bin/native/1.5.0/' + t + '/' + 'a' * 64 + '/trellis-hooks'} for t in targets]}]}}

@@ -475,3 +475,38 @@ EOF
     [ "$(grep -cF "$ghp" "$CTX_LOG")" -eq 0 ]
   done
 }
+
+@test "G8: Codex rollout JSONL extracts asks and decisions, deduplicates equivalent events, redacts secrets, excludes tool output" {
+  local hook tx="$PROJECT_DIR/codex-rollout.jsonl" sk="sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345"
+  cat > "$tx" <<EOF
+{"type":"event_msg","payload":{"type":"user_message","message":"First ask"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"First ask"}]}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"DEVELOPER_INSTRUCTIONS_NOISE"}]}}
+{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"ls"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"TOOL_OUTPUT_SECRET_NOISE"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c2","output":"CUSTOM_TOOL_NOISE"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First decision"}]}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"First decision"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Second ask with $sk"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Second ask with $sk"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Second decision"}]}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"Second decision"}}
+EOF
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    rm -f "$CTX_LOG"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/th-g8-$(basename "$(dirname "$hook")")" \
+      CLAUDE_PROJECT_DIR="$PROJECT_DIR" CODEX_PROJECT_DIR="$PROJECT_DIR" \
+      bash "$hook" <<<"{\"transcript_path\":\"$tx\"}"
+    [ "$status" -eq 0 ] || { echo "$hook: $status $output"; false; }
+    # Both distinct asks and both distinct decisions survive deduplication.
+    [ "$(grep -cF 'First ask' "$CTX_LOG")" -eq 1 ] || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF 'Second ask with [REDACTED]' "$CTX_LOG")" -eq 1 ] || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF 'First decision' "$CTX_LOG")" -eq 1 ] || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF 'Second decision' "$CTX_LOG")" -eq 1 ] || { cat "$CTX_LOG"; false; }
+    # Secrets redacted and tool/developer noise excluded.
+    [ "$(grep -cF "$sk" "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF 'TOOL_OUTPUT_SECRET_NOISE' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF 'CUSTOM_TOOL_NOISE' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
+    [ "$(grep -cF 'DEVELOPER_INSTRUCTIONS_NOISE' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
+  done
+}

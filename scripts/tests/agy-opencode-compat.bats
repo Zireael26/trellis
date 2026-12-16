@@ -7,12 +7,55 @@ export TRELLIS_TEST_REAL_HOME="${HOME:-}"
 # shellcheck source=helpers/trusted-stub-bin.bash
 . "$REPO_ROOT/scripts/tests/helpers/trusted-stub-bin.bash"
 
+native_target_arch() {
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) printf '%s\n' aarch64-apple-darwin ;;
+    Linux:x86_64) printf '%s\n' x86_64-unknown-linux-musl ;;
+    Linux:aarch64) printf '%s\n' aarch64-unknown-linux-musl ;;
+    *) return 1 ;;
+  esac
+}
+
+install_native_mock_release() {
+  local user_home="$1" trellis_home="$2" version="$3" src="$4" target_arch mock_bin bin_sha bin_size adapter_sha adapter_size
+  target_arch="$(native_target_arch)" || return 1
+  mkdir -p "$src/core-rules/native"
+  cp "$REPO_ROOT/core-rules/native/hook-adapter.sh" "$src/core-rules/native/hook-adapter.sh"
+  printf '%s\n' "$version" > "$src/core-rules/VERSION"
+  mock_bin="$(mktemp "${TMPDIR:-/tmp}/mock-trellis-hooks.XXXXXX")"
+  printf '#!/bin/sh\nexit 10\n' > "$mock_bin"
+  chmod 500 "$mock_bin"
+  bin_sha="$(shasum -a 256 "$mock_bin" | awk '{print $1}')"
+  bin_size="$(wc -c < "$mock_bin" | tr -d ' ')"
+  adapter_sha="$(shasum -a 256 "$src/core-rules/native/hook-adapter.sh" | awk '{print $1}')"
+  adapter_size="$(wc -c < "$src/core-rules/native/hook-adapter.sh" | tr -d ' ')"
+  jq -n --arg ver "$version" --arg arch "$target_arch" --arg sha "$bin_sha" --argjson size "$bin_size" \
+    --arg asha "$adapter_sha" --argjson asize "$adapter_size" '{
+      schema_version: 1,
+      version: $ver,
+      adapter: {path: "core-rules/native/hook-adapter.sh", sha256: $asha, size: $asize},
+      assets: {($arch): {sha256: $sha, size: $size}}
+    }' > "$src/core-rules/native/artifacts.json"
+  mkdir -p "$trellis_home/bin/native/$version/$target_arch/$bin_sha"
+  chmod 700 "$trellis_home/bin" "$trellis_home/bin/native" "$trellis_home/bin/native/$version" \
+    "$trellis_home/bin/native/$version/$target_arch" "$trellis_home/bin/native/$version/$target_arch/$bin_sha"
+  cp "$mock_bin" "$trellis_home/bin/native/$version/$target_arch/$bin_sha/trellis-hooks"
+  chmod 500 "$trellis_home/bin/native/$version/$target_arch/$bin_sha/trellis-hooks"
+  rm -f "$mock_bin"
+  release_fixture_install "$user_home" "$trellis_home" "$version" "$src"
+}
+
 setup_file() {
   RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")/prototype"
   mkdir -p "$RELEASE_FIXTURE_PROTOTYPE"
   RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$RELEASE_FIXTURE_PROTOTYPE")"
   export RELEASE_FIXTURE_PROTOTYPE
   release_fixture_prototype_build "$RELEASE_FIXTURE_PROTOTYPE"
+  mkdir -p "$RELEASE_FIXTURE_PROTOTYPE/release-native"
+  cp -R "$REPO_ROOT/core-rules" "$REPO_ROOT/scripts" "$RELEASE_FIXTURE_PROTOTYPE/release-native/"
+  rm -rf "$RELEASE_FIXTURE_PROTOTYPE/release-native/core-rules/native"
+  install_native_mock_release "$RELEASE_FIXTURE_PROTOTYPE/user" "$RELEASE_FIXTURE_PROTOTYPE/trellis" 9.9.10 "$RELEASE_FIXTURE_PROTOTYPE/release-native"
+  rm -rf "$RELEASE_FIXTURE_PROTOTYPE/trellis/state/release-stamps" "$RELEASE_FIXTURE_PROTOTYPE/trellis/state/exec-stamps"
 }
 
 teardown_file() {
@@ -31,6 +74,8 @@ setup() {
   unset TRELLIS_ATTACH_CALLER_PATH
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   release_fixture_prototype_clone "$RELEASE_FIXTURE_PROTOTYPE" "$SANDBOX"
+  fixture_clone "$RELEASE_FIXTURE_PROTOTYPE/release-native" "$SANDBOX/release-native"
+  release_fixture_rewrite_release_remote "$TRELLIS_HOME/releases/9.9.10" "$SANDBOX/release-native"
   cp "$REPO_ROOT/trellis.config.json" "$SANDBOX/bootstrap release source/trellis.config.json"
   mkdir -p "$PROJECT"
   git -C "$PROJECT" init -q
@@ -40,7 +85,8 @@ setup() {
   git -C "$PROJECT" add .trellis.json
   git -C "$PROJECT" commit -qm initial
   LAUNCHER="$HOME/.local/bin/trellis"
-  PAYLOAD="$TRELLIS_HOME/releases/9.9.9/payload"
+  NATIVE_RELEASE=9.9.10
+  PAYLOAD="$TRELLIS_HOME/releases/$NATIVE_RELEASE/payload"
 }
 
 wait_for_attach_postjobs() {
@@ -114,7 +160,7 @@ registry_harnesses() {
   git -C "$PROJECT" add AGENTS.md
   git -C "$PROJECT" commit -qm "add project AGENTS.md"
 
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(registry_harnesses)" = '["antigravity"]' ]
 
@@ -166,7 +212,7 @@ registry_harnesses() {
 
   mkdir -p "$native_src"
   cp -R "$REPO_ROOT/core-rules" "$REPO_ROOT/scripts" "$native_src/"
-  printf '9.9.10\n' > "$native_src/core-rules/VERSION"
+  printf '9.9.11\n' > "$native_src/core-rules/VERSION"
 
   local mock_bin="$SANDBOX/mock-trellis-hooks"
   cat > "$mock_bin" <<'SH'
@@ -211,24 +257,24 @@ SH
   bin_size="$(wc -c < "$mock_bin" | tr -d ' ')"
   adapter_sha="$(shasum -a 256 "$native_src/core-rules/native/hook-adapter.sh" | awk '{print $1}')"
   adapter_size="$(wc -c < "$native_src/core-rules/native/hook-adapter.sh" | tr -d ' ')"
-  jq -n --arg ver "9.9.10" --arg arch "$target_arch" --arg sha "$bin_sha" --argjson size "$bin_size" \
+  jq -n --arg ver "9.9.11" --arg arch "$target_arch" --arg sha "$bin_sha" --argjson size "$bin_size" \
     --arg asha "$adapter_sha" --argjson asize "$adapter_size" '{
       schema_version: 1,
       version: $ver,
       adapter: {path: "core-rules/native/hook-adapter.sh", sha256: $asha, size: $asize},
       assets: {($arch): {sha256: $sha, size: $size}}
     }' > "$native_src/core-rules/native/artifacts.json"
-  mkdir -p "$TRELLIS_HOME/bin/native/9.9.10/$target_arch/$bin_sha"
-  cp "$mock_bin" "$TRELLIS_HOME/bin/native/9.9.10/$target_arch/$bin_sha/trellis-hooks"
-  chmod 500 "$TRELLIS_HOME/bin/native/9.9.10/$target_arch/$bin_sha/trellis-hooks"
+  mkdir -p "$TRELLIS_HOME/bin/native/9.9.11/$target_arch/$bin_sha"
+  cp "$mock_bin" "$TRELLIS_HOME/bin/native/9.9.11/$target_arch/$bin_sha/trellis-hooks"
+  chmod 500 "$TRELLIS_HOME/bin/native/9.9.11/$target_arch/$bin_sha/trellis-hooks"
 
-  release_fixture_install "$HOME" "$TRELLIS_HOME" 9.9.10 "$native_src"
+  release_fixture_install "$HOME" "$TRELLIS_HOME" 9.9.11 "$native_src"
 
   mkdir -p "$PROJECT/.agents"
   printf '{"custom_suite":{"SessionStart":[{"command":"echo custom","timeout":15,"type":"command"}]}}\n' > "$PROJECT/.agents/hooks.json"
   chmod 640 "$PROJECT/.agents/hooks.json"
 
-  run "$LAUNCHER" attach --fleet personal --release 9.9.10 --harness antigravity "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release 9.9.11 --harness antigravity "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
   jq -e '.custom_suite.SessionStart[0].command == "echo custom"' "$PROJECT/.agents/hooks.json" >/dev/null
@@ -237,7 +283,7 @@ SH
   stop_cmd="$(jq -r '.trellis.Stop[0].command' "$PROJECT/.agents/hooks.json")"
   inv_cmd="$(jq -r '.trellis.PreInvocation[0].command' "$PROJECT/.agents/hooks.json")"
   start_cmd="$(jq -r '.trellis.SessionStart[0].command' "$PROJECT/.agents/hooks.json")"
-  [[ "$pre_cmd" == *"/bin/native/9.9.10/$target_arch/$bin_sha/trellis-hooks"* ]] || { echo "$pre_cmd"; false; }
+  [[ "$pre_cmd" == *"/bin/native/9.9.11/$target_arch/$bin_sha/trellis-hooks"* ]] || { echo "$pre_cmd"; false; }
 
   # Exit 11 neutral pass-through -> exit 0 with {}
   printf 'allow' > "$HOME/mock-mode"
@@ -272,7 +318,7 @@ SH
   [ "$status" -eq 0 ]
   jq -e '(has("terminationBehavior") | not) and (.injectSteps[0].errorMessage.userMessage | contains("status 12")) and (.systemMessage | contains("status 12"))' <<< "$output" >/dev/null
 
-  PAYLOAD="$TRELLIS_HOME/releases/9.9.10/payload" wait_for_attach_postjobs
+  PAYLOAD="$TRELLIS_HOME/releases/9.9.11/payload" wait_for_attach_postjobs
   run "$LAUNCHER" detach "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   jq -e '(keys | sort) == ["custom_suite"] and .custom_suite.SessionStart[0].command == "echo custom"' "$PROJECT/.agents/hooks.json" >/dev/null
@@ -343,7 +389,7 @@ SH
 @test "non-deferrable .agents/AGENTS.md refuses pre-existing authored file, symlink, and refresh-artifacts takeover" {
   mkdir -p "$PROJECT/.agents"
   printf '# authored nested agents\n' > "$PROJECT/.agents/AGENTS.md"
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity "$PROJECT"
   [ "$status" -eq 3 ]
   [[ "$output" == *".agents/AGENTS.md"* ]] || { echo "$output"; false; }
 
@@ -375,12 +421,12 @@ SH
   git -C "$PROJECT" commit -qm "add custom agy agent"
 
   cp "$PAYLOAD/core-rules/pi/agents/haiku-xhigh.md" "$PROJECT/.agents/agents/haiku-xhigh.md"
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity "$PROJECT"
   [ "$status" -eq 3 ]
   [[ "$output" == *".agents/agents/haiku-xhigh.md"* ]] || { echo "$output"; false; }
 
   rm -f "$PROJECT/.agents/agents/haiku-xhigh.md"
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness pi "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness pi "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -f "$PROJECT/.agents/agents/custom-reviewer.md" ]
   [ -L "$PROJECT/.pi/agents/haiku-xhigh.md" ]
@@ -400,7 +446,7 @@ SH
   run bash "$REPO_ROOT/scripts/onboard-project.sh" --home "$TRELLIS_HOME" --fleet personal --release 9.9.9 --harness agy "$fresh"
   [ "$status" -eq 2 ]
 
-  run bash "$REPO_ROOT/scripts/onboard-project.sh" --home "$TRELLIS_HOME" --fleet personal --release 9.9.9 \
+  run bash "$REPO_ROOT/scripts/onboard-project.sh" --home "$TRELLIS_HOME" --fleet personal --release "$NATIVE_RELEASE" \
     --harness antigravity --harness opencode --project-id fresh-onboard "$fresh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -f "$fresh/.trellis.json" ]
@@ -425,7 +471,7 @@ SH
   [ "$status" -eq 3 ]
 
   # Selected + absent -> HC_WARN (2)
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run env PATH="/usr/bin:/bin" bash -c '. "$1/scripts/lib/health-checks.sh"; hc_agy_version "$2"' _ "$REPO_ROOT" "$TRELLIS_HOME/registry.json"
   [ "$status" -eq 2 ]
@@ -458,7 +504,7 @@ SH
   printf '#!/bin/sh\necho "2.0.25"\n' > "$fake_bin/opencode"
   chmod +x "$fake_bin/agy" "$fake_bin/opencode"
 
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
   # Present only on the caller PATH: the launcher runs doctor under the
@@ -508,4 +554,26 @@ SH
   [[ "$output" == *"agy-rc=0"* ]] || { echo "$output"; return 1; }
   [[ "$output" == *"opencode-rc=0"* ]] || { echo "$output"; return 1; }
   [ ! -e "$marker" ] || { echo "relative PATH runtime was executed"; return 1; }
+}
+
+@test "G4: attachment_contextual_template_select refuses antigravity without a native companion on both rc 10 and rc 11" {
+  local rc
+  for rc in 10 11; do
+    run bash -c '
+      . "$1/scripts/lib/attachment.sh"
+      stub_rc="$2"
+      attachment_contextual_template_render_impl() { return "$stub_rc"; }
+      t=core-rules/templates/agy-hooks.local.json
+      attachment_contextual_template_select "$1/$t" "$t" null "$1"
+    ' _ "$REPO_ROOT" "$rc"
+    [ "$status" -eq 4 ] || { echo "rc=$rc expected status 4, got $status: $output"; return 1; }
+    [[ "$output" == *"antigravity hooks require a native companion asset"* ]] || { echo "rc=$rc: $output"; return 1; }
+    [[ "$output" != *'printf "%s\n" "{}"'* ]] || { echo "rc=$rc emitted inert no-op hooks: $output"; return 1; }
+  done
+
+  # End-to-end attach against legacy native-less 9.9.9 must refuse antigravity rather than writing inert hooks.
+  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity "$PROJECT"
+  [ "$status" -ne 0 ] || { echo "legacy attach succeeded for antigravity: $output"; return 1; }
+  [[ "$output" == *"antigravity hooks require a native companion asset"* ]] || { echo "$output"; return 1; }
+  [ ! -e "$PROJECT/.agents/hooks.json" ]
 }

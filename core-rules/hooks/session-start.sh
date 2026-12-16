@@ -6,7 +6,7 @@ export GIT_OPTIONAL_LOCKS=0
 # Contract:
 #   - The one registered SessionStart command. Reads the event once and runs
 #     the sibling context hooks its source selects, each fed the same event:
-#     startup, resume or no source run session-context.sh; compact runs
+#     startup, resume, fork or no source run session-context.sh; compact runs
 #     post-compact-context.sh; clear and anything else run nothing. Each hook
 #     still checks the source itself.
 #   - Project directory: $1, else CLAUDE_PROJECT_DIR, canonicalized and handed
@@ -51,7 +51,7 @@ __ss_lib="$__ss_dir/lib/deps.sh"
 _se_require_jq "session-start"
 
 case "$(printf '%s' "$INPUT" | jq -r '.source // "startup"' 2>/dev/null)" in
-  startup|resume) __ss_hooks="session-context.sh" ;;
+  startup|resume|fork) __ss_hooks="session-context.sh" ;;
   compact) __ss_hooks="post-compact-context.sh" ;;
   *) exit 0 ;;
 esac

@@ -137,6 +137,7 @@ GATE_HEAD=""
 RECEIPT=""
 GATE_UNPUSHED=""
 FAST_ELIGIBLE_REMOTE=""
+EMPTY_TREE=""
 
 # Echo the remote's default-branch ref, or nothing when it cannot be resolved.
 default_branch_ref() {
@@ -262,6 +263,7 @@ if [ -n "$base_policy_ref" ]; then
 fi
 FAST_ELIGIBLE_OK=0
 [ -z "$SYMREF_BRANCH" ] || FAST_ELIGIBLE_OK=1
+EMPTY_TREE=$(git hash-object -t tree /dev/null 2>/dev/null || printf '4b825dc642cb6eb9a060e54bf8d69288fbee4904')
 while read -r local_ref local_sha remote_ref remote_sha; do
   REFS_SEEN=1
   case "$local_sha" in
@@ -300,6 +302,19 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       FAST_ELIGIBLE_OK=0
       # Target is the merge boundary: strict gate regardless of policy override.
       MODE=merge
+      # First push to an empty remote (all-zero remote sha and no remote-tracking
+      # refs on REMOTE_NAME): gate every commit/file from Git's empty tree.
+      if [ -z "$ref_derived" ]; then
+        case "$remote_sha" in
+          *[!0]*) ;;
+          *)
+            if [ -z "$(default_branch_ref)" ] &&
+               [ -z "$(git for-each-ref --count=1 "refs/remotes/$REMOTE_NAME/" 2>/dev/null)" ]; then
+              ref_derived="$EMPTY_TREE..$local_sha"
+            fi
+            ;;
+        esac
+      fi
       # R38: a second protected target on another range is never dropped.
       if [ "$MAIN_SEEN" = 1 ] && [ "$MAIN_RANGE" != "$ref_derived" ]; then
         BRANCH_AMBIGUOUS=1
@@ -318,7 +333,20 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         MAIN_BLOCKED=1
       else
         echo "[pre-push] TRELLIS_ALLOW_MAIN_PUSH=1 set; allowing direct push to $remote_ref." >&2
-        [ -n "$ref_derived" ] || BRANCH_UNDERIVABLE="$remote_ref"
+        if [ -z "$ref_derived" ]; then
+          case "$remote_sha" in
+            *[!0]*) BRANCH_UNDERIVABLE="$remote_ref" ;;
+            *)
+              if [ -z "$(default_branch_ref)" ]; then
+                BRANCH_AMBIGUOUS=1
+                AMBIGUOUS_WHY="default"
+              else
+                BRANCH_UNDERIVABLE="$remote_ref"
+                UNDERIVABLE_WHY="no merge-base with the remote default"
+              fi
+              ;;
+          esac
+        fi
       fi
       ;;
     refs/tags/*)
@@ -573,9 +601,14 @@ if [ -n "$RANGE" ]; then
   else
     receipt_remote="$BRANCH_REMOTE"
   fi
-  case "$receipt_remote" in
-    *[!0]*) RECEIPT=$(resolve_ref --ref "$GATE_REF" --head "$GATE_HEAD" --range "$RANGE" --format=receipt) || exit 1 ;;
-    *) RECEIPT=$(resolve_ref --ref "$GATE_REF" --head "$GATE_HEAD" --format=receipt) || exit 1 ;;
+  case "$RANGE" in
+    "$EMPTY_TREE"..*) RECEIPT=$(resolve_ref --ref "$GATE_REF" --head "$GATE_HEAD" --range "$RANGE" --format=receipt) || exit 1 ;;
+    *)
+      case "$receipt_remote" in
+        *[!0]*) RECEIPT=$(resolve_ref --ref "$GATE_REF" --head "$GATE_HEAD" --range "$RANGE" --format=receipt) || exit 1 ;;
+        *) RECEIPT=$(resolve_ref --ref "$GATE_REF" --head "$GATE_HEAD" --format=receipt) || exit 1 ;;
+      esac
+      ;;
   esac
   if [ -n "$GATE_UNPUSHED" ]; then
     receipt_base=$(printf '%.12s' "${RANGE%%..*}")
@@ -591,11 +624,15 @@ fi
 # force the entire push full whenever ANY tag is present. Never trust ambient
 # scope from the caller; only an observed branch-only push may use the selector.
 # Merge mode keeps its existing docs-only policy unless tags require full tests.
-unset PG_PUSH_TEST_SCOPE PG_FAST_PUSH_ELIGIBLE_REMOTE
+unset PG_PUSH_TEST_SCOPE PG_FAST_PUSH_ELIGIBLE_REMOTE PG_PUSH_POLICY_REMOTE
 if [ -n "$TAG_RANGES" ]; then
   PG_PUSH_TEST_SCOPE=full
 elif [ "$MODE" = push ] && [ "$BRANCH_SEEN" = 1 ]; then
   PG_PUSH_TEST_SCOPE=branch
+  if [ "$MAIN_SEEN" = 0 ] && [ -n "$REMOTE_NAME" ]; then
+    PG_PUSH_POLICY_REMOTE="$REMOTE_NAME"
+    export PG_PUSH_POLICY_REMOTE
+  fi
   if [ -n "$FAST_ELIGIBLE_REMOTE" ]; then
     PG_FAST_PUSH_ELIGIBLE_REMOTE="$FAST_ELIGIBLE_REMOTE"
     export PG_FAST_PUSH_ELIGIBLE_REMOTE

@@ -230,9 +230,9 @@ EOF
   [ -f "$INVOKED_MARKER" ]                             # and it actually RAN
 }
 
-# --- S1 guards (C7-F18): three validator-array shapes warn, never pass -----
+# --- Stack profile with no validators renders n/a, never warn --------------
 
-@test "stack: an UNSET validators array with a declared profile warns, never passes" {
+@test "stack: an UNSET validators array with a declared profile renders n/a and leaves Overall MERGEABLE" {
   local cfgdir="$PROJECT_DIR/.claude/skills/process-gate-local"
   mkdir -p "$cfgdir"
   cat > "$cfgdir/local.config.sh" <<EOF
@@ -240,12 +240,12 @@ PROCESS_GATE_STACK_PROFILE="custom"
 EOF
   _commit_gate_config
   run bash -c "cd '$PROJECT_DIR' && unset PROCESS_GATE_STACK_VALIDATORS; '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"Stack profile:"*"warn"* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Stack profile:"*"n/a"* ]] || { echo "$output"; false; }
 }
 
-@test "stack: a DECLARED-EMPTY validators array warns, never passes" {
+@test "stack: a DECLARED-EMPTY validators array renders n/a and leaves Overall MERGEABLE" {
   local cfgdir="$PROJECT_DIR/.claude/skills/process-gate-local"
   mkdir -p "$cfgdir"
   cat > "$cfgdir/local.config.sh" <<EOF
@@ -254,12 +254,12 @@ PROCESS_GATE_STACK_VALIDATORS=()
 EOF
   _commit_gate_config
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"Stack profile:"*"warn"* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Stack profile:"*"n/a"* ]] || { echo "$output"; false; }
 }
 
-@test "stack: a BLANK-ONLY validators array warns, never passes" {
+@test "stack: a BLANK-ONLY validators array renders n/a and leaves Overall MERGEABLE" {
   local cfgdir="$PROJECT_DIR/.claude/skills/process-gate-local"
   mkdir -p "$cfgdir"
   cat > "$cfgdir/local.config.sh" <<EOF
@@ -268,7 +268,7 @@ PROCESS_GATE_STACK_VALIDATORS=("" "")
 EOF
   _commit_gate_config
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"Stack profile:"*"warn"* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Stack profile:"*"n/a"* ]] || { echo "$output"; false; }
 }

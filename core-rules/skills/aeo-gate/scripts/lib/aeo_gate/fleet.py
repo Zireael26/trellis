@@ -9,29 +9,34 @@ from .baseline import _finish, run_baseline
 from .capture import atomic_write, normalize_output_dir
 from .delta import validate_accepted_baseline
 from .manifest import verify_manifest, write_manifest
-from .mapping import Target, parse_targets, reconcile_targets
+from .mapping import Target, parse_targets, parse_v2_roster, reconcile_targets
 from .models import StageResult, Status, canonical_json
 
 
 def run_fleet(
     *,
     targets_path: Path,
-    registry_path: Path,
-    blacklist_path: Path,
+    registry_path: Path | None,
+    blacklist_path: Path | None,
     output_dir: Path,
     timeout: float,
     previous_root: Path | None = None,
     html_fixture_dir: Path | None = None,
     scanner_fixture_dir: Path | None = None,
+    v2_roster: bool = False,
 ) -> dict[str, Any]:
     output_dir = normalize_output_dir(output_dir, label="fleet output directory")
-    active, skipped = parse_targets(targets_path)
-    reconcile_targets(
-        registry_path=registry_path,
-        blacklist_path=blacklist_path,
-        active=active,
-        skipped=skipped,
-    )
+    if v2_roster:
+        active, skipped = parse_v2_roster(targets_path)
+    else:
+        active, skipped = parse_targets(targets_path)
+    if registry_path is not None and blacklist_path is not None:
+        reconcile_targets(
+            registry_path=registry_path,
+            blacklist_path=blacklist_path,
+            active=active,
+            skipped=skipped,
+        )
     if output_dir.is_symlink():
         raise ValueError("fleet output directory must not be a symlink")
     if output_dir.exists() and any(output_dir.iterdir()):
@@ -40,7 +45,8 @@ def run_fleet(
     results: list[dict[str, Any]] = []
 
     for target in active:
-        target_dir = output_dir / target.project
+        key = target.effective_site_id
+        target_dir = output_dir / key
         previous_baseline, comparison = _previous(
             previous_root,
             target,
@@ -50,7 +56,7 @@ def run_fleet(
         )
         try:
             baseline = run_baseline(
-                project=target.project,
+                project=key,
                 url=target.url,
                 checkout=Path(target.checkout).expanduser(),
                 run_dir=target_dir,
@@ -60,6 +66,8 @@ def run_fleet(
                 html_file=_fixture(html_fixture_dir, target, ".html"),
                 scanner_json=_fixture(scanner_fixture_dir, target, ".json"),
                 previous_baseline=previous_baseline,
+                aliases=target.aliases,
+                check_agent_readiness=target.check_agent_readiness,
             )
             if comparison not in {"none-requested"} and not comparison.startswith(
                 "accepted:"
@@ -82,10 +90,11 @@ def run_fleet(
             results.append(
                 {
                     "project": target.project,
+                    "site_id": key,
                     "url": target.url,
                     "status": baseline.overall_status.value,
-                    "baseline": f"{target.project}/baseline.json",
-                    "manifest": f"{target.project}/manifest.json",
+                    "baseline": f"{key}/baseline.json",
+                    "manifest": f"{key}/manifest.json",
                     "comparison": comparison,
                     "error": "",
                 }
@@ -99,6 +108,7 @@ def run_fleet(
                 canonical_json(
                     {
                         "project": target.project,
+                        "site_id": key,
                         "url": target.url,
                         "status": Status.INDETERMINATE.value,
                         "error": error,
@@ -112,7 +122,7 @@ def run_fleet(
                     for path in target_dir.rglob("*")
                     if path.is_file() and path.name != "manifest.json"
                 ],
-                metadata={"project": target.project, "kind": "error"},
+                metadata={"project": target.project, "site_id": key, "kind": "error"},
             )
             manifest_errors = verify_manifest(target_dir / "manifest.json")
             if manifest_errors:
@@ -122,6 +132,7 @@ def run_fleet(
                     canonical_json(
                         {
                             "project": target.project,
+                            "site_id": key,
                             "url": target.url,
                             "status": Status.INDETERMINATE.value,
                             "error": error,
@@ -135,15 +146,20 @@ def run_fleet(
                         for path in target_dir.rglob("*")
                         if path.is_file() and path.name != "manifest.json"
                     ],
-                    metadata={"project": target.project, "kind": "error"},
+                    metadata={
+                        "project": target.project,
+                        "site_id": key,
+                        "kind": "error",
+                    },
                 )
             results.append(
                 {
                     "project": target.project,
+                    "site_id": key,
                     "url": target.url,
                     "status": Status.INDETERMINATE.value,
                     "baseline": "",
-                    "manifest": f"{target.project}/manifest.json",
+                    "manifest": f"{key}/manifest.json",
                     "error": error,
                     "comparison": comparison,
                 }
@@ -194,9 +210,10 @@ def run_fleet(
 def _fixture(root: Path | None, target: Target, suffix: str) -> Path | None:
     if root is None:
         return None
-    path = root / f"{target.project}{suffix}"
+    key = target.effective_site_id
+    path = root / f"{key}{suffix}"
     if not path.is_file():
-        raise ValueError(f"missing fixture for {target.project}")
+        raise ValueError(f"missing fixture for {key}")
     return path
 
 
@@ -205,16 +222,17 @@ def _previous(
 ) -> tuple[Path | None, str]:
     if root is None:
         return None, "none-requested"
+    key = target.effective_site_id
     rejected: list[str] = []
     for candidate_root in _previous_roots(root):
-        path = candidate_root / target.project / "baseline.json"
+        path = candidate_root / key / "baseline.json"
         if not path.is_file():
             rejected.append(f"{candidate_root.name}:missing")
             continue
         try:
             validate_accepted_baseline(
                 path,
-                project=target.project,
+                project=key,
                 domain=target.url,
                 checkout=Path(target.checkout).expanduser().resolve().name,
                 allow_fixture=allow_fixture,

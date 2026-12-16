@@ -25,7 +25,7 @@ _se_require_jq "session-context"
 input=$(cat 2>/dev/null || true)
 source=$(printf '%s' "$input" | jq -r '.source // "startup"')
 case "$source" in
-  startup|resume) ;;
+  startup|resume|fork) ;;
   *) exit 0 ;; # compact belongs to post-compact-context.sh
 esac
 

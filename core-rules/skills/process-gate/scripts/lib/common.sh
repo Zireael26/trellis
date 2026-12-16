@@ -7,20 +7,21 @@ set -euo pipefail
 # Colors — only when stdout is a TTY.
 if [ -t 1 ]; then
   PG_RED=$'\033[31m'; PG_YEL=$'\033[33m'; PG_GRN=$'\033[32m'
-  PG_DIM=$'\033[2m'; PG_RST=$'\033[0m'
+  PG_CYN=$'\033[36m'; PG_DIM=$'\033[2m'; PG_RST=$'\033[0m'
 else
-  PG_RED=""; PG_YEL=""; PG_GRN=""; PG_DIM=""; PG_RST=""
+  PG_RED=""; PG_YEL=""; PG_GRN=""; PG_CYN=""; PG_DIM=""; PG_RST=""
 fi
 
-# pg_log <level> <msg>   level ∈ pass|warn|fail|info
+# pg_log <level> <msg>   level ∈ pass|notice|warn|fail|info
 pg_log() {
   local lvl="$1"; shift
   case "$lvl" in
-    pass) printf "%spass%s %s\n" "$PG_GRN" "$PG_RST" "$*" ;;
-    warn) printf "%swarn%s %s\n" "$PG_YEL" "$PG_RST" "$*" ;;
-    fail) printf "%sfail%s %s\n" "$PG_RED" "$PG_RST" "$*" ;;
-    info) printf "%sinfo%s %s\n" "$PG_DIM" "$PG_RST" "$*" ;;
-    *)    printf "%s\n" "$*" ;;
+    pass)   printf "%spass%s %s\n" "$PG_GRN" "$PG_RST" "$*" ;;
+    notice) printf "%snotice%s %s\n" "$PG_CYN" "$PG_RST" "$*" ;;
+    warn)   printf "%swarn%s %s\n" "$PG_YEL" "$PG_RST" "$*" ;;
+    fail)   printf "%sfail%s %s\n" "$PG_RED" "$PG_RST" "$*" ;;
+    info)   printf "%sinfo%s %s\n" "$PG_DIM" "$PG_RST" "$*" ;;
+    *)      printf "%s\n" "$*" ;;
   esac
 }
 
@@ -62,7 +63,11 @@ pg_range_base() {
       ;;
     *..*)
       left="${range%%..*}"
-      git -C "$dir" rev-parse --verify --quiet "${left:-HEAD}^{commit}" 2>/dev/null
+      if [ -n "$left" ] && [ "$left" = "$(git -C "$dir" hash-object -t tree /dev/null 2>/dev/null)" ]; then
+        printf '%s\n' "$left"
+      else
+        git -C "$dir" rev-parse --verify --quiet "${left:-HEAD}^{commit}" 2>/dev/null
+      fi
       ;;
     *)
       git -C "$dir" rev-parse --verify --quiet "${range}^{commit}" 2>/dev/null
@@ -353,7 +358,7 @@ pg_config_fail() {
 # base tree is a symlink, submodule or file, or a config is not data: callers
 # fail closed, never fall back to defaults or to the deprecated location.
 pg_load_config() {
-  local pdir range rel dir content rc loaded=0
+  local pdir range rel dir content rc loaded=0 policy_rev="" arg=""
   local rels=(
     ".agents/skills/process-gate-local/local.config.sh"
     ".claude/skills/process-gate-local/local.config.sh"
@@ -364,17 +369,30 @@ pg_load_config() {
     pg_config_fail "process-gate cannot resolve the project directory; local config not loaded"
     return 1
   fi
-  range="$(pg_parse_range "$@")" || return 1
-  PG_CONFIG_BASE="$(pg_range_base "$pdir" "$range")" || PG_CONFIG_BASE=""
-  # run-all.sh --config-base=left: the left side of a...b, never further back.
-  if [ "${PG_CONFIG_BASE_SIDE:-}" = left ]; then
-    case "$range" in
-      *...*) PG_CONFIG_BASE="$(git -C "$pdir" rev-parse --verify --quiet "${range%%...*}^{commit}" 2>/dev/null)" || PG_CONFIG_BASE="" ;;
+  for arg in "$@"; do
+    case "$arg" in
+      --policy-rev=*) policy_rev="${arg#--policy-rev=}" ;;
     esac
-  fi
-  if [ -z "$PG_CONFIG_BASE" ]; then
-    pg_config_fail "process-gate cannot resolve the base of range $range; local config not loaded"
-    return 1
+  done
+  if [ -n "$policy_rev" ]; then
+    PG_CONFIG_BASE="$(git -C "$pdir" rev-parse --verify --quiet "${policy_rev}^{commit}" 2>/dev/null)" || PG_CONFIG_BASE=""
+    if [ -z "$PG_CONFIG_BASE" ]; then
+      pg_config_fail "process-gate cannot resolve policy revision $policy_rev; local config not loaded"
+      return 1
+    fi
+  else
+    range="$(pg_parse_range "$@")" || return 1
+    PG_CONFIG_BASE="$(pg_range_base "$pdir" "$range")" || PG_CONFIG_BASE=""
+    # run-all.sh --config-base=left: the left side of a...b, never further back.
+    if [ "${PG_CONFIG_BASE_SIDE:-}" = left ]; then
+      case "$range" in
+        *...*) PG_CONFIG_BASE="$(git -C "$pdir" rev-parse --verify --quiet "${range%%...*}^{commit}" 2>/dev/null)" || PG_CONFIG_BASE="" ;;
+      esac
+    fi
+    if [ -z "$PG_CONFIG_BASE" ]; then
+      pg_config_fail "process-gate cannot resolve the base of range $range; local config not loaded"
+      return 1
+    fi
   fi
 
   if [ -n "${CODEX_PROJECT_DIR:-}" ]; then
@@ -594,13 +612,13 @@ pg_check_managed_hooks_path() {
   return 1
 }
 
-# pg_exit_code <pass|warn|fail> -> 0|2|1 (warn=2 to differentiate)
+# pg_exit_code <pass|notice|warn|fail> -> 0|0|2|1 (notice=0, warn=2, fail=1)
 pg_exit_code() {
   case "$1" in
-    pass) return 0 ;;
-    warn) return 2 ;;
-    fail) return 1 ;;
-    *)    return 1 ;;
+    pass|notice) return 0 ;;
+    warn)        return 2 ;;
+    fail)        return 1 ;;
+    *)           return 1 ;;
   esac
 }
 

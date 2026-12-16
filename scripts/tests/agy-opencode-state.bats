@@ -4,12 +4,55 @@ REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 # shellcheck source=helpers/release-fixture.bash
 . "$REPO_ROOT/scripts/tests/helpers/release-fixture.bash"
 
+native_target_arch() {
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) printf '%s\n' aarch64-apple-darwin ;;
+    Linux:x86_64) printf '%s\n' x86_64-unknown-linux-musl ;;
+    Linux:aarch64) printf '%s\n' aarch64-unknown-linux-musl ;;
+    *) return 1 ;;
+  esac
+}
+
+install_native_mock_release() {
+  local user_home="$1" trellis_home="$2" version="$3" src="$4" target_arch mock_bin bin_sha bin_size adapter_sha adapter_size
+  target_arch="$(native_target_arch)" || return 1
+  mkdir -p "$src/core-rules/native"
+  cp "$REPO_ROOT/core-rules/native/hook-adapter.sh" "$src/core-rules/native/hook-adapter.sh"
+  printf '%s\n' "$version" > "$src/core-rules/VERSION"
+  mock_bin="$(mktemp "${TMPDIR:-/tmp}/mock-trellis-hooks.XXXXXX")"
+  printf '#!/bin/sh\nexit 10\n' > "$mock_bin"
+  chmod 500 "$mock_bin"
+  bin_sha="$(shasum -a 256 "$mock_bin" | awk '{print $1}')"
+  bin_size="$(wc -c < "$mock_bin" | tr -d ' ')"
+  adapter_sha="$(shasum -a 256 "$src/core-rules/native/hook-adapter.sh" | awk '{print $1}')"
+  adapter_size="$(wc -c < "$src/core-rules/native/hook-adapter.sh" | tr -d ' ')"
+  jq -n --arg ver "$version" --arg arch "$target_arch" --arg sha "$bin_sha" --argjson size "$bin_size" \
+    --arg asha "$adapter_sha" --argjson asize "$adapter_size" '{
+      schema_version: 1,
+      version: $ver,
+      adapter: {path: "core-rules/native/hook-adapter.sh", sha256: $asha, size: $asize},
+      assets: {($arch): {sha256: $sha, size: $size}}
+    }' > "$src/core-rules/native/artifacts.json"
+  mkdir -p "$trellis_home/bin/native/$version/$target_arch/$bin_sha"
+  chmod 700 "$trellis_home/bin" "$trellis_home/bin/native" "$trellis_home/bin/native/$version" \
+    "$trellis_home/bin/native/$version/$target_arch" "$trellis_home/bin/native/$version/$target_arch/$bin_sha"
+  cp "$mock_bin" "$trellis_home/bin/native/$version/$target_arch/$bin_sha/trellis-hooks"
+  chmod 500 "$trellis_home/bin/native/$version/$target_arch/$bin_sha/trellis-hooks"
+  rm -f "$mock_bin"
+  release_fixture_install "$user_home" "$trellis_home" "$version" "$src"
+}
+
 setup_file() {
   RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")/prototype"
   mkdir -p "$RELEASE_FIXTURE_PROTOTYPE"
   RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$RELEASE_FIXTURE_PROTOTYPE")"
   export RELEASE_FIXTURE_PROTOTYPE
   release_fixture_prototype_build "$RELEASE_FIXTURE_PROTOTYPE"
+  mkdir -p "$RELEASE_FIXTURE_PROTOTYPE/release-native"
+  cp -R "$REPO_ROOT/core-rules" "$REPO_ROOT/scripts" "$RELEASE_FIXTURE_PROTOTYPE/release-native/"
+  rm -rf "$RELEASE_FIXTURE_PROTOTYPE/release-native/core-rules/native"
+  install_native_mock_release "$RELEASE_FIXTURE_PROTOTYPE/user" "$RELEASE_FIXTURE_PROTOTYPE/trellis" 9.9.10 "$RELEASE_FIXTURE_PROTOTYPE/release-native"
+  rm -rf "$RELEASE_FIXTURE_PROTOTYPE/trellis/state/release-stamps" "$RELEASE_FIXTURE_PROTOTYPE/trellis/state/exec-stamps"
 }
 
 teardown_file() {
@@ -27,6 +70,8 @@ setup() {
   export HOME TRELLIS_HOME
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   release_fixture_prototype_clone "$RELEASE_FIXTURE_PROTOTYPE" "$SANDBOX"
+  fixture_clone "$RELEASE_FIXTURE_PROTOTYPE/release-native" "$SANDBOX/release-native"
+  release_fixture_rewrite_release_remote "$TRELLIS_HOME/releases/9.9.10" "$SANDBOX/release-native"
   cp "$REPO_ROOT/trellis.config.json" "$SANDBOX/bootstrap release source/trellis.config.json"
   mkdir -p "$PROJECT"
   git -C "$PROJECT" init -q
@@ -36,7 +81,8 @@ setup() {
   git -C "$PROJECT" add .trellis.json
   git -C "$PROJECT" commit -qm initial
   LAUNCHER="$HOME/.local/bin/trellis"
-  PAYLOAD="$TRELLIS_HOME/releases/9.9.9/payload"
+  NATIVE_RELEASE=9.9.10
+  PAYLOAD="$TRELLIS_HOME/releases/$NATIVE_RELEASE/payload"
 }
 
 wait_for_attach_postjobs_at() {
@@ -142,7 +188,7 @@ for relative, field in (
     assert source.count(field) == 1, relative
     path.write_bytes(source.replace(field, b""))
 PY
-  release_fixture_install "$HOME" "$TRELLIS_HOME" "$legacy_version" "$legacy_src"
+  install_native_mock_release "$HOME" "$TRELLIS_HOME" "$legacy_version" "$legacy_src"
   legacy_payload="$TRELLIS_HOME/releases/$legacy_version/payload"
   plan="$(bash "$legacy_payload/scripts/lib/surface-plan.sh" --payload "$legacy_payload" --harness antigravity --harness opencode)"
   printf '%s\n' "$plan" | jq -e 'has("state_excludes") | not' >/dev/null
@@ -189,9 +235,9 @@ PY
 
   plan="$(bash "$PAYLOAD/scripts/lib/surface-plan.sh" --payload "$PAYLOAD" --harness antigravity)"
   state="$(printf '%s\n' "$plan" | jq -ce '.state_excludes | select(type == "array" and length > 0)')"
-  run "$LAUNCHER" release adopt 9.9.9 --project agy-state-fixture
+  run "$LAUNCHER" release adopt "$NATIVE_RELEASE" --project agy-state-fixture
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  jq -e '.release == "9.9.9" and .harnesses == ["antigravity"]' "$owner" >/dev/null
+  jq -e --arg rel "$NATIVE_RELEASE" '.release == $rel and .harnesses == ["antigravity"]' "$owner" >/dev/null
   assert_exclude_block "$owner" "$state"
   run "$LAUNCHER" doctor --project agy-state-fixture
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -207,7 +253,7 @@ PY
 @test "partial detach across antigravity and opencode in both orders rewrites exclude, keeps doctor green, and restores exclude on final detach" {
   # Order A: detach opencode first, keep antigravity
   printf '# pre-attach user rule\n*.scratch\n' > "$PROJECT/.git/info/exclude"
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   wait_for_attach_postjobs_at "$PROJECT"
   printf '# post-attach user tail\n' >> "$PROJECT/.git/info/exclude"
@@ -231,7 +277,7 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
   # Idempotent re-attach of surviving selection
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"already attached"* ]] || { echo "$output"; false; }
   wait_for_attach_postjobs_at "$PROJECT"
@@ -245,7 +291,7 @@ PY
   grep -Fxq '# post-attach user tail' "$PROJECT/.git/info/exclude"
 
   # Order B: detach antigravity first, keep opencode (render_context cleared to null)
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   wait_for_attach_postjobs_at "$PROJECT"
 
@@ -274,7 +320,7 @@ PY
 @test "partial detach exclude_rewrite recovers cleanly from detach-exclude-before and detach-exclude-after faults" {
   local fault
   for fault in detach-exclude-before detach-exclude-after; do
-    run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+    run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     wait_for_attach_postjobs_at "$PROJECT"
 
@@ -303,7 +349,7 @@ PY
 }
 
 @test "refresh-toolchain succeeds on schema-2 primary and linked worktrees with surrounding exclude user lines" {
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   wait_for_attach_postjobs_at "$PROJECT"
 
@@ -341,10 +387,9 @@ PY
   mkdir -p "$next_src"
   cp -R "$REPO_ROOT/core-rules" "$REPO_ROOT/scripts" "$next_src/"
   rm -rf "$next_src/core-rules/native"
-  printf '10.0.0\n' > "$next_src/core-rules/VERSION"
-  release_fixture_install "$HOME" "$TRELLIS_HOME" 10.0.0 "$next_src"
+  install_native_mock_release "$HOME" "$TRELLIS_HOME" 10.0.0 "$next_src"
 
-  run "$LAUNCHER" attach --fleet personal --release 9.9.9 --harness antigravity --harness opencode "$PROJECT"
+  run "$LAUNCHER" attach --fleet personal --release "$NATIVE_RELEASE" --harness antigravity --harness opencode "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   wait_for_attach_postjobs_at "$PROJECT"
 

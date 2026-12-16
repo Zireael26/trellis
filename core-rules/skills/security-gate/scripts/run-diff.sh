@@ -53,6 +53,7 @@ RANGE=""
 BASELINE=""
 MODE="push"
 TARGET_MAIN=false
+REQUIRE_BASELINE=false
 # NO_LLM is set by --no-llm; consumption pending — flag accepted for CLI parity
 # with run-baseline.sh / run-redteam.sh.
 # shellcheck disable=SC2034
@@ -65,14 +66,16 @@ for arg in "$@"; do
     --no-llm)     NO_LLM=1 ;;
     --mode=push|--mode=merge) MODE="${arg#--mode=}" ;;
     --target=main) TARGET_MAIN=true ;;
+    --require-baseline) REQUIRE_BASELINE=true ;;
     --*)        echo "unknown flag: $arg" >&2; exit 64 ;;
     *)            PROJECT_DIR="$arg" ;;
   esac
 done
 
+VERDICT_MODE="diff"
 print_verdict() {
-  local sast="$1" deps="$2" secrets="$3" overall="$4"
-  printf "## security-gate verdict (diff)\n\n"
+  local sast="$1" deps="$2" secrets="$3" overall="$4" stack="${5:-➖ n/a}"
+  printf "## security-gate verdict (%s)\n\n" "$VERDICT_MODE"
   # A refusal before the diff base resolves has no receipt to print.
   [ -z "${DIFF_BASE_RECEIPT:-}" ] || printf "%s\n\n" "$DIFF_BASE_RECEIPT"
   # Set once the baseline is read; a refusal before that has none.
@@ -80,7 +83,7 @@ print_verdict() {
   printf "%-18s %s\n" "SAST:"            "$sast"
   printf "%-18s %s\n" "Deps:"            "$deps"
   printf "%-18s %s\n" "Secrets:"         "$secrets"
-  printf "%-18s ➖ n/a\n" "Stack-specific:"
+  printf "%-18s %s\n" "Stack-specific:"  "$stack"
   printf "\nOverall: %s\n\n" "$overall"
 }
 
@@ -112,7 +115,7 @@ sg_resolve_engine git "$PROJECT_DIR" >/dev/null || [ "$?" -ne 3 ] \
   || config_refuse "git resolves inside the scanned project; refusing to run it"
 # PATH entries outside the checkout can themselves contain symlinks into it.
 # Pin every bare helper used here and by the diff-base resolver before use.
-sg_vet_helpers "$PROJECT_DIR" bash git basename mktemp mkdir rm cat head awk cut sed grep tr jq ls sort tail date \
+sg_vet_helpers "$PROJECT_DIR" bash git basename dirname mktemp mkdir rm cat head awk cut sed grep tr jq ls sort tail date \
   || config_refuse "unsafe helper; refusing to run it"
 SG_BASH="$(sg_checked_program "$BASH" "$PROJECT_DIR")" \
   || config_refuse "unsafe bash at $BASH; refusing to run it"
@@ -193,8 +196,14 @@ resolve_commit() {
   case "$1" in -*) return 1 ;; esac
   git -C "$PROJECT_DIR" rev-parse --verify --quiet "${1:-HEAD}^{commit}" 2>/dev/null
 }
-if ! RANGE_BASE="$(resolve_commit "$RANGE_BASE_SPEC")" \
-   || ! RANGE_HEAD="$(resolve_commit "$RANGE_HEAD_SPEC")"; then
+RANGE_EMPTY_TREE="$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null 2>/dev/null || printf '')"
+if [ "$RANGE_SYMMETRIC" -eq 0 ] && [ -n "$RANGE_EMPTY_TREE" ] && [ "$RANGE_BASE_SPEC" = "$RANGE_EMPTY_TREE" ]; then
+  RANGE_BASE="$RANGE_EMPTY_TREE"
+else
+  RANGE_BASE="$(resolve_commit "$RANGE_BASE_SPEC")" \
+    || config_refuse "cannot resolve the range base and head of '$RANGE'"
+fi
+if ! RANGE_HEAD="$(resolve_commit "$RANGE_HEAD_SPEC")"; then
   config_refuse "cannot resolve the range base and head of '$RANGE'"
 fi
 if [ "$RANGE_SYMMETRIC" -eq 1 ]; then
@@ -352,6 +361,8 @@ resolve_engine() {
 resolve_engine SEMGREP_BIN semgrep
 resolve_engine SHELLCHECK_BIN shellcheck
 resolve_engine GITLEAKS_BIN gitleaks
+# shellcheck disable=SC2034  # vetted before lib/osv.sh runs on a materialized bootstrap tree
+resolve_engine OSV_BIN osv-scanner
 resolve_engine GH_BIN gh
 resolve_engine GIT_BIN git
 # python3 is run as the real binary behind any shim (lib/engine.sh).
@@ -501,15 +512,23 @@ if [ -n "$BASELINE" ]; then
     base_copy "$BASELINE_REL" "$BASELINE"
   fi
 elif [ -z "$BASELINE" ]; then
+  _sg_base_ls="$WORK/base-audits.ls"
+  if ! git -C "$PROJECT_DIR" ls-tree -z --name-only "$RANGE_BASE" -- "$AUDIT_DIR_REL/" >"$_sg_base_ls" 2>/dev/null; then
+    printf 'security-gate: could not inspect base audit directory %s at %s — refusing to enter bootstrap\n' \
+      "$AUDIT_DIR_REL" "$RANGE_BASE" >&2
+    print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
+    exit 1
+  fi
   _sg_base_baseline=""
   while IFS= builtin read -r -d '' _sg_path; do
     case "${_sg_path##*/}" in *-baseline-"$PROJECT_NAME".json) _sg_base_baseline="$_sg_path" ;; esac
-  done < <(git -C "$PROJECT_DIR" ls-tree -z --name-only "$RANGE_BASE" -- "$AUDIT_DIR_REL/" 2>/dev/null)
+  done < "$_sg_base_ls"
   if [ -n "$_sg_base_baseline" ]; then
     mkdir -p "$WORK/baseline"
     BASELINE="$WORK/baseline/${_sg_base_baseline##*/}"
     base_copy "$_sg_base_baseline" "$BASELINE"
   fi
+  builtin unset _sg_base_ls _sg_base_baseline _sg_path
 fi
 
 # --- security config changed in range -------------------------------------
@@ -796,16 +815,1446 @@ apply_config_block() {
   OVERALL="BLOCKED"
 }
 
-if [ -z "$BASELINE" ] || [ ! -f "$BASELINE" ]; then
-  echo "## security-gate verdict (diff)" >&2
-  echo "" >&2
-  echo "fail: no baseline JSON found for project '$PROJECT_NAME' under $AUDIT_DIR_REL/ at range base $RANGE_BASE" >&2
-  echo "" >&2
-  echo "The repo owner runs run-baseline.sh and commits the baseline JSON." >&2
-  echo "" >&2
-  echo "Diff scan cannot run — baseline required (BLOCKED)." >&2
+# `-C` changes the working directory only; it does NOT override an inherited
+# GIT_DIR, so git queries could be routed at a repository that is not
+# PROJECT_DIR. Assert the resolution landed where we intended before trusting
+# either a bootstrap full scan or a diff.
+RESOLVED_TOP="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || printf '')"
+if [ -z "$RESOLVED_TOP" ] || [ "$(cd "$RESOLVED_TOP" 2>/dev/null && pwd -P)" != "$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P)" ]; then
+  printf 'security-gate: diff resolved to %s, expected %s — refusing to report a verdict\n' \
+    "${RESOLVED_TOP:-<unresolvable>}" "$PROJECT_DIR" >&2
   print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
   exit 1
+fi
+
+if [ -z "$BASELINE" ] || [ ! -f "$BASELINE" ]; then
+  if [ -n "$BASELINE_REL" ] || [ "$REQUIRE_BASELINE" = true ]; then
+    echo "## security-gate verdict (diff)" >&2
+    echo "" >&2
+    echo "fail: no baseline JSON found for project '$PROJECT_NAME' under $AUDIT_DIR_REL/ at range base $RANGE_BASE" >&2
+    echo "" >&2
+    echo "The repo owner runs run-baseline.sh and commits the baseline JSON." >&2
+    echo "" >&2
+    echo "Diff scan cannot run — baseline required (BLOCKED)." >&2
+    print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
+    exit 1
+  fi
+
+  # --- bootstrap mode (no baseline at range base) ---------------------------
+  # When the range base has no baseline for this project, run a full baseline
+  # scan of RANGE_HEAD across all profile engines under the same completeness
+  # rules as run-baseline.sh, with zero dedupe against head's baseline JSON.
+  # On a feature-branch push ONLY (never in merge mode — owner
+  # gate-config-approved lifts only the config-change block), narrow
+  # head-supplied false-positive handling (.gitleaks.toml narrow allowlists,
+  # .gitleaksignore exact fingerprints, and head baseline triage=dropped
+  # dispositions) may suppress only those exact findings with a visible NOTICE
+  # naming each suppressed finding's matched identity.
+  VERDICT_MODE="bootstrap"
+  BS_LABEL="${RANGE_HEAD:0:12} ($PROFILE)"
+  HEAD_FP_ALLOWED=0
+  if [ "$MODE" = push ] && [ "$TARGET_MAIN" != true ]; then
+    HEAD_FP_ALLOWED=1
+  fi
+
+  BS_SHELLCHECK_EXCLUDE_GLOBS=()
+  if [ -n "${SECURITY_GATE_SHELLCHECK_EXCLUDE_GLOBS:-}" ]; then
+    set -f
+    # shellcheck disable=SC2206  # word splitting is the point; globbing is off
+    BS_SHELLCHECK_EXCLUDE_GLOBS=(${SECURITY_GATE_SHELLCHECK_EXCLUDE_GLOBS})
+    set +f
+  fi
+  case "${SECURITY_GATE_SHELLCHECK:-}" in
+    1|true|on|yes)  BS_SHELLCHECK_ENABLED=true ;;
+    0|false|off|no) BS_SHELLCHECK_ENABLED=false ;;
+    "")             if [ "$PROFILE" = "shell-tooling" ]; then BS_SHELLCHECK_ENABLED=true; else BS_SHELLCHECK_ENABLED=false; fi ;;
+    *)              echo "warn: unrecognized SECURITY_GATE_SHELLCHECK value — treating as unset" >&2
+                    if [ "$PROFILE" = "shell-tooling" ]; then BS_SHELLCHECK_ENABLED=true; else BS_SHELLCHECK_ENABLED=false; fi ;;
+  esac
+
+  BS_HEAD_DIR="$WORK/bootstrap-head"
+  mkdir -p "$BS_HEAD_DIR"
+  if ! git -C "$PROJECT_DIR" ls-tree -r -z "$RANGE_HEAD" >"$WORK/bootstrap-tree.ls" 2>/dev/null; then
+    printf 'security-gate: bootstrap could not read range head tree %s\n' "$RANGE_HEAD" >&2
+    print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
+    exit 1
+  fi
+  SG_PARSE_DONE="$WORK/bootstrap-ls.done" "$PYTHON3_BIN" -I - \
+    "$WORK/bootstrap-tree.ls" "$WORK/bootstrap-oids.txt" "$WORK/bootstrap-manifest.z" "$WORK/bootstrap-tracked.list" <<'PY' 2>/dev/null
+import os, sys
+ls_p, oids_p, man_p, tracked_p = sys.argv[1:5]
+with open(ls_p, "rb") as fh:
+    raw = fh.read()
+seen = set()
+entries = []
+for item in raw.split(b"\0"):
+    if not item:
+        continue
+    tab = item.find(b"\t")
+    if tab < 0:
+        sys.exit(2)
+    meta = item[:tab].decode("ascii", "strict").split()
+    rel_b = item[tab + 1:]
+    if len(meta) != 3 or not rel_b:
+        sys.exit(2)
+    mode, kind, oid = meta
+    if kind != "blob" or mode not in ("100644", "100755"):
+        continue
+    rel = os.fsdecode(rel_b)
+    parts = rel.split("/")
+    if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        sys.exit(2)
+    if rel in seen:
+        sys.exit(2)
+    seen.add(rel)
+    # Never extract head's .semgrepignore; base's copy is restored separately.
+    if parts[-1].lower() == ".semgrepignore":
+        continue
+    entries.append((mode, oid, rel_b))
+with open(oids_p, "w", encoding="ascii") as fo, \
+     open(man_p, "wb") as fm, \
+     open(tracked_p, "wb") as ft:
+    for mode, oid, rel_b in entries:
+        fo.write(oid + "\n")
+        fm.write(mode.encode("ascii") + b"\0" + oid.encode("ascii") + b"\0" + rel_b + b"\0")
+        ft.write(rel_b + b"\0")
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+  if [ "$?" -ne 0 ] || [ ! -f "$WORK/bootstrap-ls.done" ]; then
+    printf 'security-gate: bootstrap could not validate range head tree %s\n' "$RANGE_HEAD" >&2
+    print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
+    exit 1
+  fi
+  if [ -s "$WORK/bootstrap-oids.txt" ]; then
+    if ! git -C "$PROJECT_DIR" cat-file --batch <"$WORK/bootstrap-oids.txt" >"$WORK/bootstrap-blobs.bin" 2>/dev/null; then
+      printf 'security-gate: bootstrap could not read range head objects %s\n' "$RANGE_HEAD" >&2
+      print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
+      exit 1
+    fi
+    SG_PARSE_DONE="$WORK/bootstrap-extract.done" "$PYTHON3_BIN" -I - \
+      "$WORK/bootstrap-manifest.z" "$WORK/bootstrap-blobs.bin" "$BS_HEAD_DIR" <<'PY' 2>/dev/null
+import os, sys
+man_p, blobs_p, dst = sys.argv[1:4]
+with open(man_p, "rb") as fh:
+    parts = fh.read().split(b"\0")
+if parts and parts[-1] == b"":
+    parts.pop()
+if len(parts) % 3 != 0:
+    sys.exit(2)
+with open(blobs_p, "rb") as stream:
+    for i in range(0, len(parts), 3):
+        mode = parts[i].decode("ascii")
+        oid = parts[i + 1].decode("ascii")
+        rel = os.fsdecode(parts[i + 2])
+        header = stream.readline()
+        toks = header.rstrip(b"\r\n").split()
+        if len(toks) != 3 or toks[0].decode("ascii", "replace") != oid or toks[1] != b"blob":
+            sys.exit(2)
+        size = int(toks[2])
+        body = stream.read(size)
+        if len(body) != size:
+            sys.exit(2)
+        nl = stream.read(1)
+        if nl != b"\n":
+            sys.exit(2)
+        full = os.path.join(dst, rel)
+        parent = os.path.dirname(full)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if os.path.lexists(full):
+            sys.exit(2)
+        with open(full, "wb") as out:
+            out.write(body)
+        if mode == "100755":
+            os.chmod(full, 0o755)
+    if stream.read(1):
+        sys.exit(2)
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+    if [ "$?" -ne 0 ] || [ ! -f "$WORK/bootstrap-extract.done" ]; then
+      printf 'security-gate: bootstrap could not materialize range head %s\n' "$RANGE_HEAD" >&2
+      print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
+      exit 1
+    fi
+    rm -f "$WORK/bootstrap-blobs.bin"
+  fi
+
+  BS_SEMGREP_OUT="$WORK/bootstrap-semgrep.jsonl"
+  BS_SHELLCHECK_OUT="$WORK/bootstrap-shellcheck.jsonl"
+  BS_OSV_OUT="$WORK/bootstrap-osv.jsonl"
+  BS_GITLEAKS_OUT="$WORK/bootstrap-gitleaks.jsonl"
+  BS_GARAK_OUT="$WORK/bootstrap-garak.jsonl"
+  BS_SUPPRESSED="$WORK/bootstrap-suppressed.jsonl"
+  # Never precreate engine output files: a wrapper exiting 0 without writing
+  # its output must fail closed as invalid_output rather than look clean.
+  rm -f "$BS_SEMGREP_OUT" "$BS_SHELLCHECK_OUT" "$BS_OSV_OUT" "$BS_GITLEAKS_OUT" "$BS_GARAK_OUT"
+  : > "$BS_SUPPRESSED"
+  : > "$WORK/bootstrap-semgrep.err"
+  : > "$WORK/bootstrap-shellcheck.err"
+  : > "$WORK/bootstrap-osv.err"
+  : > "$WORK/bootstrap-gitleaks.err"
+  : > "$WORK/bootstrap-garak.err"
+
+  # --- Bootstrap Gitleaks (current tree at RANGE_HEAD + range commits) ------
+  # Run BEFORE initializing .git inside BS_HEAD_DIR so --no-git never sees .git.
+  BS_GITLEAKS_RC=0
+  BS_GL_CUR_RAW="$WORK/bootstrap-gl-cur.json"
+  BS_GL_RNG_RAW="$WORK/bootstrap-gl-rng.json"
+  BS_RANGE_COMMITS="$(git -C "$PROJECT_DIR" rev-list --count "$RANGE" 2>/dev/null)" || BS_RANGE_COMMITS=""
+  if [ -z "$GITLEAKS_BIN" ]; then
+    echo "gitleaks did not complete: binary not installed" > "$WORK/bootstrap-gitleaks.err"
+    BS_GITLEAKS_RC=2
+  elif [ -z "$BS_RANGE_COMMITS" ]; then
+    echo "gitleaks did not complete: could not resolve commit range $RANGE" > "$WORK/bootstrap-gitleaks.err"
+    BS_GITLEAKS_RC=2
+  else
+    BS_GL_CUR_RC=0
+    (
+      builtin cd -- "$BS_HEAD_DIR" &&
+      "$GITLEAKS_BIN" detect \
+        --source . \
+        --no-git \
+        --config "$GL_CONFIG_FILE" \
+        --gitleaks-ignore-path "$GL_IGNORE_DIR" \
+        --report-format json \
+        --report-path "$BS_GL_CUR_RAW" \
+        --redact \
+        --no-banner
+    ) >/dev/null 2>"$WORK/bootstrap-gl-cur.err" || BS_GL_CUR_RC=$?
+    BS_GL_RNG_RC=0
+    if [ "$BS_RANGE_COMMITS" -gt 0 ]; then
+      "$GITLEAKS_BIN" detect \
+        --source "$GL_SOURCE" \
+        --config "$GL_CONFIG_FILE" \
+        --gitleaks-ignore-path "$GL_IGNORE_DIR" \
+        --log-opts="$RANGE" \
+        --report-format json \
+        --report-path "$BS_GL_RNG_RAW" \
+        --redact \
+        --no-banner \
+        >/dev/null 2>"$WORK/bootstrap-gl-rng.err" || BS_GL_RNG_RC=$?
+    else
+      printf '[]\n' > "$BS_GL_RNG_RAW"
+    fi
+    case "$BS_GL_CUR_RC:$BS_GL_RNG_RC" in
+      0:0|0:1|1:0|1:1)
+        SG_PARSE_DONE="$WORK/bootstrap-gl-p1.done" "$PYTHON3_BIN" -I - \
+          "$BS_GL_CUR_RAW" "$BS_GL_RNG_RAW" "$WORK/bootstrap-gl-p1-cur.jsonl" "$WORK/bootstrap-gl-p1-rng.jsonl" <<'PY' 2>/dev/null
+import json, os, sys
+cur_p, rng_p, cur_out, rng_out = sys.argv[1:5]
+
+def load_leaks(path):
+    with open(path) as fh:
+        data = json.load(fh)
+    if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
+        sys.exit(2)
+    return data
+
+def norm_path(p):
+    p = (p or "").replace("\\", "/")
+    return p[2:] if p.startswith("./") else p
+
+def emit(leaks, out_p, prefix, is_range):
+    with open(out_p, "w") as out:
+        for i, leak in enumerate(leaks, 1):
+            commit = (leak.get("Commit") or "")
+            rule = leak.get("RuleID") or "unknown"
+            desc = leak.get("Description") or rule
+            file_p = norm_path(leak.get("File"))
+            line = leak.get("StartLine") or 0
+            if is_range:
+                fp = leak.get("Fingerprint") or (f"{commit}:{file_p}:{rule}:{line}" if commit else f"{file_p}:{rule}:{line}")
+                msg = f"{desc} (commit={commit[:8]})" if commit else desc
+            else:
+                fp = leak.get("Fingerprint") or f"{file_p}:{rule}:{line}"
+                msg = desc
+            out.write(json.dumps({
+                "id": f"gitleaks-{prefix}-{i:04d}",
+                "tool": "gitleaks",
+                "rule": rule,
+                "severity": "high",
+                "file": file_p,
+                "line": line,
+                "message": msg,
+                "fingerprint": fp,
+            }, ensure_ascii=False) + "\n")
+
+try:
+    cur = load_leaks(cur_p)
+    rng = load_leaks(rng_p)
+except (OSError, ValueError):
+    sys.exit(2)
+emit(cur, cur_out, "bootstrap-cur", False)
+emit(rng, rng_out, "bootstrap-rng", True)
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+        if [ "$?" -ne 0 ] || [ ! -f "$WORK/bootstrap-gl-p1.done" ]; then
+          echo "gitleaks did not complete: missing or malformed JSON report" > "$WORK/bootstrap-gitleaks.err"
+          BS_GITLEAKS_RC=2
+        fi ;;
+      *)
+        echo "gitleaks did not complete: scanner exit current=$BS_GL_CUR_RC range=$BS_GL_RNG_RC" > "$WORK/bootstrap-gitleaks.err"
+        BS_GITLEAKS_RC=2 ;;
+    esac
+  fi
+
+  # Head-supplied narrow .gitleaks.toml allowlist (Pass 2): validate whenever
+  # HEAD_FP_ALLOWED=1 and RANGE_HEAD has a root .gitleaks.toml that differs
+  # from RANGE_BASE — even on clean scans. Broad allowlists (path-only, path
+  # with OR, catch-all/wildcard regex, missing targetRules, regexTarget=line,
+  # commits, stopwords, [extend] path) and mixed-invalid configurations are
+  # rejected wholesale and block the push.
+  BS_HEAD_GL_REJECTED=0
+  if [ "$BS_GITLEAKS_RC" -eq 0 ]; then
+    BS_GL_CUR_ACTIVE="$WORK/bootstrap-gl-p1-cur.jsonl"
+    BS_GL_RNG_ACTIVE="$WORK/bootstrap-gl-p1-rng.jsonl"
+    if [ "$HEAD_FP_ALLOWED" -eq 1 ] \
+       && git -C "$PROJECT_DIR" cat-file -e "$RANGE_HEAD:.gitleaks.toml" 2>/dev/null \
+       && ! git -C "$PROJECT_DIR" diff --quiet "$RANGE_BASE" "$RANGE_HEAD" -- .gitleaks.toml 2>/dev/null; then
+      if ! git -C "$PROJECT_DIR" show "$RANGE_HEAD:.gitleaks.toml" >"$WORK/head-gitleaks.toml" 2>/dev/null; then
+        printf 'security-gate: head .gitleaks.toml rejected: could not read from %s\n' "$RANGE_HEAD"
+        BS_HEAD_GL_REJECTED=1
+      else
+        BS_HEAD_GL_CFG="$WORK/gitleaks-head-narrow.toml"
+        rm -f "$BS_HEAD_GL_CFG" "$WORK/head-gitleaks.notes"
+        _sg_gl_val_rc=0
+        "$PYTHON3_BIN" -I - "$GL_CONFIG_FILE" "$WORK/head-gitleaks.toml" "$BS_HEAD_GL_CFG" "$WORK/head-gitleaks.notes" <<'PY' 2>/dev/null || _sg_gl_val_rc=$?
+import json, re, sys
+try:
+    import tomllib
+except ImportError:
+    with open(sys.argv[4], "w") as fh:
+        fh.write("security-gate: head .gitleaks.toml rejected: python3 has no tomllib\n")
+    sys.exit(10)
+
+try:
+    import re._parser as rx_parser
+except ImportError:
+    import sre_parse as rx_parser
+
+base_p, head_p, out_p, notes_p = sys.argv[1:5]
+notes = []
+
+def reject(msg_list):
+    with open(notes_p, "w") as fh:
+        fh.writelines(msg_list)
+    sys.exit(10)
+
+try:
+    with open(base_p, "rb") as fh:
+        base_raw = fh.read()
+    base_doc = tomllib.loads(base_raw.decode("utf-8"))
+except (OSError, ValueError):
+    reject(["security-gate: head .gitleaks.toml rejected: could not parse base gitleaks config\n"])
+
+if any(k.lower() == "allowlist" for k in base_doc):
+    notes.append("security-gate: head .gitleaks.toml allowlist skipped: base config uses legacy [allowlist]\n")
+    with open(notes_p, "w") as fh:
+        fh.writelines(notes)
+    sys.exit(0)
+
+try:
+    with open(head_p, "rb") as fh:
+        head_doc = tomllib.loads(fh.read().decode("utf-8"))
+except (OSError, ValueError):
+    reject(["security-gate: head .gitleaks.toml rejected: invalid TOML\n"])
+
+for k, v in head_doc.items():
+    if k.lower() == "extend" and isinstance(v, dict):
+        if any(ek.lower() == "path" for ek in v):
+            reject(["security-gate: head .gitleaks.toml rejected: [extend] path is not allowed\n"])
+        for ek, ev in v.items():
+            if ek.lower() == "usedefault" and ev is not True:
+                reject(["security-gate: head .gitleaks.toml rejected: [extend] useDefault must be true\n"])
+
+# Synthetic secret and generic-string canaries assembled at runtime so no
+# secret-shaped literal appears in source. Any regex matching any canary is
+# treated as broad/catch-all and rejected.
+CANARIES = [
+    "", "a", "x", "test", "secret", "password", "token", "api_key", "generic", "key",
+    "a" * 16, "a" * 20, "a" * 32, "a" * 40, "a" * 64,
+    "0" * 32, "0" * 40, "0" * 64, "x" * 32, "A" * 32, "k" * 64,
+    "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "a1b2c3d4e5f60718293a4b5c6d7e8f90" * 2,
+    "AbCdEf1234567890GhIjKlMnOpQrStUv",
+    "AbCdEf1234567890GhIjKlMnOpQrStUv" * 2,
+    "dGhpcy1pcy1hLXN5bnRoZXRpYy1rZXktdmFsdWUxMjM=",
+    "550e8400-e29b-41d4-a716-446655440000",
+    "my_random_api_key_value_12345",
+    "some-arbitrary-token-value-9999",
+    "key-abcdef1234567890",
+    "ab-1234567890abcdef",
+    "xy_1234567890abcdef",
+    "ab1234567890abcdef",
+    "gh" + "p_" + ("a" * 36),
+    "gh" + "o_" + ("a" * 36),
+    "gh" + "u_" + ("a" * 36),
+    "gh" + "s_" + ("a" * 36),
+    "gh" + "r_" + ("a" * 36),
+    "github_" + "pat_" + ("a" * 22) + "_" + ("b" * 59),
+    "AK" + "IA" + ("0" * 16),
+    "AS" + "IA" + ("0" * 16),
+    "sk_" + "live_" + ("a1B2" * 8),
+    "sk_" + "test_" + ("a1B2" * 8),
+    "sk-" + "proj-" + ("a1B2" * 12),
+    "xo" + "xb-" + ("1234-" * 3) + "abcd",
+    "xo" + "xp-" + ("1234-" * 3) + "abcd",
+    "AI" + "za" + ("0123456789AbCdEf" * 2) + "XYZ",
+    "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "abc123def456",
+    "-----BEGIN " + "PRIVATE KEY-----\nMIIE\n-----END " + "PRIVATE KEY-----",
+    'api_' + 'key = "' + 'AbCdEf1234567890' + 'GhIjKlMnOpQrStUv"',
+    'tok' + 'en: "' + 'some-arbitrary-' + 'token-value-9999"',
+]
+
+RULE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+ALLOWED_KEYS = {"description", "condition", "paths", "regexes", "regextarget", "targetrules"}
+INLINE_FLAG_RE = re.compile(r"(?<!\\)\(\?[A-Za-z-]*[A-Za-z]")
+BROAD_CATEGORIES = {
+    rx_parser.CATEGORY_NOT_DIGIT,
+    rx_parser.CATEGORY_NOT_SPACE,
+    rx_parser.CATEGORY_NOT_WORD,
+    rx_parser.CATEGORY_SPACE,
+}
+
+
+def unescaped_suffix(s, suf):
+    if not s.endswith(suf):
+        return False
+    bs = 0
+    idx = len(s) - len(suf) - 1
+    while idx >= 0 and s[idx] == "\\":
+        bs += 1
+        idx -= 1
+    return (bs % 2) == 0
+
+
+def analyze_seq(parsed):
+    """Return (ok, reason, best_literal_run) for a parsed regex sequence.
+    Every branch must avoid wildcards/negated classes and carry a positively
+    constrained mandatory literal run (>= 3 chars with >= 2 alphanumeric chars).
+    """
+    runs = []
+    cur = []
+
+    def flush():
+        nonlocal cur
+        if cur:
+            runs.append("".join(cur))
+            cur = []
+
+    for op, av in parsed:
+        if op == rx_parser.LITERAL:
+            cur.append(chr(av))
+        elif op == rx_parser.ANY:
+            return False, "catch-all or overly broad regex (wildcard '.' is not allowed)", ""
+        elif op == rx_parser.NOT_LITERAL:
+            return False, "catch-all or overly broad regex (negated literal is not allowed)", ""
+        elif op == rx_parser.AT:
+            return False, "embedded anchor is not allowed in narrow regex", ""
+        elif op in (rx_parser.GROUPREF, rx_parser.GROUPREF_EXISTS, rx_parser.ASSERT, rx_parser.ASSERT_NOT):
+            return False, "lookaround or backreference is not allowed in narrow regex", ""
+        elif op == rx_parser.IN:
+            if av and av[0][0] == rx_parser.NEGATE:
+                return False, "catch-all or overly broad regex (negated character class is not allowed)", ""
+            for iop, iav in av:
+                if iop == rx_parser.CATEGORY and iav in BROAD_CATEGORIES:
+                    return False, "catch-all or overly broad regex (broad shorthand class is not allowed)", ""
+            if len(av) == 1 and av[0][0] == rx_parser.LITERAL:
+                cur.append(chr(av[0][1]))
+            else:
+                flush()
+        elif op == rx_parser.CATEGORY:
+            if av in BROAD_CATEGORIES:
+                return False, "catch-all or overly broad regex (broad shorthand class is not allowed)", ""
+            flush()
+        elif op in (rx_parser.MAX_REPEAT, rx_parser.MIN_REPEAT):
+            lo, hi, sub = av
+            ok, why, sub_best = analyze_seq(sub)
+            if not ok:
+                return False, why, ""
+            if lo == 0:
+                flush()
+            elif len(sub) == 1 and sub[0][0] == rx_parser.LITERAL:
+                cur.extend([chr(sub[0][1])] * min(lo, 64))
+                if hi != lo:
+                    flush()
+            else:
+                flush()
+                if sub_best:
+                    runs.append(sub_best)
+        elif op == rx_parser.SUBPATTERN:
+            _, add_flags, del_flags, sub = av
+            if add_flags or del_flags:
+                return False, "inline regex flags are not allowed in narrow regex", ""
+            ok, why, sub_best = analyze_seq(sub)
+            if not ok:
+                return False, why, ""
+            if len(sub) > 0 and all(sop == rx_parser.LITERAL for sop, _ in sub):
+                cur.extend(chr(sav) for _, sav in sub)
+            else:
+                flush()
+                if sub_best:
+                    runs.append(sub_best)
+        elif op == rx_parser.BRANCH:
+            flush()
+            _, branches = av
+            branch_bests = []
+            for br in branches:
+                ok, why, b_best = analyze_seq(br)
+                if not ok:
+                    return False, why, ""
+                branch_bests.append(b_best)
+            # An alternation is only as constrained as its weakest branch.
+            weakest = min(branch_bests, key=lambda r: (sum(c.isalnum() for c in r), len(r))) if branch_bests else ""
+            if weakest:
+                runs.append(weakest)
+        else:
+            return False, "unsupported regex construct in narrow regex", ""
+    flush()
+    best = max(runs, key=lambda r: (sum(c.isalnum() for c in r), len(r))) if runs else ""
+    return True, "", best
+
+
+def is_narrow_regex(pat):
+    if not isinstance(pat, str) or not pat or len(pat) > 512:
+        return False, "empty or oversized regex"
+    if INLINE_FLAG_RE.search(pat):
+        return False, "inline regex flags are not allowed"
+    body = pat
+    if body.startswith("^"):
+        body = body[1:]
+    elif body.startswith("\\A"):
+        body = body[2:]
+    else:
+        return False, "unanchored regex (must start with ^ or \\A)"
+    if unescaped_suffix(body, "$"):
+        body = body[:-1]
+    elif unescaped_suffix(body, "\\z") or unescaped_suffix(body, "\\Z"):
+        body = body[:-2]
+    else:
+        return False, "unanchored regex (must end with $ or \\z)"
+    if not body:
+        return False, "empty anchored regex"
+    py_body = re.sub(r"(?<!\\)\\z", r"\\Z", body)
+    py_pat = re.sub(r"(?<!\\)\\z", r"\\Z", pat)
+    try:
+        parsed = rx_parser.parse(py_body)
+        rx = re.compile(py_pat)
+    except re.error:
+        return False, "unparseable regex"
+    # Verify every top-level branch (if body is a BRANCH, every branch must
+    # individually carry a mandatory constrained literal).
+    if len(parsed) == 1 and parsed[0][0] == rx_parser.BRANCH:
+        branches = parsed[0][1][1]
+    else:
+        branches = [parsed]
+    for br in branches:
+        ok, why, best_lit = analyze_seq(br)
+        if not ok:
+            return False, why
+        alnum_count = sum(1 for ch in best_lit if ch.isalnum())
+        if len(best_lit) < 3 or alnum_count < 2:
+            return False, "catch-all or overly broad regex (missing positively constrained literal >= 3 chars, >= 2 alnum)"
+    for sample in CANARIES:
+        if rx.search(sample):
+            return False, "catch-all or overly broad regex"
+    return True, ""
+
+
+candidates = []
+for k, v in head_doc.items():
+    low = k.lower()
+    if low == "allowlists":
+        if not isinstance(v, list):
+            reject(["security-gate: head .gitleaks.toml rejected: allowlists must be an array of tables\n"])
+        candidates.extend(v)
+    elif low == "allowlist":
+        if not isinstance(v, dict):
+            reject(["security-gate: head .gitleaks.toml rejected: allowlist must be a table\n"])
+        candidates.append(v)
+
+accepted = []
+rejected_any = False
+for idx, tbl in enumerate(candidates, 1):
+    if not isinstance(tbl, dict):
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: not a table\n")
+        rejected_any = True
+        continue
+    low = {k.lower(): v for k, v in tbl.items()}
+    unknown_keys = sorted(set(low) - ALLOWED_KEYS)
+    if "commits" in low and low.get("commits"):
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: commits allowlist is broad\n")
+        rejected_any = True
+        continue
+    if "stopwords" in low and low.get("stopwords"):
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: stopwords allowlist is broad\n")
+        rejected_any = True
+        continue
+    if unknown_keys:
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: unsupported allowlist key(s): {', '.join(unknown_keys)}\n")
+        rejected_any = True
+        continue
+    regexes = low.get("regexes")
+    if not isinstance(regexes, list) or not regexes:
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: path-only or empty allowlist (narrow regexes required)\n")
+        rejected_any = True
+        continue
+    paths = low.get("paths")
+    cond = low.get("condition")
+    if paths is not None:
+        if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
+            notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: invalid paths\n")
+            rejected_any = True
+            continue
+        if paths:
+            if not isinstance(cond, str) or cond.strip().lower() != "and":
+                notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: paths allowlist requires condition = \"AND\" with narrow regexes\n")
+                rejected_any = True
+                continue
+            bad_path = False
+            for p in paths:
+                try:
+                    re.compile(re.sub(r"(?<!\\)\\z", r"\\Z", p))
+                except re.error:
+                    bad_path = True
+                    break
+            if bad_path:
+                notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: invalid path regex\n")
+                rejected_any = True
+                continue
+    trules = low.get("targetrules")
+    if not isinstance(trules, list) or not trules or not all(isinstance(r, str) and RULE_ID_RE.fullmatch(r) for r in trules):
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: targetRules is required and must list valid rule IDs\n")
+        rejected_any = True
+        continue
+    rtarget = low.get("regextarget")
+    if rtarget is not None:
+        if not isinstance(rtarget, str) or rtarget.strip().lower() not in ("secret", "match"):
+            notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: regexTarget must be secret or match\n")
+            rejected_any = True
+            continue
+        rtarget = rtarget.strip().lower()
+    bad_rx = ""
+    for rx_s in regexes:
+        ok, why = is_narrow_regex(rx_s)
+        if not ok:
+            bad_rx = why
+            break
+    if bad_rx:
+        notes.append(f"security-gate: head .gitleaks.toml allowlist #{idx} rejected: {bad_rx}\n")
+        rejected_any = True
+        continue
+    entry = {"regexes": regexes, "targetRules": trules}
+    if isinstance(low.get("description"), str) and low["description"].strip():
+        entry["description"] = low["description"].strip()[:200]
+    if paths:
+        entry["condition"] = "AND"
+        entry["paths"] = paths
+    if rtarget:
+        entry["regexTarget"] = rtarget
+    accepted.append(entry)
+
+if rejected_any:
+    reject(notes)
+
+if notes:
+    with open(notes_p, "w") as fh:
+        fh.writelines(notes)
+
+if accepted:
+    blocks = []
+    for entry in accepted:
+        lines = ["[[allowlists]]"]
+        if "description" in entry:
+            lines.append("description = " + json.dumps(entry["description"]))
+        if "condition" in entry:
+            lines.append("condition = " + json.dumps(entry["condition"]))
+        if "targetRules" in entry:
+            lines.append("targetRules = [" + ", ".join(json.dumps(x) for x in entry["targetRules"]) + "]")
+        if "regexTarget" in entry:
+            lines.append("regexTarget = " + json.dumps(entry["regexTarget"]))
+        if "paths" in entry:
+            lines.append("paths = [" + ", ".join(json.dumps(x) for x in entry["paths"]) + "]")
+        lines.append("regexes = [" + ", ".join(json.dumps(x) for x in entry["regexes"]) + "]")
+        blocks.append("\n".join(lines) + "\n")
+    combined = base_raw + (b"" if base_raw.endswith(b"\n") else b"\n") + ("\n" + "\n".join(blocks)).encode("utf-8")
+    tomllib.loads(combined.decode("utf-8"))
+    with open(out_p, "wb") as fh:
+        fh.write(combined)
+PY
+        if [ -f "$WORK/head-gitleaks.notes" ]; then
+          while IFS= read -r _sg_note; do printf '%s\n' "$_sg_note"; done < "$WORK/head-gitleaks.notes"
+          builtin unset _sg_note
+        fi
+        if [ "$_sg_gl_val_rc" -ne 0 ]; then
+          rm -f "$BS_HEAD_GL_CFG"
+          BS_HEAD_GL_REJECTED=1
+          [ -f "$WORK/head-gitleaks.notes" ] || printf 'security-gate: head .gitleaks.toml rejected: allowlist validation failed (exit %s)\n' "$_sg_gl_val_rc"
+        fi
+        builtin unset _sg_gl_val_rc
+        if [ "$BS_HEAD_GL_REJECTED" -eq 0 ] && [ -f "$BS_HEAD_GL_CFG" ] && { [ -s "$BS_GL_CUR_ACTIVE" ] || [ -s "$BS_GL_RNG_ACTIVE" ]; }; then
+          BS_GL_P2_CUR_RAW="$WORK/bootstrap-gl-p2-cur.json"
+          BS_GL_P2_RNG_RAW="$WORK/bootstrap-gl-p2-rng.json"
+          BS_GL_P2_CUR_RC=0
+          BS_GL_P2_RNG_RC=0
+          if [ -s "$BS_GL_CUR_ACTIVE" ]; then
+            (
+              builtin cd -- "$BS_HEAD_DIR" &&
+              "$GITLEAKS_BIN" detect \
+                --source . \
+                --no-git \
+                --config "$BS_HEAD_GL_CFG" \
+                --gitleaks-ignore-path "$GL_IGNORE_DIR" \
+                --report-format json \
+                --report-path "$BS_GL_P2_CUR_RAW" \
+                --redact \
+                --no-banner
+            ) >/dev/null 2>/dev/null || BS_GL_P2_CUR_RC=$?
+          else
+            printf '[]\n' > "$BS_GL_P2_CUR_RAW"
+          fi
+          if [ -s "$BS_GL_RNG_ACTIVE" ] && [ "$BS_RANGE_COMMITS" -gt 0 ]; then
+            "$GITLEAKS_BIN" detect \
+              --source "$GL_SOURCE" \
+              --config "$BS_HEAD_GL_CFG" \
+              --gitleaks-ignore-path "$GL_IGNORE_DIR" \
+              --log-opts="$RANGE" \
+              --report-format json \
+              --report-path "$BS_GL_P2_RNG_RAW" \
+              --redact \
+              --no-banner \
+              >/dev/null 2>/dev/null || BS_GL_P2_RNG_RC=$?
+          else
+            printf '[]\n' > "$BS_GL_P2_RNG_RAW"
+          fi
+          case "$BS_GL_P2_CUR_RC:$BS_GL_P2_RNG_RC" in
+            0:0|0:1|1:0|1:1)
+              SG_PARSE_DONE="$WORK/bootstrap-gl-p2.done" "$PYTHON3_BIN" -I - \
+                "$BS_GL_CUR_ACTIVE" "$BS_GL_RNG_ACTIVE" \
+                "$BS_GL_P2_CUR_RAW" "$BS_GL_P2_RNG_RAW" \
+                "$WORK/bootstrap-gl-p2-cur.jsonl" "$WORK/bootstrap-gl-p2-rng.jsonl" \
+                "$BS_SUPPRESSED" <<'PY' 2>/dev/null
+from collections import Counter
+import json, os, sys
+p1_cur, p1_rng, p2_cur_raw, p2_rng_raw, out_cur, out_rng, sup_p = sys.argv[1:8]
+
+def norm_path(p):
+    p = (p or "").replace("\\", "/")
+    return p[2:] if p.startswith("./") else p
+
+def load_jsonl(path):
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as fh:
+        for ln in fh:
+            ln = ln.strip()
+            if ln:
+                out.append(json.loads(ln))
+    return out
+
+def load_p2_keys(path, is_range):
+    with open(path) as fh:
+        data = json.load(fh)
+    if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
+        sys.exit(2)
+    counts = Counter()
+    for leak in data:
+        commit = leak.get("Commit") or ""
+        rule = leak.get("RuleID") or "unknown"
+        file_p = norm_path(leak.get("File"))
+        line = leak.get("StartLine") or 0
+        if is_range:
+            fp = leak.get("Fingerprint") or (f"{commit}:{file_p}:{rule}:{line}" if commit else f"{file_p}:{rule}:{line}")
+        else:
+            fp = leak.get("Fingerprint") or f"{file_p}:{rule}:{line}"
+        counts[(rule, file_p, line, fp)] += 1
+    return counts
+
+try:
+    keep_cur = load_p2_keys(p2_cur_raw, False)
+    keep_rng = load_p2_keys(p2_rng_raw, True)
+except (OSError, ValueError):
+    sys.exit(2)
+
+suppressed = []
+def filter_pass(p1_path, out_path, keep):
+    with open(out_path, "w") as out:
+        for f in load_jsonl(p1_path):
+            k = (f.get("rule", ""), f.get("file", ""), f.get("line", 0), f.get("fingerprint", ""))
+            if keep[k] > 0:
+                keep[k] -= 1
+                out.write(json.dumps(f, ensure_ascii=False) + "\n")
+            else:
+                f["suppressed_by"] = "head .gitleaks.toml narrow allowlist"
+                suppressed.append(f)
+
+filter_pass(p1_cur, out_cur, keep_cur)
+filter_pass(p1_rng, out_rng, keep_rng)
+if suppressed:
+    seen_sup = set()
+    with open(sup_p, "a") as out:
+        for f in suppressed:
+            fp = f.get("fingerprint") or ""
+            sk = (f.get("tool", ""), f.get("rule", ""), f.get("file", ""), f.get("line", 0), fp)
+            if sk in seen_sup:
+                continue
+            seen_sup.add(sk)
+            f["matched_identity"] = fp or f"{f.get('tool', '')}/{f.get('rule', '')} @ {f.get('file', '')}:{f.get('line', 0)}"
+            out.write(json.dumps(f, ensure_ascii=False) + "\n")
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+              if [ "$?" -eq 0 ] && [ -f "$WORK/bootstrap-gl-p2.done" ]; then
+                BS_GL_CUR_ACTIVE="$WORK/bootstrap-gl-p2-cur.jsonl"
+                BS_GL_RNG_ACTIVE="$WORK/bootstrap-gl-p2-rng.jsonl"
+              else
+                printf 'security-gate: head .gitleaks.toml narrow allowlist re-scan could not be parsed; keeping base-config findings\n'
+              fi ;;
+            *)
+              printf 'security-gate: head .gitleaks.toml narrow allowlist re-scan failed; keeping base-config findings\n' ;;
+          esac
+        fi
+      fi
+    fi
+    # Preserve individual current-tree and range-history Gitleaks occurrences
+    # with their exact fingerprints so filtering happens BEFORE any grouping.
+    "$PYTHON3_BIN" -I - "$BS_GL_CUR_ACTIVE" "$BS_GL_RNG_ACTIVE" >"$BS_GITLEAKS_OUT" 2>/dev/null <<'PY' || BS_GITLEAKS_RC=2
+import json, os, sys
+seen = set()
+for path in sys.argv[1:3]:
+    if not os.path.exists(path):
+        continue
+    with open(path) as fh:
+        for ln in fh:
+            ln = ln.strip()
+            if not ln:
+                continue
+            f = json.loads(ln)
+            key = (f.get("rule", ""), f.get("file", ""), f.get("line", 0), f.get("fingerprint") or "")
+            if key in seen:
+                continue
+            seen.add(key)
+            print(json.dumps(f, ensure_ascii=False))
+PY
+  fi
+  if [ -s "$WORK/bootstrap-gitleaks.err" ]; then
+    cat "$WORK/bootstrap-gitleaks.err" >&2
+  fi
+
+  # Restore trusted base .semgrepignore (if any) into BS_HEAD_DIR before Semgrep.
+  if base_has .semgrepignore; then
+    base_copy .semgrepignore "$BS_HEAD_DIR/.semgrepignore"
+  fi
+
+  # --- Bootstrap ShellCheck (opt-in / shell-tooling) ------------------------
+  BS_SHELLCHECK_RC=0
+  BS_SHELL_SCOPE=""
+  if [ "$BS_SHELLCHECK_ENABLED" = true ]; then
+    BS_SC_LIST="$WORK/bootstrap-shellcheck.files"
+    rm -f "$BS_SC_LIST" "$WORK/bootstrap-sc-enum.done" "$WORK/bootstrap-semgrep.shell-scope"
+    _sg_sc_enum_rc=0
+    SG_PARSE_DONE="$WORK/bootstrap-sc-enum.done" "$PYTHON3_BIN" -I - "$BS_HEAD_DIR" "$WORK/bootstrap-tracked.list" "$BS_SC_LIST" <<'PY' 2>/dev/null || _sg_sc_enum_rc=$?
+import os, re, sys
+root, tracked_p, out_p = sys.argv[1:4]
+excluded_dirs = {"node_modules", ".next", "dist", "build", ".turbo", "test-results", "coverage", "audits", "playwright-report", ".git"}
+shebang_re = re.compile(rb"^#![ \t]*([^\r\n]+)")
+
+def is_shell_shebang(full):
+    try:
+        with open(full, "rb") as fh:
+            head = fh.read(256)
+    except OSError:
+        return False
+    m = shebang_re.match(head)
+    if not m:
+        return False
+    parts = m.group(1).split()
+    if not parts:
+        return False
+    interp = os.path.basename(parts[0])
+    if interp == b"env":
+        interp = b""
+        for tok in parts[1:]:
+            if not tok.startswith(b"-"):
+                interp = os.path.basename(tok)
+                break
+    return interp in (b"sh", b"bash", b"dash", b"ksh")
+
+rels = []
+if not os.path.isfile(tracked_p):
+    sys.exit(2)
+if os.path.getsize(tracked_p) > 0:
+    with open(tracked_p, "rb") as fh:
+        for raw in fh.read().split(b"\0"):
+            if raw:
+                rels.append(os.fsdecode(raw))
+kept = []
+for rel in sorted(set(rels)):
+    parts = rel.split(os.sep)
+    if any(p in excluded_dirs for p in parts[:-1]):
+        continue
+    full = os.path.join(root, rel)
+    if not os.path.isfile(full) or os.path.islink(full):
+        continue
+    base = os.path.basename(rel)
+    if base.endswith((".sh", ".bash")):
+        kept.append(rel)
+    elif "." not in base and is_shell_shebang(full):
+        kept.append(rel)
+with open(out_p, "wb") as fh:
+    for rel in kept:
+        fh.write(os.fsencode(rel) + b"\0")
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+    if [ "$_sg_sc_enum_rc" -ne 0 ] || [ ! -f "$WORK/bootstrap-sc-enum.done" ] || [ ! -f "$BS_SC_LIST" ]; then
+      echo "shellcheck did not complete: failed to enumerate shell files" > "$WORK/bootstrap-shellcheck.err"
+      BS_SHELLCHECK_RC=2
+    else
+      : > "$WORK/bootstrap-semgrep.shell-scope"
+      BS_SHELL_FILES=()
+      while IFS= read -r -d '' _sg_sf; do
+        [ -z "$_sg_sf" ] && continue
+        _sg_excl=false
+        for _sg_glob in ${BS_SHELLCHECK_EXCLUDE_GLOBS[@]+"${BS_SHELLCHECK_EXCLUDE_GLOBS[@]}"}; do
+          # shellcheck disable=SC2254  # config value is a glob pattern by design
+          case "$_sg_sf" in $_sg_glob) _sg_excl=true; break ;; esac
+        done
+        if [ "$_sg_excl" = false ]; then
+          BS_SHELL_FILES+=("$BS_HEAD_DIR/$_sg_sf")
+          printf '%s\0' "$BS_HEAD_DIR/$_sg_sf" >> "$WORK/bootstrap-semgrep.shell-scope"
+        fi
+      done < "$BS_SC_LIST"
+      if [ -z "$SHELLCHECK_BIN" ]; then
+        echo "shellcheck did not complete: binary not installed" > "$WORK/bootstrap-shellcheck.err"
+        BS_SHELLCHECK_RC=2
+      elif [ "${#BS_SHELL_FILES[@]}" -eq 0 ]; then
+        # Validated empty shell scope: write explicit empty findings stream.
+        : > "$BS_SHELLCHECK_OUT"
+      else
+        sc_index=0
+        sc_pids=()
+        for _sg_sf in "${BS_SHELL_FILES[@]}"; do
+          if [ "${#sc_pids[@]}" -ge 4 ]; then
+            wait "${sc_pids[0]}" || true
+            sc_pids=(${sc_pids[@]+"${sc_pids[@]:1}"})
+          fi
+          (
+            "$SHELLCHECK_BIN" --severity=warning --format=json "$_sg_sf" >"$WORK/bs-sc.raw.$sc_index.json" 2>/dev/null
+            printf '%s\n' "$?" >"$WORK/bs-sc.rc.$sc_index"
+          ) &
+          sc_pids+=("$!")
+          sc_index=$((sc_index + 1))
+        done
+        wait || true
+        BS_SC_RAWS=()
+        BS_SC_SCAN_RC=0
+        sc_index=0
+        while [ "$sc_index" -lt "${#BS_SHELL_FILES[@]}" ]; do
+          BS_SC_RAWS+=("$WORK/bs-sc.raw.$sc_index.json")
+          _sc_rc=missing
+          [ ! -f "$WORK/bs-sc.rc.$sc_index" ] || IFS= read -r _sc_rc < "$WORK/bs-sc.rc.$sc_index" || _sc_rc=missing
+          case "$_sc_rc" in
+            0) ;;
+            1) [ "$BS_SC_SCAN_RC" != 0 ] || BS_SC_SCAN_RC=1 ;;
+            *) case "$BS_SC_SCAN_RC" in 0|1) BS_SC_SCAN_RC="$_sc_rc" ;; esac ;;
+          esac
+          sc_index=$((sc_index + 1))
+        done
+        case "$BS_SC_SCAN_RC" in
+          0|1)
+            if ! "$PYTHON3_BIN" -I - "$BS_HEAD_DIR" "${BS_SC_RAWS[@]}" > "$BS_SHELLCHECK_OUT" 2>/dev/null <<'SCPY'
+import json, os, sys
+root = os.path.abspath(sys.argv[1])
+sev_map = {"error": "high", "warning": "medium", "info": "low", "style": "low"}
+data = []
+for raw in sys.argv[2:]:
+    try:
+        with open(raw) as fh: part = json.load(fh)
+    except (OSError, ValueError):
+        sys.exit(2)
+    if not isinstance(part, list) or not all(isinstance(r, dict) for r in part):
+        sys.exit(2)
+    data.extend(part)
+for i, r in enumerate(data, 1):
+    path = r.get("file") or ""
+    if path.startswith(root + os.sep): path = path[len(root) + 1:]
+    print(json.dumps({
+        "id": f"shellcheck-{i:04d}",
+        "tool": "shellcheck",
+        "rule": f"SC{r.get('code', 0)}",
+        "severity": sev_map.get((r.get("level") or "").lower(), "low"),
+        "file": path,
+        "line": r.get("line", 0),
+        "message": (r.get("message") or "")[:280],
+    }, ensure_ascii=False))
+SCPY
+            then
+              echo "shellcheck did not complete: missing or malformed JSON" > "$WORK/bootstrap-shellcheck.err"
+              rm -f "$BS_SHELLCHECK_OUT"
+              BS_SHELLCHECK_RC=2
+            fi ;;
+          *)
+            echo "shellcheck did not complete: scanner exit $BS_SC_SCAN_RC" > "$WORK/bootstrap-shellcheck.err"
+            rm -f "$BS_SHELLCHECK_OUT"
+            BS_SHELLCHECK_RC=2 ;;
+        esac
+      fi
+    fi
+    builtin unset _sg_sc_enum_rc
+    if [ -s "$WORK/bootstrap-shellcheck.err" ]; then
+      cat "$WORK/bootstrap-shellcheck.err" >&2
+    fi
+    if [ "$BS_SHELLCHECK_RC" -eq 0 ] && [ -s "$WORK/bootstrap-semgrep.shell-scope" ]; then
+      BS_SHELL_SCOPE="$WORK/bootstrap-semgrep.shell-scope"
+    fi
+  fi
+
+  # --- Bootstrap Semgrep (full tree of RANGE_HEAD, profile rules) -----------
+  BS_SEMGREP_RC=0
+  BS_SEMGREP_ARGS=("$BS_HEAD_DIR" "$PROFILE" "$BS_SEMGREP_OUT" --timeout "$SEMGREP_RULE_TIMEOUT" --no-git-ignore)
+  [ -z "$BS_SHELL_SCOPE" ] || BS_SEMGREP_ARGS+=(--shell-scope "$BS_SHELL_SCOPE")
+  "$SG_BASH" -p "$SKILL_DIR/scripts/lib/semgrep.sh" "${BS_SEMGREP_ARGS[@]}" 2>"$WORK/bootstrap-semgrep.err" || BS_SEMGREP_RC=$?
+  if [ -s "$WORK/bootstrap-semgrep.err" ]; then
+    cat "$WORK/bootstrap-semgrep.err" >&2
+  fi
+
+  # --- Bootstrap OSV-scanner (full baseline mode, base config) --------------
+  # Stage the exact RANGE_HEAD tracked blobs into an isolated throwaway git
+  # index inside BS_HEAD_DIR (unsetting all inherited GIT_* repository/index
+  # vars so a caller's GIT_INDEX_FILE can never be touched) and pass --tracked
+  # unconditionally (including the empty-manifest case).
+  BS_OSV_RC=0
+  if (
+    builtin unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+    git -C "$BS_HEAD_DIR" init -q 2>/dev/null \
+      && { [ ! -s "$WORK/bootstrap-tracked.list" ] \
+           || git -C "$BS_HEAD_DIR" add -f --pathspec-from-file="$WORK/bootstrap-tracked.list" --pathspec-file-nul 2>/dev/null; }
+  ); then
+    BS_OSV_ARGS=("$BS_HEAD_DIR" "$BS_OSV_OUT" --status "$WORK/bootstrap-osv.status" --config "$OSV_CONFIG_FILE" --tracked "$WORK/bootstrap-tracked.list")
+    (
+      builtin unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+        GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+      "$SG_BASH" -p "$SKILL_DIR/scripts/lib/osv.sh" "${BS_OSV_ARGS[@]}"
+    ) 2>"$WORK/bootstrap-osv.err" || BS_OSV_RC=$?
+  else
+    echo "osv-scanner did not complete: could not index materialized range head" > "$WORK/bootstrap-osv.err"
+    BS_OSV_RC=2
+  fi
+  if [ -s "$WORK/bootstrap-osv.err" ]; then
+    cat "$WORK/bootstrap-osv.err" >&2
+  fi
+  if [ "$BS_OSV_RC" -eq 3 ] && [ "$(cat "$WORK/bootstrap-osv.status" 2>/dev/null)" = "osv-scanner: ran=1 exit=128 parsed=0 scanned=0
+osv-scanner: not-applicable: scanner found no package sources and scanned nothing" ]; then
+    BS_OSV_RC=not-applicable
+  fi
+
+  # --- Bootstrap Garak (web-rag-llm profile only) ---------------------------
+  BS_GARAK_RC=0
+  BS_GARAK_USED=0
+  if [ "$PROFILE" = "web-rag-llm" ]; then
+    BS_GARAK_USED=1
+    # shellcheck disable=SC2034  # vetted before lib/garak.sh runs
+    resolve_engine GARAK_BIN garak
+    SECURITY_GATE_GARAK_TARGET="${SECURITY_GATE_GARAK_TARGET:-}" \
+    SECURITY_GATE_GARAK_PROBES="${SECURITY_GATE_GARAK_PROBES:-}" \
+    SECURITY_GATE_GARAK_TIMEOUT="${SECURITY_GATE_GARAK_TIMEOUT:-}" \
+      "$SG_BASH" -p "$SKILL_DIR/scripts/lib/garak.sh" "$PROJECT_DIR" "$BS_GARAK_OUT" 2>"$WORK/bootstrap-garak.err" || BS_GARAK_RC=$?
+    if [ -s "$WORK/bootstrap-garak.err" ]; then
+      cat "$WORK/bootstrap-garak.err" >&2
+    fi
+  fi
+
+  # --- Head-supplied .gitleaksignore & head baseline FP dispositions --------
+  # Only collected when HEAD_FP_ALLOWED=1 (feature-branch push only; never in
+  # merge mode). Head baseline entries with triage != "dropped" (kept,
+  # no-llm-pass, untriaged) are NEVER used.
+  BS_HEAD_GL_IGNORE=""
+  BS_HEAD_BASELINE=""
+  BS_HEAD_BASELINE_NAME=""
+  if [ "$HEAD_FP_ALLOWED" -eq 1 ]; then
+    if git -C "$PROJECT_DIR" cat-file -e "$RANGE_HEAD:.gitleaksignore" 2>/dev/null \
+       && ! git -C "$PROJECT_DIR" diff --quiet "$RANGE_BASE" "$RANGE_HEAD" -- .gitleaksignore 2>/dev/null; then
+      if git -C "$PROJECT_DIR" show "$RANGE_HEAD:.gitleaksignore" >"$WORK/head-gitleaksignore" 2>/dev/null; then
+        BS_HEAD_GL_IGNORE="$WORK/head-gitleaksignore"
+      fi
+    fi
+    _sg_head_ls="$WORK/head-audits.ls"
+    _sg_head_baseline=""
+    if git -C "$PROJECT_DIR" ls-tree -z --name-only "$RANGE_HEAD" -- "$AUDIT_DIR_REL/" >"$_sg_head_ls" 2>/dev/null; then
+      while IFS= builtin read -r -d '' _sg_path; do
+        case "${_sg_path##*/}" in *-baseline-"$PROJECT_NAME".json) _sg_head_baseline="$_sg_path" ;; esac
+      done < "$_sg_head_ls"
+    fi
+    if [ -n "$_sg_head_baseline" ]; then
+      if git -C "$PROJECT_DIR" show "$RANGE_HEAD:$_sg_head_baseline" >"$WORK/head-baseline.json" 2>/dev/null; then
+        BS_HEAD_BASELINE="$WORK/head-baseline.json"
+        BS_HEAD_BASELINE_NAME="${_sg_head_baseline##*/}"
+      fi
+    fi
+    builtin unset _sg_head_ls _sg_head_baseline _sg_path
+  fi
+
+  # --- Aggregate engines, completeness & head FP suppressions ---------------
+  BS_ENGINES=(semgrep "$BS_SEMGREP_RC" "$BS_SEMGREP_OUT" "$WORK/bootstrap-semgrep.err"
+              osv-scanner "$BS_OSV_RC" "$BS_OSV_OUT" "$WORK/bootstrap-osv.err"
+              gitleaks "$BS_GITLEAKS_RC" "$BS_GITLEAKS_OUT" "$WORK/bootstrap-gitleaks.err")
+  [ "$BS_SHELLCHECK_ENABLED" = true ] && BS_ENGINES+=(shellcheck "$BS_SHELLCHECK_RC" "$BS_SHELLCHECK_OUT" "$WORK/bootstrap-shellcheck.err")
+  [ "$BS_GARAK_USED" = "1" ] && BS_ENGINES+=(garak "$BS_GARAK_RC" "$BS_GARAK_OUT" "$WORK/bootstrap-garak.err")
+
+  BS_RECORD="$WORK/bootstrap-record.json"
+  BS_ACTIVE="$WORK/bootstrap-active.jsonl"
+  BS_VERDICT_ENV="$WORK/bootstrap-verdict.env"
+  SG_PARSE_DONE="$WORK/bootstrap-agg.done" "$PYTHON3_BIN" -I - \
+    "$PROFILE" "$BS_RECORD" "$BS_ACTIVE" "$BS_SUPPRESSED" "$BS_VERDICT_ENV" \
+    "$BS_HEAD_GL_IGNORE" "$BS_HEAD_BASELINE" "$BS_HEAD_BASELINE_NAME" "${BS_ENGINES[@]}" <<'PY' 2>/dev/null
+import json, os, re, sys
+
+profile, rec_p, active_p, sup_p, env_p, head_ig_p, head_bl_p, head_bl_name = sys.argv[1:9]
+args = sys.argv[9:]
+
+
+def reason(err_p, prefix, limit=200):
+    found = ""
+    try:
+        with open(err_p, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                if ln.startswith(prefix):
+                    found = ln[len(prefix):].strip()[:limit]
+    except OSError:
+        pass
+    return found
+
+
+engines = {}
+findings = []
+for name, rc, out_p, err_p in zip(args[0::4], args[1::4], args[2::4], args[3::4]):
+    if rc == "not-applicable":
+        engines[name] = {"status": "not_applicable", "exit": 3,
+                         "detail": reason(err_p, f"{name}: not applicable: ") or "nothing to scan"}
+        continue
+    engine = {"status": "ok", "exit": int(rc)}
+    parsed_rows = []
+    if engine["exit"] != 0:
+        engine["status"] = "failed"
+        detail = reason(err_p, f"{name} did not complete: ", None if name == "semgrep" else 200)
+        if detail:
+            engine["detail"] = detail
+    elif not os.path.isfile(out_p):
+        engine.update(status="invalid_output", detail="no output file")
+    else:
+        with open(out_p, encoding="utf-8", errors="replace") as fh:
+            for n, ln in enumerate(fh, 1):
+                if not ln.strip():
+                    continue
+                try:
+                    row = json.loads(ln)
+                except json.JSONDecodeError:
+                    row = None
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                    engine.update(status="invalid_output", detail=f"line {n} is not a finding object")
+                    parsed_rows = []
+                    break
+                parsed_rows.append(row)
+    if name == "semgrep":
+        bundle_notice = "PartialParsing skipped (minified/generated bundle): "
+        waived = reason(err_p, "semgrep: " + bundle_notice, None)
+        if waived:
+            engine["notice"] = bundle_notice + waived
+    engines[name] = engine
+    findings.extend(parsed_rows)
+
+partial = [n for n, e in engines.items() if e.get("notice")]
+complete = all(e["status"] in ("ok", "not_applicable") for e in engines.values()) and not partial
+with open(rec_p, "w") as fh:
+    json.dump({"profile": profile, "complete": complete, "engines": engines}, fh)
+
+# Exact head .gitleaksignore fingerprints (3-part file:rule:line or 4-part commit:file:rule:line).
+ig_fps = set()
+commit_re = re.compile(r"^[0-9a-fA-F]{7,64}$")
+if head_ig_p and os.path.isfile(head_ig_p):
+    try:
+        with open(head_ig_p, encoding="utf-8", errors="replace") as fh:
+            for raw_ln in fh:
+                ln = raw_ln.strip()
+                if not ln or ln.startswith("#"):
+                    continue
+                parts = ln.split(":")
+                if len(parts) == 3 and parts[0] and parts[1] and parts[2].isdigit() and int(parts[2]) >= 1:
+                    ig_fps.add(ln)
+                elif len(parts) == 4 and commit_re.fullmatch(parts[0]) and parts[1] and parts[2] and parts[3].isdigit() and int(parts[3]) >= 1:
+                    ig_fps.add(ln)
+    except OSError:
+        pass
+
+# Explicit head baseline false-positive dispositions ONLY (triage == "dropped"
+# with a non-empty triage_reason). Entries with triage == "kept",
+# "no-llm-pass", or missing triage are NEVER trusted for dedupe. Store all
+# dispositions per (tool, rule, file, line) so distinct fingerprints never
+# overwrite each other.
+fp_dispositions = {}
+if head_bl_p and os.path.isfile(head_bl_p):
+    try:
+        with open(head_bl_p, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if isinstance(doc, dict) and isinstance(doc.get("findings"), list):
+            for item in doc["findings"]:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("triage") != "dropped":
+                    continue
+                tr = item.get("triage_reason")
+                if not isinstance(tr, str) or not tr.strip():
+                    continue
+                tool = item.get("tool")
+                rule = item.get("rule")
+                file_p = item.get("file")
+                line = item.get("line")
+                if not all(isinstance(x, str) and x for x in (tool, rule, file_p)):
+                    continue
+                if isinstance(line, bool) or not isinstance(line, int):
+                    continue
+                if (tool == "osv" and line < 0) or (tool != "osv" and line < 1):
+                    continue
+                raw_fp = item.get("fingerprint")
+                if raw_fp is not None and not isinstance(raw_fp, str):
+                    continue
+                fp_dispositions.setdefault((tool, rule, file_p, line), []).append((
+                    (raw_fp or "").strip(),
+                    tr.strip()[:160],
+                ))
+    except (OSError, ValueError):
+        pass
+
+# Filter individual occurrences BEFORE any grouping, requiring exact unambiguous
+# identity:
+# - .gitleaksignore matches only an occurrence whose exact single fingerprint is
+#   present in ig_fps (never suppressing sibling commits or current-tree hits).
+# - Head baseline FP dispositions match an occurrence with a fingerprint ONLY on
+#   exact fingerprint equality (non-empty == non-empty), and an occurrence
+#   without a fingerprint ONLY when the disposition also specifies no fingerprint.
+active = []
+seen_active = set()
+new_suppressed = []
+for f in findings:
+    tool = f.get("tool", "")
+    rule = f.get("rule", "")
+    file_p = f.get("file", "")
+    line = f.get("line", 0)
+    occ_fp = f.get("fingerprint") or ""
+    if not isinstance(occ_fp, str):
+        occ_fp = ""
+    if tool == "gitleaks" and ig_fps and occ_fp and occ_fp in ig_fps:
+        f["suppressed_by"] = "head .gitleaksignore fingerprint"
+        f["matched_identity"] = occ_fp
+        new_suppressed.append(f)
+        continue
+    matched_disp = None
+    for disp_fp, disp_reason in fp_dispositions.get((tool, rule, file_p, line), ()):
+        if occ_fp:
+            if disp_fp and disp_fp == occ_fp:
+                matched_disp = (disp_fp, disp_reason)
+                break
+        else:
+            if not disp_fp:
+                matched_disp = ("", disp_reason)
+                break
+    if matched_disp is not None:
+        disp_fp, disp_reason = matched_disp
+        f["suppressed_by"] = f"head baseline FP disposition ({head_bl_name}: {disp_reason})"
+        f["matched_identity"] = occ_fp if occ_fp else f"{tool}/{rule} @ {file_p}:{line}"
+        new_suppressed.append(f)
+        continue
+    ak = (tool, rule, file_p, line, occ_fp)
+    if ak not in seen_active:
+        seen_active.add(ak)
+        active.append(f)
+
+with open(active_p, "w") as out:
+    for f in active:
+        out.write(json.dumps(f, ensure_ascii=False) + "\n")
+if new_suppressed:
+    with open(sup_p, "a") as out:
+        for f in new_suppressed:
+            out.write(json.dumps(f, ensure_ascii=False) + "\n")
+
+def engine_ok(name):
+    e = engines.get(name)
+    return bool(e and e.get("status") in ("ok", "not_applicable") and not e.get("notice"))
+
+sast_w = "pass" if engine_ok("semgrep") and (not ("shellcheck" in engines) or engine_ok("shellcheck")) else "fail"
+deps_w = "pass" if engine_ok("osv-scanner") else "fail"
+secrets_w = "pass" if engine_ok("gitleaks") else "fail"
+stack_w = "na" if "garak" not in engines else ("pass" if engine_ok("garak") else "fail")
+
+for f in active:
+    tool = f.get("tool", "")
+    sev = f.get("severity", "")
+    if not tool or not sev:
+        sast_w = deps_w = secrets_w = "fail"
+        if stack_w != "na":
+            stack_w = "fail"
+        continue
+    worst = "fail" if sev in ("critical", "high") else "warn"
+    if tool in ("semgrep", "shellcheck"):
+        if worst == "fail":
+            sast_w = "fail"
+        elif worst == "warn" and sast_w == "pass":
+            sast_w = "warn"
+    elif tool == "osv":
+        if worst == "fail":
+            deps_w = "fail"
+        elif worst == "warn" and deps_w == "pass":
+            deps_w = "warn"
+    elif tool == "gitleaks":
+        secrets_w = "fail"
+    elif tool == "garak":
+        if worst == "fail":
+            stack_w = "fail"
+        elif worst == "warn" and stack_w == "pass":
+            stack_w = "warn"
+
+with open(env_p, "w") as out:
+    out.write(f"{sast_w}\t{deps_w}\t{secrets_w}\t{stack_w}\n")
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+
+  SAST_WORST="fail"; DEPS_WORST="fail"; SECRETS_WORST="fail"; STACK_WORST="na"
+  [ "$BS_GARAK_USED" != "1" ] || STACK_WORST="fail"
+  if [ -f "$WORK/bootstrap-agg.done" ] && [ -f "$BS_VERDICT_ENV" ]; then
+    IFS=$'\t' read -r SAST_WORST DEPS_WORST SECRETS_WORST STACK_WORST < "$BS_VERDICT_ENV"
+  else
+    printf 'security-gate: bootstrap aggregation did not complete; no verdict can be trusted\n'
+  fi
+
+  BASELINE_STATE=""
+  _sg_state="$("$PYTHON3_BIN" -I "$SKILL_DIR/scripts/lib/baseline_state.py" --bootstrap "$BS_RECORD" "$BS_LABEL" 2>/dev/null)" \
+    && BASELINE_STATE="${_sg_state%%$'\t'*}" && BASELINE_RECEIPT="${_sg_state#*$'\t'}"
+  case "$BASELINE_STATE" in
+    complete|incomplete:*) ;;
+    *) BASELINE_STATE="unreadable"; BASELINE_RECEIPT="❌ bootstrap unreadable — $BS_LABEL" ;;
+  esac
+  builtin unset _sg_state
+
+  BS_NOTICE_FAILED=0
+  if [ -s "$BS_SUPPRESSED" ]; then
+    BS_NOTICE_OUT="$WORK/bootstrap-notice.txt"
+    BS_NOTICE_COUNT="$WORK/bootstrap-notice.count"
+    rm -f "$BS_NOTICE_OUT" "$BS_NOTICE_COUNT" "$WORK/bootstrap-notice.done"
+    _sg_notice_rc=0
+    SG_PARSE_DONE="$WORK/bootstrap-notice.done" "$PYTHON3_BIN" -I - \
+      "$BS_SUPPRESSED" "$RANGE_HEAD" "$BS_NOTICE_OUT" "$BS_NOTICE_COUNT" <<'PY' || _sg_notice_rc=$?
+import json, os, sys
+sup_p, head, out_p, count_p = sys.argv[1:5]
+rows = []
+with open(sup_p) as fh:
+    for ln in fh:
+        ln = ln.strip()
+        if ln:
+            rows.append(json.loads(ln))
+lines = []
+emitted = 0
+if rows:
+    lines.append(f"security-gate: NOTICE: bootstrap suppressed {len(rows)} finding(s) via head-supplied false-positive config; merge requires gate-config-approved: {head}")
+    for f in rows:
+        loc = f.get("file") or "(no path)"
+        if f.get("line"):
+            loc += f":{f['line']}"
+        by = f.get("suppressed_by") or "head false-positive config"
+        ident = f.get("matched_identity") or f.get("fingerprint") or f"{f.get('tool','')}/{f.get('rule','')} @ {loc}"
+        lines.append(f"security-gate: NOTICE:   suppressed {f.get('tool','')}/{f.get('rule','')} @ {loc} (via {by}) [identity: {ident}]")
+        emitted += 1
+with open(out_p, "w") as out:
+    for ln in lines:
+        out.write(ln + "\n")
+with open(count_p, "w") as out:
+    out.write(f"{len(rows)}\t{emitted}\n")
+open(os.environ["SG_PARSE_DONE"], "w").close()
+PY
+    if [ "$_sg_notice_rc" -ne 0 ] || [ ! -f "$WORK/bootstrap-notice.done" ] || [ ! -f "$BS_NOTICE_OUT" ] || [ ! -f "$BS_NOTICE_COUNT" ]; then
+      BS_NOTICE_FAILED=1
+    else
+      IFS=$'\t' read -r _sg_sup_total _sg_sup_emitted < "$BS_NOTICE_COUNT" || BS_NOTICE_FAILED=1
+      _sg_sup_lines="$(grep -c '^security-gate: NOTICE:   suppressed ' "$BS_NOTICE_OUT" 2>/dev/null || printf '0')"
+      if [ "$BS_NOTICE_FAILED" -eq 0 ] \
+         && [ -n "${_sg_sup_total:-}" ] && [ "${_sg_sup_total:-0}" -gt 0 ] \
+         && [ "$_sg_sup_total" = "${_sg_sup_emitted:-}" ] \
+         && [ "$_sg_sup_total" = "$_sg_sup_lines" ]; then
+        cat "$BS_NOTICE_OUT" || BS_NOTICE_FAILED=1
+      else
+        BS_NOTICE_FAILED=1
+      fi
+      builtin unset _sg_sup_total _sg_sup_emitted _sg_sup_lines
+    fi
+    builtin unset _sg_notice_rc
+    if [ "$BS_NOTICE_FAILED" -ne 0 ]; then
+      printf 'security-gate: bootstrap suppression NOTICE rendering failed; refusing to suppress findings without disclosure\n' >&2
+    fi
+  fi
+
+  if [ "${BS_HEAD_GL_REJECTED:-0}" -ne 0 ]; then
+    SECRETS_WORST="fail"
+  fi
+  if [ "$BS_NOTICE_FAILED" -ne 0 ]; then
+    SECRETS_WORST="fail"
+  fi
+
+  glyph() {
+    case "$1" in
+      pass) printf "✅ pass" ;;
+      warn) printf "⚠️  warn" ;;
+      fail) printf "❌ fail" ;;
+      na)   printf "➖ n/a" ;;
+    esac
+  }
+
+  OVERALL="MERGEABLE"
+  if [ "$SAST_WORST" = "warn" ] || [ "$DEPS_WORST" = "warn" ] || [ "$SECRETS_WORST" = "warn" ] || [ "$STACK_WORST" = "warn" ]; then
+    OVERALL="NEEDS CHANGES"
+  fi
+  if [ "$SAST_WORST" = "fail" ] || [ "$DEPS_WORST" = "fail" ] || [ "$SECRETS_WORST" = "fail" ] || [ "$STACK_WORST" = "fail" ]; then
+    OVERALL="BLOCKED"
+  fi
+  case "$BASELINE_STATE" in
+    complete) ;;
+    incomplete:*)
+      printf 'security-gate: bootstrap scan is incomplete (%s): every profile engine must complete before bootstrap can pass.\n' \
+        "${BASELINE_STATE#incomplete: }"
+      OVERALL="BLOCKED" ;;
+    *)
+      printf 'security-gate: bootstrap scan completeness could not be verified; refusing to pass\n'
+      OVERALL="BLOCKED" ;;
+  esac
+  apply_config_block
+
+  print_verdict "$(glyph "$SAST_WORST")" "$(glyph "$DEPS_WORST")" "$(glyph "$SECRETS_WORST")" "$OVERALL" "$(glyph "$STACK_WORST")"
+
+  if [ -s "$BS_ACTIVE" ]; then
+    printf "## Findings (bootstrap full scan)\n\n"
+    printf "_Mode:     bootstrap (no base baseline; full scan of \`%s\`)_\n\n" "${RANGE_HEAD:0:12}"
+    printf "_Range:    \`%s\`_\n\n" "$RANGE"
+    "$PYTHON3_BIN" -I - "$BS_ACTIVE" <<'PY'
+import json, sys
+with open(sys.argv[1]) as fh:
+    for ln in fh:
+        ln = ln.strip()
+        if not ln:
+            continue
+        f = json.loads(ln)
+        loc = f.get("file", "(no path)")
+        line = f.get("line")
+        if line:
+            loc += ":" + str(line)
+        print("- **" + f.get("severity", "") + "** `" + f.get("tool", "") + "/" + f.get("rule", "") + "` @ `" + loc + "` — " + f.get("message", ""))
+PY
+    printf "\n"
+  fi
+
+  case "$OVERALL" in
+    MERGEABLE)        exit 0 ;;
+    "NEEDS CHANGES")  exit 2 ;;
+    BLOCKED)          exit 1 ;;
+  esac
 fi
 
 # --- baseline completeness ------------------------------------------------
@@ -866,18 +2315,6 @@ if [ "$CHANGED_RC" -ne 0 ]; then
   exit 1
 fi
 rm -f "$CHANGED_ERR"
-
-# `-C` changes the working directory only; it does NOT override an inherited
-# GIT_DIR, so the diff above can be routed at a repository that is not
-# PROJECT_DIR. Assert the resolution landed where we intended before trusting
-# an empty result to mean "nothing changed".
-RESOLVED_TOP="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || printf '')"
-if [ -z "$RESOLVED_TOP" ] || [ "$(cd "$RESOLVED_TOP" 2>/dev/null && pwd -P)" != "$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P)" ]; then
-  printf 'security-gate: diff resolved to %s, expected %s — refusing to report a verdict\n' \
-    "${RESOLVED_TOP:-<unresolvable>}" "$PROJECT_DIR" >&2
-  print_verdict "❌ fail" "❌ fail" "❌ fail" "BLOCKED"
-  exit 1
-fi
 
 if [ ! -s "$CHANGED_LIST" ]; then
   # A range can carry secrets even when its net file diff is empty (or contains
@@ -1187,13 +2624,28 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
       printf '%s\0' "$f" >> "$WORK/semgrep.shell-scope"
     done
   fi
+  rm -rf "$WORK/semgrep.diffs"
+  mkdir -p "$WORK/semgrep.diffs"
+  : > "$WORK/semgrep.diffs.index"
+  if [ "$BASE_STATE" = scanned ] && [ -n "$GIT_BIN" ] && [ -n "$RANGE_BASE" ] && [ -n "$RANGE_HEAD" ]; then
+    _sg_di=0
+    for f in ${SCOPE_REL_FILES[@]+"${SCOPE_REL_FILES[@]}"}; do
+      _sg_di=$((_sg_di + 1))
+      _sg_df="$WORK/semgrep.diffs/$_sg_di.diff"
+      _sg_drc=0
+      "$GIT_BIN" -C "$PROJECT_DIR" --literal-pathspecs diff -U0 \
+        --no-ext-diff --no-textconv --no-color --no-renames \
+        "$RANGE_BASE..$RANGE_HEAD" -- "$f" > "$_sg_df" 2>/dev/null || _sg_drc=$?
+      printf '%s\0%s\0%s\0' "$f" "$_sg_drc" "$_sg_df" >> "$WORK/semgrep.diffs.index"
+    done
+  fi
   SG_SHELL_SCOPE="$WORK/semgrep.shell-scope" SG_PARSE_NOTICE="$WORK/semgrep.parse-notice" \
     SG_BASE_STATE="$BASE_STATE" SG_BASE_RC="$BASE_RC" SG_BASE_RAW="$BASE_RAW" \
     SG_BASE_TREE="$BASE_TREE" SG_BASE_SCOPE="$BASE_SCOPE_FILE" \
-    SG_GIT_BIN="$GIT_BIN" SG_RANGE_BASE="$RANGE_BASE" SG_RANGE_HEAD="$RANGE_HEAD" \
+    SG_DIFF_INDEX="$WORK/semgrep.diffs.index" \
     SG_PARSE_DONE="$WORK/semgrep.done" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$WORK/semgrep.scanned" "$COVERED_EXTENSIONS" "$WORK/semgrep.reason" "${SCOPE_FILES[@]}" >"$SEMGREP_OUT" 2>/dev/null <<'PY'
 from collections import Counter
-import json, os, re, subprocess, sys
+import json, os, re, sys
 raw, root = sys.argv[1], os.path.abspath(sys.argv[2])
 sev_map = {"ERROR": "high", "WARNING": "medium", "INFO": "low"}
 try:
@@ -1455,27 +2907,33 @@ def unchanged_runs(hunks, base_lines, head_lines):
         runs.append((new + 1, len(head_lines), old - new))
     return runs
 
-git_bin = os.environ.get("SG_GIT_BIN", "")
-range_base_sha = os.environ.get("SG_RANGE_BASE", "")
-range_head_sha = os.environ.get("SG_RANGE_HEAD", "")
+diff_map = {}
+diff_index_path = os.environ.get("SG_DIFF_INDEX", "")
+if diff_index_path:
+    try:
+        raw_index = open(diff_index_path, "rb").read()
+        parts = raw_index.split(b"\0")
+        for idx in range(0, len(parts) - 2, 3):
+            rel_k = os.fsdecode(parts[idx])
+            rc_v = parts[idx + 1].decode("ascii", "replace")
+            df_v = os.fsdecode(parts[idx + 2])
+            if rel_k:
+                diff_map[rel_k] = (rc_v, df_v)
+    except OSError:
+        diff_map = {}
 
 run_cache = {}
 
 def file_runs(rel):
-    if not git_bin or not range_base_sha or not range_head_sha:
+    entry = diff_map.get(rel)
+    if not entry or entry[0] != "0":
         return None
     try:
-        proc = subprocess.run(
-            [git_bin, "-C", root, "--literal-pathspecs", "diff", "-U0",
-             "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-             f"{range_base_sha}..{range_head_sha}", "--", rel],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        with open(entry[1], "rb") as fh:
+            raw_diff = fh.read()
     except OSError:
         return None
-    hunks = parse_diff_hunks(proc.stdout) if proc.returncode == 0 else None
+    hunks = parse_diff_hunks(raw_diff)
     if hunks is None:
         return None
     base_path = regular_file_under(base_root, rel)
@@ -1615,6 +3073,34 @@ bundle_parse_paths = set()
 base_parse_paths = set()
 unmatched_parse_paths = set()
 types = set()
+diagnostics = set()
+
+def diagnostic_display_paths(err_obj, raw_kind):
+    candidates = []
+    if isinstance(err_obj, dict):
+        p = err_obj.get("path")
+        if isinstance(p, str) and p and "\0" not in p:
+            candidates.append(p)
+        spans = err_obj.get("spans")
+        if isinstance(spans, list):
+            for sp in spans:
+                if isinstance(sp, dict):
+                    for k in ("path", "file"):
+                        sp_p = sp.get(k)
+                        if isinstance(sp_p, str) and sp_p and "\0" not in sp_p:
+                            candidates.append(sp_p)
+    if isinstance(raw_kind, list) and len(raw_kind) == 2 and isinstance(raw_kind[1], list):
+        for sp in raw_kind[1]:
+            if isinstance(sp, dict):
+                for k in ("path", "file"):
+                    sp_p = sp.get(k)
+                    if isinstance(sp_p, str) and sp_p and "\0" not in sp_p:
+                        candidates.append(sp_p)
+    out = set()
+    for c in candidates:
+        abs_p = os.path.abspath(os.path.join(root, c))
+        out.add(json.dumps(os.path.relpath(abs_p, root)))
+    return sorted(out)
 def error_in_shell_scope(err_path, raw_kind):
     if not shell_scope:
         return False
@@ -1681,7 +3167,13 @@ for error in data.get("errors", []):
                 base_parse_paths.add(parsed[0])
                 continue
             unmatched_parse_paths.add(parsed[0])
-    types.add(kind[:64] or "unknown")
+    kind = kind[:64] if kind and kind.isprintable() else "unknown"
+    types.add(kind)
+    err_disp_paths = diagnostic_display_paths(error, raw_kind)
+    if err_disp_paths:
+        diagnostics.update(f"{kind} at {dp}" for dp in err_disp_paths)
+    elif kind == "Timeout":
+        diagnostics.add(f"{kind} (path unavailable)")
 notices = []
 if base_unavailable:
     notices.append("semgrep: base comparison unavailable; pre-existing findings not filtered\n")
@@ -1699,6 +3191,7 @@ if notices:
         fh.writelines(notices)
 if types:
     reasons.append("JSON errors non-empty (" + ", ".join(sorted(types)) + ")")
+    reasons.extend(sorted(diagnostics))
 for path in missing:
     reasons.append("target not scanned: " + json.dumps(path, ensure_ascii=False))
 open(__import__("os").environ["SG_PARSE_DONE"], "w").close()

@@ -13,6 +13,8 @@ from .diff import run_diff, warn_only_verdict
 from .fleet import run_fleet
 from .manifest import verify_manifest
 from .models import Status
+from .readiness import check_readiness
+from .telemetry import generate_decision_sheet
 
 DEFAULT_TRIAGE_PROMPT = Path(__file__).resolve().parents[3] / "prompts" / "triage.md"
 DIFF_BASE = (
@@ -49,6 +51,8 @@ def parser() -> argparse.ArgumentParser:
     baseline = commands.add_parser("baseline")
     _common_scan_arguments(baseline)
     baseline.add_argument("--baseline", type=Path)
+    baseline.add_argument("--alias", action="append", default=[])
+    baseline.add_argument("--check-agent-readiness", action="store_true")
 
     diff = commands.add_parser("diff")
     _common_scan_arguments(diff)
@@ -67,13 +71,22 @@ def parser() -> argparse.ArgumentParser:
     deep.add_argument("--timeout", type=float, default=120)
     fleet = commands.add_parser("fleet")
     fleet.add_argument("--targets", type=Path, required=True)
-    fleet.add_argument("--registry", type=Path, required=True)
-    fleet.add_argument("--blacklist", type=Path, required=True)
+    fleet.add_argument("--registry", type=Path)
+    fleet.add_argument("--blacklist", type=Path)
+    fleet.add_argument("--v2-roster", action="store_true")
     fleet.add_argument("--output", type=Path, required=True)
     fleet.add_argument("--previous-root", type=Path)
     fleet.add_argument("--timeout", type=float, default=30)
     fleet.add_argument("--html-fixture-dir", type=Path)
     fleet.add_argument("--scanner-fixture-dir", type=Path)
+
+    readiness = commands.add_parser("readiness")
+    readiness.add_argument("--manifest", type=Path, required=True)
+    readiness.add_argument("--expected-release", default="")
+
+    telemetry_cmd = commands.add_parser("telemetry-report")
+    telemetry_cmd.add_argument("--db", type=Path, required=True)
+    telemetry_cmd.add_argument("--output", type=Path, required=True)
 
     verify = commands.add_parser("verify-manifest")
     verify.add_argument("manifest", type=Path)
@@ -147,7 +160,28 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 0
+        if args.command == "readiness":
+            report = check_readiness(
+                args.manifest, expected_release=args.expected_release
+            )
+            print(json.dumps(report.as_dict(), indent=2))
+            return 0 if report.ready else 2
+        if args.command == "telemetry-report":
+            summary = generate_decision_sheet(args.db, args.output)
+            print(
+                json.dumps(
+                    {
+                        "sites": len(summary["sites"]),
+                        "output": str(args.output),
+                    }
+                )
+            )
+            return 0
         if args.command == "fleet":
+            if not args.v2_roster and (args.registry is None or args.blacklist is None):
+                parser().error(
+                    "--registry and --blacklist are required for v1 fleet runs"
+                )
             output = run_fleet(
                 targets_path=args.targets,
                 registry_path=args.registry,
@@ -157,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=args.timeout,
                 html_fixture_dir=args.html_fixture_dir,
                 scanner_fixture_dir=args.scanner_fixture_dir,
+                v2_roster=args.v2_roster,
             )
             print(json.dumps({"status": output["status"], "output": str(args.output)}))
             return 0 if output["status"] == Status.PASS.value else 2
@@ -178,7 +213,12 @@ def main(argv: list[str] | None = None) -> int:
             "triage_timeout": args.triage_timeout,
         }
         if args.command == "baseline":
-            result = run_baseline(**common, previous_baseline=args.baseline)
+            result = run_baseline(
+                **common,
+                previous_baseline=args.baseline,
+                aliases=tuple(args.alias),
+                check_agent_readiness=args.check_agent_readiness,
+            )
             print(
                 json.dumps(
                     {

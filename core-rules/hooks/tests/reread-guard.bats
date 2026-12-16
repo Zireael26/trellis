@@ -722,3 +722,52 @@ run_guard_with_home() {
     [ ! -s "$STATE_DIR/$KEY.reads.tsv" ]
   done
 }
+
+@test "R2 J1: Claude Read explicit envelope/structured failures earn no credit while literal read bodies do" {
+  set_turn_epoch 1000
+  local f="$PROJECT_DIR/j1-claude.py"
+  printf 'Error: literal source line\n' > "$f"
+
+  # Exhaust warn budget (2 warns).
+  run_guard "$f"; [ "$status" -eq 0 ]; [[ "$output" != *deny* ]]
+  run_guard "$f"; [ "$status" -eq 0 ]; [[ "$output" != *deny* ]]
+
+  # Explicit structured and envelope failures on Read MUST NOT earn credit.
+  local payload
+  for payload in \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},tool_response:{success:false}}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},tool_response:{is_error:true}}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},tool_response:{}}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},tool_response:false}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},success:false,tool_response:{ok:true}}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},error:"denied",tool_response:{is_error:false}}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Edit",tool_input:{file_path:$f},success:false,tool_response:{ok:true}}')" \
+    "$(jq -nc --arg tp "$TP" --arg f "$f" '{transcript_path:$tp,tool_name:"Edit",tool_input:{file_path:$f},error:"denied",tool_response:{is_error:false}}')"; do
+    run_with_stderr "$TRACK" "$payload"
+    [ "$status" -eq 0 ]
+  done
+
+  # Subsequent guarded edit at exhausted budget MUST still be denied.
+  run_guard "$f"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *deny* ]] || { echo "failed Claude Read earned credit at exhausted budget: $output"; false; }
+
+  # Successful Read whose literal string body contains error-like text MUST earn credit.
+  run_with_stderr "$TRACK" "$(jq -nc --arg tp "$TP" --arg f "$f" \
+    '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},tool_response:"Error: literal source line\nFile does not exist\nString to replace not found\n"}')"
+  [ "$status" -eq 0 ]
+  run_guard "$f"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$stderr" ]
+
+  # Successful structured Read object with error-like source text also earns credit.
+  rm -f "$STATE_DIR/$KEY.reads.tsv"
+  run_with_stderr "$TRACK" "$(jq -nc --arg tp "$TP" --arg f "$f" \
+    '{transcript_path:$tp,tool_name:"Read",tool_input:{file_path:$f},tool_response:{type:"text",file:{filePath:$f,content:"Error: literal source line\n"}}}')"
+  [ "$status" -eq 0 ]
+  run_guard "$f"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$stderr" ]
+}

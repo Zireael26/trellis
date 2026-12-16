@@ -271,6 +271,7 @@ printf '%s\n' "\$*" >> "$SANDBOX/gate-calls.log"
 cat <<OUT
 ## process-gate verdict (mode=$mode)
 
+PR hygiene:        pass
 Secrets:           pass
 Bypass markers:    pass
 Tests & coverage:  pass — full
@@ -278,6 +279,7 @@ Docs discipline:   pass
 Stack profile:     n/a
 Security (diff):   pass
 Anti-slop:         n/a
+Review:            pass
 
 Overall: $overall
 

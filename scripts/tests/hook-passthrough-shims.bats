@@ -635,3 +635,28 @@ commit_msg_file() {
   _attachment_hooks_file_matches "$MANAGED/commit-msg" "$(_attachment_hooks_passthrough_shim_body commit-msg)" 700
   _attachment_hooks_state_owned_matches_data "$HOME_FIX" "$owner"
 }
+
+@test "cross-release commit-msg check shim delegates to target payload and passes non-strict detach" {
+  local other_payload other_recorded other_default current_recorded
+  prepare_managed_with_shims
+  other_payload="$HOME_FIX/prev-release/payload"
+  mkdir -p "$other_payload/scripts/lib"
+  sed 's/warning: header is/header is/' "$REPO_ROOT/scripts/lib/attachment.sh" > "$other_payload/scripts/lib/attachment.sh"
+  chmod 644 "$other_payload/scripts/lib/attachment.sh"
+  other_recorded="$(_attachment_hooks_shim_body_for commit-msg .previous-hooks "$other_payload")"
+  other_default="$(_attachment_hooks_shim_body_for commit-msg "" "$other_payload")"
+  current_recorded="$(_attachment_hooks_passthrough_shim_body commit-msg)"
+  [ "$other_recorded" != "$current_recorded" ]
+  printf '%s\n' "$other_recorded" | grep -Fq 'header is'
+  printf '%s\n' "$other_default" | grep -Fq 'trellis-managed-passthrough-default: commit-msg'
+
+  # Strict verification against other_payload accepts its commit-msg check shim and rejects the current release's.
+  printf '%s\n' "$other_recorded" > "$MANAGED/commit-msg"
+  chmod 700 "$MANAGED/commit-msg"
+  _attachment_hooks_verify_passthrough_shims "$MANAGED" "$PROJECT" ".previous-hooks" "$other_payload"
+  _attachment_hooks_present_shims_match "$MANAGED" "$other_payload"
+  printf '%s\n' "$current_recorded" > "$MANAGED/commit-msg"
+  chmod 700 "$MANAGED/commit-msg"
+  run _attachment_hooks_verify_passthrough_shims "$MANAGED" "$PROJECT" ".previous-hooks" "$other_payload"
+  [ "$status" -eq 3 ]
+}

@@ -89,11 +89,11 @@ CLEAN_TS=$'export const two: number = 2;\n'
   [[ "$output" != *"ts-as-any"* ]] || { echo "$output"; false; }
 }
 
-@test "posture advisory + slop: warns, names file:line and pattern, exits 0" {
+@test "posture advisory + slop: emits notice, names file:line and pattern, exits 0" {
   posture advisory
   commit_and_check "src/slop.ts" "$SLOP_TS"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"src/slop.ts:1 — ts-as-any"* ]] || { echo "$output"; false; }
   [[ "$output" == *"posture=advisory"* ]] || { echo "$output"; false; }
 }
@@ -160,38 +160,38 @@ CLEAN_TS=$'export const two: number = 2;\n'
   [[ "$output" == pass* ]] || { echo "$output"; false; }
 }
 
-@test "malformed posture value: treated as advisory, warn names the bad value, rc 0" {
+@test "malformed posture value: treated as advisory, notice names the bad value, rc 0" {
   posture strict
   commit_and_check "src/slop.ts" "$SLOP_TS"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *'posture "strict" is not one of off|advisory|enforced'* ]] || { echo "$output"; false; }
   [[ "$output" == *"treated as advisory"* ]] || { echo "$output"; false; }
   # Fail-open, not fail-closed: a typo must not block the branch.
   [[ "$output" == *"posture=advisory"* ]] || { echo "$output"; false; }
 }
 
-@test "malformed posture type (number): warn names the type, rc 0" {
+@test "malformed posture type (number): notice names the type, rc 0" {
   set_trellis '{"gate_profiles":{"anti_slop":{"posture":3}}}'
   commit_and_check "src/slop.ts" "$SLOP_TS"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"posture is a number, not a string"* ]] || { echo "$output"; false; }
 }
 
-@test "malformed anti_slop node (string, not object): warn names it, rc 0" {
+@test "malformed anti_slop node (string, not object): notice names it, rc 0" {
   set_trellis '{"gate_profiles":{"anti_slop":"advisory"}}'
   commit_and_check "src/slop.ts" "$SLOP_TS"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"gate_profiles.anti_slop is not an object"* ]] || { echo "$output"; false; }
 }
 
-@test "unparseable .trellis.json: warn names it, treated as advisory, rc 0" {
+@test "unparseable .trellis.json: notice names it, treated as advisory, rc 0" {
   set_trellis '{ this is not json'
   commit_and_check "src/slop.ts" "$SLOP_TS"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"not parseable JSON"* ]] || { echo "$output"; false; }
   [[ "$output" == *"ts-as-any"* ]] || { echo "$output"; false; }
 }
@@ -255,7 +255,7 @@ CLEAN_TS=$'export const two: number = 2;\n'
   )
   run bash -c "cd '$PROJECT_DIR' && '$SCRIPT' --range=HEAD~1..HEAD"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"src/moved.ts:1 — ts-as-any"* ]] || { echo "$output"; false; }
   # The deletion side is not re-reported against the old file.
   [[ "$output" != *"src/app.ts"* ]] || { echo "$output"; false; }
@@ -351,7 +351,7 @@ linter_free_path() {
   ! PATH="$tools" command -v mypy
   run bash -c "cd '$PROJECT_DIR' && PATH='$tools' '$SCRIPT' --range=HEAD~1..HEAD"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"detection:"*"py=patterns"* ]] || { echo "$output"; false; }
   [[ "$output" == *"app/client.py:4 — py-any-annotation"* ]] || { echo "$output"; false; }
 }
@@ -769,7 +769,7 @@ libless_skill_dir() {
   )
   run bash -c "cd '$PROJECT_DIR' && '$LIBLESS/scripts/check-slop.sh' --range=HEAD~1..HEAD"
   [ "$status" -eq 0 ]
-  [[ "$output" == warn* ]] || { echo "$output"; false; }
+  [[ "$output" == notice* ]] || { echo "$output"; false; }
   [[ "$output" == *"slop-patterns.sh not found"* ]] || { echo "$output"; false; }
   rm -rf "$LIBLESS"
 }
@@ -838,7 +838,7 @@ run_all() {
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range=HEAD~1..HEAD"
 }
 
-@test "run-all: advisory findings render the Anti-slop row as warn -> NEEDS CHANGES, never BLOCKED" {
+@test "run-all: advisory findings render the Anti-slop row as notice -> MERGEABLE (exit 0), with Findings" {
   stub_skill_dir
   posture advisory
   (
@@ -848,11 +848,13 @@ run_all() {
     git commit -q -m "slop"
   )
   run_all
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Anti-slop:"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Anti-slop:"*"notice"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
   [[ "$output" != *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
   # The findings section carries the anchor, not just the row glyph.
+  [[ "$output" == *"## Findings"* ]] || { echo "$output"; false; }
   [[ "$output" == *"src/slop.ts:1 — ts-as-any"* ]] || { echo "$output"; false; }
   rm -rf "$STUB"
 }

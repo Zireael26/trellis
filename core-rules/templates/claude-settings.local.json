@@ -133,22 +133,6 @@
             "onFailure": "block"
           }
         ]
-      },
-      {
-        "matcher": "Write|Edit|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/env",
-            "args": [
-              "TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime",
-              "${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/post-edit-verify.sh"
-            ],
-            "async": true,
-            "timeout": 120,
-            "statusMessage": "Formatting edit..."
-          }
-        ]
       }
     ],
     "SessionStart": [

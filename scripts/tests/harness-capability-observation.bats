@@ -19,7 +19,9 @@ _claims() {
   for harness in "$@"; do
     expected="${expected}${expected:+$'\n'}harness-capability: $harness installation=$installation; native-loaded=unknown; native-exercised=unknown"
     if [ "$harness" = pi ]; then
-      expected="$expected"$'\n''harness-capability: pi hard Stop=unsupported; settled/post-action=advisory; portable post-compaction recovery=unsupported'
+      expected="$expected"$'\n''harness-capability: pi hard Stop=unsupported (completion uses agent_before_settle refusal/continuation via .pi/extensions/trellis.ts); settled/post-action=advisory; portable post-compaction recovery=unsupported'
+    elif [ "$harness" = antigravity ]; then
+      expected="$expected"$'\n''harness-capability: antigravity hooks=.agents/hooks.json (SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop); PreCompact=unsupported; personal ~/.gemini/antigravity/skills overrides workspace .agents/skills on name collision'
     fi
   done
   [ "$status" -eq "$HC_INFO" ] || return 1
@@ -41,15 +43,15 @@ PY
 
 @test "each selected single harness reports verified installation but unknown native outcomes" {
   local harness
-  for harness in claude codex pi; do
+  for harness in claude codex pi antigravity; do
     run _observe "[\"$harness\"]" true attached true
     _claims verified "$harness"
   done
 }
 
 @test "mixed selections are bounded to selected harnesses including fixed Pi limitations" {
-  run _observe '["claude","codex","pi"]' true attached true
-  _claims verified claude codex pi
+  run _observe '["claude","codex","pi","antigravity"]' true attached true
+  _claims verified claude codex pi antigravity
   run _observe '["pi","claude"]' true attached true
   _claims verified pi claude
 }
@@ -98,7 +100,7 @@ text = Path(sys.argv[1]).read_text()
 old, new = {
     'native': ('native-loaded=unknown; native-exercised=unknown', 'native-loaded=enforced; native-exercised=enforced'),
     'installation': ('local installation=unverified harness', 'local installation=verified harness'),
-    'pi': ('pi hard Stop=unsupported;', 'pi hard Stop=enforced;'),
+    'pi': ('pi hard Stop=unsupported (completion uses agent_before_settle refusal/continuation via .pi/extensions/trellis.ts);', 'pi hard Stop=enforced;'),
 }[sys.argv[3]]
 assert text.count(old) == 1
 Path(sys.argv[2]).write_text(text.replace(old, new))
@@ -112,4 +114,39 @@ PY
       return 1
     fi
   done
+}
+
+@test "hc_harness_reload_and_trust reports per-harness reload steps and trust status and doctor wires it" {
+  local proj="$BATS_TEST_TMPDIR/proj" cfg="$BATS_TEST_TMPDIR/codex.toml"
+  mkdir -p "$proj"
+  run bash -c '. "$1"; hc_harness_reload_and_trust "$2" "$3" "$4"' \
+    bash "$LIBRARY" '["claude","codex","pi","antigravity"]' "$proj" "$cfg"
+  [ "$status" -eq "$HC_INFO" ] || { echo "status=$status output=$output"; return 1; }
+  [[ "$output" == *"harness-reload: claude"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"/hooks"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"harness-reload: codex"*"codex resume"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"project-trust=unknown"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"hook-trust=unverified"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"harness-reload: pi"*"/reload"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"harness-reload: antigravity"*"/hooks"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *enforced* ]] || { echo "$output"; return 1; }
+
+  # Explicit Codex config.toml project trust + hooks intent are observed honestly.
+  printf '[features]\nhooks = true\n\n[projects."%s"]\ntrust_level = "trusted"\n' "$proj" > "$cfg"
+  run bash -c '. "$1"; hc_harness_reload_and_trust "$2" "$3" "$4"' \
+    bash "$LIBRARY" '["codex"]' "$proj" "$cfg"
+  [ "$status" -eq "$HC_INFO" ] || { echo "status=$status output=$output"; return 1; }
+  [[ "$output" == *"project-trust=trusted"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"hooks-feature=true"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"hook-trust=unverified"* ]] || { echo "$output"; return 1; }
+
+  # Explicit untrusted project or hooks = false escalates to WARN without claiming enforcement.
+  printf '[features]\nhooks = false\n\n[projects."%s"]\ntrust_level = "untrusted"\n' "$proj" > "$cfg"
+  run bash -c '. "$1"; hc_harness_reload_and_trust "$2" "$3" "$4"' \
+    bash "$LIBRARY" '["codex"]' "$proj" "$cfg"
+  [ "$status" -eq "$HC_WARN" ] || { echo "status=$status output=$output"; return 1; }
+  [[ "$output" == *"project-trust=untrusted"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"hooks-feature=false"* ]] || { echo "$output"; return 1; }
+
+  grep -Fq "run_check '  ' hc_harness_reload_and_trust \"\$harnesses\" \"\$root\" || true" "$SOURCE/scripts/doctor.sh"
 }

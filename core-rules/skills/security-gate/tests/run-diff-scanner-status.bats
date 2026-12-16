@@ -2112,7 +2112,7 @@ commit_demo_pair() {
   cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
   run_diff
   assert_mergeable
-  [[ "$output" == *"1 finding(s) also present at base"* ]]
+  [[ "$output" == *"1 finding(s) also present at base"* ]] || false
   stub_hunk_diff
   run_diff HUNK_FAIL_MODE=error
   assert_demo_blocked
@@ -2141,7 +2141,7 @@ commit_demo_pair() {
   printf '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":["PartialParsing",[%s]],"spans":[%s]}]}\n' "$span" "$span" > "$TEST_ROOT/semgrep.json"
   run_diff
   assert_mergeable
-  [[ "$output" == *"pre-existing parser gap"* ]]
+  [[ "$output" == *"pre-existing parser gap"* ]] || false
   # A different interval on that same unchanged line is still a new gap.
   printf '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"PartialParsing","spans":[%s]}]}\n' "$other" > "$TEST_ROOT/semgrep.json"
   run_diff
@@ -2183,4 +2183,18 @@ commit_demo_pair() {
   printf '%s\n' '{"results":[],"paths":{"scanned":["changed.ts"]},"errors":[{"type":"Syntax error","path":"changed.ts","spans":[{"start":{"line":1},"end":{"line":3}}]}]}' > "$TEST_ROOT/semgrep.json"
   run_diff
   assert_parse_gap_blocked 'Syntax error'
+}
+
+@test "semgrep Timeout error prints the timed-out file paths" {
+  mkdir -p "$PROJECT/src"
+  printf 'export const a = 1;\n' > "$PROJECT/src/slow-one.ts"
+  printf 'export const b = 2;\n' > "$PROJECT/src/slow-two.ts"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "add slow files"
+  printf '{"results":[],"errors":[{"type":"Timeout","path":"src/slow-one.ts"},{"type":"Timeout","path":"%s/src/slow-two.ts"}],"paths":{"scanned":["src/slow-one.ts","src/slow-two.ts"]}}\n' "$PROJECT" > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_blocked semgrep SAST
+  [[ "$output" == *"JSON errors non-empty (Timeout)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Timeout at "src/slow-one.ts"'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Timeout at "src/slow-two.ts"'* ]] || { echo "$output"; false; }
 }

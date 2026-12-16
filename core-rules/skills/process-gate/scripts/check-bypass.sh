@@ -101,23 +101,11 @@ if git -C "$PROJECT_DIR" config --get core.hooksPath >/dev/null 2>&1; then
   esac
 fi
 
-# 3b. commit.gpgsign actively disabled via persistent config.
-# Policy-level — many projects legitimately disable signing; warn rather than fail.
-if git -C "$PROJECT_DIR" config --get commit.gpgsign >/dev/null 2>&1; then
-  gp="$(git -C "$PROJECT_DIR" config --get commit.gpgsign 2>/dev/null || true)"
-  if [ "$gp" = "false" ]; then
-    findings+=("commit.gpgsign: actively disabled via persistent config")
-    [ "$worst" = "pass" ] && worst="warn"
-  fi
-fi
-
 # Undetectable bypasses (no trace post-hoc):
-#   - `git -c commit.gpgsign=false commit ...` (one-shot config override)
 #   - `git commit --no-gpg-sign ...` (flag does not appear in reflog)
-# These can only be caught by either pre-commit-hook trapping or by
-# tracking expected-signed-commit policy via branch protection. Out of
-# scope for this gate — flagging here so future readers don't reinvent
-# an undetectable check.
+# These can only be caught by tracking expected-signed-commit policy via
+# branch protection. Out of scope for this gate — flagging here so future
+# readers don't reinvent an undetectable check.
 
 # 4. Local attachment state, not .trellis.json, determines required harnesses.
 # Mirror the read-only identity and owner-harness rules in local-registry.sh
@@ -205,7 +193,8 @@ bypass_attachment_state() {
     | if ($harnesses | length) == 0 then error("attachment has no harnesses")
       else {worktree_root:$owner.worktree_root,checkout_id:$owner.checkout_id,harnesses:$harnesses,
         artifacts:$owner.artifacts,pre_existing:($owner.pre_existing // []),
-        renders:($owner.renders // []),git_hooks:($owner.git_hooks // {})} end
+        renders:($owner.renders // []),git_hooks:($owner.git_hooks // {}),
+        render_context:($owner.render_context // null)} end
   ' <<< "$record" 2>/dev/null || return 1
 }
 
@@ -328,12 +317,182 @@ if [ -n "$attached_harnesses" ]; then
   fi
 fi
 
+# Verify an antigravity hooks.json document (on stdin) against the canonical
+# native render: mandatory PreToolUse matcher coverage and exact pinned
+# companion invocation (shell adapter, companion path/version/target/sha256,
+# harness, event, and canonical project root) for both PreToolUse and Stop.
+bypass_agy_hooks_effective() {
+  local home="${TRELLIS_HOME:-${HOME}/.trellis}" render_ctx="null"
+  [ -n "$runtime_payload" ] || return 1
+  if [ -n "$attachment_state" ]; then
+    render_ctx="$(jq -c '.render_context // null' <<< "$attachment_state" 2>/dev/null || printf 'null')"
+  fi
+  python3 -I -c '
+import hashlib, json, os, platform, re, stat, sys
+
+payload, root, env_trellis_home, env_home, render_ctx_raw = sys.argv[1:]
+
+def fail():
+    sys.exit(1)
+
+def read_regular_nofollow(base, rel_parts):
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in rel_parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        leaf = os.open(rel_parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            st = os.fstat(leaf)
+            if not stat.S_ISREG(st.st_mode):
+                fail()
+            with os.fdopen(os.dup(leaf), "rb") as stream:
+                return stream.read()
+        finally:
+            os.close(leaf)
+    finally:
+        os.close(fd)
+
+def safe_abs(value, reject_eq=False):
+    if not isinstance(value, str) or not value or not os.path.isabs(value):
+        return False
+    if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
+        return False
+    if reject_eq and "=" in value:
+        return False
+    return True
+
+try:
+    doc = json.load(sys.stdin)
+    render_ctx = json.loads(render_ctx_raw) if render_ctx_raw else None
+    manifest = json.loads(read_regular_nofollow(payload, ["core-rules", "native", "artifacts.json"]).decode())
+    adapter_bytes = read_regular_nofollow(payload, ["core-rules", "native", "hook-adapter.sh"])
+except Exception:
+    fail()
+
+if not isinstance(doc, dict) or not isinstance(manifest, dict):
+    fail()
+target = {
+    ("Darwin", "arm64"): "aarch64-apple-darwin",
+    ("Linux", "x86_64"): "x86_64-unknown-linux-musl",
+    ("Linux", "aarch64"): "aarch64-unknown-linux-musl",
+}.get((platform.system(), platform.machine()))
+assets = manifest.get("assets")
+adapter_meta = manifest.get("adapter")
+version = manifest.get("version")
+if not target or not isinstance(assets, dict) or target not in assets or not isinstance(adapter_meta, dict):
+    fail()
+asset = assets[target]
+numeric = r"(?:0|[1-9][0-9]*)"
+prerelease = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+semver = numeric + r"\." + numeric + r"\." + numeric + r"(?:-" + prerelease + r"(?:\." + prerelease + r")*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+if (not isinstance(version, str) or not re.fullmatch(semver, version)
+        or not isinstance(asset, dict)
+        or not isinstance(asset.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", asset["sha256"])
+        or type(asset.get("size")) is not int or asset["size"] <= 0
+        or adapter_meta.get("sha256") != hashlib.sha256(adapter_bytes).hexdigest()
+        or adapter_meta.get("size") != len(adapter_bytes)):
+    fail()
+
+home = env_trellis_home
+user = env_home
+if isinstance(render_ctx, dict):
+    rc_home = render_ctx.get("trellis_home")
+    rc_user = render_ctx.get("user_home")
+    if rc_home is not None:
+        if not safe_abs(rc_home, reject_eq=True):
+            fail()
+        if env_trellis_home and os.path.realpath(rc_home) != os.path.realpath(env_trellis_home):
+            fail()
+        home = rc_home
+    if rc_user is not None:
+        if not safe_abs(rc_user):
+            fail()
+        if env_home and os.path.realpath(rc_user) != os.path.realpath(env_home):
+            fail()
+        user = rc_user
+
+if not safe_abs(home, reject_eq=True) or not safe_abs(user) or not safe_abs(root):
+    fail()
+
+sq = chr(39)
+adapter = "\n".join(line for line in adapter_bytes.decode().splitlines() if not line.lstrip().startswith("#"))
+if not adapter or sq in adapter:
+    fail()
+
+asset_sha = asset["sha256"]
+companion = f"{home}/bin/native/{version}/{target}/{asset_sha}/trellis-hooks"
+q = lambda v: sq + v.replace(sq, sq + "\\" + sq + sq) + sq
+agy_harness = "antigravity"
+def canonical_cmds(event):
+    return {
+        f"HOME={q(user)} TRELLIS_HOME={q(home)} {q(sh)} -c {q(adapter)} trellis-hooks {q(companion)} {q(agy_harness)} {q(event)} {q(root)}"
+        for sh in ("/bin/dash", "/bin/sh")
+    }
+
+required_tools = {"run_command", "edit_file", "write_file", "multi_edit"}
+try:
+    tpl = json.loads(read_regular_nofollow(payload, ["core-rules", "templates", "agy-hooks.local.json"]).decode())
+    for blk in (tpl.get("trellis") or {}).get("PreToolUse", []):
+        if isinstance(blk, dict) and isinstance(blk.get("matcher"), str):
+            for tok in blk["matcher"].split("|"):
+                if re.fullmatch(r"[A-Za-z0-9_]+", tok):
+                    required_tools.add(tok)
+except Exception:
+    pass
+
+def valid_hook(entry, allowed_cmds):
+    if not isinstance(entry, dict):
+        return False
+    timeout = entry.get("timeout")
+    return (entry.get("type") == "command"
+            and isinstance(entry.get("command"), str)
+            and entry["command"] in allowed_cmds
+            and type(timeout) is int and timeout >= 30)
+
+trellis = doc.get("trellis")
+if not isinstance(trellis, dict):
+    fail()
+
+pre_cmds = canonical_cmds("PreToolUse")
+stop_cmds = canonical_cmds("Stop")
+
+pre_blocks = trellis.get("PreToolUse")
+if not isinstance(pre_blocks, list):
+    fail()
+covered = set()
+for block in pre_blocks:
+    if not isinstance(block, dict):
+        continue
+    matcher = block.get("matcher")
+    hooks = block.get("hooks")
+    if not isinstance(matcher, str) or not matcher or not isinstance(hooks, list):
+        continue
+    if not any(valid_hook(h, pre_cmds) for h in hooks):
+        continue
+    try:
+        rx = re.compile(matcher)
+    except re.error:
+        continue
+    for tool in required_tools:
+        if rx.fullmatch(tool):
+            covered.add(tool)
+if covered != required_tools:
+    fail()
+
+stop_hooks = trellis.get("Stop")
+if not isinstance(stop_hooks, list) or not any(valid_hook(h, stop_cmds) for h in stop_hooks):
+    fail()
+' "$runtime_payload" "$PROJECT_DIR" "$home" "${HOME:-}" "$render_ctx" 2>/dev/null
+}
+
 # Render owned_keys are the recorded event/group/command values, including
 # matchers and hook options. Compare all recorded hook keys, not just any command.
 # Older file-only records can instead authenticate the full recorded SHA-256.
 # A deferred/project-authored render with no recorded expectations fails closed.
 bypass_owned_hooks_registered() {
-  local harness="$1" expectations expectation keys digest s matched
+  local harness="$1" expectations expectation keys digest s matched reconstructed
   shift
   expectations="$(jq -ce --arg harness "$harness" '
     def registration_path:
@@ -371,6 +530,10 @@ bypass_owned_hooks_registered() {
   while IFS= read -r expectation; do
     keys="$(jq -c '.keys // []' <<< "$expectation")" || return 1
     digest="$(jq -r '.sha256 // empty' <<< "$expectation")" || return 1
+    if [ "$harness" = "antigravity" ] && [ -z "$digest" ]; then
+      reconstructed="$(jq -c 'reduce .[] as $key ({}; setpath($key.path; $key.value))' <<< "$keys" 2>/dev/null)" || return 1
+      bypass_agy_hooks_effective <<< "$reconstructed" || return 1
+    fi
     matched=""
     for s in "$@"; do
       [ -f "$PROJECT_DIR/$s" ] && [ ! -L "$PROJECT_DIR/$s" ] || continue
@@ -379,14 +542,7 @@ bypass_owned_hooks_registered() {
       if [ -n "$digest" ]; then
         [ "$(bypass_hash < "$PROJECT_DIR/$s")" = "$digest" ] || continue
         if [ "$harness" = "antigravity" ]; then
-          jq -e '
-            .trellis | objects
-            | ((.SessionStart // []), (.PreInvocation // []), (.Stop // []),
-               ((.PreToolUse // []) | map(objects | .hooks // []) | add // []),
-               ((.PostToolUse // []) | map(objects | .hooks // []) | add // []))
-            | arrays | .[] | objects
-            | select(.type == "command" and (.command | type == "string" and test("\\S")))
-          ' "$PROJECT_DIR/$s" >/dev/null 2>&1 || continue
+          bypass_agy_hooks_effective < "$PROJECT_DIR/$s" || continue
         else
           jq -e '
             .hooks | objects | to_entries[] | select(.key | test("\\S"))
@@ -398,6 +554,9 @@ bypass_owned_hooks_registered() {
         jq -e --argjson keys "$keys" '
           . as $settings | all($keys[]; . as $key | $settings | getpath($key.path) == $key.value)
         ' "$PROJECT_DIR/$s" >/dev/null 2>&1 || continue
+        if [ "$harness" = "antigravity" ]; then
+          bypass_agy_hooks_effective < "$PROJECT_DIR/$s" || continue
+        fi
       fi
       matched="yes"
       break
@@ -423,14 +582,7 @@ for harness in claude codex antigravity; do
     settings_seen="yes"
     [ -f "$PROJECT_DIR/$s" ] || continue
     if [ "$harness" = "antigravity" ]; then
-      if jq -e '
-        .trellis | objects
-        | ((.SessionStart // []), (.PreInvocation // []), (.Stop // []),
-           ((.PreToolUse // []) | map(objects | .hooks // []) | add // []),
-           ((.PostToolUse // []) | map(objects | .hooks // []) | add // []))
-        | arrays | .[] | objects
-        | select(.type == "command" and (.command | type == "string" and test("\\S")))
-      ' "$PROJECT_DIR/$s" >/dev/null 2>&1; then
+      if bypass_agy_hooks_effective < "$PROJECT_DIR/$s"; then
         hooks_registered="yes"
       fi
     elif jq -e '

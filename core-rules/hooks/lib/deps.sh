@@ -420,6 +420,7 @@ _se_unmasked_index() { _se_load_heavy || exit 70; _se_unmasked_index "$@"; }
 _se_flagged_changed_files() { _se_load_heavy || exit 70; _se_flagged_changed_files "$@"; }
 _se_flagged_changed_lines() { _se_load_heavy || exit 70; _se_flagged_changed_lines "$@"; }
 _se_tree_fingerprint() { _se_load_heavy || exit 70; _se_tree_fingerprint "$@"; }
+_se_ui_presentation_fingerprint() { _se_load_heavy || exit 70; _se_ui_presentation_fingerprint "$@"; }
 _se_lv_range_files() { _se_load_heavy || exit 70; _se_lv_range_files "$@"; }
 _se_nul_lines() { _se_load_heavy || exit 70; _se_nul_lines "$@"; }
 _se_stat_lines() { _se_load_heavy || exit 70; _se_stat_lines "$@"; }
@@ -441,10 +442,21 @@ _se_find_js_linter() { _se_load_heavy || exit 70; _se_find_js_linter "$@"; }
 _se_last_verified_file() { _se_load_heavy || exit 70; _se_last_verified_file "$@"; }
 _se_last_verified_match() { _se_load_heavy || exit 70; _se_last_verified_match "$@"; }
 _se_last_verified_read() { _se_load_heavy || exit 70; _se_last_verified_read "$@"; }
+_se_reconcile_lv_head_obligation() { _se_load_heavy || exit 70; _se_reconcile_lv_head_obligation "$@"; }
 _se_last_verified_write() { _se_load_heavy || exit 70; _se_last_verified_write "$@"; }
 _se_last_verified_put() { _se_load_heavy || exit 70; _se_last_verified_put "$@"; }
+_se_deferred_head_file() { _se_load_heavy || exit 70; _se_deferred_head_file "$@"; }
+_se_deferred_head_put() { _se_load_heavy || exit 70; _se_deferred_head_put "$@"; }
+_se_escaped_head_file() { _se_load_heavy || exit 70; _se_escaped_head_file "$@"; }
+_se_escaped_head_put() { _se_load_heavy || exit 70; _se_escaped_head_put "$@"; }
+_se_deferred_head_clear() { _se_load_heavy || exit 70; _se_deferred_head_clear "$@"; }
 _se_last_verified_write_deferred() { _se_load_heavy || exit 70; _se_last_verified_write_deferred "$@"; }
 _se_last_verified_write_escaped() { _se_load_heavy || exit 70; _se_last_verified_write_escaped "$@"; }
+_se_advised_file() { _se_load_heavy || exit 70; _se_advised_file "$@"; }
+_se_advised_digest() { _se_load_heavy || exit 70; _se_advised_digest "$@"; }
+_se_advised_match() { _se_load_heavy || exit 70; _se_advised_match "$@"; }
+_se_advised_write() { _se_load_heavy || exit 70; _se_advised_write "$@"; }
+_se_advised_clear() { _se_load_heavy || exit 70; _se_advised_clear "$@"; }
 
 _se_review_merge_base() {
   local root="${1:-$PWD}" deps_dir candidate resolver="" sha=""

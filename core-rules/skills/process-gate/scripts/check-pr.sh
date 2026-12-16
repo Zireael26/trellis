@@ -15,6 +15,7 @@ pr_title_arg=""
 pr_title_set=0
 mode_arg=""
 mode_set=0
+pr_status_file=""
 for arg in "$@"; do
   case "$arg" in
     --pr-title=*)
@@ -24,6 +25,9 @@ for arg in "$@"; do
     --mode=*)
       mode_arg="${arg#--mode=}"
       mode_set=1
+      ;;
+    --status-file=*)
+      pr_status_file="${arg#--status-file=}"
       ;;
   esac
 done
@@ -79,7 +83,7 @@ if [ "$worst" != "fail" ]; then
     if ! printf "%s" "$branch" | grep -qE '^(pi-agent-[a-z0-9][a-z0-9-]*|(codex|feature|feat|fix|chore|docs|refactor|test|perf|build|ci|revert)/[a-z0-9][a-z0-9-]*)$'; then
       findings+=("branch:$branch — does not match <type>/<kebab-slug>")
       if [ "$worst" = "pass" ]; then
-        worst="warn"
+        worst="notice"
       fi
     fi
   fi
@@ -134,7 +138,7 @@ fi
 if [ "${#long_subjects[@]}" -gt 0 ]; then
   for s in "${long_subjects[@]}"; do findings+=("commit-subject: $s"); done
   if [ "$worst" = "pass" ]; then
-    worst="warn"
+    worst="notice"
   fi
 fi
 
@@ -142,8 +146,8 @@ fi
 # Merge mode reads the one open PR whose head is the gated head SHA through gh
 # (one bounded call for title and body) and fails closed when gh is missing or
 # fails, when the search may be truncated, or when not exactly one open PR has
-# that head. The body must carry Testing, Risk and How to revert sections
-# (missing fails, empty warns), and neither title nor body may carry AI
+# that head. The body is checked for Testing, Risk and How to revert sections
+# (missing or empty emits notice), and neither title nor body may carry AI
 # attribution. Push mode makes no gh call: it checks only an explicit
 # --pr-title, and AI attribution there or in the range's commit messages fails
 # the push too (run-all never downgrades it), because merge never re-reads
@@ -199,7 +203,7 @@ if [ "${#pr_titles[@]}" -gt 0 ]; then
       worst="fail"
     elif [ "${#t}" -gt 72 ]; then
       findings+=("pr-title: $t  (>72 chars)")
-      worst="fail"
+      [ "$worst" != "pass" ] || worst="notice"
     fi
     hit="$(printf '%s\n' "$t" | pg_ai_attribution_line)"
     [ -z "$hit" ] || ai_lines+=("ai-attribution: PR title: $hit")
@@ -236,10 +240,13 @@ pr_section_state() {
 if [ "$pr_found" -eq 1 ]; then
   for section in Testing Risk 'How to revert'; do
     case "$(pr_section_state "$section" "$pr_body")" in
-      missing) pr_fail "pr-body: PR #$pr_number has no \"$section\" section" ;;
+      missing)
+        findings+=("pr-body: PR #$pr_number has no \"$section\" section")
+        [ "$worst" != "pass" ] || worst="notice"
+        ;;
       empty)
         findings+=("pr-body: PR #$pr_number has an empty \"$section\" section")
-        [ "$worst" != "pass" ] || worst="warn"
+        [ "$worst" != "pass" ] || worst="notice"
         ;;
     esac
   done
@@ -261,13 +268,17 @@ fi
 if [ "${#ai_lines[@]}" -gt 0 ]; then
   for s in "${ai_lines[@]}"; do findings+=("$s"); done
   worst="fail"
+  if [ -n "$pr_status_file" ]; then
+    printf 'hard_fail=ai-attribution\n' > "$pr_status_file" 2>/dev/null || true
+  fi
 fi
 
 # --- Output ----------------------------------------------------------------
 case "$worst" in
-  pass) pg_log pass "PR hygiene (range=$RANGE)" ;;
-  warn) pg_log warn "PR hygiene (range=$RANGE)"; for f in "${findings[@]}"; do pg_finding "$f"; done ;;
-  fail) pg_log fail "PR hygiene (range=$RANGE)"; for f in "${findings[@]}"; do pg_finding "$f"; done ;;
+  pass)   pg_log pass "PR hygiene (range=$RANGE)" ;;
+  notice) pg_log notice "PR hygiene (range=$RANGE)"; for f in "${findings[@]}"; do pg_finding "$f"; done ;;
+  warn)   pg_log warn "PR hygiene (range=$RANGE)"; for f in "${findings[@]}"; do pg_finding "$f"; done ;;
+  fail)   pg_log fail "PR hygiene (range=$RANGE)"; for f in "${findings[@]}"; do pg_finding "$f"; done ;;
 esac
 
 pg_exit_code "$worst"

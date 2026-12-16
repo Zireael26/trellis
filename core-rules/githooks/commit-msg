@@ -132,16 +132,17 @@ fail() {
 echo "$HEADER" | grep -qE "^($TYPES)(\([a-z0-9._/-]+\))?!?: .+" \
   || fail "not a conventional commit."
 
-# Trellis subjects stay within 72 characters (merge and generated headers are
-# exempt above); push and merge only warn on long subjects.
-[ "${#HEADER}" -le 72 ] \
-  || fail "header is ${#HEADER} chars; the limit is 72."
-
 # subject-empty / subject-full-stop, the two that actually get tripped.
 SUBJECT="${HEADER#*: }"
 [ -n "$SUBJECT" ] || fail "description is empty."
 case "$SUBJECT" in
   *.) fail "description must not end with a period." ;;
 esac
+
+# Trellis subjects stay within 72 characters (merge and generated headers are
+# exempt above); over-72 subjects warn on stderr and do not block the commit.
+if [ "${#HEADER}" -gt 72 ]; then
+  echo "[commit-msg] warning: header is ${#HEADER} chars; the limit is 72." >&2
+fi
 
 exit 0

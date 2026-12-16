@@ -153,7 +153,7 @@ operation = object_value(targets[0]).get('operation', '') if isinstance(targets,
 legacy_tool = {'bash': 'Bash', 'read': 'Read', 'edit': 'Edit', 'grep': 'Grep', 'find': 'Glob'}.get(tool, tool)
 if tool == 'write':
     legacy_tool = 'Edit' if operation == 'update' else 'Write'
-source = 'resume' if event.get('reason') == 'resume' else 'startup'
+source = event.get('reason') if event.get('reason') in ('resume', 'fork') else 'startup'
 if native != 'session_start':
     source = 'compact' if native == 'session_compact' else event.get('native_event')
 input_value = default(action.get('input'), {})
@@ -272,7 +272,11 @@ def run_hook(name, required=False):
 # release selects a native asset and its digest-pinned companion verifies the
 # way lib/deps.sh verifies it. Otherwise the sequential child-per-member route
 # below runs, labelled as the fallback; it stays the differential oracle.
-POST_MEMBERS = ('post-edit-verify', 'slop-tripwire', 'track-read')
+POST_MEMBERS_BY_FAMILY = {
+    'file_mutation': ('post-edit-verify', 'slop-tripwire', 'track-read'),
+    'file_read': ('track-read',),
+    'shell': ('hookspath-guard',),
+}
 NATIVE_TARGETS = {('Darwin', 'arm64'): 'aarch64-apple-darwin', ('Linux', 'x86_64'): 'x86_64-unknown-linux-musl',
                   ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl'}
 
@@ -337,10 +341,12 @@ def native_post_batch(companion):
         response = json.loads(completed.stdout.decode('utf-8'))
         batch = response['batch']
         rows = batch['members']
+        expected_members = POST_MEMBERS_BY_FAMILY.get(family)
         valid = (response.get('schema_version') == 1 and response.get('harness') == 'pi'
                  and response.get('phase') == 'post_action' and 'boundary' in response and response['boundary'] is None
                  and batch.get('decision') in ('allow', 'warn', 'deny')
-                 and [row.get('member') for row in rows] == list(POST_MEMBERS)
+                 and expected_members is not None
+                 and [row.get('member') for row in rows] == list(expected_members)
                  and all(row['result'].get('status') in ('no_op', 'allow', 'advice', 'deny', 'error')
                          and isinstance(row['result'].get('context'), str) and isinstance(row['result'].get('reason'), str)
                          for row in rows))
@@ -504,6 +510,30 @@ def append_task_context():
     contexts.append(completed.stdout.decode('utf-8', errors='replace').rstrip('\n'))
 
 
+def append_resource_signals():
+    signals_lib = RUNTIME / 'core-rules/hooks/lib/resource-signals.sh'
+    deps_lib = HOOKS / 'lib/deps.sh'
+    if not signals_lib.is_file() or not deps_lib.is_file():
+        return
+    script = '''
+      set -u
+      . "$1" 2>/dev/null || exit 0
+      . "$2" 2>/dev/null || exit 0
+      command -v trellis_resource_signals_line >/dev/null 2>&1 || exit 0
+      trellis_resource_signals_load_state "$3" 2>/dev/null || true
+      if [ "${TRELLIS_LONG_RUN:-0}" = "1" ]; then
+        __ss_signal="$(trellis_resource_signals_line "$3" 2>/dev/null || true)"
+      else
+        __ss_signal="$(trellis_resource_signals_maybe "$3" 2>/dev/null || true)"
+      fi
+      printf '%s' "$__ss_signal"
+    '''
+    completed = subprocess.run(['bash', '--noprofile', '--norc', '-c', script, 'resource-signals', str(deps_lib), str(signals_lib), cwd], capture_output=True, env=env)
+    line = completed.stdout.decode('utf-8', errors='replace').replace('\0', '').rstrip('\n')
+    if line:
+        contexts.append(line)
+
+
 # Each lifecycle's complete hook batch runs here in the original order with
 # identical input. In particular stamp-turn must remain after the Stop checks.
 if phase == 'pre_action' and native in ('tool_call', 'user_bash'):
@@ -536,17 +566,29 @@ elif phase == 'post_action' and native == 'tool_result':
         if status != 'failed' and not read_tracking:
             run_hook('track-read.sh')
     elif family == 'shell':
-        pass
+        cmd = input_value.get('command') if isinstance(input_value, dict) else None
+        if isinstance(cmd, str) and (
+            re.search(r'core[._]hookspath|worktree add', cmd, re.IGNORECASE)
+            or re.search(r'(^|[^A-Za-z0-9_.-])(npm|pnpm|yarn|bun|npx|husky|corepack|make|just)([^A-Za-z0-9_.-]|$)', cmd, re.IGNORECASE)
+        ):
+            companion, why = native_companion()
+            batch = None
+            if companion:
+                batch, why = native_post_batch(companion)
+            if batch is not None:
+                apply_native_batch(batch)
+            else:
+                run_hook('hookspath-guard.sh')
     else:
         capability = 'unsupported'
         unsupported('post_action/' + family, 'checks skipped due to failed result' if family == 'file_mutation' and status == 'failed' else 'no post-action handler')
 elif phase == 'lifecycle' and native in ('session_start', 'session_compact'):
     capability = 'advisory'
     if native == 'session_start':
-        lifecycle('session_start', lambda: run_hook('session-context.sh'))
+        lifecycle('session_start', lambda: (run_hook('session-context.sh'), append_resource_signals()))
     # Compact runs bounded task-only context below.
     if native == 'session_compact':
-        lifecycle('session_compact', append_task_context)
+        lifecycle('session_compact', lambda: (append_task_context(), append_resource_signals()))
         unsupported('save-context-log.sh', 'Pi owns compaction context; portable post-compaction recovery is not wired')
     else:
         for name, why in (('skill-preload-guard.sh', 'Pi skill preload enforcement is not wired'),

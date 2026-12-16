@@ -36,9 +36,9 @@
       ]
     },
     {
-      "after_sha256": "10a3daaaa59a62e3e06d76152eab5fe8b6588e4ba615d1b6cb3c50608642c737",
+      "after_sha256": "a2ed5536edc4c75196c755eb66519be0091cf60144e598202134d49c41dd8c89",
       "before_sha256": "4b360b3ab13b6cdcb939050eefeeca820ddbf1632ff77340af3b920be5376d39",
-      "description": "1.6.2 N-REG: unregister retired PostToolUse advisory.",
+      "description": "1.6.2 N-REG: unregister retired PostToolUse advisory. 1.7.4 J4: align Codex PostToolUse matchers with new tool aliases.",
       "file": "codex-hooks.local.json",
       "id": "162-codex-post",
       "json_path": [
@@ -88,6 +88,17 @@
       "json_path": [
         "hooks",
         "UserPromptSubmit"
+      ]
+    },
+    {
+      "after_sha256": "258284ad0de88cd3dfda44f3f3cc6729a567de7b7578c7de9aae86e14d7cf95a",
+      "before_sha256": "019cb000ada4c41c8d54ff1a2ab9f3a452adc06801d68ca25d1af6fdd4db5905",
+      "description": "1.7.4 J4: align Codex PreToolUse matcher with apply_patch, edit_file, write_file, multi_edit.",
+      "file": "codex-hooks.local.json",
+      "id": "174-codex-pre",
+      "json_path": [
+        "hooks",
+        "PreToolUse"
       ]
     }
   ],

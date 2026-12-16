@@ -182,54 +182,218 @@ findings=()
 # own single-file literal-path diff.
 _cs_work="$(mktemp -d "${TMPDIR:-/tmp}/check-secrets.XXXXXX")"
 LOOKUP="$_cs_work/lookup"
-_cs_paths="$_cs_work/paths"
 umask 077
 # shellcheck disable=SC2154  # assigned inside the trap
 trap 'rc=$?; rm -rf "${_cs_work:?}"; exit "$rc"' EXIT
 
-# Binary diffs have no added-line hunks. Read the new Git blob, not the
-# working tree, and scan its bytes with the same patterns and allowlist.
-scan_binary_blob() {
-  local file="$1" expected="$2" rec count=0 meta="" raw_path=""
-  local old_mode new_mode old_oid new_oid status pattern name regex grep_rc hit
-  if ! git diff --raw --no-renames --no-abbrev -z "$RANGE" -- ":(top,literal)$file" > "$_cs_work/raw"; then
-    pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot identify binary blob: $file"
-    return 1
+# Progress reporting to stderr, throttled so short runs stay quiet and long runs
+# remain visibly alive at most once every few seconds.
+_cs_progress_interval="${CHECK_SECRETS_PROGRESS_INTERVAL:-3}"
+case "$_cs_progress_interval" in
+  ''|*[!0-9]*) _cs_progress_interval=3 ;;
+esac
+_cs_last_progress="$SECONDS"
+
+_cs_maybe_progress() {
+  local files_done="$1" files_total="$2" bin_done="$3" bin_total="$4"
+  if [ "$((SECONDS - _cs_last_progress))" -ge "$_cs_progress_interval" ]; then
+    printf 'check-secrets: progress: %s/%s files, %s/%s binaries\n' \
+      "$files_done" "$files_total" "$bin_done" "$bin_total" >&2
+    _cs_last_progress="$SECONDS"
   fi
-  while IFS= read -r -d '' rec; do
-    count=$((count + 1))
-    case "$count" in 1) meta="$rec" ;; 2) raw_path="$rec" ;; esac
-  done < "$_cs_work/raw"
-  if [ "$count" -ne 2 ] || [ "$raw_path" != "$file" ]; then
-    pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot identify binary blob: $file"
-    return 1
-  fi
-  IFS=' ' read -r old_mode new_mode old_oid new_oid status <<< "$meta"
-  if [[ ! "$old_mode" =~ ^:(000000|100644|100755|120000|160000)$ ]] ||
-     [[ ! "$new_mode" =~ ^(100644|100755|120000)$ ]] ||
-     [[ ! "$old_oid" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] ||
-     [[ ! "$new_oid" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || [ "$status" != "$expected" ] ||
-     ! git cat-file blob "$new_oid" > "$_cs_work/blob"; then
-    pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot read binary blob: $file"
-    return 1
-  fi
-  for pattern in "${PATTERNS[@]}"; do
-    name="${pattern%%|*}"; regex="${pattern#*|}"
-    grep_rc=0
-    LC_ALL=C grep -aoE -- "$regex" "$_cs_work/blob" > "$_cs_work/hits" || grep_rc=$?
-    case "$grep_rc" in
-      0|1) ;;
-      *) pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot scan binary blob: $file"; return 1 ;;
-    esac
-    while IFS= read -r hit; do
-      [ -n "$hit" ] || continue
-      is_allowed "$file" "$hit" && continue
-      findings+=("$file:binary — $name")
-      worst=fail
-      break
-    done < "$_cs_work/hits"
-  done
 }
+
+# Join NUL-delimited --numstat and --raw records in O(n) using raw bytes so
+# arbitrary filenames (spaces, quotes, backslashes, newlines, non-UTF-8) remain
+# exact and bash 3.2 does not need associative arrays.
+_CS_JOIN_PY='
+import sys
+
+numstat_path, raw_path, out_path = sys.argv[1:4]
+with open(numstat_path, "rb") as f:
+    numstat_data = f.read()
+bin_paths = set()
+if numstat_data:
+    if not numstat_data.endswith(b"\x00"):
+        sys.exit(2)
+    for rec in numstat_data[:-1].split(b"\x00"):
+        if rec.startswith(b"-\t-\t"):
+            bin_paths.add(rec[4:])
+
+with open(raw_path, "rb") as f:
+    raw_data = f.read()
+with open(out_path, "wb") as out:
+    if raw_data:
+        if not raw_data.endswith(b"\x00"):
+            sys.exit(3)
+        recs = raw_data[:-1].split(b"\x00")
+        if len(recs) % 2 != 0:
+            sys.exit(3)
+        for i in range(0, len(recs), 2):
+            meta, path = recs[i], recs[i + 1]
+            flag = b"1" if path in bin_paths else b"0"
+            out.write(flag + b"\x00" + meta + b"\x00" + path + b"\x00")
+'
+
+# Stream one `git cat-file --batch` response, write blobs in bounded batches,
+# scan each batch with one `grep -aoE -H` per pattern, and fail closed on any
+# missing/truncated/non-blob object or grep error.
+_CS_BIN_SCAN_PY='
+import os
+import subprocess
+import sys
+import time
+
+(
+    manifest_path,
+    patterns_path,
+    blobs_dir,
+    hits_path,
+    err_path,
+    total_files_s,
+    text_total_s,
+    total_bins_s,
+    interval_s,
+    elapsed_s,
+) = sys.argv[1:11]
+
+total_files = int(total_files_s)
+text_total = int(text_total_s)
+total_bins = int(total_bins_s)
+progress_interval = int(interval_s)
+last_progress = time.monotonic() - int(elapsed_s)
+
+with open(manifest_path, "rb") as f:
+    mdata = f.read()
+manifest = []
+if mdata:
+    if not mdata.endswith(b"\x00"):
+        sys.exit(91)
+    mrecs = mdata[:-1].split(b"\x00")
+    if len(mrecs) % 3 != 0:
+        sys.exit(91)
+    for i in range(0, len(mrecs), 3):
+        manifest.append((mrecs[i].decode("ascii"), mrecs[i + 1], mrecs[i + 2]))
+
+with open(patterns_path, "rb") as f:
+    pdata = f.read()
+patterns = pdata[:-1].split(b"\x00") if pdata else []
+
+def record_err(path_bytes):
+    try:
+        with open(err_path, "wb") as ef:
+            ef.write(path_bytes)
+    except OSError:
+        pass
+
+def cleanup_batch(items):
+    for idx_s, _ in items:
+        try:
+            os.unlink(os.path.join(blobs_dir, idx_s))
+        except OSError:
+            pass
+
+grep_env = os.environ.copy()
+grep_env["LC_ALL"] = "C"
+
+batch_max_files = 400
+batch_max_bytes = 32 * 1024 * 1024
+bin_done = 0
+stdin_buf = sys.stdin.buffer
+
+with open(hits_path, "wb") as hits_out:
+    def flush_batch(items):
+        global bin_done, last_progress
+        fnames = [idx_s for idx_s, _ in items]
+        try:
+            for pat_idx, regex in enumerate(patterns):
+                try:
+                    proc = subprocess.run(
+                        ["grep", "-aoE", "-H", "--", regex, *fnames],
+                        cwd=blobs_dir,
+                        env=grep_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError:
+                    record_err(items[0][1])
+                    sys.exit(92)
+                if proc.returncode not in (0, 1):
+                    record_err(items[0][1])
+                    sys.exit(92)
+                if proc.returncode == 0 and proc.stdout:
+                    pat_b = str(pat_idx).encode("ascii")
+                    for line in proc.stdout.split(b"\n"):
+                        if not line:
+                            continue
+                        sep = line.find(b":")
+                        if sep <= 0:
+                            record_err(items[0][1])
+                            sys.exit(92)
+                        hit = line[sep + 1:]
+                        if not hit:
+                            continue
+                        hits_out.write(line[:sep] + b"\t" + pat_b + b"\t" + hit + b"\n")
+        finally:
+            cleanup_batch(items)
+        bin_done += len(items)
+        now = time.monotonic()
+        if now - last_progress >= progress_interval:
+            files_done = text_total + bin_done
+            sys.stderr.write(
+                f"check-secrets: progress: {files_done}/{total_files} files, {bin_done}/{total_bins} binaries\n"
+            )
+            sys.stderr.flush()
+            last_progress = now
+
+    batch = []
+    batch_bytes = 0
+    for idx_s, exp_oid, rel_path in manifest:
+        hdr = stdin_buf.readline()
+        if not hdr or not hdr.endswith(b"\n"):
+            cleanup_batch(batch)
+            record_err(rel_path)
+            sys.exit(91)
+        parts = hdr[:-1].split(b" ")
+        if len(parts) != 3 or parts[0] != exp_oid or parts[1] != b"blob" or not parts[2].isdigit():
+            cleanup_batch(batch)
+            record_err(rel_path)
+            sys.exit(91)
+        size = int(parts[2])
+        blob_path = os.path.join(blobs_dir, idx_s)
+        try:
+            with open(blob_path, "wb") as bf:
+                rem = size
+                while rem > 0:
+                    chunk = stdin_buf.read(65536 if rem > 65536 else rem)
+                    if not chunk:
+                        cleanup_batch(batch + [(idx_s, rel_path)])
+                        record_err(rel_path)
+                        sys.exit(91)
+                    bf.write(chunk)
+                    rem -= len(chunk)
+        except OSError:
+            cleanup_batch(batch + [(idx_s, rel_path)])
+            record_err(rel_path)
+            sys.exit(91)
+        if stdin_buf.read(1) != b"\n":
+            cleanup_batch(batch + [(idx_s, rel_path)])
+            record_err(rel_path)
+            sys.exit(91)
+        batch.append((idx_s, rel_path))
+        batch_bytes += size
+        if len(batch) >= batch_max_files or batch_bytes >= batch_max_bytes:
+            flush_batch(batch)
+            batch = []
+            batch_bytes = 0
+
+    if batch:
+        flush_batch(batch)
+
+    if stdin_buf.read(1):
+        record_err(manifest[-1][2] if manifest else b"unknown")
+        sys.exit(91)
+'
 
 # Invariant: diff failure must never be reported as an empty clean scan; unresolvable
 # range or misrouted repository aborts with a preflight failure. Capture exit status before lookup.
@@ -250,7 +414,7 @@ if [ "$_cs_diff_rc" -ne 0 ]; then
 fi
 rm -f "$_cs_diff_err"
 
-if ! git diff --no-renames --name-status -z "$RANGE" > "$_cs_paths"; then
+if ! git diff --raw --no-renames --no-abbrev --no-ext-diff --no-textconv -z "$RANGE" > "$_cs_work/raw"; then
   pg_log fail "Secrets (range=$RANGE): changed paths unavailable; scan did not run"
   exit 1
 fi
@@ -259,21 +423,19 @@ if ! git diff --no-renames --numstat -z "$RANGE" > "$_cs_work/numstat"; then
   pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot classify changed paths"
   exit 1
 fi
-_CS_BINARY_FILES=()
-while IFS= read -r -d '' _cs_numstat; do
-  case "$_cs_numstat" in
-    $'-\t-\t'*) _CS_BINARY_FILES+=("${_cs_numstat#$'-\t-\t'}") ;;
-  esac
-done < "$_cs_work/numstat"
 
-_cs_is_binary() {
-  [ "${#_CS_BINARY_FILES[@]}" -gt 0 ] || return 1
-  local bf
-  for bf in "${_CS_BINARY_FILES[@]}"; do
-    [ "$bf" = "$1" ] && return 0
-  done
-  return 1
-}
+if ! command -v python3 >/dev/null 2>&1; then
+  pg_log fail "Secrets (range=$RANGE): scan incomplete; python3 unavailable"
+  exit 1
+fi
+
+_cs_join_rc=0
+python3 -I -c "$_CS_JOIN_PY" "$_cs_work/numstat" "$_cs_work/raw" "$_cs_work/classified" || _cs_join_rc=$?
+case "$_cs_join_rc" in
+  0) ;;
+  3) pg_log fail "Secrets (range=$RANGE): scan incomplete; malformed changed-path record"; exit 1 ;;
+  *) pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot classify changed paths"; exit 1 ;;
+esac
 
 _CS_FILES=()
 _CS_STATUS=()
@@ -281,17 +443,25 @@ _CS_KIND=()
 _CS_PATH_FINDING=()
 _CS_BATCH_IDXS=()
 _CS_SINGLE_IDXS=()
+_CS_BINARY_IDXS=()
 _cs_n=0
 _cs_has_text=false
+: > "$_cs_work/bin_oids"
+: > "$_cs_work/bin_manifest"
 
-while IFS= read -r -d '' _cs_change; do
-  if ! IFS= read -r -d '' file; then
+exec 3>"$_cs_work/bin_oids"
+exec 4>"$_cs_work/bin_manifest"
+while IFS= read -r -d '' _cs_is_bin; do
+  if ! IFS= read -r -d '' _cs_meta || ! IFS= read -r -d '' file; then
+    exec 3>&- 4>&-
     pg_log fail "Secrets (range=$RANGE): scan incomplete; malformed changed-path record"
     exit 1
   fi
+  _cs_old_mode=""; _cs_new_mode=""; _cs_old_oid=""; _cs_new_oid=""; _cs_change=""
+  IFS=' ' read -r _cs_old_mode _cs_new_mode _cs_old_oid _cs_new_oid _cs_change <<< "$_cs_meta"
   case "$_cs_change" in
     A|M|D|T|U|X|B) ;;
-    *) pg_log fail "Secrets (range=$RANGE): scan incomplete; unknown changed-path status"; exit 1 ;;
+    *) exec 3>&- 4>&-; pg_log fail "Secrets (range=$RANGE): scan incomplete; unknown changed-path status"; exit 1 ;;
   esac
   is_skipped "$file" && continue
   _cs_pf=""
@@ -305,8 +475,19 @@ while IFS= read -r -d '' _cs_change; do
   _cs_kind="batch"
   case "$_cs_change" in
     A|M|T)
-      if _cs_is_binary "$file"; then
+      if [ "$_cs_is_bin" = "1" ]; then
+        if [[ ! "$_cs_old_mode" =~ ^:(000000|100644|100755|120000|160000)$ ]] ||
+           [[ ! "$_cs_new_mode" =~ ^(100644|100755|120000)$ ]] ||
+           [[ ! "$_cs_old_oid" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] ||
+           [[ ! "$_cs_new_oid" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]]; then
+          exec 3>&- 4>&-
+          pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot read binary blob: $file"
+          exit 1
+        fi
         _cs_kind="binary"
+        _CS_BINARY_IDXS+=("$_cs_n")
+        printf '%s\n' "$_cs_new_oid" >&3
+        printf '%s\0%s\0%s\0' "$_cs_n" "$_cs_new_oid" "$file" >&4
       fi
       ;;
   esac
@@ -322,7 +503,12 @@ while IFS= read -r -d '' _cs_change; do
   _CS_KIND[_cs_n]="$_cs_kind"
   _CS_PATH_FINDING[_cs_n]="$_cs_pf"
   _cs_n=$((_cs_n + 1))
-done < "$_cs_paths"
+done < "$_cs_work/classified"
+exec 3>&- 4>&-
+
+_cs_bin_total="${#_CS_BINARY_IDXS[@]}"
+_cs_text_total=$((_cs_n - _cs_bin_total))
+_cs_text_done=0
 
 : > "$LOOKUP"
 
@@ -432,6 +618,8 @@ while [ "$_cs_batch_off" -lt "$_cs_batch_total" ]; do
     pg_log fail "Secrets (range=$RANGE): lookup failed; scan did not run"
     exit 1
   fi
+  _cs_text_done="$_cs_batch_off"
+  _cs_maybe_progress "$_cs_text_done" "$_cs_n" 0 "$_cs_bin_total"
 done
 
 # Single-file fallback for paths containing control chars, quotes or backslashes.
@@ -462,6 +650,8 @@ for _cs_idx in ${_CS_SINGLE_IDXS[@]+"${_CS_SINGLE_IDXS[@]}"}; do
     pg_log fail "Secrets (range=$RANGE): lookup failed; scan did not run"
     exit 1
   fi
+  _cs_text_done=$((_cs_text_done + 1))
+  _cs_maybe_progress "$_cs_text_done" "$_cs_n" 0 "$_cs_bin_total"
 done
 
 _cs_any_text_hit=false
@@ -480,15 +670,45 @@ if [ "$_cs_has_text" = true ]; then
     case "$_cs_grep_rc" in
       0)
         _cs_any_text_hit=true
-        awk -v dir="$_cs_work" '{
-          c = index($0, ":")
-          idx = substr($0, 1, c - 1)
-          out = dir "/lk." idx
-          if (prev_out != "" && out != prev_out) close(prev_out)
-          print substr($0, c + 1) >> out
-          prev_out = out
-        }
-        END { if (prev_out != "") close(prev_out) }' "$LOOKUP"
+        _cs_grep_rc=0
+        grep -anE -- "$_CS_COMBINED_RE" "$_cs_work/added" > "$_cs_work/added_hits" || _cs_grep_rc=$?
+        if [ "$_cs_grep_rc" -ne 0 ]; then
+          pg_log fail "Secrets (range=$RANGE): scan incomplete; pattern locator failed (grep exit $_cs_grep_rc)"
+          exit 1
+        fi
+        _cs_split_rc=0
+        awk -v dir="$_cs_work" '
+          FNR == 1 { pass++ }
+          pass == 1 {
+            c = index($0, ":")
+            if (c <= 1) exit 92
+            ln = substr($0, 1, c - 1)
+            if (ln !~ /^[0-9]+$/) exit 92
+            hit_ln[ln + 0] = 1
+            next
+          }
+          pass == 2 {
+            if (FNR in hit_ln) {
+              c = index($0, ":")
+              hit_idx[substr($0, 1, c - 1)] = 1
+            }
+            next
+          }
+          {
+            c = index($0, ":")
+            idx = substr($0, 1, c - 1)
+            if (!(idx in hit_idx)) next
+            out = dir "/lk." idx
+            if (prev_out != "" && out != prev_out) close(prev_out)
+            print substr($0, c + 1) >> out
+            prev_out = out
+          }
+          END { if (prev_out != "") close(prev_out) }' \
+          "$_cs_work/added_hits" "$LOOKUP" "$LOOKUP" || _cs_split_rc=$?
+        if [ "$_cs_split_rc" -ne 0 ]; then
+          pg_log fail "Secrets (range=$RANGE): scan incomplete; pattern locator parse failed (awk exit $_cs_split_rc)"
+          exit 1
+        fi
         ;;
       1) ;;
       *)
@@ -496,6 +716,73 @@ if [ "$_cs_has_text" = true ]; then
         exit 1
         ;;
     esac
+  fi
+fi
+
+# Binary diffs have no added-line hunks. Stream every non-skipped binary blob
+# via one `git cat-file --batch` call and scan bounded batches with `grep -aoE -H`.
+if [ "$_cs_bin_total" -gt 0 ]; then
+  mkdir -p "$_cs_work/blobs"
+  : > "$_cs_work/patterns.z"
+  for _cs_pat in "${PATTERNS[@]}"; do
+    printf '%s\0' "${_cs_pat#*|}" >> "$_cs_work/patterns.z"
+  done
+  rm -f "$_cs_work/bin_hits" "$_cs_work/bin_err"
+  _cs_pipe_rc=()
+  set +e
+  git cat-file --batch < "$_cs_work/bin_oids" | \
+    python3 -I -c "$_CS_BIN_SCAN_PY" \
+      "$_cs_work/bin_manifest" \
+      "$_cs_work/patterns.z" \
+      "$_cs_work/blobs" \
+      "$_cs_work/bin_hits" \
+      "$_cs_work/bin_err" \
+      "$_cs_n" \
+      "$_cs_text_total" \
+      "$_cs_bin_total" \
+      "$_cs_progress_interval" \
+      "$((SECONDS - _cs_last_progress))"
+  _cs_pipe_rc=("${PIPESTATUS[@]}")
+  set -e
+  _cs_cat_rc="${_cs_pipe_rc[0]:-1}"
+  _cs_scan_rc="${_cs_pipe_rc[1]:-1}"
+  if [ "$_cs_scan_rc" -ne 0 ] || [ "$_cs_cat_rc" -ne 0 ]; then
+    _cs_err_path=""
+    if [ -f "$_cs_work/bin_err" ]; then
+      IFS= read -r _cs_err_path < "$_cs_work/bin_err" || [ -n "$_cs_err_path" ] || _cs_err_path=""
+    fi
+    if [ -z "$_cs_err_path" ]; then
+      _cs_err_path="${_CS_FILES[${_CS_BINARY_IDXS[0]}]}"
+    fi
+    if [ "$_cs_scan_rc" -eq 92 ]; then
+      pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot scan binary blob: $_cs_err_path"
+    else
+      pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot read binary blob: $_cs_err_path"
+    fi
+    exit 1
+  fi
+  if [ -s "$_cs_work/bin_hits" ]; then
+    _cs_bin_hit_seen="|"
+    while IFS= read -r _cs_line; do
+      [ -n "$_cs_line" ] || continue
+      _cs_bidx="${_cs_line%%$'\t'*}"
+      _cs_rest="${_cs_line#*$'\t'}"
+      _cs_pidx="${_cs_rest%%$'\t'*}"
+      _cs_bhit="${_cs_rest#*$'\t'}"
+      if [[ ! "$_cs_bidx" =~ ^[0-9]+$ ]] || [[ ! "$_cs_pidx" =~ ^[0-9]+$ ]]; then
+        pg_log fail "Secrets (range=$RANGE): scan incomplete; cannot scan binary blob: malformed hit"
+        exit 1
+      fi
+      [ -n "$_cs_bhit" ] || continue
+      case "$_cs_bin_hit_seen" in
+        *"|${_cs_bidx}:${_cs_pidx}|"*) continue ;;
+      esac
+      if is_allowed "${_CS_FILES[_cs_bidx]}" "$_cs_bhit"; then
+        continue
+      fi
+      _cs_bin_hit_seen="${_cs_bin_hit_seen}${_cs_bidx}:${_cs_pidx}|"
+      printf '%s\n' "$_cs_pidx" >> "$_cs_work/bf.$_cs_bidx"
+    done < "$_cs_work/bin_hits"
   fi
 fi
 
@@ -507,27 +794,62 @@ for ((_cs_i = 0; _cs_i < _cs_n; _cs_i++)); do
     worst=fail
   fi
   if [ "${_CS_KIND[_cs_i]}" = "binary" ]; then
-    scan_binary_blob "$file" "$_cs_change" || exit 1
+    if [ -s "$_cs_work/bf.$_cs_i" ]; then
+      while IFS= read -r _cs_pidx; do
+        [ -n "$_cs_pidx" ] || continue
+        name="${PATTERNS[_cs_pidx]%%|*}"
+        findings+=("$file:binary — $name")
+        worst=fail
+      done < "$_cs_work/bf.$_cs_i"
+    fi
     continue
   fi
   if [ "$_cs_any_text_hit" = true ] && [ -s "$_cs_work/lk.$_cs_i" ]; then
-    added_lines="$(awk '{sub(/^[^\t]*\t/, ""); print "+"$0}' "$_cs_work/lk.$_cs_i")"
-    if [ -n "$added_lines" ]; then
+    _cs_file_added="$_cs_work/file_added"
+    _cs_awk_rc=0
+    awk '{sub(/^[^\t]*\t/, ""); print "+"$0}' "$_cs_work/lk.$_cs_i" > "$_cs_file_added" || _cs_awk_rc=$?
+    if [ "$_cs_awk_rc" -ne 0 ]; then
+      pg_log fail "Secrets (range=$RANGE): scan incomplete; file lookup parse failed (awk exit $_cs_awk_rc)"
+      exit 1
+    fi
+    if [ -s "$_cs_file_added" ]; then
       _cs_grep_rc=0
-      grep -qE -- "$_CS_COMBINED_RE" <<< "$added_lines" || _cs_grep_rc=$?
+      grep -qE -- "$_CS_COMBINED_RE" "$_cs_file_added" || _cs_grep_rc=$?
       case "$_cs_grep_rc" in
         0)
           for _cs_pat in "${PATTERNS[@]}"; do
             name="${_cs_pat%%|*}"; regex="${_cs_pat#*|}"
-            while IFS= read -r hit; do
-              [ -z "$hit" ] && continue
-              lineno="$(awk -F'\t' -v h="$hit" 'index(substr($0,index($0,"\t")+1), h) {print $1; exit}' "$_cs_work/lk.$_cs_i")"
-              if is_allowed "$file" "$hit"; then
-                continue
-              fi
-              findings+=("${file:-?}:${lineno:-?} — $name")
-              worst="fail"
-            done < <(printf "%s" "$added_lines" | grep -oE -- "$regex" | sort -u)
+            _cs_pat_rc=0
+            grep -oE -- "$regex" "$_cs_file_added" > "$_cs_work/pat_hits" || _cs_pat_rc=$?
+            case "$_cs_pat_rc" in
+              0)
+                _cs_sort_rc=0
+                sort -u "$_cs_work/pat_hits" > "$_cs_work/pat_hits_sorted" || _cs_sort_rc=$?
+                if [ "$_cs_sort_rc" -ne 0 ]; then
+                  pg_log fail "Secrets (range=$RANGE): scan incomplete; hit sort failed (sort exit $_cs_sort_rc)"
+                  exit 1
+                fi
+                while IFS= read -r hit; do
+                  [ -z "$hit" ] && continue
+                  _cs_lineno_rc=0
+                  lineno="$(awk -F'\t' -v h="$hit" 'index(substr($0,index($0,"\t")+1), h) {print $1; exit}' "$_cs_work/lk.$_cs_i")" || _cs_lineno_rc=$?
+                  if [ "$_cs_lineno_rc" -ne 0 ]; then
+                    pg_log fail "Secrets (range=$RANGE): scan incomplete; line lookup failed (awk exit $_cs_lineno_rc)"
+                    exit 1
+                  fi
+                  if is_allowed "$file" "$hit"; then
+                    continue
+                  fi
+                  findings+=("${file:-?}:${lineno:-?} — $name")
+                  worst="fail"
+                done < "$_cs_work/pat_hits_sorted"
+                ;;
+              1) ;;
+              *)
+                pg_log fail "Secrets (range=$RANGE): scan incomplete; pattern scan failed (grep exit $_cs_pat_rc)"
+                exit 1
+                ;;
+            esac
           done
           ;;
         1) ;;

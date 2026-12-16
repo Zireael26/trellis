@@ -569,13 +569,23 @@ EOF
   [[ "$output" != *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
 }
 
-@test "Security: absent baseline fails instead of warn-skipping the diff scan" {
+@test "Security: absent baseline runs bootstrap full scan instead of warn-skipping" {
   SECURITY_FIXTURE_BASELINE=0 security_payload_fixture
   run_all merge
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Security (diff):"*"❌ fail"* ]] || false
-  [[ "$output" == *"no baseline JSON"* ]] || false
-  [[ "$output" != *"skipped"* ]] || false
+  [ "$status" -eq 0 ] || { echo "clean bootstrap rc=$status; $output"; false; }
+  [[ "$output" == *"Security (diff):"*"✅ pass"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"skipped"* ]] || { echo "$output"; false; }
+  [ -f "$OSV_RAN" ]
+
+  # A seeded HIGH advisory still fails the merge row in bootstrap mode.
+  jq -n '{results:[{source:{path:"uv.lock",type:"lockfile"},
+    packages:[{package:{name:"fixture",version:"1.0",ecosystem:"PyPI"},groups:[],
+      vulnerabilities:[{id:"FIXTURE-HIGH",summary:"seeded advisory",database_specific:{severity:"HIGH"}}]}]}]}' > "$OSV_FIXTURE_FILE"
+  run_all merge
+  [ "$status" -eq 1 ] || { echo "vuln bootstrap rc=$status; $output"; false; }
+  [[ "$output" == *"Security (diff):"*"❌ fail"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"osv/FIXTURE-HIGH"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"skipped"* ]] || { echo "$output"; false; }
 }
 
 @test "render: an off-contract first token from check-slop fails the row" {
@@ -812,9 +822,10 @@ EOF
   git init -q --bare -b main "$bare_remote"
   git -C "$PROJECT_DIR" remote add origin "$bare_remote"
 
-  # 1. Split off (default 0): push runs full gate (security-diff + heavy slot + full test cmd, no push-check-timing).
+  # 1. Split off (explicit opt-out PROCESS_GATE_SPLIT=0): push runs full gate (security-diff + heavy slot + full test cmd, no push-check-timing).
   mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
   cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=0
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_TYPECHECK_CMD=:
 PROCESS_GATE_LINT_CMD=:
@@ -944,6 +955,7 @@ EOF
 
   mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
   cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=0
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_TYPECHECK_CMD=:
 PROCESS_GATE_LINT_CMD=:
@@ -1131,6 +1143,7 @@ EOF
   # 1. With split OFF, an escaped record for the head still refuses the push
   # (release behaviour: one shared refusal on every push). Merge mode is not a push.
   cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SPLIT=0
 PROCESS_GATE_STACK_PROFILE=n-a
 PROCESS_GATE_TYPECHECK_CMD=:
 PROCESS_GATE_LINT_CMD=:
@@ -1355,4 +1368,534 @@ EOF
   [ "$status" -eq 2 ] || { echo "$output"; false; }
   [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
   [[ "$output" == *"PR-shape FAIL downgraded to WARN"* ]] || { echo "$output"; false; }
+}
+
+@test "notice: pg_log notice helper and notice row render in verdict and Findings with exit 0 and unchanged Overall" {
+  # Shared lib helper exists and exits 0 via pg_exit_code notice.
+  run bash -c ". '$STUB/scripts/lib/common.sh' && pg_log notice 'helper smoke' && pg_exit_code notice"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "notice helper smoke" ] || { echo "$output"; false; }
+
+  # Stub PR hygiene (idx 0) and Docs discipline (idx 4) as notice (exit 0).
+  cat > "$STUB/scripts/check-pr.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "notice PR hygiene (range=fixture)"
+echo "  branch:my-branch — does not match <type>/<kebab-slug>"
+exit 0
+EOF
+  cat > "$STUB/scripts/check-docs.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "notice Docs discipline (range=fixture)"
+echo "  ADR: trigger path touched: package.json (reviewer: is an ADR warranted?)"
+exit 0
+EOF
+  chmod +x "$STUB/scripts/check-pr.sh" "$STUB/scripts/check-docs.sh"
+
+  # merge mode: Overall stays MERGEABLE (exit 0), rows render notice, Findings shown.
+  run_all merge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"PR hygiene:"*"notice"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Docs discipline:"*"notice"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"## Findings"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"trigger path touched: package.json (reviewer: is an ADR warranted?)"* ]] || { echo "$output"; false; }
+
+  # push mode: Overall stays MERGEABLE (exit 0).
+  run_all push
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"## Findings"* ]] || { echo "$output"; false; }
+
+  # checks mode: Overall stays CHECKS (exit 0) with Docs discipline notice.
+  run_all checks
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Docs discipline:"*"notice"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: CHECKS"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"## Findings"* ]] || { echo "$output"; false; }
+
+  # review mode: Overall stays REVIEW (exit 0) with PR hygiene notice.
+  run_all review
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"PR hygiene:"*"notice"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: REVIEW"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"## Findings"* ]] || { echo "$output"; false; }
+
+  # warn and fail still change Overall even alongside notices.
+  STUB_RC_2=2 run_all merge
+  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
+
+  STUB_RC_1=1 run_all merge
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+}
+
+@test "1.8.0 split default: PROCESS_GATE_SPLIT defaults to 1, runs bounded fallback without FAST_TEST_CMD, and respects PROCESS_GATE_SPLIT=0 opt-out" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local tc_mark="$BATS_TEST_TMPDIR/tc-ran" lint_mark="$BATS_TEST_TMPDIR/lint-ran"
+  local full_mark="$BATS_TEST_TMPDIR/full-ran" heavy_mark="$BATS_TEST_TMPDIR/heavy-ran" sec_mark="$BATS_TEST_TMPDIR/sec-ran"
+  printf '#!/usr/bin/env bash\ntouch %q\nexit 0\n' "$sec_mark" > "$STUB/scripts/check-security-diff.sh"
+  chmod +x "$STUB/scripts/check-security-diff.sh"
+  cat > "$BATS_TEST_TMPDIR/heavy-launcher" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = heavy ] && [ "\${2:-}" = --check ]; then
+  echo "trellis heavy: ok (heavy_slots=1, heavy_light_slots=1, process_gate_slots=1, process_gate_protocol=2, slots in /tmp)"
+  exit 0
+fi
+touch '$heavy_mark'
+while [ "\$#" -gt 0 ]; do [ "\$1" = -- ] && { shift; exec "\$@"; }; shift; done
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/heavy-launcher"
+
+  local bare_remote="$BATS_TEST_TMPDIR/split-default-origin.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+
+  # 1. No PROCESS_GATE_SPLIT and no PROCESS_GATE_FAST_TEST_CMD in base config (with TEST_COVERS_STATIC set):
+  #    fast push activates by default, runs standalone typecheck+lint (clearing TEST_COVERS_STATIC),
+  #    runs declared full test command under the push cap, skips heavy slot & security-diff.
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_PUSH_CAP_SECONDS=5
+PROCESS_GATE_TYPECHECK_CMD="touch '$tc_mark'"
+PROCESS_GATE_LINT_CMD="touch '$lint_mark'"
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_TEST_COVERS_STATIC=(
+  "touch '$full_mark'"
+  "touch '$tc_mark'"
+  "touch '$lint_mark'"
+)
+EOF
+  git -C "$PROJECT_DIR" add .claude
+  git -C "$PROJECT_DIR" commit -qm "chore: default split config"
+  local b0 h0
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  printf 'x\n' > "$PROJECT_DIR/app.txt"
+  git -C "$PROJECT_DIR" add app.txt
+  git -C "$PROJECT_DIR" commit -qm "feat: default split push"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$tc_mark" ] || { echo "standalone typecheck did not run"; false; }
+  [ -f "$lint_mark" ] || { echo "standalone lint did not run"; false; }
+  [ -f "$full_mark" ] || { echo "fallback test cmd did not run"; false; }
+  [ ! -f "$heavy_mark" ] || { echo "fast push took heavy slot"; false; }
+  [ ! -f "$sec_mark" ] || { echo "fast push ran security-diff"; false; }
+  [[ "$output" == *'push-check-timing: elapsed_s='*' cap_s=5 split=1 '* ]] || { echo "$output"; false; }
+
+  # 2. Merge mode ALWAYS runs full (security-diff + heavy slot + full test cmd, no fast push).
+  rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=merge --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ] && [ -f "$heavy_mark" ] && [ -f "$sec_mark" ]
+  [[ "$output" != *'push-check-timing:'* ]] || { echo "$output"; false; }
+
+  # 3. Slow declared full test cmd without FAST_TEST_CMD stops cleanly at push cap (warn rc 2, deferred (push-cap)),
+  #    while standalone typecheck+lint still completed!
+  rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_PUSH_CAP_SECONDS=1
+PROCESS_GATE_TYPECHECK_CMD="touch '$tc_mark'"
+PROCESS_GATE_LINT_CMD="touch '$lint_mark'"
+PROCESS_GATE_TEST_CMD="sleep 5"
+EOF
+  git -C "$PROJECT_DIR" commit -qam "chore: slow full cmd default split"
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: slow push under default split"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 2 ] || { echo "expected rc 2 (warn), got $status: $output"; false; }
+  [ -f "$tc_mark" ] && [ -f "$lint_mark" ]
+  [[ "$output" == *'Tests: deferred (push-cap)'* ]] || { echo "$output"; false; }
+
+  # 4. Opt-out PROCESS_GATE_SPLIT=0 in base config disables fast push (runs full push gate).
+  rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=0
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD="touch '$tc_mark'"
+PROCESS_GATE_LINT_CMD="touch '$lint_mark'"
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+EOF
+  git -C "$PROJECT_DIR" commit -qam "chore: opt out split=0"
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: push with split=0"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && PROCESS_GATE_SPLIT=1 TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ] && [ -f "$heavy_mark" ] && [ -f "$sec_mark" ]
+  [[ "$output" != *'push-check-timing:'* ]] || { echo "$output"; false; }
+}
+
+@test "1.8.0 split default: fast push derives affected Go/Python tests when PROCESS_GATE_FAST_TEST_CMD is unset" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  local bare_remote="$BATS_TEST_TMPDIR/affected-origin.git"
+  local go_log="$BATS_TEST_TMPDIR/go.log"
+  local py_log="$BATS_TEST_TMPDIR/py.log"
+  local shim="$BATS_TEST_TMPDIR/shim-bin"
+  mkdir -p "$shim"
+  cat > "$shim/go" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '$go_log'
+exit 0
+EOF
+  cat > "$shim/golangci-lint" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat > "$shim/python" <<EOF
+#!/usr/bin/env bash
+if [ "\${3:-}" = "--version" ]; then exit 0; fi
+printf '%s\n' "\$*" >> '$py_log'
+exit 0
+EOF
+  chmod +x "$shim/go" "$shim/golangci-lint" "$shim/python"
+
+  # 1. Go repo with two packages: touching only pkg/a runs `go test ./pkg/a` at fast push and `go test ./...` at merge.
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/pkg/a" "$PROJECT_DIR/pkg/b"
+  printf 'module example.invalid/demo\n' > "$PROJECT_DIR/go.mod"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a.go"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a_test.go"
+  printf 'package b\n' > "$PROJECT_DIR/pkg/b/b.go"
+  printf 'package b\n' > "$PROJECT_DIR/pkg/b/b_test.go"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "chore: go base"
+  local b0 h0
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  printf 'package a\n// edit\n' > "$PROJECT_DIR/pkg/a/a.go"
+  git -C "$PROJECT_DIR" commit -qam "feat: edit pkg/a"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  : > "$go_log"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$shim:$PATH' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; false; }
+  grep -qx 'test ./pkg/a' "$go_log" || { cat "$go_log"; false; }
+  ! grep -qx 'test ./...' "$go_log" || { cat "$go_log"; false; }
+
+  # Merge mode ALWAYS runs full `go test ./...`.
+  : > "$go_log"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$shim:$PATH' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=merge --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; false; }
+  grep -qx 'test ./...' "$go_log" || { cat "$go_log"; false; }
+
+  # 2. Python pytest repo: touching src/calc.py when tests/test_calc.py exists narrows to tests/test_calc.py at fast push.
+  git -C "$PROJECT_DIR" rm -qr go.mod pkg
+  mkdir -p "$PROJECT_DIR/src" "$PROJECT_DIR/tests"
+  printf '[tool.pytest.ini_options]\n[tool.mypy]\n[tool.ruff]\n' > "$PROJECT_DIR/pyproject.toml"
+  printf 'def add(a, b): return a + b\n' > "$PROJECT_DIR/src/calc.py"
+  printf 'def test_add(): pass\n' > "$PROJECT_DIR/tests/test_calc.py"
+  printf 'def test_other(): pass\n' > "$PROJECT_DIR/tests/test_other.py"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "chore: python base"
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+
+  printf 'def add(a, b): return a + b + 0\n' > "$PROJECT_DIR/src/calc.py"
+  git -C "$PROJECT_DIR" commit -qam "feat: edit calc"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  : > "$py_log"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$shim:$PATH' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; false; }
+  grep -qx -- '-m pytest tests/test_calc.py' "$py_log" || { cat "$py_log"; false; }
+  ! grep -qx -- '-m pytest' "$py_log" || { cat "$py_log"; false; }
+}
+
+@test "F2: previous PR push cannot supply Secrets allowlist/skip rules or Tests commands to the next push" {
+  local bare_remote="$BATS_TEST_TMPDIR/remote-f2.git"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+
+  local shim="$BATS_TEST_TMPDIR/shim-f2"
+  local go_log="$BATS_TEST_TMPDIR/go-f2.log"
+  local prior_log="$BATS_TEST_TMPDIR/prior-cmd.log"
+  mkdir -p "$shim"
+  cat > "$shim/go" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$go_log"
+exit 0
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$shim/golangci-lint"
+  chmod +x "$shim/go" "$shim/golangci-lint"
+
+  # Use real check-secrets.sh and real check-tests.sh in STUB.
+  cp "$REAL_SCRIPTS/check-secrets.sh" "$STUB/scripts/check-secrets.sh"
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  chmod +x "$STUB/scripts/check-secrets.sh" "$STUB/scripts/check-tests.sh"
+
+  # Autodetecting Go default branch with NO declared test cmd, skip paths or allowlist.
+  mkdir -p "$PROJECT_DIR/pkg/a" "$PROJECT_DIR/pkg/b"
+  printf 'module example.com/f2\n\ngo 1.22\n' > "$PROJECT_DIR/go.mod"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a.go"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a_test.go"
+  printf 'package b\n' > "$PROJECT_DIR/pkg/b/b.go"
+  printf 'package b\n' > "$PROJECT_DIR/pkg/b/b_test.go"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "chore: autodetect go default"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  # First feature push commits unapproved config (test cmd override + secrets skip + allowlist).
+  git -C "$PROJECT_DIR" checkout -q -b feat/two-pushes
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_TEST_CMD="echo prior-ran >> '$prior_log'"
+PROCESS_GATE_TYPECHECK_CMD=true
+PROCESS_GATE_LINT_CMD=true
+PROCESS_GATE_SECRETS_SKIP_PATHS=("leaked/**")
+EOF
+  printf 'leaked/key.txt:AKIA\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/secrets-allowlist.txt"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "feat: first push with unapproved config"
+  local h1
+  h1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # Second push (clean code edit): autodetection must run, NEVER h1's prior-command.
+  printf 'package a\n// second push\n' > "$PROJECT_DIR/pkg/a/a.go"
+  git -C "$PROJECT_DIR" commit -qam "feat: second push edit pkg/a"
+  local h2
+  h2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  : > "$go_log"
+  rm -f "$prior_log"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$shim:$PATH' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$h1..$h2'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$prior_log" ] || { echo "prior-command leaked from first push!"; false; }
+  grep -qx 'test ./pkg/a' "$go_log" || { cat "$go_log"; false; }
+
+  # Second push with a synthetic secret under leaked/key.txt MUST be blocked by Secrets!
+  mkdir -p "$PROJECT_DIR/leaked"
+  printf 'AWS_KEY=%s%s\n' 'AKIA' 'IOSFODNN7EXAMPLE' > "$PROJECT_DIR/leaked/key.txt"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "feat: synthetic secret on second push"
+  local h3
+  h3="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run bash -c "cd '$PROJECT_DIR' && PATH='$shim:$PATH' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$h1..$h3'"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'Secrets:'*'fail'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "$output"; false; }
+}
+
+@test "F3: stale tracking ref cannot ignore a newly opted-out live default tip" {
+  local bare_remote="$BATS_TEST_TMPDIR/remote-f3.git"
+  local other_clone="$BATS_TEST_TMPDIR/other-f3"
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+
+  # Default initially has NO PROCESS_GATE_SPLIT (default-on = 1).
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=true
+PROCESS_GATE_LINT_CMD=true
+PROCESS_GATE_TEST_CMD=true
+EOF
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "chore: base default"
+  local b0
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  # Feature branch off b0.
+  git -C "$PROJECT_DIR" checkout -q -b feat/stale-optout
+  printf 'hello\n' > "$PROJECT_DIR/work.txt"
+  git -C "$PROJECT_DIR" add work.txt
+  git -C "$PROJECT_DIR" commit -qm "feat: work"
+  local h0
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # Another clone lands PROCESS_GATE_SPLIT=0 on origin/main; PROJECT_DIR has NOT fetched it!
+  git clone -q "$bare_remote" "$other_clone"
+  git -C "$other_clone" config user.email "t@e.invalid"
+  git -C "$other_clone" config user.name "t"
+  printf 'PROCESS_GATE_SPLIT=0\n' >> "$other_clone/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$other_clone" commit -qam "chore: opt out of gate split"
+  git -C "$other_clone" push -q origin main
+  local live_b1
+  live_b1="$(git -C "$other_clone" rev-parse HEAD)"
+  ! git -C "$PROJECT_DIR" cat-file -e "${live_b1}^{commit}" 2>/dev/null
+
+  # Case A: fetch blocked (unfetched live commit unavailable) -> MUST take full path, NEVER cached b0!
+  local git_shim="$BATS_TEST_TMPDIR/git-shim-f3"
+  local real_git
+  real_git="$(command -v git)"
+  mkdir -p "$git_shim"
+  cat > "$git_shim/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = fetch ]; then exit 1; fi
+done
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$git_shim/git"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$git_shim:$PATH' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'push-check-timing:'* ]] || { echo "fast push ran on stale cached ref! $output"; false; }
+  [[ "$output" == *'Security (diff):'*'pass'* ]] || { echo "Security (diff) skipped on stale cached ref! $output"; false; }
+
+  # Case B: live fetch succeeds -> fetches live_b1, reads PROCESS_GATE_SPLIT=0, takes full path!
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'push-check-timing:'* ]] || { echo "fast push ignored live opt-out! $output"; false; }
+  [[ "$output" == *'Security (diff):'*'pass'* ]] || { echo "Security (diff) skipped despite live opt-out! $output"; false; }
+}
+
+@test "F6: 1 MiB checker output preserves notice rows and hard AI-attribution failures at push" {
+  printf 'c2\n' > "$PROJECT_DIR/c2.txt"
+  git -C "$PROJECT_DIR" add c2.txt
+  git -C "$PROJECT_DIR" commit -qm "feat: second commit"
+
+  # 1. 1 MiB notice output must stay 'notice' (NOT silently turn into 'pass').
+  cat > "$STUB/scripts/check-docs.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'notice Docs discipline\n'
+python3 -I -c '
+line = "  detail: " + ("d" * 90) + "\n"
+for _ in range(12000):
+    print(line, end="")
+'
+exit 0
+SH
+  chmod +x "$STUB/scripts/check-docs.sh"
+
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=push --range=HEAD~1..HEAD"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Docs discipline:'*'notice'* ]] || { echo "1 MiB notice turned into pass!"; false; }
+  [[ "$output" == *'## Findings'* ]] || { echo "1 MiB notice dropped Findings!"; false; }
+
+  # 2. 1 MiB AI-attribution failure from check-pr.sh at push MUST stay BLOCKED (rc=1),
+  #    NEVER downgrade to warn (rc=2).
+  cp "$REAL_SCRIPTS/check-pr.sh" "$STUB/scripts/check-pr.sh"
+  cp "$REAL_SCRIPTS/lib/pr.sh" "$STUB/scripts/lib/pr.sh"
+  chmod +x "$STUB/scripts/check-pr.sh"
+  # Restore small check-docs.sh for this case.
+  printf '#!/usr/bin/env bash\necho "pass Docs discipline"\nexit 0\n' > "$STUB/scripts/check-docs.sh"
+  chmod +x "$STUB/scripts/check-docs.sh"
+
+  # Create a commit with an AI attribution trailer plus many long-subject commits so
+  # check-pr.sh emits >1 MiB after the ai-attribution finding.
+  git -C "$PROJECT_DIR" checkout -q -b feat/big-ai
+  local base_ai
+  base_ai="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  local big_msg
+  big_msg="$(python3 -I -c '
+print("feat: " + ("a" * 100))
+print()
+print("Co-Authored-By: Claude <noreply@anthropic.com>")
+')"
+  printf 'x\n' > "$PROJECT_DIR/ai.txt"
+  git -C "$PROJECT_DIR" add ai.txt
+  git -C "$PROJECT_DIR" commit -q -m "$big_msg"
+  # Also wrap check-pr.sh with real check-pr.sh + 1 MiB trailing finding detail to hit >1 MiB reliably.
+  mv "$STUB/scripts/check-pr.sh" "$STUB/scripts/check-pr-real.sh"
+  cat > "$STUB/scripts/check-pr.sh" <<'SH'
+#!/usr/bin/env bash
+rc=0
+bash -p "$(dirname "$0")/check-pr-real.sh" "$@" || rc=$?
+python3 -I -c '
+line = "  padding: " + ("p" * 90) + "\n"
+for _ in range(12000):
+    print(line, end="")
+'
+exit "$rc"
+SH
+  chmod +x "$STUB/scripts/check-pr.sh"
+
+  run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=push --range='$base_ai..HEAD'"
+  [ "$status" -eq 1 ] || { echo "1 MiB AI-attribution downgraded! rc=$status"; false; }
+  [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "missing Overall: BLOCKED"; false; }
+  [[ "$output" == *'PR hygiene:'*'fail'* ]] || { echo "PR hygiene was not fail"; false; }
+}
+
+@test "R3 F10: missing pnpm still runs self-contained PROCESS_GATE_FAST_*_CMD stages and blocks on failing test" {
+  cp "$REAL_SCRIPTS/check-tests.sh" "$STUB/scripts/check-tests.sh"
+  chmod +x "$STUB/scripts/check-tests.sh"
+
+  local bare_remote="$BATS_TEST_TMPDIR/r3-f10-origin.git"
+  local cmd_log="$BATS_TEST_TMPDIR/r3-f10-cmds.log"
+  local no_pm_bin="$BATS_TEST_TMPDIR/r3-f10-nopm"
+  mkdir -p "$no_pm_bin"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_pm_bin/$cmd"
+  done
+  [ ! -e "$no_pm_bin/pnpm" ]
+
+  git init -q --bare -b main "$bare_remote"
+  git -C "$PROJECT_DIR" remote add origin "$bare_remote"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  printf 'export const a = 1;\n' > "$PROJECT_DIR/index.ts"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<CFG
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_FAST_TYPECHECK_CMD="echo typecheck >> '$cmd_log'"
+PROCESS_GATE_FAST_LINT_CMD="echo lint >> '$cmd_log'"
+PROCESS_GATE_FAST_TEST_CMD="echo test >> '$cmd_log' && false"
+CFG
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm "chore: fast overrides without ordinary cmds"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$bare_remote" symbolic-ref HEAD refs/heads/main
+  git -C "$PROJECT_DIR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  git -C "$PROJECT_DIR" checkout -q -b feat/r3-f10
+  printf 'export const a = 2;\n' > "$PROJECT_DIR/index.ts"
+  git -C "$PROJECT_DIR" commit -qam "feat: change index.ts"
+
+  # 1. All three fast overrides supplied with pnpm absent: all three run, failing test blocks.
+  : > "$cmd_log"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$no_pm_bin' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range=HEAD~1..HEAD"
+  [ "$status" -eq 1 ] || { echo "expected rc 1 (BLOCKED), got $status: $output"; false; }
+  [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "$output"; false; }
+  grep -qx 'typecheck' "$cmd_log" || { echo "typecheck did not run: $(cat "$cmd_log") | out=$output"; false; }
+  grep -qx 'lint' "$cmd_log" || { echo "lint did not run: $(cat "$cmd_log")"; false; }
+  grep -qx 'test' "$cmd_log" || { echo "test did not run: $(cat "$cmd_log")"; false; }
+  [[ "$output" != *"package manager 'pnpm' not on PATH"* ]] || { echo "unexpected missing-pm warning when all stages supplied: $output"; false; }
+
+  # 2. Partial fast override (only failing test supplied) with pnpm absent: test still runs and blocks,
+  #    while typecheck and lint warn about missing pnpm.
+  git -C "$PROJECT_DIR" checkout -q main
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<CFG
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_FAST_TEST_CMD="echo partial-test >> '$cmd_log' && false"
+CFG
+  git -C "$PROJECT_DIR" commit -qam "chore: partial fast test override"
+  git -C "$PROJECT_DIR" push -q origin main
+  git -C "$PROJECT_DIR" checkout -q -b feat/r3-f10-partial
+  printf 'export const a = 3;\n' > "$PROJECT_DIR/index.ts"
+  git -C "$PROJECT_DIR" commit -qam "feat: change index.ts partial"
+
+  : > "$cmd_log"
+  run bash -c "cd '$PROJECT_DIR' && PATH='$no_pm_bin' TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/no-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range=HEAD~1..HEAD"
+  [ "$status" -eq 1 ] || { echo "expected rc 1 (BLOCKED) for partial failing fast test, got $status: $output"; false; }
+  [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "$output"; false; }
+  grep -qx 'partial-test' "$cmd_log" || { echo "partial fast test did not run: $(cat "$cmd_log")"; false; }
+  [[ "$output" == *"typecheck: package manager 'pnpm' not on PATH"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"lint: package manager 'pnpm' not on PATH"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"tests: package manager 'pnpm' not on PATH"* ]] || { echo "$output"; false; }
 }

@@ -7,8 +7,9 @@
 # 0 pass / 2 warn / 1 fail, and only with exactly one `Overall:` verdict line
 # that matches the rc; none, several, or a disagreeing one FAILs. A passing or
 # warning verdict also needs one `Baseline:` row saying the baseline it rests
-# on is complete (or a pre-1.4.2 baseline of unknown completeness); a gate that
-# reports none, or an incomplete one, FAILs.
+# on is complete (or a complete bootstrap full scan of head, or a pre-1.4.2
+# baseline of unknown completeness); a gate that reports none, or an incomplete
+# one, FAILs.
 # SECURITY_GATE_SKIP=1 is never a pass: an unperformed scan reports BLOCKED in
 # every mode. PG_MODE=push adds --no-llm; PG_MODE is passed on as run-diff's
 # --mode, and --target=main (a push that targets main/master) is passed on.
@@ -160,7 +161,9 @@ _pg_adapter_lib="$(pg_payload_path "$SKILL_DIR/scripts/lib" "$_pg_process_dev")"
 _pg_payload_manifest=(
   gate
   security-engine
+  security-semgrep
   security-osv
+  security-garak
   security-baseline
   process-common
   process-common-diff-base
@@ -171,7 +174,9 @@ for _pg_item in "${_pg_payload_manifest[@]}"; do
   case "$_pg_item" in
     gate)                     _pg_file="$RUNDIFF"; _pg_allow="$_pg_dev_root"; _pg_label="security-gate payload" ;;
     security-engine)          _pg_file="$SG_LIB/engine.sh"; _pg_allow="$_pg_dev_root"; _pg_label="security-gate payload helper" ;;
+    security-semgrep)         _pg_file="$SG_LIB/semgrep.sh"; _pg_allow="$_pg_dev_root"; _pg_label="security-gate payload helper" ;;
     security-osv)             _pg_file="$SG_LIB/osv.sh"; _pg_allow="$_pg_dev_root"; _pg_label="security-gate payload helper" ;;
+    security-garak)           _pg_file="$SG_LIB/garak.sh"; _pg_allow="$_pg_dev_root"; _pg_label="security-gate payload helper" ;;
     security-baseline)        _pg_file="$SG_LIB/baseline_state.py"; _pg_allow="$_pg_dev_root"; _pg_label="security-gate payload baseline validator" ;;
     process-common)           _pg_file="$_pg_adapter_lib/common.sh"; _pg_allow="$_pg_process_dev"; _pg_label="process-gate payload helper" ;;
     process-common-diff-base) _pg_file="${_pg_common%/*}/diff-base.sh"; _pg_allow="$_pg_process_dev"; _pg_label="process-gate payload helper" ;;
@@ -236,7 +241,10 @@ else
   args+=("--mode=merge")
 fi
 for arg in "$@"; do
-  [ "$arg" != --target=main ] || args+=("--target=main")
+  case "$arg" in
+    --target=main) args+=("--target=main") ;;
+    --tag-push)    args+=("--require-baseline") ;;
+  esac
 done
 
 # `bash -p`: the gate starts with no imported functions and no BASH_ENV.

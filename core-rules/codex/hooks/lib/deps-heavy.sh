@@ -59,6 +59,7 @@ __se_hook_state_pathspec=(':/'
   ':(exclude,top).claude/.reread-state'
   ':(exclude,top,glob).claude/.review-done-*'
   ':(exclude,top).claude/session-surgical'
+  ':(exclude,top).pi/.fail-counter'
   ':(exclude,top).pi/.reread-state'
   ':(exclude,top).pi/subagent-schedules'
   ':(exclude,top).agents/.fail-counter'
@@ -405,6 +406,55 @@ _se_tree_fingerprint() (
     | _se_fp_classify) || exit 1
   sum=$(printf '%s\n' "$paths" | /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -e "$__se_fp_perl" "${2:-}" "$head" \
     git -c core.fileMode=true --no-optional-locks status --ignore-submodules=none --porcelain=v2 -z --untracked-files=all -- "${__se_hook_state_pathspec[@]}") || exit 1
+  [ "${#sum}" -eq 64 ] || exit 1
+  printf '%s %s\n' "$head" "$sum"
+)
+
+# _se_ui_presentation_fingerprint <dir> — presentation-only fingerprint for
+# ui-verify advisory/pass deduplication. Uses the verification pathspec intact
+# and filters out ONLY untracked generated screenshots (.claude/screenshots/
+# ui-verify-*.png) so screenshot captures do not churn presentation markers
+# while tracked files under .claude/screenshots/ stay fully visible.
+_se_ui_presentation_fingerprint() (
+  set -o pipefail
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] && cd "$top" || exit 1
+  head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || head=unborn
+  visible_index=$(_se_unmasked_index "$top" known-top) || exit 1
+  if [ -n "$visible_index" ]; then
+    export GIT_INDEX_FILE="$visible_index/index"
+    trap 'rm -rf "${visible_index:?}"' EXIT
+  fi
+  paths=$( { _se_hook_state_git -c core.fileMode=true diff --ignore-submodules=none --no-ext-diff --name-only -z && \
+      _se_hook_state_git ls-files --others --exclude-standard -z | /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -0ne 'print unless /\A\.claude\/screenshots\/ui-verify-[^\/]+\.png\0\z/'; } \
+    | _se_fp_classify) || exit 1
+  sum=$(printf '%s\n' "$paths" | /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -e '
+    use strict; use Digest::SHA;
+    my ($head, @status) = @ARGV;
+    binmode STDIN; binmode STDOUT;
+    my $paths = do { local $/; <STDIN> } // "";
+    open(my $g, "-|", @status) or exit 1;
+    binmode $g;
+    my $st = do { local $/; <$g> } // "";
+    close($g) or exit 1;
+    $st = join("", grep { $_ !~ /\A\? \.claude\/screenshots\/ui-verify-[^\/]+\.png\0\z/ } split(/(?<=\0)/, $st));
+    my @f = map { /^F\t(.*)$/ ? $1 : () } split /\n/, $paths;
+    my %id;
+    my @miss = @f;
+    while (my @chunk = splice @miss, 0, 256) {
+      open(my $h, "-|", "git", "hash-object", "--no-filters", "--", @chunk) or exit 1;
+      my @ids = <$h>;
+      close($h) or exit 1;
+      exit 1 unless @ids == @chunk;
+      for my $n (0 .. $#chunk) {
+        chomp(my $i = $ids[$n]);
+        exit 1 unless $i =~ /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+        $id{$chunk[$n]} = $i;
+      }
+    }
+    my $d = Digest::SHA->new(256);
+    $d->add("head\t$head\n", $st, "\n", $paths, map { "$id{$_}\n" } @f);
+    print $d->hexdigest, "\n";
+  ' "$head" git -c core.fileMode=true --no-optional-locks status --ignore-submodules=none --porcelain=v2 -z --untracked-files=all -- "${__se_hook_state_pathspec[@]}") || exit 1
   [ "${#sum}" -eq 64 ] || exit 1
   printf '%s %s\n' "$head" "$sum"
 )
@@ -1577,25 +1627,234 @@ _se_last_verified_read() {
     my $raw = do { local $/; <$h> } // "";
     close $h;
     my $doc = eval { decode_json($raw) };
-    exit 1 unless ref $doc eq "HASH" && ($doc->{schema_version} // 0) == 1;
-    my ($fp, $why, $block) = ($doc->{tree_fingerprint} // "", $doc->{unverified} // "", $doc->{block_reason} // "");
-    exit 1 if ref $fp || ref $why || ref $block;
-    exit 1 unless $fp =~ /\A(?:unborn|[0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}\z/;
-    # A record that is neither verified nor stamped unverified is no record.
-    exit 1 unless length $why || ($doc->{checks_run} // "") =~ /\A[1-9][0-9]*\z/;
+    my $is_uint = sub {
+      my ($v) = @_;
+      defined $v && !ref $v && !JSON::PP::is_bool($v) && encode_json([$v]) =~ /\A\[(?:0|[1-9][0-9]*)\]\z/;
+    };
+    my $is_str = sub {
+      my ($v) = @_;
+      defined $v && !ref $v && !JSON::PP::is_bool($v) && encode_json([$v]) =~ /\A\["/;
+    };
+    my $is_bool = sub {
+      my ($v) = @_;
+      defined $v && JSON::PP::is_bool($v);
+    };
+    exit 1 unless ref $doc eq "HASH" && $is_uint->($doc->{schema_version}) && $doc->{schema_version} == 1;
+    exit 1 unless $is_str->($doc->{tree_fingerprint});
+    my $fp = $doc->{tree_fingerprint};
+    exit 1 unless $fp =~ /\A(unborn|[0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}\z/;
+    my $fp_head = $1;
+    exit 1 unless $is_uint->($doc->{checks_run});
+    my ($why, $block, $clean, $deferred, $committed) = ("", "", "", "", "");
+    if ($doc->{checks_run} > 0) {
+      exit 1 if exists $doc->{unverified} || exists $doc->{deferred} || exists $doc->{tree_clean} || exists $doc->{committed_code};
+      exit 1 if exists $doc->{head} && (!$is_str->($doc->{head}) || $doc->{head} ne $fp_head);
+    } else {
+      exit 1 unless $is_str->($doc->{unverified}) && length $doc->{unverified};
+      $why = $doc->{unverified};
+      if ($why eq "deferred to the push gate") {
+        exit 1 unless $is_str->($doc->{head}) && $doc->{head} eq $fp_head;
+        exit 1 unless ref($doc->{commands}) eq "ARRAY" && @{$doc->{commands}} == 0;
+        exit 1 unless $is_bool->($doc->{tree_clean});
+        exit 1 if exists $doc->{block_reason};
+        if (exists $doc->{committed_code}) {
+          exit 1 unless $is_bool->($doc->{committed_code});
+          $committed = "true" if $doc->{committed_code};
+        }
+        exit 1 unless ref($doc->{deferred}) eq "ARRAY" && @{$doc->{deferred}} > 0;
+        my @names;
+        for my $n (@{$doc->{deferred}}) {
+          exit 1 unless $is_str->($n) && length $n && $n !~ /[\x00-\x1f\x7f]/;
+          push @names, $n;
+        }
+        $clean = $doc->{tree_clean} ? "true" : "false";
+        $deferred = join(", ", @names);
+      } elsif ($why eq "escaped after 2 blocks") {
+        exit 1 unless $is_str->($doc->{head}) && $doc->{head} eq $fp_head;
+        exit 1 unless ref($doc->{commands}) eq "ARRAY" && @{$doc->{commands}} == 0;
+        exit 1 unless $is_bool->($doc->{tree_clean});
+        exit 1 unless $is_str->($doc->{block_reason}) && length $doc->{block_reason};
+        exit 1 if exists $doc->{deferred};
+        if (exists $doc->{committed_code}) {
+          exit 1 unless $is_bool->($doc->{committed_code});
+          $committed = "true" if $doc->{committed_code};
+        }
+        $clean = $doc->{tree_clean} ? "true" : "false";
+        $block = $doc->{block_reason};
+      } else {
+        exit 1 if exists $doc->{deferred} || exists $doc->{tree_clean} || exists $doc->{block_reason} || exists $doc->{committed_code};
+        exit 1 if exists $doc->{head} && (!$is_str->($doc->{head}) || $doc->{head} ne $fp_head);
+      }
+    }
     s/[\x00-\x1f\x7f]/ /g for $why, $block;
-    print "$fp\n$why\n$block\n.\n";
+    print "$fp\n$why\n$block\n$clean\n$deferred\n$committed\n.\n";
   ' "$lv_file" 2>/dev/null
 }
 
-# _se_last_verified_put <project> <defer_dir> <payload> — write one record,
-# staged in <defer_dir> for the native coordinator when one is given.
-# Status 1 when the record could not be written.
+# _se_reconcile_lv_head_obligation <project> [defer_dir] [exempt_head] —
+# inspect any existing last-verified.json; if it carries a valid head-bound
+# deferral (clean or committed_code) or clean escape for a head other than
+# <exempt_head>, ensure the corresponding per-head file under deferred-heads/
+# or escaped-heads/ exists and is consistent. Repairs directly (when defer_dir
+# is empty) or stages a required repair file into defer_dir. Status 1 on repair
+# failure so the caller refuses rather than losing or reusing an unbacked record.
+_se_reconcile_lv_head_obligation() {
+  local project="$1" defer_dir="${2:-}" exempt_head="${3:-}" lv_file out rc=0 rec_head rec_payload tmp
+  lv_file=$(_se_last_verified_file "$project") || return 1
+  out=$(/usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MFcntl -MJSON::PP -e '
+    my ($f, $exempt) = @ARGV;
+    (my $d = $f) =~ s{/[^/]*$}{};
+    my @d = lstat $d;
+    unless (@d) { exit($!{ENOENT} ? 0 : 1) }
+    exit 0 unless ($d[2] & 0170000) == 0040000 && $d[4] == $< && ($d[2] & 07777) == 0700;
+    my @l = lstat $f;
+    unless (@l) { exit($!{ENOENT} ? 0 : 1) }
+    sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 0;
+    my @s = stat $h;
+    exit 0 unless @s && ($s[2] & 0170000) == 0100000 && $s[4] == $< && ($s[2] & 07777) == 0600 && $s[3] == 1 && $s[7] <= 1048576;
+    my $raw = do { local $/; <$h> } // "";
+    close $h;
+    my $doc = eval { decode_json($raw) };
+    exit 0 unless ref $doc eq "HASH";
+    my $is_uint = sub { my ($v) = @_; defined $v && !ref $v && !JSON::PP::is_bool($v) && encode_json([$v]) =~ /\A\[(?:0|[1-9][0-9]*)\]\z/; };
+    my $is_str  = sub { my ($v) = @_; defined $v && !ref $v && !JSON::PP::is_bool($v) && encode_json([$v]) =~ /\A\["/; };
+    my $is_bool = sub { my ($v) = @_; defined $v && JSON::PP::is_bool($v); };
+    exit 0 unless $is_uint->($doc->{schema_version}) && $doc->{schema_version} == 1;
+    exit 0 unless $is_uint->($doc->{checks_run}) && $doc->{checks_run} == 0;
+    exit 0 unless $is_str->($doc->{tree_fingerprint}) && $doc->{tree_fingerprint} =~ /\A([0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}\z/;
+    my $head = $1;
+    exit 0 unless $is_str->($doc->{head}) && $doc->{head} eq $head;
+    exit 0 unless ref($doc->{commands}) eq "ARRAY" && @{$doc->{commands}} == 0;
+    exit 0 unless $is_bool->($doc->{tree_clean});
+    exit 0 unless $is_str->($doc->{unverified});
+    exit 0 if defined $exempt && length($exempt) && $head eq $exempt;
+
+    my $why = $doc->{unverified};
+    my ($subdir, $kind);
+    if ($why eq "deferred to the push gate") {
+      exit 0 if exists $doc->{block_reason};
+      my $committed = 0;
+      if (exists $doc->{committed_code}) {
+        exit 0 unless $is_bool->($doc->{committed_code});
+        $committed = $doc->{committed_code} ? 1 : 0;
+      }
+      exit 0 unless $doc->{tree_clean} || $committed;
+      exit 0 unless ref($doc->{deferred}) eq "ARRAY" && @{$doc->{deferred}} > 0;
+      for my $n (@{$doc->{deferred}}) {
+        exit 0 unless $is_str->($n) && length $n && $n !~ /[\x00-\x1f\x7f]/;
+      }
+      $subdir = "deferred-heads";
+      $kind = 10;
+    } elsif ($why eq "escaped after 2 blocks") {
+      exit 0 if exists $doc->{deferred};
+      my $committed = 0;
+      if (exists $doc->{committed_code}) {
+        exit 0 unless $is_bool->($doc->{committed_code});
+        $committed = $doc->{committed_code} ? 1 : 0;
+      }
+      exit 0 unless $doc->{tree_clean} || $committed;
+      exit 0 unless $is_str->($doc->{block_reason}) && length $doc->{block_reason};
+      $subdir = "escaped-heads";
+      $kind = 11;
+    } else {
+      exit 0;
+    }
+
+    my $check_consistent = sub {
+      my $pdir = "$d/$subdir";
+      my @pd = lstat $pdir;
+      return 0 unless @pd && ($pd[2] & 0170000) == 0040000 && $pd[4] == $< && ($pd[2] & 07777) == 0700;
+      my $pf = "$pdir/$head.json";
+      sysopen(my $ph, $pf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return 0;
+      my @ps = stat $ph;
+      unless (@ps && ($ps[2] & 0170000) == 0100000 && $ps[4] == $< && ($ps[2] & 07777) == 0600 && $ps[3] == 1 && $ps[7] <= 1048576) {
+        close $ph;
+        return 0;
+      }
+      my $praw = do { local $/; <$ph> } // "";
+      close $ph;
+      my $pdoc = eval { decode_json($praw) };
+      return 0 unless ref $pdoc eq "HASH";
+      return 0 unless $is_uint->($pdoc->{schema_version}) && $pdoc->{schema_version} == 1;
+      return 0 unless $is_uint->($pdoc->{checks_run}) && $pdoc->{checks_run} == 0;
+      return 0 unless $is_str->($pdoc->{head}) && $pdoc->{head} eq $head;
+      return 0 unless $is_str->($pdoc->{tree_fingerprint}) && $pdoc->{tree_fingerprint} =~ /\A\Q$head\E [0-9a-f]{64}\z/;
+      return 0 unless ref($pdoc->{commands}) eq "ARRAY" && @{$pdoc->{commands}} == 0;
+      return 0 unless $is_bool->($pdoc->{tree_clean});
+      return 0 unless $is_str->($pdoc->{unverified}) && $pdoc->{unverified} eq $why;
+      if ($kind == 10) {
+        return 0 if exists $pdoc->{block_reason};
+        my $pcom = 0;
+        if (exists $pdoc->{committed_code}) {
+          return 0 unless $is_bool->($pdoc->{committed_code});
+          $pcom = $pdoc->{committed_code} ? 1 : 0;
+        }
+        return 0 unless $pdoc->{tree_clean} || $pcom;
+        return 0 unless ref($pdoc->{deferred}) eq "ARRAY" && @{$pdoc->{deferred}} > 0;
+        my %have;
+        for my $n (@{$pdoc->{deferred}}) {
+          return 0 unless $is_str->($n) && length $n && $n !~ /[\x00-\x1f\x7f]/;
+          $have{$n} = 1;
+        }
+        for my $req (@{$doc->{deferred}}) {
+          return 0 unless $have{$req};
+        }
+        return 1;
+      } else {
+        return 0 if exists $pdoc->{deferred};
+        my $pcom = 0;
+        if (exists $pdoc->{committed_code}) {
+          return 0 unless $is_bool->($pdoc->{committed_code});
+          $pcom = $pdoc->{committed_code} ? 1 : 0;
+        }
+        return 0 unless $pdoc->{tree_clean} || $pcom;
+        return 0 unless $is_str->($pdoc->{block_reason}) && $pdoc->{block_reason} eq $doc->{block_reason};
+        return 1;
+      }
+    };
+
+    exit 0 if $check_consistent->();
+    $raw =~ s/\n+\z//;
+    print "$head\n$raw\n";
+    exit $kind;
+  ' "$lv_file" "$exempt_head" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    10|11)
+      rec_head="${out%%$'\n'*}"
+      rec_payload="${out#*$'\n'}"
+      [ -n "$rec_head" ] && [ -n "$rec_payload" ] || return 1
+      if [ -n "$defer_dir" ]; then
+        local stage_name="deferred-head.json"
+        [ "$rc" -eq 10 ] || stage_name="escaped-head.json"
+        [ -d "$defer_dir" ] && [ ! -L "$defer_dir" ] || return 1
+        tmp=$(umask 077; mktemp "$defer_dir/.rh.XXXXXX" 2>/dev/null) || return 1
+        if [ ! -L "$tmp" ] && printf '%s\n' "$rec_payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$defer_dir/$stage_name"; then
+          return 0
+        fi
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+      fi
+      if [ "$rc" -eq 10 ]; then
+        _se_deferred_head_put "$project" "$rec_head" "$rec_payload" || return 1
+      else
+        _se_escaped_head_put "$project" "$rec_head" "$rec_payload" || return 1
+      fi
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# _se_last_verified_put <project> <defer_dir> <payload> [exempt_clean_head] —
+# write one record, staged in <defer_dir> for the native coordinator when one
+# is given. In direct mode, reconciles any prior clean deferral/escape before
+# replacing last-verified.json. Status 1 when the record could not be written.
 _se_last_verified_put() {
-  local project="$1" defer_dir="$2" payload="$3" target dir tmp
+  local project="$1" defer_dir="$2" payload="$3" exempt_head="${4:-}" target dir tmp
   if [ -n "$defer_dir" ]; then
     target="$defer_dir/last-verified.json"
   else
+    _se_reconcile_lv_head_obligation "$project" "" "$exempt_head" || return 1
     target=$(_se_last_verified_file "$project") || return 1
   fi
   dir="${target%/*}"
@@ -1603,9 +1862,9 @@ _se_last_verified_put() {
   ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 1
   [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
   chmod 700 "$dir" 2>/dev/null || return 1
-  [ ! -L "$target" ] || return 1
+  [ ! -L "$target" ] && [ ! -d "$target" ] || return 1
   tmp=$(umask 077; mktemp "$dir/.lv.XXXXXX" 2>/dev/null) || return 1
-  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
+  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && [ ! -d "$target" ] && printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
     return 0
   fi
   rm -f "$tmp"
@@ -1613,58 +1872,251 @@ _se_last_verified_put() {
 }
 
 _se_last_verified_write() {
-  local project="$1" fp="$2" harness="$3" checks_run="$4" defer_dir="${5:-}" stop_key="${6:-}" head ts payload
+  local project="$1" fp="$2" harness="$3" checks_run="$4" defer_dir="${5:-}" stop_key="${6:-}" head ts payload exempt_head=""
   shift 6
-  [ -n "$fp" ] || return 0
+  [ -n "$fp" ] || return 1
   head="${fp%% *}"
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
   payload=$({ [ "$#" -eq 0 ] || printf '%s\0' "$@"; } | jq -Rsc --arg head "$head" --arg fp "$fp" --arg sk "$stop_key" --arg h "$harness" --arg ts "$ts" --argjson n "$checks_run" '
     (split("\u0000") | if length > 0 and .[-1] == "" then .[:-1] else . end) as $cmds |
     {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: $sk, checks_run: $n, commands: $cmds, harness: $h, verified_at: $ts}
     + (if $n == 0 then {unverified: "no checks configured"} else {} end)
-  ' 2>/dev/null) || return 0
-  _se_last_verified_put "$project" "$defer_dir" "$payload"
+  ' 2>/dev/null) || return 1
+  if [ -n "${SE_EXEMPT_CLEAN_HEAD:-}" ] && [ "$SE_EXEMPT_CLEAN_HEAD" = "$head" ] && [ "$checks_run" -gt 0 ] 2>/dev/null; then
+    exempt_head="$head"
+  fi
+  _se_last_verified_put "$project" "$defer_dir" "$payload" "$exempt_head"
+}
+
+# _se_deferred_head_file <project> <head> — path to a head-commit deferral
+# obligation stored independently of last-verified.json so later dirty Stops
+# cannot erase an outstanding head push obligation.
+_se_deferred_head_file() {
+  local project="$1" head="$2" lv_file
+  case "$head" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#head}" -eq 40 ] || [ "${#head}" -eq 64 ] || return 1
+  lv_file=$(_se_last_verified_file "$project") || return 1
+  printf '%s/deferred-heads/%s.json' "${lv_file%/*}" "$head"
+}
+
+_se_deferred_head_put() {
+  local project="$1" head="$2" payload="$3" target dir parent tmp
+  target=$(_se_deferred_head_file "$project" "$head") || return 1
+  dir="${target%/*}"
+  parent="${dir%/*}"
+  [ ! -L "$parent" ] && [ ! -L "$dir" ] || return 1
+  ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 1
+  [ -d "$parent" ] && [ ! -L "$parent" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  chmod 700 "$parent" "$dir" 2>/dev/null || return 1
+  [ ! -L "$target" ] && [ ! -d "$target" ] || return 1
+  tmp=$(umask 077; mktemp "$dir/.dh.XXXXXX" 2>/dev/null) || return 1
+  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && [ ! -d "$target" ] && printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# _se_escaped_head_file <project> <head> — path to a clean-head escape
+# obligation stored independently of last-verified.json so later dirty Stops
+# and ordinary deferrals cannot erase the stronger push refusal.
+_se_escaped_head_file() {
+  local project="$1" head="$2" lv_file
+  case "$head" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#head}" -eq 40 ] || [ "${#head}" -eq 64 ] || return 1
+  lv_file=$(_se_last_verified_file "$project") || return 1
+  printf '%s/escaped-heads/%s.json' "${lv_file%/*}" "$head"
+}
+
+_se_escaped_head_put() {
+  local project="$1" head="$2" payload="$3" target dir parent tmp
+  target=$(_se_escaped_head_file "$project" "$head") || return 1
+  dir="${target%/*}"
+  parent="${dir%/*}"
+  [ ! -L "$parent" ] && [ ! -L "$dir" ] || return 1
+  ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 1
+  [ -d "$parent" ] && [ ! -L "$parent" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  chmod 700 "$parent" "$dir" 2>/dev/null || return 1
+  [ ! -L "$target" ] && [ ! -d "$target" ] || return 1
+  tmp=$(umask 077; mktemp "$dir/.eh.XXXXXX" 2>/dev/null) || return 1
+  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && [ ! -d "$target" ] && printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+_se_deferred_head_clear() {
+  local project="$1" head="$2" defer_dir="${3:-}" target dir parent
+  case "$head" in
+    *[!0-9a-f]*) return 0 ;;
+  esac
+  [ "${#head}" -eq 40 ] || [ "${#head}" -eq 64 ] || return 0
+  if [ -n "$defer_dir" ]; then
+    local tmp
+    tmp=$(umask 077; mktemp "$defer_dir/.cdh.XXXXXX" 2>/dev/null) || return 0
+    if [ ! -L "$tmp" ] && printf '%s\n' "$head" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$defer_dir/clear-deferred-head"; then
+      return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  target=$(_se_deferred_head_file "$project" "$head") || target=""
+  if [ -n "$target" ]; then
+    dir="${target%/*}"
+    parent="${dir%/*}"
+    if [ -d "$parent" ] && [ ! -L "$parent" ] && [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$target" ] && [ ! -L "$target" ]; then
+      rm -f "$target" 2>/dev/null || true
+    fi
+  fi
+  target=$(_se_escaped_head_file "$project" "$head") || return 0
+  dir="${target%/*}"
+  parent="${dir%/*}"
+  [ -d "$parent" ] && [ ! -L "$parent" ] && [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$target" ] && [ ! -L "$target" ] || return 0
+  rm -f "$target" 2>/dev/null || true
 }
 
 # _se_last_verified_write_deferred <project> <fp> <harness> <defer_dir>
 #   <tree_clean: true|false> <deferred name>... — the unverified record of a
 # Stop whose only gap was a by-design deferral. It shares the no-checks shape
 # (checks_run 0, no commands, no stop key), so no reader, old or new, can take
-# it for a pass. tree_clean says the Stop saw no uncommitted change, so the
-# record speaks for the head commit itself.
+# it for a pass. tree_clean says the Stop saw no uncommitted change; when
+# tree_clean is true or SE_DEFERRED_COMMITTED=true (committed code contributed
+# to the deferral alongside dirty files), the head obligation is persisted
+# FIRST under deferred-heads/<head>.json before replacing last-verified.json.
+# Status 1 when nothing was written, so the caller keeps blocking instead of
+# dropping the push-gate requirement.
 _se_last_verified_write_deferred() {
-  local project="$1" fp="$2" harness="$3" defer_dir="${4:-}" clean="${5:-false}" head ts payload
+  local project="$1" fp="$2" harness="$3" defer_dir="${4:-}" clean="${5:-false}" committed="${SE_DEFERRED_COMMITTED:-false}" head ts payload
   shift 5
-  [ -n "$fp" ] && [ "$#" -gt 0 ] || return 0
-  case "$clean" in true|false) ;; *) return 0 ;; esac
+  [ -n "$fp" ] && [ "$#" -gt 0 ] || return 1
+  case "$clean" in true|false) ;; *) return 1 ;; esac
+  case "$committed" in true|false) ;; *) return 1 ;; esac
   head="${fp%% *}"
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
-  payload=$(printf '%s\0' "$@" | jq -Rsc --arg head "$head" --arg fp "$fp" --arg h "$harness" --arg ts "$ts" --argjson clean "$clean" '
+  payload=$(printf '%s\0' "$@" | jq -Rsc --arg head "$head" --arg fp "$fp" --arg h "$harness" --arg ts "$ts" --argjson clean "$clean" --argjson committed "$committed" '
     (split("\u0000") | if length > 0 and .[-1] == "" then .[:-1] else . end) as $names |
     if ($names | length) == 0 or ($names | any(. == "" or test("[\u0000-\u001f\u007f]"))) then error("bad deferred name") else . end |
     {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: "", checks_run: 0, commands: [], harness: $h, verified_at: $ts,
      unverified: "deferred to the push gate", deferred: $names, tree_clean: $clean}
-  ' 2>/dev/null) || return 0
-  _se_last_verified_put "$project" "$defer_dir" "$payload"
+    + (if $committed then {committed_code: true} else {} end)
+  ' 2>/dev/null) || return 1
+  if [ -z "$defer_dir" ] && [ "$head" != "unborn" ] && { [ "$clean" = "true" ] || [ "$committed" = "true" ]; }; then
+    _se_deferred_head_put "$project" "$head" "$payload" || return 1
+  fi
+  _se_last_verified_put "$project" "$defer_dir" "$payload" || return 1
+  return 0
 }
 
 # _se_last_verified_write_escaped <project> <fp> <harness> <defer_dir>
 #   <tree_clean: true|false> <block reason> — the unverified record of a Stop
 # let through on its second consecutive block of the same file set (B-ESC).
-# The no-checks shape again, so no reader takes it for a pass; the pre-push
-# Tests gate refuses a pushed head it speaks for. Status 1 when nothing was
-# written, so the caller keeps blocking instead of escaping unrecorded.
+# The no-checks shape again, so no reader takes it for a pass; head-bound
+# escapes (tree_clean is true or SE_ESCAPED_COMMITTED=true when committed code
+# contributed alongside dirty files) persist FIRST under escaped-heads/<head>.json
+# so later dirty Stops or ordinary deferrals cannot erase the stronger refusal.
+# Status 1 when nothing was written, so the caller keeps blocking instead of
+# escaping unrecorded.
 _se_last_verified_write_escaped() {
-  local project="$1" fp="$2" harness="$3" defer_dir="$4" clean="$5" reason="$6" head ts payload
+  local project="$1" fp="$2" harness="$3" defer_dir="$4" clean="$5" reason="$6" committed="${SE_ESCAPED_COMMITTED:-false}" head ts payload
   [ -n "$fp" ] && [ -n "$reason" ] || return 1
   case "$clean" in true|false) ;; *) return 1 ;; esac
+  case "$committed" in true|false) ;; *) return 1 ;; esac
   head="${fp%% *}"
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || ts=""
-  payload=$(jq -nc --arg head "$head" --arg fp "$fp" --arg h "$harness" --arg ts "$ts" --arg why "$reason" --argjson clean "$clean" '
+  payload=$(jq -nc --arg head "$head" --arg fp "$fp" --arg h "$harness" --arg ts "$ts" --arg why "$reason" --argjson clean "$clean" --argjson committed "$committed" '
     {schema_version: 1, head: $head, tree_fingerprint: $fp, stop_key: "", checks_run: 0, commands: [], harness: $h, verified_at: $ts,
      unverified: "escaped after 2 blocks", block_reason: $why[:4000], tree_clean: $clean}
+    + (if $committed then {committed_code: true} else {} end)
   ' 2>/dev/null) || return 1
-  _se_last_verified_put "$project" "$defer_dir" "$payload"
+  if [ -z "$defer_dir" ] && [ "$head" != "unborn" ] && { [ "$clean" = "true" ] || [ "$committed" = "true" ]; }; then
+    _se_escaped_head_put "$project" "$head" "$payload" || return 1
+  fi
+  _se_last_verified_put "$project" "$defer_dir" "$payload" || return 1
+  return 0
+}
+
+# _se_advised_{file,digest,match,write,clear} — owner-only presentation
+# deduplication markers beside last-verified.json, scoped by check
+# (unverified|reuse|ui), harness, session key, tree fingerprint and result.
+# Suppresses only duplicate presentation of unchanged observations while
+# preserving the first notice, actual checks, receipts, blocks and push gates.
+_se_advised_file() {
+  local project="$1" check="$2" harness="$3" session_key="$4" lv_file
+  case "$check" in unverified|reuse|ui) ;; *) return 1 ;; esac
+  case "$harness" in claude|codex|pi|antigravity) ;; *) return 1 ;; esac
+  case "$session_key" in
+    default) ;;
+    *[!0-9a-f]*) return 1 ;;
+    *) [ "${#session_key}" -eq 16 ] || return 1 ;;
+  esac
+  lv_file=$(_se_last_verified_file "$project") || return 1
+  printf '%s/%s-advised.%s.%s' "${lv_file%/*}" "$check" "$harness" "$session_key"
+}
+
+_se_advised_digest() {
+  local check="$1" harness="$2" session_key="$3" tree_fp="$4" result="$5"
+  [ -n "$tree_fp" ] && [ -n "$result" ] || return 1
+  _se_stop_sha256_text "${check}"$'\n'"${harness}"$'\n'"${session_key}"$'\n'"${tree_fp}"$'\n'"${result}"
+}
+
+_se_advised_match() {
+  local project="$1" check="$2" harness="$3" session_key="$4" tree_fp="$5" result="$6" marker digest
+  marker=$(_se_advised_file "$project" "$check" "$harness" "$session_key") || return 1
+  digest=$(_se_advised_digest "$check" "$harness" "$session_key" "$tree_fp" "$result") || return 1
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MFcntl -e '
+    my ($f, $d) = @ARGV;
+    (my $dir = $f) =~ s{/[^/]*$}{};
+    my @d = lstat $dir;
+    exit 1 unless @d && ($d[2] & 0170000) == 0040000 && $d[4] == $< && ($d[2] & 07777) == 0700;
+    # A FIFO with no writer would otherwise block before the descriptor check.
+    sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
+    my @s = stat $h;
+    exit 1 unless @s && ($s[2] & 0170000) == 0100000 && $s[4] == $< && ($s[2] & 07777) == 0600 && $s[3] == 1 && $s[7] <= 4096;
+    my $raw = do { local $/; <$h> } // "";
+    close $h;
+    exit($raw eq "trellis-advised v1 $d\n" ? 0 : 1);
+  ' "$marker" "$digest" 2>/dev/null
+}
+
+_se_advised_write() {
+  local project="$1" check="$2" harness="$3" session_key="$4" tree_fp="$5" result="$6" defer_dir="${7:-}" target dir tmp digest base
+  target=$(_se_advised_file "$project" "$check" "$harness" "$session_key") || return 0
+  digest=$(_se_advised_digest "$check" "$harness" "$session_key" "$tree_fp" "$result") || return 0
+  if [ -n "$defer_dir" ]; then
+    [ -d "$defer_dir" ] && [ ! -L "$defer_dir" ] || return 0
+    base="${target##*/}"
+    tmp=$(umask 077; mktemp "$defer_dir/.ad.XXXXXX" 2>/dev/null) || return 0
+    if [ ! -L "$tmp" ] && printf '%s\ntrellis-advised v1 %s\n' "$base" "$digest" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$defer_dir/advised-$check"; then
+      return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  dir="${target%/*}"
+  [ ! -L "$dir" ] || return 0
+  ( umask 077 && mkdir -p "$dir" ) 2>/dev/null || return 0
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+  chmod 700 "$dir" 2>/dev/null || return 0
+  [ ! -L "$target" ] && [ ! -d "$target" ] || return 0
+  tmp=$(umask 077; mktemp "$dir/.ad.XXXXXX" 2>/dev/null) || return 0
+  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && [ ! -d "$target" ] && printf 'trellis-advised v1 %s\n' "$digest" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 0
+}
+
+_se_advised_clear() {
+  local project="$1" check="$2" harness="$3" session_key="$4" target dir
+  target=$(_se_advised_file "$project" "$check" "$harness" "$session_key") || return 0
+  dir="${target%/*}"
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$target" ] && [ ! -L "$target" ] || return 0
+  rm -f "$target" 2>/dev/null || true
 }
 
 __se_heavy_loaded=1

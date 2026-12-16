@@ -21,10 +21,13 @@ _SECRET_HTML_ATTRIBUTE = re.compile(
     rb"""(?i)(\b(?:data-)?(?:token|api-key|apikey|secret|password|authorization)\s*=\s*["'])([^"']+)(["'])"""
 )
 USER_AGENTS = {
+    "neutral": "Mozilla/5.0 (compatible; TrellisAeoGate/2.0)",
     "gptbot": "GPTBot/1.0",
+    "oai-searchbot": "OAI-SearchBot/1.0",
     "claudebot": "ClaudeBot/1.0",
     "perplexitybot": "PerplexityBot/1.0",
     "chatgpt-user": "ChatGPT-User/1.0",
+    "googlebot": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
 }
 
 
@@ -151,11 +154,22 @@ def _request_pinned(
     user_agent: str,
     timeout: float,
     max_bytes: int,
+    method: str = "GET",
+    extra_headers: dict[str, str] | None = None,
+    body_bytes: bytes | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     host = parsed.hostname
     assert host is not None
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     target = parsed.path or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+    req_headers = {
+        "User-Agent": user_agent,
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    if extra_headers:
+        req_headers.update(extra_headers)
     last_error: Exception | None = None
     for address in addresses:
         connection: http.client.HTTPConnection
@@ -165,12 +179,10 @@ def _request_pinned(
             connection = _PinnedHTTPConnection(host, address, port, timeout=timeout)
         try:
             connection.request(
-                "GET",
+                method,
                 target,
-                headers={
-                    "User-Agent": user_agent,
-                    "Accept": "text/html,application/xhtml+xml",
-                },
+                body=body_bytes,
+                headers=req_headers,
             )
             response = connection.getresponse()
             body = response.read(max_bytes + 1)
@@ -185,6 +197,162 @@ def _request_pinned(
     if last_error is None:
         raise OSError("probe host resolved without usable addresses")
     raise last_error
+
+
+@dataclass(frozen=True)
+class AliasProbeResult:
+    requested_url: str
+    expected_prefix: str
+    status: int
+    location: str
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return (
+            not self.error
+            and self.status in {301, 308}
+            and self.location.startswith(self.expected_prefix)
+        )
+
+
+def probe_alias(
+    alias_url: str, *, expected_prefix: str, timeout: float
+) -> AliasProbeResult:
+    """Capture first-hop redirect for an HTTP or alias host without following it."""
+    try:
+        parsed, addresses = _validate_public_url(alias_url)
+        status, headers, _ = _request_pinned(
+            parsed,
+            addresses,
+            user_agent=USER_AGENTS["neutral"],
+            timeout=timeout,
+            max_bytes=65536,
+        )
+        return AliasProbeResult(
+            requested_url=alias_url,
+            expected_prefix=expected_prefix,
+            status=status,
+            location=headers.get("location", ""),
+        )
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return AliasProbeResult(
+            requested_url=alias_url,
+            expected_prefix=expected_prefix,
+            status=0,
+            location="",
+            error=str(exc),
+        )
+
+
+@dataclass(frozen=True)
+class NegotiationProbeResult:
+    url: str
+    md_status: int
+    md_content_type: str
+    md_vary: str
+    q0_status: int
+    q0_content_type: str
+    error: str = ""
+
+
+def probe_markdown_negotiation(url: str, *, timeout: float) -> NegotiationProbeResult:
+    """Test both positive Accept: text/markdown and negative text/markdown;q=0."""
+    try:
+        parsed, addresses = _validate_public_url(url)
+        md_status, md_headers, _ = _request_pinned(
+            parsed,
+            addresses,
+            user_agent=USER_AGENTS["neutral"],
+            timeout=timeout,
+            max_bytes=65536,
+            extra_headers={"Accept": "text/markdown"},
+        )
+        q0_status, q0_headers, _ = _request_pinned(
+            parsed,
+            addresses,
+            user_agent=USER_AGENTS["neutral"],
+            timeout=timeout,
+            max_bytes=65536,
+            extra_headers={"Accept": "text/html, text/markdown;q=0"},
+        )
+        return NegotiationProbeResult(
+            url=url,
+            md_status=md_status,
+            md_content_type=md_headers.get("content-type", ""),
+            md_vary=md_headers.get("vary", ""),
+            q0_status=q0_status,
+            q0_content_type=q0_headers.get("content-type", ""),
+        )
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return NegotiationProbeResult(
+            url=url,
+            md_status=0,
+            md_content_type="",
+            md_vary="",
+            q0_status=0,
+            q0_content_type="",
+            error=str(exc),
+        )
+
+
+@dataclass(frozen=True)
+class SearchProbeResult:
+    endpoint: str
+    get_status: int
+    get_content_type: str
+    query_status: int
+    query_content_type: str
+    query_cache_control: str
+    error: str = ""
+
+
+def probe_search_endpoint(origin: str, *, timeout: float) -> SearchProbeResult:
+    """Probe same-origin /.well-known/search using GET and RFC 10008 QUERY."""
+    base = origin.rstrip("/")
+    endpoint = f"{base}/.well-known/search"
+    try:
+        parsed, addresses = _validate_public_url(endpoint)
+        get_parsed = parsed._replace(query="q=about")
+        get_status, get_headers, _ = _request_pinned(
+            get_parsed,
+            addresses,
+            user_agent=USER_AGENTS["neutral"],
+            timeout=timeout,
+            max_bytes=65536,
+            extra_headers={"Accept": "text/markdown"},
+        )
+        q_status, q_headers, _ = _request_pinned(
+            parsed,
+            addresses,
+            user_agent=USER_AGENTS["neutral"],
+            timeout=timeout,
+            max_bytes=65536,
+            method="QUERY",
+            extra_headers={
+                "Accept": "text/markdown",
+                "Content-Type": "text/plain",
+            },
+            body_bytes=b"about",
+        )
+        return SearchProbeResult(
+            endpoint=endpoint,
+            get_status=get_status,
+            get_content_type=get_headers.get("content-type", ""),
+            query_status=q_status,
+            query_content_type=q_headers.get("content-type", ""),
+            query_cache_control=q_headers.get("cache-control", ""),
+        )
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return SearchProbeResult(
+            endpoint=endpoint,
+            get_status=0,
+            get_content_type="",
+            query_status=0,
+            query_content_type="",
+            query_cache_control="",
+            error=str(exc),
+        )
 
 
 def write_probe(

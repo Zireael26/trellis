@@ -244,9 +244,9 @@ PY
   if awk '/^const LIBS:/{on=1; next} on&&/^\];/{exit} on' "$rs" | grep -qF 'inject-primer-index-core.sh'; then
     echo "pi_lifecycle.rs embeds inject-primer-index-core.sh, which no Pi/antigravity twin invokes"; false
   fi
-  # 21 since spec 087 T12 and T18 dropped spec-gate-core.sh and both autonomy.sh.
+  # 22 since 1.8.0 added resource-signals.sh (21 after spec 087 dropped spec-gate-core.sh and both autonomy.sh).
   declared="$(sed -nE 's/^const LIBS: \[\(&str, &\[u8\]\); ([0-9]+)\] = \[$/\1/p' "$rs")"
-  [ "$declared" = "21" ] || { echo "declared=$declared (want 21)"; false; }
+  [ "$declared" = "22" ] || { echo "declared=$declared (want 22)"; false; }
 }
 
 @test "SessionStart states the scratch rule: scratchpad or ~/scratch, never a new home directory" {

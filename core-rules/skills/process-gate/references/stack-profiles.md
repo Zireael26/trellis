@@ -2,7 +2,7 @@
 
 The canonical eight gates (PR hygiene, secrets, bypass, tests, docs, stack profile, security diff, anti-slop) apply to every project. Stack-profile validators handle stack-specific concerns the canonical eight don't cover.
 
-Profiles are project-declared. Setting `PROCESS_GATE_STACK_PROFILE` in `local.config.sh` makes the verdict's "Stack profile" row meaningful.
+Profiles are project-declared. Setting `PROCESS_GATE_STACK_PROFILE` and `PROCESS_GATE_STACK_VALIDATORS` in `local.config.sh` makes the verdict's "Stack profile" row run project validators; when either is unset or `PROCESS_GATE_STACK_VALIDATORS` is empty, the row renders `➖ n/a` (not `⚠️  warn`).
 
 ## Profiles in current use
 
@@ -147,7 +147,7 @@ validator's own path, which is the private copy.
 
 Each validator script must:
 
-- Exit `0` for pass, `1` for fail, `2` for warn.
+- Exit `0` for pass (or emit a `notice <msg>` line with exit `0` for a non-blocking notice), `1` for fail, `2` for warn.
 - Print findings to stdout in the format `<file>:<line>: <message>` so they merge into the verdict's Findings section.
 - Honor `--range=<gitspec>` if relevant.
 

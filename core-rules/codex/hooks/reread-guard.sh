@@ -66,3 +66,7 @@ for ((i = 0; i < ${#TA_OPS[@]}; i++)); do
     rename) _rg_check_target "${TA_PATHS[i]}" "${TA_DESTS[i]}" || _rg_emit_block ;;
   esac
 done
+if [ "$TA_COVERAGE" != complete ] && [ "$TA_DIAGNOSTIC" = "MultiEdit contains a malformed edit entry or invalid path type" ]; then
+  RG_BLOCK_REASON="reread-guard: BLOCKED malformed MultiEdit — one or more edit entries or paths could not be normalized safely."
+  _rg_emit_block
+fi

@@ -1453,7 +1453,7 @@ repo,base,refdir=map(pathlib.Path,sys.argv[1:]); d=json.loads((base/'declared-de
 read=lambda ref,name:subprocess.check_output(['git','-C',str(repo),'show',ref+':core-rules/templates/'+name])
 compact=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode()
 ids=[x['id'] for x in d['deltas']]
-assert ids==['T67','162-claude-post','162-claude-stop','162-codex-post','162-codex-stop','170-claude-pre','170-claude-prompt','170-codex-prompt'], ids
+assert ids==['T67','162-claude-post','162-claude-stop','162-codex-post','162-codex-stop','170-claude-pre','170-claude-prompt','170-codex-prompt','174-codex-pre'], ids
 by_file={}
 for x in d['deltas']:
     by_file.setdefault(x['file'],[]).append(x)
@@ -1922,14 +1922,14 @@ seed_private_dir_mode() {
     { echo "edited bytes were destroyed"; false; }
 }
 
-@test "Claude async PostToolUse formatter renders only when post_edit.format_on_save is true" {
+@test "G10: Claude PostToolUse renders one native entry regardless of post_edit.format_on_save" {
   [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] || skip 'Darwin candidate rendering fixture'
   t56_native_render_fixture
-  local repo="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)" source worktree shell_cmd
+  local repo="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)" source worktree
   source="$T56_PAYLOAD/core-rules/templates/claude-settings.local.json"
   cp "$repo/core-rules/templates/claude-settings.local.json" "$source"
 
-  # 1. Unopted project: 1 PostToolUse entry under both direct=true and direct=false.
+  # 1. Unopted project: 1 native PostToolUse entry under both direct=true and direct=false.
   printf '%s\n' '{"schema_version":1,"project_id":"unopted"}' > "$PROJECT/.trellis.json"
   attachment_claude_on_failure_supported() { return 0; }
   run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$PROJECT"
@@ -1941,19 +1941,9 @@ seed_private_dir_mode() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1 and (tostring | contains("post-edit-verify.sh") | not)' >/dev/null
 
-  # Symlinked .trellis.json pointing to an opted-in file must not enable the async entry.
-  printf '%s\n' '{"schema_version":1,"project_id":"opted","post_edit":{"format_on_save":true}}' > "$BATS_TEST_TMPDIR/opted.json"
-  rm -f "$PROJECT/.trellis.json"
-  ln -s "$BATS_TEST_TMPDIR/opted.json" "$PROJECT/.trellis.json"
-  attachment_claude_on_failure_supported() { return 0; }
-  run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$PROJECT"
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1' >/dev/null
-
-  # 2. Opted-in project: 2 PostToolUse entries under both direct=true and direct=false,
-  #    and linked worktrees inherit opt-in from the common repository root.
-  rm -f "$PROJECT/.trellis.json"
-  cp "$BATS_TEST_TMPDIR/opted.json" "$PROJECT/.trellis.json"
+  # 2. Opted-in project (and linked worktree): identical single native PostToolUse entry
+  #    because post_edit.format_on_save is checked live in-process by trellis-hooks.
+  printf '%s\n' '{"schema_version":1,"project_id":"opted","post_edit":{"format_on_save":true}}' > "$PROJECT/.trellis.json"
   worktree="$BATS_TEST_TMPDIR/linked-wt"
   git -C "$PROJECT" worktree add -q -b bpev-render-wt "$worktree"
   worktree="$(CDPATH='' cd "$worktree" && pwd -P)"
@@ -1963,39 +1953,11 @@ seed_private_dir_mode() {
     attachment_claude_on_failure_supported() { return 0; }
     run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$target_root"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    printf '%s\n' "$output" | jq -e '
-      (.hooks.PostToolUse | length) == 2
-      and .hooks.PostToolUse[1].matcher == "Write|Edit|MultiEdit"
-      and (.hooks.PostToolUse[1].hooks[0] | .async == true and .command == "/usr/bin/env"
-        and (.args | type == "array" and (last | endswith("/post-edit-verify.sh"))))
-    ' >/dev/null
+    printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1 and .hooks.PostToolUse[0].matcher == "Write|Edit|MultiEdit|Bash" and (tostring | contains("post-edit-verify.sh") | not)' >/dev/null
 
     attachment_claude_on_failure_supported() { return 1; }
     run attachment_contextual_template_render "$source" core-rules/templates/claude-settings.local.json "$T56_CONTEXT" "$target_root"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    printf '%s\n' "$output" | jq -e '
-      (.hooks.PostToolUse | length) == 2
-      and .hooks.PostToolUse[1].matcher == "Write|Edit|MultiEdit"
-      and (.hooks.PostToolUse[1].hooks[0] | .async == true and (has("args") | not)
-        and (.command | contains("$CLAUDE_PROJECT_DIR/.trellis/runtime/core-rules/hooks/post-edit-verify.sh")))
-    ' >/dev/null
+    printf '%s\n' "$output" | jq -e '(.hooks.PostToolUse | length) == 1 and .hooks.PostToolUse[0].matcher == "Write|Edit|MultiEdit|Bash" and (tostring | contains("post-edit-verify.sh") | not)' >/dev/null
   done
-
-  # 3. The direct=false downgraded shell command actually executes and formats a file.
-  shell_cmd="$(printf '%s\n' "$output" | jq -r '.hooks.PostToolUse[1].hooks[0].command')"
-  mkdir -p "$PROJECT/.trellis" "$PROJECT/node_modules/.bin" "$PROJECT/src"
-  ln -snf "$repo" "$PROJECT/.trellis/runtime"
-  printf '{}\n' > "$PROJECT/.prettierrc"
-  cat > "$PROJECT/node_modules/.bin/prettier" <<'EOF'
-#!/bin/sh
-[ "$1" = "--write" ] || exit 1
-printf 'formatted-via-shell-downgrade\n' > "$2"
-EOF
-  chmod +x "$PROJECT/node_modules/.bin/prettier"
-  printf 'raw\n' > "$PROJECT/src/a.ts"
-  printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"src/a.ts"}}' |
-    env -i HOME="$HOME" CLAUDE_PROJECT_DIR="$PROJECT" \
-      PATH="$(dirname "$(command -v jq)"):$(dirname "$(command -v git)"):/usr/bin:/bin" \
-      /bin/sh -c "$shell_cmd"
-  [ "$(cat "$PROJECT/src/a.ts")" = "formatted-via-shell-downgrade" ]
 }

@@ -14,7 +14,7 @@ import pathlib
 import re
 import sys
 
-adapter, diff, osv, engine, common, diff_base = map(pathlib.Path, sys.argv[1:])
+adapter, diff, osv, engine, common, diff_base, *extra = map(pathlib.Path, sys.argv[1:])
 text = adapter.read_text()
 match = re.search(r"_pg_payload_manifest=\(\n(.*?)\n\)", text, re.S)
 if not match:
@@ -33,7 +33,9 @@ payload = {
     "$DIFF_BASE_LIB": "security-diff-base",
     "${BASH_SOURCE[0]%/*}/diff-base.sh": "process-common-diff-base",
     "$SKILL_DIR/scripts/lib/baseline_state.py": "security-baseline",
+    "$SKILL_DIR/scripts/lib/semgrep.sh": "security-semgrep",
     "$SKILL_DIR/scripts/lib/osv.sh": "security-osv",
+    "$SKILL_DIR/scripts/lib/garak.sh": "security-garak",
 }
 word = r"""(?:"[^"]*"|'[^']*'|[^\s;|&)]+)"""
 # A command position: line start or a separator, then any reserved words,
@@ -244,7 +246,7 @@ def inventory(path, number, text, docs):
     return body
 
 
-for path in (adapter, diff, osv, engine, common, diff_base):
+for path in (adapter, diff, osv, engine, common, diff_base, *extra):
     heredoc = None
     stack = [["code", 0]]
     logical = ""
@@ -285,7 +287,8 @@ if "generated-approval" in seen and (
 ):
     errors.append("generated approval.py is not a literal in the private work directory")
 
-expected = {"gate", "security-engine", "security-osv", "security-baseline",
+expected = {"gate", "security-engine", "security-semgrep", "security-osv",
+            "security-garak", "security-baseline",
             "process-common", "process-common-diff-base", "security-diff-base"}
 for item in sorted(expected - seen):
     errors.append(f"payload inventory: no observed call for {item}")

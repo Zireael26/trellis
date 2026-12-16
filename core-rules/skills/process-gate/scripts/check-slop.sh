@@ -5,15 +5,15 @@
 # Posture is read from the project's `.trellis.json`
 # `gate_profiles.anti_slop.posture` (spec 037 plan §2):
 #   absent | off -> row is n/a, nothing is scanned, exit 0
-#   advisory     -> findings print as warn, exit 0 (v1 never blocks)
+#   advisory     -> findings print as notice, exit 0 (never blocks)
 #   enforced     -> findings print as fail, exit 1
-#   malformed    -> treated as advisory plus one warn line naming the breakage
-#                   (fail-open on posture, unlike mandatory_pipeline: v1 is
-#                   advisory-by-design; revisit when a project sets `enforced`)
+#   malformed    -> treated as advisory plus one notice line naming the breakage
+#                   (fail-open on posture, unlike mandatory_pipeline: advisory
+#                   never blocks; revisit when a project sets `enforced`)
 #
 # Exit codes deliberately DIVERGE from pg_exit_code's warn=2: here the exit code
 # encodes only whether the gate blocks (0 = never, 1 = enforced with findings),
-# and the printed level (`pass`/`warn`/`fail`/`info`) is what the row renders
+# and the printed level (`pass`/`notice`/`warn`/`fail`/`info`) is what the row renders
 # from. run-all.sh reads that first token — it is the only channel that can
 # carry `n/a`, which no exit code has.
 #
@@ -112,7 +112,7 @@ else:
         pg_log fail "Anti-slop: jq unavailable; enforced check did not run (range=$RANGE)"
         exit 1 ;;
       malformed:*)
-        pg_log warn "Anti-slop: ${fallback#malformed:} — treated as advisory; jq unavailable, check did not run (range=$RANGE)"
+        pg_log notice "Anti-slop: ${fallback#malformed:} — treated as advisory; jq unavailable, check did not run (range=$RANGE)"
         exit 0 ;;
       *)
         pg_log fail "Anti-slop: jq unavailable and posture unknown — trusted interpreter failed (range=$RANGE)"
@@ -159,10 +159,13 @@ for cand in \
   if [ -f "$cand" ]; then SLOP_LIB="$cand"; break; fi
 done
 if [ -z "$SLOP_LIB" ]; then
-  # A harness gap, not a slop finding — warn and never block, at any posture.
-  # Only reachable once a project has DECLARED a posture, which is what makes the
-  # warn actionable rather than noise.
-  pg_log warn "Anti-slop (range=$RANGE, posture=$POSTURE)"
+  # A harness gap, not a slop finding — never blocks at advisory (notice), warns
+  # under enforced. Only reachable once a project has DECLARED a posture.
+  if [ "$POSTURE" = "enforced" ]; then
+    pg_log warn "Anti-slop (range=$RANGE, posture=$POSTURE)"
+  else
+    pg_log notice "Anti-slop (range=$RANGE, posture=$POSTURE)"
+  fi
   pg_finding "hooks/lib/slop-patterns.sh not found — pattern set unavailable; re-run sync-hooks"
   exit 0
 fi
@@ -509,16 +512,19 @@ findings=()
 
 if [ -n "$MALFORMED" ]; then
   findings+=("posture: $MALFORMED — treated as advisory")
-  worst="warn"
+  worst="notice"
 fi
 
-# A native engine that could not run is reported as a warn even when the pattern
-# fallback came back clean. Silence here would be the pattern-lane result wearing
-# the native lane's authority.
+# A native engine that could not run is reported even when the pattern
+# fallback came back clean (warn under enforced, notice under advisory).
+# Silence here would be the pattern-lane result wearing the native lane's authority.
 if [ -n "$DEGRADED" ]; then
   # SAFETY: $WORK/err exists only once a native engine has run — parser/scan/ratchet degradation must not abort on its absence.
   findings+=("native engine failed to run:${DEGRADED} — degraded to the pattern set ($(head -n 1 "$WORK/err" 2>/dev/null | cut -c1-120 || true))")
-  [ "$worst" = "fail" ] || worst="warn"
+  case "$POSTURE" in
+    enforced) [ "$worst" = "fail" ] || worst="warn" ;;
+    *)        [ "$worst" = "fail" ] || [ "$worst" = "warn" ] || worst="notice" ;;
+  esac
 fi
 
 if [ -n "$HITS" ]; then
@@ -530,15 +536,16 @@ $HITS
 EOF
   case "$POSTURE" in
     enforced) worst="fail" ;;
-    *)        worst="warn" ;;
+    *)        [ "$worst" = "fail" ] || [ "$worst" = "warn" ] || worst="notice" ;;
   esac
 fi
 
 header="Anti-slop (range=$RANGE, posture=$POSTURE)"
 case "$worst" in
-  pass) pg_log pass "$header" ;;
-  warn) pg_log warn "$header" ;;
-  fail) pg_log fail "$header" ;;
+  pass)   pg_log pass "$header" ;;
+  notice) pg_log notice "$header" ;;
+  warn)   pg_log warn "$header" ;;
+  fail)   pg_log fail "$header" ;;
 esac
 if [ "$worst" != "pass" ]; then
   for f in ${findings[@]+"${findings[@]}"}; do pg_finding "$f"; done

@@ -3,10 +3,14 @@
     baseline_state.py <baseline.json> <display-name>
         prints "<state>\t<Baseline row>"; state is one of
         complete | unknown | incomplete: <reasons> | unreadable
+    baseline_state.py --bootstrap <baseline.json> <display-name>
+        same schema check for a bootstrap full scan of head (never unknown);
+        prints "<state>\t<Baseline row>"
     baseline_state.py --row <Baseline row text>
         prints "baseline-row: accepted" and exits 0 when the row is one a
-        diff may pass on (complete, or a pre-1.4.2 baseline of unknown
-        completeness); otherwise prints "baseline-row: rejected", exits 1.
+        diff may pass on (complete, bootstrap complete, or a pre-1.4.2
+        baseline of unknown completeness); otherwise prints
+        "baseline-row: rejected", exits 1.
         A caller needs both the line and the exit: an empty or truncated
         validator exits 0 having checked nothing.
 
@@ -34,6 +38,7 @@ PROFILE_ENGINES = {"web-rag-llm": ("garak",)}
 NOT_APPLICABLE_EXIT = {"osv-scanner": 3}
 ROW_COMPLETE = "complete — "
 ROW_UNKNOWN = "baseline completeness unknown (pre-1.4.2 baseline) — "
+ROW_BOOTSTRAP = "bootstrap (full scan of head; complete) — "
 
 
 def problems(doc):
@@ -105,16 +110,31 @@ def row(state, name):
     return f"❌ unreadable — {name}"
 
 
+def bootstrap_row(state, name):
+    if state == "complete":
+        return ROW_BOOTSTRAP + name
+    if state.startswith("incomplete: "):
+        return f"❌ bootstrap incomplete ({state[len('incomplete: '):]}) — {name}"
+    return f"❌ bootstrap unreadable — {name}"
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == "--row":
         value = argv[2]
         if value.startswith("Baseline:"):
             value = value[len("Baseline:"):].lstrip(" ")
-        accepted = value.startswith((ROW_COMPLETE, ROW_UNKNOWN))
+        accepted = value.startswith((ROW_COMPLETE, ROW_UNKNOWN, ROW_BOOTSTRAP))
         print("baseline-row: " + ("accepted" if accepted else "rejected"))
         return 0 if accepted else 1
+    if len(argv) == 4 and argv[1] == "--bootstrap":
+        state = classify(argv[2])
+        if state == "unknown":
+            state = "unreadable"
+        state = "".join(ch if ch.isprintable() else "?" for ch in state)
+        print(f"{state}\t{bootstrap_row(state, argv[3])}")
+        return 0
     if len(argv) != 3:
-        print("usage: baseline_state.py <baseline.json> <display-name> | --row <row>", file=sys.stderr)
+        print("usage: baseline_state.py [--bootstrap] <baseline.json> <display-name> | --row <row>", file=sys.stderr)
         return 64
     state = classify(argv[1])
     # The state is spliced into shell, JSON and Markdown; keep it one line.

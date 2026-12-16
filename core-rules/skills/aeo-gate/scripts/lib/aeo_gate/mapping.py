@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from .models import MappingResult, Status
@@ -25,9 +27,14 @@ class Target:
     marker: str
     status: str = "active"
     reason: str = ""
+    site_id: str = ""
+    aliases: tuple[str, ...] = ()
+    check_agent_readiness: bool = False
 
     def __post_init__(self) -> None:
         _validate_project_name(self.project)
+        if self.site_id:
+            _validate_project_name(self.site_id)
         parsed = urlparse(self.url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(f"target URL must be absolute HTTP(S): {self.project}")
@@ -36,6 +43,69 @@ class Target:
         marker_path = Path(self.marker_file)
         if marker_path.is_absolute() or ".." in marker_path.parts:
             raise ValueError(f"unsafe target marker path: {self.project}")
+
+    @property
+    def effective_site_id(self) -> str:
+        return self.site_id or self.project
+
+
+def parse_v2_roster(path: Path) -> tuple[list[Target], dict[str, str]]:
+    """Parse a v2 multi-site JSON roster supporting 1 parent checkout -> N child sites."""
+    raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("version") != 2:
+        raise ValueError(f"unsupported v2 roster version: {raw.get('version')!r}")
+    active: list[Target] = []
+    skipped: dict[str, str] = {}
+    seen_site_ids: set[str] = set()
+    seen_origins: set[str] = set()
+    seen_aliases: set[str] = set()
+
+    for entry in raw.get("targets", []):
+        project = str(entry["project"])
+        checkout = str(entry["checkout"])
+        if "skip_reason" in entry and entry["skip_reason"]:
+            _validate_project_name(project)
+            if project in skipped:
+                raise ValueError(f"duplicate skip project: {project}")
+            skipped[project] = str(entry["skip_reason"])
+            continue
+        sites = entry.get("sites")
+        if not isinstance(sites, list) or not sites:
+            raise ValueError(f"active v2 target {project!r} requires non-empty sites[]")
+        for site in sites:
+            site_id = str(site["site_id"])
+            url = str(site["url"])
+            parsed = urlparse(url)
+            if parsed.scheme != "https" or not parsed.netloc:
+                raise ValueError(f"v2 canonical site URL must be HTTPS: {site_id}")
+            origin = f"{parsed.scheme}://{parsed.netloc}".casefold()
+            if site_id in seen_site_ids:
+                raise ValueError(f"duplicate v2 site_id: {site_id}")
+            if origin in seen_origins:
+                raise ValueError(f"duplicate v2 canonical origin: {origin}")
+            seen_site_ids.add(site_id)
+            seen_origins.add(origin)
+            aliases = tuple(str(a) for a in site.get("aliases", []))
+            for alias in aliases:
+                norm_alias = alias.strip().casefold()
+                if norm_alias in seen_aliases:
+                    raise ValueError(f"duplicate v2 alias ownership: {alias}")
+                seen_aliases.add(norm_alias)
+            active.append(
+                Target(
+                    project=project,
+                    url=url,
+                    checkout=checkout,
+                    marker_file=str(site["marker_file"]),
+                    marker=str(site["marker"]),
+                    site_id=site_id,
+                    aliases=aliases,
+                    check_agent_readiness=bool(site.get("check_agent_readiness", True)),
+                )
+            )
+    if not active:
+        raise ValueError("v2 roster has zero active sites")
+    return active, skipped
 
 
 def prove_mapping(
@@ -150,7 +220,15 @@ def parse_targets(path: Path) -> tuple[list[Target], dict[str, str]]:
                 raise ValueError(f"active target row requires 5 columns: {line}")
             if not all(columns):
                 raise ValueError(f"active target row has empty fields: {line}")
-            active.append(Target(*columns))
+            active.append(
+                Target(
+                    columns[0],
+                    columns[1],
+                    columns[2],
+                    columns[3],
+                    columns[4],
+                )
+            )
         elif section == "skips" and columns and columns[0].casefold() != "project":
             if len(columns) != 2:
                 raise ValueError(f"skip row requires 2 columns: {line}")

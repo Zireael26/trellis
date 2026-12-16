@@ -294,17 +294,15 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
-@test "T34: the production template registers native entries plus the async post-edit formatter" {
+@test "T34/G10: the production template registers native entries only (live post-edit formatter runs inside native PostToolUse)" {
   jq -e '
     [.hooks | to_entries[] | select(.key != "SessionStart") | .key as $e | .value[] | .hooks[] | {e:$e, h:.}] as $rows
-    | ($rows | length) == 6
+    | ($rows | length) == 5
     and ([ $rows[] | select(.h.command == "__TRELLIS_LAUNCHER__") ] | length == 5
       and all(.[]; .h.args == ["hook","event","claude",.e] and .h.onFailure == "block"
         and .h.timeout == ({"Stop":310,"PostToolUse":130}[.e] // 30)))
-    and ([ $rows[] | select(.h.command != "__TRELLIS_LAUNCHER__") ]
-      == [{e:"PostToolUse", h:{type:"command",command:"/usr/bin/env",args:["TRELLIS_ROOT=${CLAUDE_PROJECT_DIR}/.trellis/runtime","${CLAUDE_PROJECT_DIR}/.trellis/runtime/core-rules/hooks/post-edit-verify.sh"],async:true,timeout:120,statusMessage:"Formatting edit..."}}])
     and ([.hooks.PreToolUse[].matcher] == ["Bash|Skill|Edit|MultiEdit|Write"])
-    and ([.hooks.PostToolUse[].matcher] == ["Write|Edit|MultiEdit|Bash","Write|Edit|MultiEdit"])
+    and ([.hooks.PostToolUse[].matcher] == ["Write|Edit|MultiEdit|Bash"])
   ' "$NATIVE_TEMPLATE" >/dev/null
 }
 

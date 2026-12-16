@@ -27,6 +27,489 @@ _gr_lines_of() {
   esac
 }
 
+# Build the gh-* view only. Scan shell headers, never the contents of a
+# literal here-document. Queue redirects in order and require exact end lines.
+# On unsupported syntax keep the original text for the conservative rules.
+_gr_gh_heredocs() {
+  local token=$'^([^<\'"\\\\#`]+|\'[^\']*\'|"([^"\\\\]|\\\\.)*"|\\\\.|<<<|"\\$\\()'
+  local redirect=$'^<<(-?)[ \t]*(([A-Za-z0-9_.-]|\'[^\']*\'|"[^"\\\\]*"|\\\\.)+)([ \t;&|()<>]|$)'
+  local line rest part word end q compare result='' head=0 count=0 i last
+  local -a ends tabs literal
+  # Once the last redirect is consumed, copy trailing shell syntax verbatim
+  # (it can, for instance, close a quoted command substitution).
+  for ((last = ${#_gr_lines[@]} - 1; last >= 0; last--)); do
+    if [[ ${_gr_lines[last]} == *'<<'* ]]; then break; fi
+  done
+  for ((i = 0; i < ${#_gr_lines[@]}; i++)); do
+    line=${_gr_lines[i]}
+    if [ "$head" -lt "$count" ]; then
+      # Quoting in an expanding body cannot hide command substitutions.
+      if [ "${literal[head]}" = 0 ]; then
+        case $line in *'$('*|*'`'*|*\\) return 1 ;; esac
+      fi
+      compare=$line
+      if [ "${tabs[head]}" = - ]; then compare=${line#"${line%%[!$'\t']*}"}; fi
+      if [ "$compare" = "${ends[head]}" ]; then
+        head=$((head + 1))
+        # Preserve the command boundary even after loose whitespace folding.
+        result+=$';\n'
+      fi
+      continue
+    fi
+    rest=$line
+    while [ "$i" -le "$last" ] && [ -n "$rest" ]; do
+      if [[ $rest =~ $token ]]; then
+        part=${BASH_REMATCH[0]}
+        case $part in *'(('*|*'[['*) return 1 ;; esac
+      elif [[ $rest == '<<'* ]]; then
+        [[ $rest =~ $redirect ]] || return 1
+        part=${BASH_REMATCH[0]} word=${BASH_REMATCH[2]}
+        tabs[count]=${BASH_REMATCH[1]}
+        part=${part%"${BASH_REMATCH[4]}"}
+        # Quote removal for single, double, escaped and mixed delimiters.
+        end=''
+        while [ -n "$word" ]; do
+          case $word in
+            [\'\"]*) q=${word:0:1}; word=${word:1}; end+=${word%%"$q"*}; word=${word#*"$q"} ;;
+            *) if [[ $word == \\* ]]; then word=${word:1}; fi
+               end+=${word:0:1}; word=${word:1} ;;
+          esac
+        done
+        # _gr_lines omits empty lines, so an empty terminator is ambiguous.
+        [ -n "$end" ] || return 1
+        literal[count]=1
+        if [ "$end" = "${BASH_REMATCH[2]}" ]; then literal[count]=0; fi
+        ends[count]=$end
+        count=$((count + 1))
+        rest=${rest:${#part}}
+        result+='<<_'
+        continue
+      elif [[ $rest == '<'* ]]; then
+        part='<'
+      elif [[ $rest == '#'* ]]; then
+        break
+      else
+        # Unclosed quotes or continuations can move the start of the body.
+        return 1
+      fi
+      result+=$part
+      rest=${rest:${#part}}
+    done
+    result+=$rest$'\n'
+  done
+  [ "$head" -eq "$count" ] || return 1
+  _gr_cmd=${result%$'\n'}
+}
+
+# Classify a wrapper option using known arities. Any unknown option or
+# uncertain syntax falls back to the raw original command (`mode=raw`).
+_gr_gh_wrapper_opt() {
+  local decoded=$1 flags0='' flags1='' k ch
+  if [ "$decoded" = '--' ]; then
+    segment+=$word
+    if [ "$wrap_pos" -gt 0 ]; then
+      mode=wrapper_pos
+    elif [ "$wrap" = env ] || [ "$wrap" = sudo ]; then
+      mode=wrapper_assign
+    else
+      mode='head'
+      wrap=''
+    fi
+    return 0
+  fi
+  if [ "$decoded" = '-' ]; then
+    if [ "$wrap" = env ]; then
+      segment+=$word
+    else
+      mode=raw
+    fi
+    return 0
+  fi
+  case $decoded in
+    --*)
+      case $wrap:$decoded in
+        env:--ignore-environment|env:--null|env:--debug|env:--list-signal-handling|\
+        env:--default-signal|env:--ignore-signal|env:--block-signal|\
+        env:--default-signal=*|env:--ignore-signal=*|env:--block-signal=*|\
+        env:--unset=*|env:--chdir=*|env:--argv0=*|\
+        sudo:--askpass|sudo:--background|sudo:--preserve-env|sudo:--preserve-env=*|\
+        sudo:--set-home|sudo:--non-interactive|sudo:--preserve-groups|\
+        sudo:--close-from=*|sudo:--chdir=*|sudo:--group=*|sudo:--host=*|\
+        sudo:--prompt=*|sudo:--chroot=*|sudo:--role=*|sudo:--command-timeout=*|\
+        sudo:--type=*|sudo:--other-user=*|sudo:--user=*|\
+        xargs:--null|xargs:--interactive|xargs:--no-run-if-empty|xargs:--verbose|\
+        xargs:--exit|xargs:--open-tty|xargs:--arg-file=*|xargs:--delimiter=*|\
+        xargs:--eof=*|xargs:--replace=*|xargs:--max-lines=*|xargs:--max-args=*|\
+        xargs:--max-procs=*|xargs:--max-chars=*|xargs:--process-slot-var=*|\
+        timeout:--foreground|timeout:--preserve-status|timeout:--verbose|\
+        timeout:--kill-after=*|timeout:--signal=*|\
+        nice:--adjustment=*|\
+        stdbuf:--input=*|stdbuf:--output=*|stdbuf:--error=*|\
+        setsid:--ctty|setsid:--fork|setsid:--wait|\
+        ionice:--ignore|ionice:--class=*|ionice:--classdata=*|ionice:--pid=*|\
+        ionice:--pgid=*|ionice:--uid=*|\
+        chrt:--all-tasks|chrt:--batch|chrt:--deadline|chrt:--fifo|chrt:--idle|\
+        chrt:--other|chrt:--rr|chrt:--reset-on-fork|chrt:--sched-runtime=*|\
+        chrt:--sched-period=*|chrt:--sched-deadline=*)
+          segment+=$word
+          return 0 ;;
+        env:--unset|env:--chdir|env:--argv0|\
+        sudo:--close-from|sudo:--chdir|sudo:--group|sudo:--host|sudo:--prompt|\
+        sudo:--chroot|sudo:--role|sudo:--command-timeout|sudo:--type|\
+        sudo:--other-user|sudo:--user|\
+        xargs:--arg-file|xargs:--delimiter|xargs:--max-args|xargs:--max-procs|\
+        xargs:--max-chars|xargs:--process-slot-var|\
+        timeout:--kill-after|timeout:--signal|\
+        nice:--adjustment|\
+        stdbuf:--input|stdbuf:--output|stdbuf:--error|\
+        ionice:--class|ionice:--classdata|ionice:--pid|ionice:--pgid|ionice:--uid|\
+        chrt:--sched-runtime|chrt:--sched-period|chrt:--sched-deadline)
+          segment+=$word
+          mode=wrapper_arg
+          return 0 ;;
+        nice:--*)
+          case ${decoded#--} in
+            ''|*[!0-9]*) mode=raw ;;
+            *) segment+=$word ;;
+          esac
+          return 0 ;;
+        *)
+          mode=raw
+          return 0 ;;
+      esac ;;
+  esac
+  if [ "$wrap" = nice ]; then
+    case ${decoded#-} in
+      ''|*[!0-9]*) ;;
+      *) segment+=$word; return 0 ;;
+    esac
+  fi
+  case $wrap in
+    env) flags0=i0v flags1=uCPa ;;
+    sudo) flags0=AbEHKknPv flags1=CDghpRrTtUu ;;
+    command) flags0=pvV flags1='' ;;
+    exec) flags0=cl flags1=a ;;
+    nohup) flags0='' flags1='' ;;
+    time) flags0=plhavq flags1=fo ;;
+    nice) flags0='' flags1=n ;;
+    builtin) flags0='' flags1='' ;;
+    xargs) flags0=0oprtx flags1=adEIJLnPRSs ;;
+    timeout) flags0=fv flags1=ks ;;
+    stdbuf) flags0='' flags1=ioe ;;
+    setsid) flags0=cfw flags1='' ;;
+    ionice) flags0=t flags1=cnpPu ;;
+    chrt) flags0=abdfiorR flags1=TPD ;;
+    *) mode=raw; return 0 ;;
+  esac
+  for ((k = 1; k < ${#decoded}; k++)); do
+    ch=${decoded:k:1}
+    case $flags0 in
+      *"$ch"*) continue ;;
+    esac
+    case $flags1 in
+      *"$ch"*)
+        segment+=$word
+        if [ $((k + 1)) -eq "${#decoded}" ]; then
+          mode=wrapper_arg
+        fi
+        return 0 ;;
+    esac
+    mode=raw
+    return 0
+  done
+  segment+=$word
+}
+
+# Classify a word only while looking for the executable. Keep prefixes that
+# the policy checks (e.g. GH_EDITOR= and xargs), without treating assignment
+# values, wrapper operands or ordinary arguments as additional commands. Any
+# shell, meta-executor or uncertain wrapper syntax falls back to the raw
+# original command (`mode=raw`).
+_gr_gh_word() {
+  local raw_word decoded name redirect='^([0-9]*[<>]|&>)' assignment='^[A-Za-z_][A-Za-z0-9_]*='
+  if [ "$in_find" = 1 ] && [ "$mode" != find ] && [ "$mode" != redir_op ]; then
+    decoded=$word
+    case $decoded in
+      *[\'\"\\\$]*) _gr_loose_done=''; _gr_loose_of "$decoded"; decoded=$_gr_loose ;;
+    esac
+    if [ "$decoded" = ';' ] || [ "$decoded" = '+' ]; then
+      if [ "$wrap_xargs" = 2 ]; then
+        mode=raw
+        return 0
+      fi
+      if [ "$mode" = gh ] || [ "$mode" = gh_raw ]; then
+        segment+=$word
+        result+=$segment
+      fi
+      segment=''
+      mode=find wrap='' wrap_pos=0 wrap_xargs=0 find_prev_opt=0
+      return 0
+    fi
+  fi
+  case $mode in
+    skip) return 0 ;;
+    gh) segment+=${word//[Gg][Hh]/__}; return 0 ;;
+    gh_raw) segment+=$word; return 0 ;;
+    redir_op) mode=$prev_mode; return 0 ;;
+    find)
+      decoded=$word
+      case $decoded in
+        *[\'\"\\\$]*) _gr_loose_done=''; _gr_loose_of "$decoded"; decoded=$_gr_loose ;;
+      esac
+      case $decoded in
+        -exec|-execdir|-ok|-okdir)
+          if [ "$find_prev_opt" = 1 ]; then
+            mode=raw
+          else
+            mode=head wrap='' wrap_pos=0 find_prev_opt=0
+          fi ;;
+        -a|-and|-o|-or|-not|-print|-print0|-ls|-delete|-prune|-depth|-d|-xdev|-mount|\
+        -empty|-true|-false|-quit|-daystart|-follow|-warn|-nowarn|\
+        -ignore_readdir_race|-noignore_readdir_race|-H|-L|-P|-E|-X|-s|-x)
+          find_prev_opt=0 ;;
+        -*)
+          find_prev_opt=1 ;;
+        *)
+          find_prev_opt=0 ;;
+      esac
+      return 0 ;;
+  esac
+  if [[ $word =~ $redirect ]]; then
+    segment+='>_'
+    case $word in *[\<\>\&\|]) prev_mode=$mode; mode=redir_op ;; esac
+    return 0
+  fi
+  if [ "$mode" = wrapper_arg ]; then
+    segment+=$word
+    mode=wrapper
+    return 0
+  fi
+  if [ "$mode" = wrapper_pos ]; then
+    segment+=$word
+    wrap_pos=$((wrap_pos - 1))
+    if [ "$wrap_pos" -le 0 ]; then
+      mode=head wrap='' wrap_pos=0
+    fi
+    return 0
+  fi
+  if [ "$mode" = head ] && [[ $word =~ $assignment ]]; then
+    segment+=${word%%=*}=_
+    return 0
+  fi
+  raw_word=${word%%[<>]*}
+  if [ "$mode" = wrapper ] || [ "$mode" = wrapper_assign ]; then
+    case $raw_word in *'$'*) mode=raw; return 0 ;; esac
+  fi
+  decoded=$raw_word
+  case $decoded in
+    *[\'\"\\\$]*) _gr_loose_done=''; _gr_loose_of "$decoded"; decoded=$_gr_loose ;;
+  esac
+  if [ -z "$decoded" ]; then
+    mode=raw
+    return 0
+  fi
+  if [ "$mode" = wrapper ]; then
+    case $decoded in
+      -*) _gr_gh_wrapper_opt "$decoded"; return 0 ;;
+    esac
+    if [ "$wrap" = env ] || [ "$wrap" = sudo ]; then
+      if [[ $decoded =~ $assignment ]]; then
+        segment+=${decoded%%=*}=_
+        return 0
+      fi
+      case $decoded in
+        *=*) mode=raw; return 0 ;;
+      esac
+    fi
+    if [ "$wrap_pos" -gt 0 ]; then
+      segment+=$word
+      wrap_pos=$((wrap_pos - 1))
+      if [ "$wrap_pos" -le 0 ]; then
+        mode=head wrap='' wrap_pos=0
+      fi
+      return 0
+    fi
+    mode=head wrap=''
+  elif [ "$mode" = wrapper_assign ]; then
+    if [[ $decoded =~ $assignment ]]; then
+      segment+=${decoded%%=*}=_
+      return 0
+    fi
+    case $decoded in
+      *=*) mode=raw; return 0 ;;
+    esac
+    mode=head wrap=''
+  fi
+  if [ "$in_find" = 1 ]; then
+    case $decoded in
+      -exec|-execdir|-ok|-okdir) mode=raw; return 0 ;;
+    esac
+  fi
+  name=${decoded##*/}
+  if [ -z "$name" ]; then
+    mode=raw
+    return 0
+  fi
+  case $name in
+    '{'|if|then|elif|else|while|until|do|'!')
+      mode=head wrap='' wrap_pos=0 wrap_xargs=0; segment+=$word ;;
+    find)
+      if [ "$wrap_xargs" -ge 1 ]; then
+        mode=raw
+      else
+        mode=find wrap='' wrap_pos=0 in_find=1 find_prev_opt=0
+      fi ;;
+    sh|bash|zsh|dash|ksh|ash|csh|tcsh|fish|mksh|pdksh|posh|eval|source|'.'|alias|function|trap|parallel|coproc)
+      mode=raw ;;
+    [Gg][Hh])
+      mode=gh wrap='' wrap_pos=0 wrap_xargs=0; segment+=$word ;;
+    *[\*\?\[\{]*)
+      if [ "$wrap_xargs" -ge 1 ]; then
+        mode=raw
+      else
+        mode=gh_raw wrap='' wrap_pos=0 wrap_xargs=0; segment+=$word
+      fi ;;
+    xargs)
+      if [ "$had_heredoc" = 1 ]; then
+        mode=raw
+      else
+        if [ "$wrap_xargs" -ge 1 ]; then wrap_xargs=2; else wrap_xargs=1; fi
+        mode=wrapper wrap=xargs wrap_pos=0; segment+=$word
+      fi ;;
+    timeout|chrt)
+      if [ "$wrap_xargs" -ge 1 ]; then wrap_xargs=2; fi
+      mode=wrapper wrap=$name wrap_pos=1; segment+=$word ;;
+    env|sudo|command|exec|nohup|time|nice|builtin|stdbuf|setsid|ionice)
+      if [ "$wrap_xargs" -ge 1 ]; then wrap_xargs=2; fi
+      mode=wrapper wrap=$name wrap_pos=0; segment+=$word ;;
+    *)
+      case $raw_word in
+        *'$'*) mode=raw ;;
+        *) mode=skip wrap='' wrap_pos=0 wrap_xargs=0 ;;
+      esac ;;
+  esac
+}
+
+# Project only executable gh commands, retaining operators so compound writes
+# still fail the one-command rule. Quoted separators are ordinary word data.
+_gr_gh_input() {
+  local plain=$'^([<>]&[0-9-]*|&>>?|>\\||([^\'"\\\\`$;&|()<># \t\n]+|\'[^\'$]*\'|"[^"\\\\`$]*")+|[<>]|\'[^\']*\'|\\\\.|[ \t]+)'
+  local quoted=$'^([^"\\\\`$]+|\\\\.)'
+  local orig=$_gr_cmd had_heredoc=0
+  local rest token re word='' segment='' result='' mode=head prev_mode=head
+  local wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0
+  local dq=0 stack='' op frame kind _gr_loose_done='' _gr_loose=''
+  if [[ $_gr_cmd == *'<<'*$'\n'* ]]; then
+    _gr_gh_heredocs || { _gr_cmd=$orig; _gr_lines_of "$_gr_cmd"; return 0; }
+    had_heredoc=1
+  fi
+  rest=$_gr_cmd
+  while :; do
+    re=$plain
+    if [ "$dq" = 1 ]; then re=$quoted; fi
+    if [[ $rest =~ $re ]]; then
+      token=${BASH_REMATCH[0]}
+    else
+      token=${rest:0:1}
+    fi
+    rest=${rest:${#token}}
+    op=''
+    case $token in
+      '"') dq=$((1 - dq)) ;;
+      # A single-quoted token includes both quotes. Inside double quotes,
+      # the closing quote is still in rest. Keep opening $' and $" intact.
+      \'*'$'\') token=${token%??}"_'" ;;
+      '$') if [[ $rest == '('* ]]; then op='$('; rest=${rest:1}
+           elif [[ $dq == 1 && $rest == '"'* ]]; then token=_
+           fi ;;
+      '`') op=$token ;;
+      '') op=end ;;
+      *) if [ "$dq" = 0 ]; then
+           case $token in
+             '#') if [ -z "$word" ]; then rest=${rest#"${rest%%$'\n'*}"}; op='#'; fi ;;
+             [\;\&\|\(\)]|$'\n'|[[:blank:]]*) op=$token ;;
+             \') _gr_cmd=$orig; _gr_lines_of "$_gr_cmd"; return 0 ;;
+           esac
+         fi ;;
+    esac
+    if [ -z "$op" ]; then word+=$token; continue; fi
+
+    if [ -n "$word" ]; then
+      _gr_gh_word
+      word=''
+      if [ "$mode" = raw ]; then
+        _gr_cmd=$orig
+        _gr_lines_of "$_gr_cmd"
+        return 0
+      fi
+    fi
+    case $op in
+      [[:blank:]]*) if [ "$mode" != skip ] && [ "$mode" != find ]; then segment+=$op; fi; continue ;;
+    esac
+    if { [ "$op" = '$(' ] || { [ "$op" = '`' ] && [[ $stack != b* ]]; }; } &&
+       { [ "$mode" = wrapper ] || [ "$mode" = wrapper_arg ] || [ "$mode" = wrapper_pos ] || [ "$mode" = wrapper_assign ]; }; then
+      _gr_cmd=$orig
+      _gr_lines_of "$_gr_cmd"
+      return 0
+    fi
+    if [ "$wrap_xargs" = 2 ]; then
+      _gr_cmd=$orig
+      _gr_lines_of "$_gr_cmd"
+      return 0
+    fi
+    if [ "$in_find" = 1 ] &&
+       { [ "$mode" = head ] || [ "$mode" = wrapper ] || [ "$mode" = wrapper_arg ] || [ "$mode" = wrapper_pos ] || [ "$mode" = wrapper_assign ]; }; then
+      _gr_cmd=$orig
+      _gr_lines_of "$_gr_cmd"
+      return 0
+    fi
+    if [ "$mode" = gh ] || [ "$mode" = gh_raw ]; then result+=$segment; fi
+    segment=''
+    # On return from a substitution resume the containing command's arguments;
+    # closing a bare (...) group (such as f() { ...; }) resets to command head.
+    case $op in
+      end)
+        if [ "$dq" = 1 ]; then
+          _gr_cmd=$orig
+          _gr_lines_of "$_gr_cmd"
+          return 0
+        fi
+        break ;;
+      '$(')
+        stack="s$dq$mode,$prev_mode,$wrap,$wrap_pos,$wrap_xargs,$in_find,$find_prev_opt;$stack"
+        dq=0 mode=head prev_mode=head wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0 ;;
+      '(')
+        stack="g$dq$mode,$prev_mode,$wrap,$wrap_pos,$wrap_xargs,$in_find,$find_prev_opt;$stack"
+        dq=0 mode=head prev_mode=head wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0 ;;
+      '`'|')')
+        if [[ $op == '`' && $stack != b* ]]; then
+          stack="b$dq$mode,$prev_mode,$wrap,$wrap_pos,$wrap_xargs,$in_find,$find_prev_opt;$stack"
+          dq=0 mode=head prev_mode=head wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0
+        elif [ -n "$stack" ]; then
+          frame=${stack%%;*}; stack=${stack#*;}
+          kind=${frame:0:1}; dq=${frame:1:1}; frame=${frame:2}
+          if [ "$kind" = g ]; then
+            mode=head prev_mode=head wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0
+          else
+            mode=${frame%%,*}; frame=${frame#*,}
+            prev_mode=${frame%%,*}; frame=${frame#*,}
+            wrap=${frame%%,*}; frame=${frame#*,}
+            wrap_pos=${frame%%,*}; frame=${frame#*,}
+            wrap_xargs=${frame%%,*}; frame=${frame#*,}
+            in_find=${frame%%,*}; find_prev_opt=${frame#*,}
+          fi
+        else
+          mode=head prev_mode=head wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0
+        fi ;;
+      *) mode=head prev_mode=head wrap='' wrap_pos=0 wrap_xargs=0 in_find=0 find_prev_opt=0
+         if [ "$op" = $'\n' ] && [ -n "$rest" ]; then result+=';'; fi ;;
+    esac
+    result+=$op
+  done
+  _gr_cmd=$result
+  _gr_lines_of "$_gr_cmd"
+}
+
 # _gr_unquoted <text>
 #   Sets _gr_unq to the plain text of <text>, for rules whose "input" is
 #   "unquoted" (rules/destructive.json "semantics"): its ' and " characters
@@ -205,7 +688,7 @@ _gr_m() {
   return 1
 }
 
-# _gr_exempt <allowed> <prefixes> <boundaries> <identifier-re> <replacement> <refuse-short-flags>
+# _gr_exempt <allowed> <prefixes> <boundaries> <identifier-re> <replacement> <refuse-short-flags> [compound]
 #   A rule's `exempt` step (rules/destructive.json "semantics"): rewrites
 #   _gr_lines in place. Each line is cut into simple commands at every
 #   <boundaries> character. <allowed> lists, comma-separated, the word
@@ -218,6 +701,7 @@ _gr_m() {
 #   an <allowed> first word skip the walk.
 _gr_exempt() {
   local allowed=$1 prefixes=" $2 " bounds=$3 re=$4 repl=$5 refuse_short=$6
+  local compound=${7-} quote before simple
   local n line out seg c i entry found=0 refused=0
   local -a saved
   local IFS=,
@@ -229,15 +713,27 @@ _gr_exempt() {
   saved=(${_gr_lines[@]+"${_gr_lines[@]}"})
   for ((n = 0; n < ${#_gr_lines[@]}; n++)); do
     line=${_gr_lines[n]}
-    out='' seg=''
+    out='' seg='' before='' quote='' simple=0
+    if [ -n "$compound" ] && [[ $line != *'$('* && $line != *'`'* && $line != *\\[\'\"]* ]]; then simple=1; fi
     for ((i = 0; i < ${#line}; i++)); do
       c=${line:i:1}
+      # A literal regexp alternation is not a pipeline. With active shell
+      # constructs retain the conservative split and check every nested tool.
+      if [ "$simple" = 1 ]; then
+        if [ -n "$quote" ]; then
+          if [ "$c" = "$quote" ]; then quote=''; fi
+          seg+=$c
+          continue
+        fi
+        case $c in \'|\") quote=$c ;; esac
+      fi
       case $bounds in
-        *"$c"*) _gr_exempt_segment; out=$out$seg$c; seg='' ;;
+        *"$c"*) _gr_exempt_segment; out=$out$seg$c; seg='' before=$c ;;
         *) seg=$seg$c ;;
       esac
       [ "$refused" = 0 ] || break
     done
+    if [ -n "$quote" ]; then refused=1; fi
     _gr_exempt_segment
     _gr_lines[n]=$out$seg
     [ "$refused" = 0 ] || break
@@ -246,6 +742,99 @@ _gr_exempt() {
   _gr_text=''
   for line in ${_gr_lines[@]+"${_gr_lines[@]}"}; do
     _gr_text=${_gr_text:+$_gr_text$'\n'}$line
+  done
+}
+
+# For _gr_exempt_segment (read_only_compound): shell-decode words for git and
+# rg segments so quoted, escaped, clustered or abbreviated unsafe options and
+# uncertain shell syntax (expansions, unclosed quotes, trailing backslash)
+# cancel the exemption.
+_gr_exempt_check_decoded() {
+  local s=$1 is_git_grep=$2 i=0 len=${#1} c q='' w='' in_word=0 opt prev_dw=''
+  local -a dwords=()
+  while [ "$i" -lt "$len" ]; do
+    c=${s:i:1}
+    if [ -n "$q" ]; then
+      if [ "$q" = "'" ]; then
+        if [ "$c" = "'" ]; then
+          q=''
+        else
+          w+=$c
+        fi
+      else
+        if [ "$c" = '"' ]; then
+          q=''
+        elif [ "$c" = '$' ] || [ "$c" = '`' ]; then
+          refused=1; return 0
+        elif [ "$c" = $'\\' ]; then
+          i=$((i + 1))
+          if [ "$i" -ge "$len" ]; then refused=1; return 0; fi
+          c=${s:i:1}
+          case $c in
+            '"'|$'\\'|'$'|'`') w+=$c ;;
+            *) w+=$'\\'$c ;;
+          esac
+        else
+          w+=$c
+        fi
+      fi
+    else
+      case $c in
+        ' '|$'\t'|$'\v'|$'\f'|$'\r')
+          if [ "$in_word" = 1 ]; then
+            dwords+=("$w")
+            w='' in_word=0
+          fi ;;
+        "'")
+          q="'" in_word=1 ;;
+        '"')
+          q='"' in_word=1 ;;
+        '$'|'`'|'{'|'}')
+          refused=1; return 0 ;;
+        '*'|'?'|'[')
+          if [ -z "$w" ] || [[ $w == -* ]]; then refused=1; return 0; fi
+          w+=$c in_word=1 ;;
+        $'\\')
+          i=$((i + 1))
+          if [ "$i" -ge "$len" ]; then refused=1; return 0; fi
+          w+=${s:i:1} in_word=1 ;;
+        *)
+          w+=$c in_word=1 ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+  if [ -n "$q" ]; then refused=1; return 0; fi
+  if [ "$in_word" = 1 ]; then dwords+=("$w"); fi
+  local start=$((k + 1)) idx dw rest ch
+  case ${words[k]} in [Gg][Ii][Tt]) start=$((k + 2)) ;; esac
+  for ((idx = start; idx < ${#dwords[@]}; idx++)); do
+    dw=${dwords[idx]}
+    case $dw in
+      --*)
+        opt=${dw%%=*}
+        case $opt in
+          --[Oo][Uu]*|--[Ee][Xx][Tt]*|--[Tt][Ee][Xx][Tt][Cc]*|--[Oo][Pp]*|\
+          --[Pp][Rr][Ee]|--[Pp][Rr][Ee]-[Gg][Ll][Oo][Bb]|\
+          --[Hh][Oo][Ss][Tt][Nn][Aa][Mm][Ee]-[Bb][Ii][Nn])
+            refused=1; return 0 ;;
+        esac ;;
+      -*)
+        if [ "$is_git_grep" = 1 ]; then
+          rest=${dw#-}
+          while [ -n "$rest" ]; do
+            ch=${rest:0:1}
+            case $ch in
+              [Oo]) refused=1; return 0 ;;
+              [A-Za-z0-9]) rest=${rest:1} ;;
+              *) break ;;
+            esac
+          done
+        fi ;;
+    esac
+    if [[ $dw == -*=* && " ${dw#*=}" =~ $re ]]; then refused=1; return 0; fi
+    if [[ $prev_dw == --?* && $prev_dw != *=* && " $dw" =~ $re ]]; then refused=1; return 0; fi
+    prev_dw=$dw
   done
 }
 
@@ -267,7 +856,38 @@ _gr_exempt_segment() {
     case $joined in " $entry "*) ok=1 ;; esac
   done
   IFS=$' \t\v\f\r'
+  if [ -n "$compound" ] && [ "$ok" = 0 ]; then
+    # Exact hc help only: `hc --help` or `hc <single-subcommand> --help`
+    # (no paths, flags or extra arguments).
+    if [ "${words[0]}" = hc ]; then
+      if [ "${#words[@]}" -eq 2 ] && [ "${words[1]}" = --help ]; then
+        ok=1
+      elif [ "${#words[@]}" -eq 3 ] && [ "${words[2]}" = --help ]; then
+        case ${words[1]} in
+          [a-z]*) case ${words[1]} in *[!a-z0-9-]*) ;; *) ok=1 ;; esac ;;
+        esac
+      fi
+    fi
+    # The text after a checked substitution in a quoted filename is a
+    # suffix, not a command (e.g. cat "$(git config --get key)/file").
+    if [ "$ok" = 0 ] && [ "$before" = ')' ] && ! [[ " $seg" =~ $re ]] &&
+        [[ $seg =~ ^/[a-zA-Z0-9_./-]+\"[[:blank:]]*$ ]]; then
+      return 0
+    fi
+  fi
   [ "$ok" = 1 ] || { refused=1; return 0; }
+  if [ -n "$compound" ]; then
+    case ${words[k]} in
+      [Gg][Ii][Tt])
+        local is_git_grep=0
+        case ${words[k + 1]-} in [Gg][Rr][Ee][Pp]) is_git_grep=1 ;; esac
+        _gr_exempt_check_decoded "$seg" "$is_git_grep"
+        [ "$refused" = 0 ] || return 0 ;;
+      [Rr][Gg])
+        _gr_exempt_check_decoded "$seg" 0
+        [ "$refused" = 0 ] || return 0 ;;
+    esac
+  fi
   for w in "${words[@]:k+1}"; do
     for f in $refuse_short; do
       # A refused short flag refuses alone or with its value attached.

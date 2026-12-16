@@ -378,6 +378,62 @@ PY
   [ "$status" -eq 0 ]
 }
 
+check_guard_rows() {
+  local shell
+  jq -j --arg prefix "$1" '.destructive[] | select(.id | startswith($prefix)) |
+    .id, "\u0000", .command, "\u0000", .expect, "\u0000"' "$HOOKS_DIR/tests/parity-cases.json" > "$T/rows"
+  [ -s "$T/rows" ]
+  for shell in bash /bin/bash; do
+    run "$shell" -uc '
+      . "$1"
+      rc=0
+      while IFS= read -r -d "" id && IFS= read -r -d "" cmd && IFS= read -r -d "" want; do
+        for engine in claude codex; do
+          got=allow
+          if _gr_destructive "$engine" "$cmd"; then got=deny:$GR_DENY_ID; fi
+          if [ "$got" != "$want" ]; then
+            echo "$engine $id: expected $want, got $got"
+            rc=1
+          fi
+        done
+      done < "$2"
+      exit "$rc"' _ "$INCLUDE" "$T/rows"
+    echo "$output"
+    [ "$status" -eq 0 ]
+  done
+  # Exercise the same command-position corpus against the in-process matcher
+  # on Node versions that can import the TypeScript extension directly.
+  if command -v node >/dev/null && node -e 'process.exit(process.features.typescript ? 0 : 1)'; then
+    run node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const { destructiveMatches, loadGuardRules } = await import(pathToFileURL(process.argv[1]));
+      const rules = loadGuardRules(process.argv[2]);
+      const fields = readFileSync(process.argv[3], "utf8").split("\0");
+      for (let i = 0; i < fields.length - 1; i += 3) {
+        const [id, cmd, want] = fields.slice(i, i + 3);
+        const deny = destructiveMatches(rules, cmd).find(m => m.effect === "deny");
+        const got = deny ? "deny:" + deny.id : "allow";
+        if (got !== want) throw Error(id + " expected " + want + ", got " + got);
+      }
+    ' "$REPO/core-rules/pi/extensions/trellis.ts" "$HOOKS_DIR/rules" "$T/rows"
+    echo "$output"
+    [ "$status" -eq 0 ]
+  fi
+}
+
+@test "gh: quoted heredocs and command positions agree across Bash versions and Pi" {
+  check_guard_rows gh-
+}
+
+@test "gh: grep of wildcard archive receipts piped to jq" {
+  check_guard_rows gh-archive-
+}
+
+@test "Trellis home: inspect read-only compounds and reject writers everywhere" {
+  check_guard_rows gate-verdict-
+}
+
 @test "rm-outside-cwd: _gr_destructive requires leading non-word boundary in both engines" {
   local allow_file="$T/rm-allow.txt" deny_file="$T/rm-deny.txt"
   cat > "$allow_file" <<'EOF'

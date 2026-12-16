@@ -1162,7 +1162,7 @@ wait_ready() {
 }
 
 start_wrapper() {
-  FAKE_MODE=signal python3 "$WRAPPER" > "$SANDBOX/background.out" 2>&1 &
+  TRELLIS_LOCAL_GATE_DEADLINE=60 FAKE_MODE=signal python3 "$WRAPPER" > "$SANDBOX/background.out" 2>&1 &
   SIGNAL_WRAPPER_PID=$!
   wait_ready "$SIGNAL_WRAPPER_PID" || { cat "$SANDBOX/background.out"; false; }
 }

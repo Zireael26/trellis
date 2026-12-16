@@ -131,15 +131,40 @@ ARTIFACTS_LINE=$(printf '%s' "$VERDICT_JSON" | jq -r '(.artifacts // []) | join(
 # Unparseable verdict (jq failed → empty VERDICT) → fail-open.
 [ -n "$VERDICT" ] || exit 0
 
+__uv_harness=codex
+case "${TRELLIS_HARNESS:-codex}" in
+  pi|antigravity) __uv_harness="$TRELLIS_HARNESS" ;;
+esac
+__uv_sid=$(printf '%s' "$INPUT" | jq -r '(.session_id // .conversationId) | strings' 2>/dev/null) || __uv_sid=""
+__uv_tp=$(printf '%s' "$INPUT" | jq -r '(.transcript_path // .session_file // .transcriptPath) | strings' 2>/dev/null) || __uv_tp=""
+__uv_session_key=$(_se_state_key "$__uv_tp" "$__uv_sid") || __uv_session_key="default"
+__uv_defer_dir="${TRELLIS_NATIVE_UI_DEFER_DIR:-}"
+unset TRELLIS_NATIVE_UI_DEFER_DIR
+
 case "$VERDICT" in
   skip)
+    _se_advised_clear "$PROJECT_DIR" ui "$__uv_harness" "$__uv_session_key"
     exit 0
     ;;
   advisory)
+    __uv_fp=$(_se_ui_presentation_fingerprint "$PROJECT_DIR" 2>/dev/null) || __uv_fp=""
+    __uv_obs="advisory|${UI_TURN_STATUS:-unarmed}|${UI_TURN_HEADS:-}|${REASON}"
+    if [ -n "$__uv_fp" ] && _se_advised_match "$PROJECT_DIR" ui "$__uv_harness" "$__uv_session_key" "$__uv_fp" "$__uv_obs"; then
+      if [ -n "$__uv_defer_dir" ] && [ -d "$__uv_defer_dir" ] && [ ! -L "$__uv_defer_dir" ]; then
+        ( umask 077 && printf '1\n' > "$__uv_defer_dir/suppressed-ui-advisory" && chmod 600 "$__uv_defer_dir/suppressed-ui-advisory" ) 2>/dev/null || true
+      fi
+      exit 0
+    fi
     _se_emit_system_message "$REASON"
+    [ -z "$__uv_fp" ] || _se_advised_write "$PROJECT_DIR" ui "$__uv_harness" "$__uv_session_key" "$__uv_fp" "$__uv_obs" "$__uv_defer_dir"
     exit 0
     ;;
   pass)
+    __uv_fp=$(_se_ui_presentation_fingerprint "$PROJECT_DIR" 2>/dev/null) || __uv_fp=""
+    __uv_obs="pass|${UI_TURN_STATUS:-unarmed}|${UI_TURN_HEADS:-}|${REASON}"
+    if [ -n "$__uv_fp" ] && _se_advised_match "$PROJECT_DIR" ui "$__uv_harness" "$__uv_session_key" "$__uv_fp" "$__uv_obs"; then
+      exit 0
+    fi
     case "$REASON" in
       "ui-verify: static "*|*"The hook ignored ui_verify settings"*)
         _se_emit_system_message "${REASON} (saved to ${ARTIFACTS_LINE})"
@@ -152,9 +177,11 @@ case "$VERDICT" in
         fi
         ;;
     esac
+    [ -z "$__uv_fp" ] || _se_advised_write "$PROJECT_DIR" ui "$__uv_harness" "$__uv_session_key" "$__uv_fp" "$__uv_obs" "$__uv_defer_dir"
     exit 0
     ;;
   block)
+    _se_advised_clear "$PROJECT_DIR" ui "$__uv_harness" "$__uv_session_key"
     jq -nc --arg reason "UI-visible change requires visual verification. $REASON" '{decision: "block", reason: $reason}'
     exit 0
     ;;

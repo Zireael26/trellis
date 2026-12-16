@@ -314,3 +314,182 @@ golden_entries() {
     "$NORMALIZER" "$REPO_ROOT/core-rules/hooks/lib/guard-rules.sh"
   [ "$status" -eq 0 ]
 }
+
+@test "G9: apply_patch accepts input/patch fields and MultiEdit reports partial coverage when edits omit paths without an outer path" {
+  local command envelope field
+  command=$'*** Begin Patch\n*** Update File: target.py\n@@\n-a\n+b\n*** End Patch'
+  for field in input patch; do
+    envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg field "$field" --arg command "$command" \
+      '{cwd:$cwd,tool_name:"apply_patch",tool_input:{($field):$command}}')"
+    run normalize pre_action "$envelope"
+    [ "$status" -eq 0 ]
+    printf '%s' "$output" | jq -e '
+      .action.family == "file_mutation" and
+      .action.target_coverage == "complete" and
+      .action.targets == [{operation:"update",path:"target.py"}]' >/dev/null || { echo "$field: $output"; false; }
+  done
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" \
+    '{cwd:$cwd,tool_name:"MultiEdit",tool_input:{edits:[{file_path:"ok.py"},{file_path:""}]}}')"
+  run normalize pre_action "$envelope"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '
+    .action.target_coverage == "partial" and
+    .action.targets == [{operation:"update",path:"ok.py"}] and
+    (.action.diagnostics | length) > 0' >/dev/null || { echo "MultiEdit partial: $output"; false; }
+}
+
+@test "J1: failed and ambiguous structured tool responses never earn read credit at exhausted budget" {
+  local reread_guard="$HOOKS_DIR/reread-guard.sh" target="$PROJECT_DIR/j1-target.py"
+  local resp envelope
+  printf 'x = 1\n' > "$target"
+
+  # 1. Explicit failure signals must normalize to failed and dominate success keys.
+  for resp in \
+    '{"success":false}' \
+    '{"success":false,"is_error":false}' \
+    '{"ok":false}' \
+    '{"ok":false,"success":true}' \
+    '{"status":"failed"}' \
+    '{"status":"error","is_error":false}' \
+    '{"exit_code":1}'; do
+    envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --argjson r "$resp" \
+      '{cwd:$cwd,session_id:"j1-norm",tool_name:"read_file",tool_input:{path:"j1-target.py"},tool_response:$r}')"
+    run normalize post_action "$envelope"
+    [ "$status" -eq 0 ] || { echo "$resp: $output"; return 1; }
+    printf '%s' "$output" | jq -e '.result.status == "failed" and .result.is_error == true' >/dev/null \
+      || { echo "$resp normalized to: $output"; return 1; }
+  done
+
+  # 2. Exhaust warn budget (2 warnings) on j1-target.py.
+  local edit_env
+  edit_env="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" \
+    '{cwd:$cwd,session_id:"j1-budget",tool_name:"edit_file",tool_input:{file_path:$p}}')"
+  run bash "$reread_guard" <<<"$edit_env"
+  [ "$status" -eq 0 ]
+  run bash "$reread_guard" <<<"$edit_env"
+  [ "$status" -eq 0 ]
+
+  # 3. Failed and ambiguous structured reads and edits must NOT earn credit.
+  for resp in \
+    '{"success":false}' \
+    '{"success":false,"is_error":false}' \
+    '{"ok":false}' \
+    '{"status":"failed"}' \
+    '{"code":"ENOENT"}' \
+    '{}' \
+    '{"success":null,"content":"fake"}'; do
+    for tool in read_file edit_file; do
+      envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg t "$tool" --arg p "$target" --argjson r "$resp" \
+        '{cwd:$cwd,session_id:"j1-budget",tool_name:$t,tool_input:{file_path:$p},tool_response:$r}')"
+      run bash "$TRACK_READ" <<<"$envelope"
+      [ "$status" -eq 0 ]
+    done
+  done
+
+  # 4. Guarded edit at exhausted budget must STILL be denied.
+  run bash "$reread_guard" <<<"$edit_env"
+  [ "$status" -eq 2 ] || { echo "expected deny (exit 2) at exhausted budget, got $status: $output"; return 1; }
+
+  # 5. Affirmative successful read earns credit and allows the subsequent edit.
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" \
+    '{cwd:$cwd,session_id:"j1-budget",tool_name:"read_file",tool_input:{file_path:$p},tool_response:{success:true}}')"
+  run bash "$TRACK_READ" <<<"$envelope"
+  [ "$status" -eq 0 ]
+  run bash "$reread_guard" <<<"$edit_env"
+  [ "$status" -eq 0 ] || { echo "expected allow after affirmative read, got $status: $output"; return 1; }
+}
+
+@test "J2: malformed MultiEdit entries preserve valid targets, deny protected/malformed mutations, and reject outer-path inheritance for invalid nested paths" {
+  local reread_guard="$HOOKS_DIR/reread-guard.sh" envelope protected="$PROJECT_DIR/.codex/.reread-state/fake.reads.tsv"
+  local safe="$PROJECT_DIR/safe.py"
+  printf 'x = 1\n' > "$safe"
+
+  # 1. Mixed valid protected path + scalar entry: normalizer must NOT fail, must preserve protected target, and report partial coverage.
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$protected" \
+    '{cwd:$cwd,session_id:"j2-shell",tool_name:"multi_edit",tool_input:{edits:[{file_path:$p},"scalar"]}}')"
+  run normalize pre_action "$envelope"
+  [ "$status" -eq 0 ] || { echo "normalizer failed on scalar entry: $output"; return 1; }
+  printf '%s' "$output" | jq -e --arg p "$protected" '
+    .action.family == "file_mutation" and
+    .action.target_coverage == "partial" and
+    .action.targets == [{operation:"update",path:$p}] and
+    (.action.diagnostics | length) > 0' >/dev/null || { echo "unexpected normalized output: $output"; return 1; }
+
+  # reread-guard must DENY the protected target despite trailing scalar entry.
+  run bash "$reread_guard" <<<"$envelope"
+  [ "$status" -eq 2 ] || { echo "reread-guard failed open on protected+scalar multi_edit (status $status): $output"; return 1; }
+
+  # 2. Already-read valid path + trailing scalar entry: incomplete malformed normalization must STILL block.
+  local read_env
+  read_env="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$safe" \
+    '{cwd:$cwd,session_id:"j2-shell",tool_name:"read_file",tool_input:{file_path:$p},tool_response:{success:true}}')"
+  run bash "$TRACK_READ" <<<"$read_env"
+  [ "$status" -eq 0 ]
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$safe" \
+    '{cwd:$cwd,session_id:"j2-shell",tool_name:"multi_edit",tool_input:{edits:[{file_path:$p},"scalar"]}}')"
+  run bash "$reread_guard" <<<"$envelope"
+  [ "$status" -eq 2 ] || { echo "reread-guard permitted malformed scalar multi_edit (status $status): $output"; return 1; }
+
+  # 3. Valid outer path + explicit invalid nested path must NOT report complete coverage; only omitted paths inherit.
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" \
+    '{cwd:$cwd,session_id:"j2-shell",tool_name:"MultiEdit",tool_input:{file_path:"safe.py",edits:[{old_string:"a",new_string:"b"},{file_path:""}]}}')"
+  run normalize pre_action "$envelope"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s' "$output" | jq -e '
+    .action.target_coverage == "partial" and
+    .action.targets == [{operation:"update",path:"safe.py"}] and
+    (.action.diagnostics | length) > 0' >/dev/null || { echo "outer path hid invalid nested path: $output"; return 1; }
+
+  # Explicit non-string / control-char nested path with valid outer path must report partial AND block in reread-guard.
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$safe" \
+    '{cwd:$cwd,session_id:"j2-shell",tool_name:"MultiEdit",tool_input:{file_path:$p,edits:[{file_path:7}]}}')"
+  run bash "$reread_guard" <<<"$envelope"
+  [ "$status" -eq 2 ] || { echo "reread-guard allowed non-string nested path (status $status): $output"; return 1; }
+}
+
+@test "R2 J1: Codex top-level envelope failures override nested ok/is_error:false in normalizer and track-read" {
+  local reread_guard="$HOOKS_DIR/reread-guard.sh" target="$PROJECT_DIR/r2-j1-codex.py"
+  local envelope edit_env
+  printf 'Error: literal source text\n' > "$target"
+
+  # 1. Normalization must mark top-level envelope failures as failed even when
+  #    tool_response contains nested ok:true or is_error:false.
+  for envelope in \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1",tool_name:"read_file",tool_input:{file_path:$p},success:false,tool_response:{ok:true}}')" \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1",tool_name:"read_file",tool_input:{file_path:$p},error:"denied",tool_response:{is_error:false}}')" \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1",tool_name:"read_file",tool_input:{file_path:$p},is_error:true,tool_response:{success:true}}')" \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1",tool_name:"read_file",tool_input:{file_path:$p},exit_code:1,tool_response:{ok:true}}')"; do
+    run normalize post_action "$envelope"
+    [ "$status" -eq 0 ] || { echo "$envelope: $output"; return 1; }
+    printf '%s' "$output" | jq -e '.result.status == "failed" and .result.is_error == true' >/dev/null \
+      || { echo "top-level failure not normalized to failed: $envelope -> $output"; return 1; }
+  done
+
+  # 2. Exhaust warn budget on target.
+  edit_env="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" \
+    '{cwd:$cwd,session_id:"r2-j1-budget",tool_name:"edit_file",tool_input:{file_path:$p}}')"
+  run bash "$reread_guard" <<<"$edit_env"; [ "$status" -eq 0 ]
+  run bash "$reread_guard" <<<"$edit_env"; [ "$status" -eq 0 ]
+
+  # 3. Top-level envelope failures with nested success shortcuts MUST earn NO read credit.
+  for envelope in \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1-budget",tool_name:"read_file",tool_input:{file_path:$p},success:false,tool_response:{ok:true}}')" \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1-budget",tool_name:"read_file",tool_input:{file_path:$p},error:"denied",tool_response:{is_error:false}}')" \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1-budget",tool_name:"read_file",tool_input:{file_path:$p},is_error:true,tool_response:{success:true}}')" \
+    "$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" '{cwd:$cwd,session_id:"r2-j1-budget",tool_name:"read_file",tool_input:{file_path:$p},ok:false,tool_response:{content:"fake"}}')"; do
+    run bash "$TRACK_READ" <<<"$envelope"
+    [ "$status" -eq 0 ]
+  done
+
+  # 4. Subsequent guarded edit at exhausted budget MUST still be denied.
+  run bash "$reread_guard" <<<"$edit_env"
+  [ "$status" -eq 2 ] || { echo "top-level failure earned credit (status $status): $output"; return 1; }
+
+  # 5. Successful structured read with literal error-like source body earns credit and allows edit.
+  envelope="$(jq -nc --arg cwd "$PROJECT_DIR" --arg p "$target" \
+    '{cwd:$cwd,session_id:"r2-j1-budget",tool_name:"read_file",tool_input:{file_path:$p},tool_response:{ok:true,content:"Error: literal source text\n"}}')"
+  run bash "$TRACK_READ" <<<"$envelope"
+  [ "$status" -eq 0 ]
+  run bash "$reread_guard" <<<"$edit_env"
+  [ "$status" -eq 0 ] || { echo "successful structured read with error-like body did not allow edit (status $status): $output"; return 1; }
+}

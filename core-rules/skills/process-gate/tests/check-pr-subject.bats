@@ -119,7 +119,7 @@ commit_and_check() {
   [[ "$output" == *"commit-subject"* ]] || false
 }
 
-@test "length: 72-char conventional subject passes, 73-char warns, non-conventional >72-char fails" {
+@test "length: 72-char conventional subject passes, 73-char emits notice (exit 0), non-conventional >72-char fails" {
   local subject_72 subject_73 bad_75
   subject_72="feat(gate): $(printf '%60s' '' | tr ' ' 'a')"
   subject_73="feat(gate): $(printf '%61s' '' | tr ' ' 'a')"
@@ -133,8 +133,8 @@ commit_and_check() {
   grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
 
   commit_and_check "$subject_73"
-  [ "$status" -eq 2 ] || { echo "$output"; false; }
-  grep -Fq 'warn PR hygiene' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "commit-subject: $subject_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 
   commit_and_check "$bad_75"
@@ -143,7 +143,7 @@ commit_and_check() {
   grep -Fq "commit-subject: $bad_75" <<<"$output" || { echo "$output"; false; }
 }
 
-@test "pr-title: 72-char passes while 73-char, non-conventional, and multiline PR titles fail" {
+@test "pr-title: 72-char passes, 73-char emits notice (exit 0), non-conventional and multiline PR titles fail" {
   local title_72 title_73
   title_72="feat(gate): $(printf '%60s' '' | tr ' ' 'b')"
   title_73="feat(gate): $(printf '%61s' '' | tr ' ' 'b')"
@@ -157,8 +157,8 @@ commit_and_check() {
   grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
 
   run "$SCRIPT" --range=HEAD~1..HEAD --pr-title="$title_73"
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 
   run "$SCRIPT" --range=HEAD~1..HEAD --pr-title="Update gate"
@@ -213,10 +213,11 @@ EOF
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ ! -e "$gh_log" ] || { cat "$gh_log"; false; }
 
-  # Explicit --mode=merge overrides PG_MODE=push and fails on the 73-char PR title.
+  # Explicit --mode=merge overrides PG_MODE=push and surfaces the 73-char PR title as notice (exit 0).
   run env PATH="$bin_dir:$PATH" PG_MODE=push "$SCRIPT" --mode=merge --range=HEAD~1..HEAD
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -s "$gh_log" ] || { echo "expected gh call in merge mode"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 }
 
@@ -359,8 +360,8 @@ EOF
   fi
 
   run env -u PG_MODE PATH="$no_jq_bin" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 }
 
@@ -438,7 +439,8 @@ EOF
   chmod +x "$bin_dir/gh"
 
   run bash -c "cd '$other_repo' && env -u PG_MODE PATH='$bin_dir:$PATH' CLAUDE_PROJECT_DIR='$PROJECT_DIR' '$SCRIPT' --range=HEAD~1..HEAD"
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
   [ "$(cd "$(cat "$gh_pwd")" && pwd -P)" = "$(cd "$PROJECT_DIR" && pwd -P)" ] || {
     echo "gh ran in $(cat "$gh_pwd") instead of $PROJECT_DIR"
@@ -532,13 +534,14 @@ jq -r "\$filter" '$prs_json'
 EOF
   chmod +x "$bin_dir/gh"
 
-  # 1. url.<base>.insteadOf shorthand resolving to GitHub invokes gh and catches the >72-char PR title.
+  # 1. url.<base>.insteadOf shorthand resolving to GitHub invokes gh and surfaces the >72-char PR title as notice.
   git -C "$PROJECT_DIR" config 'url.git@github.com:.insteadOf' 'gh:'
   git -C "$PROJECT_DIR" remote add origin 'gh:example/repo.git'
   rm -f "$gh_log"
   run env -u PG_MODE -u GH_HOST PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -s "$gh_log" ] || { echo "expected gh call via url.insteadOf"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 
   # 2. Uppercase and mixed-case URL schemes targeting github.com / ssh.github.com invoke gh.
@@ -552,16 +555,18 @@ EOF
     git -C "$PROJECT_DIR" config remote.origin.url "$url"
     rm -f "$gh_log"
     run env -u PG_MODE -u GH_HOST PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-    [ "$status" -eq 1 ] || { echo "url=$url status=$status: $output"; false; }
+    [ "$status" -eq 0 ] || { echo "url=$url status=$status: $output"; false; }
     [ -s "$gh_log" ] || { echo "expected gh call for $url"; false; }
+    grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   done
 
   # 3. GH_HOST matches an enterprise host case-insensitively, including with an uppercase scheme.
   git -C "$PROJECT_DIR" config remote.origin.url "HTTPS://ghe.example.com/team/repo.git"
   rm -f "$gh_log"
   run env -u PG_MODE GH_HOST="GHE.Example.COM" PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -s "$gh_log" ] || { echo "expected gh call for GH_HOST"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
 }
 
 @test "pr-title: multi-zero and leading-zero PROCESS_GATE_GH_TIMEOUT values normalize to positive base-10 seconds" {
@@ -673,8 +678,8 @@ EOF
   jq -n --arg h "$head_oid" --arg t "$title_73" \
     '([range(1; 100) | {number: ., headRefOid: "0000000000000000000000000000000000000000", state: "OPEN", title: "feat: unrelated"}]) + [{number: 100, headRefOid: $h, state: "OPEN", title: $t}]' > "$prs_json"
   run env -u PG_MODE PATH="$bin_dir:$PATH" "$SCRIPT" --range=HEAD~1..HEAD
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
-  grep -Fq 'fail PR hygiene' <<<"$output" || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   grep -Fq "pr-title: $title_73  (>72 chars)" <<<"$output" || { echo "$output"; false; }
 
   # 4. A truncated search reports beside an already-failing commit subject.

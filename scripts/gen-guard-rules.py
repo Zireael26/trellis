@@ -264,7 +264,9 @@ def load_destructive(doc):
             ex = rule["exempt"]
             check_keys(ex, f"{where} exempt", ("engines", "allowed_commands", "command_prefixes",
                                                "refuse_if_line_matches", "refuse_short_flags", "boundaries",
-                                               "identifier", "identifier_boundary", "replacement"), ("why",))
+                                               "identifier", "identifier_boundary", "replacement"), ("why", "read_only_compound"))
+            if "read_only_compound" in ex and ex["read_only_compound"] is not True:
+                raise RuleError(f"{where} exempt read_only_compound: must be true or absent")
             for field in ("engines", "allowed_commands", "command_prefixes", "refuse_if_line_matches", "refuse_short_flags"):
                 check_strings(ex[field], f"{where} exempt {field}")
             if "why" in ex:
@@ -381,14 +383,20 @@ def render_destructive(rules):
     ]
     icase = False
     unquoted = False
+    gh = False
     for n, rule in enumerate(rules):
         out.append(f"  # {rule['id']}")
-        if (rule.get("input") == "unquoted") != unquoted:
-            unquoted = not unquoted
-            out.append("  _gr_unquoted \"$2\"; _gr_lines_of \"$_gr_unq\"" if unquoted else "  _gr_lines_of \"$2\"")
         if rule.get("ignore_case", False) != icase:
             icase = not icase
             out.append(f"  _gr_icase {int(icase)}")
+        if rule["id"].startswith("gh-") != gh:
+            gh = not gh
+            out.append("  _gr_loose_done=''")
+            out.append("  _gr_gh_input" if gh else '  _gr_cmd=$2; _gr_lines_of "$2"')
+            unquoted = False
+        if (rule.get("input") == "unquoted") != unquoted:
+            unquoted = not unquoted
+            out.append('  _gr_unquoted "$_gr_cmd"; _gr_lines_of "$_gr_unq"' if unquoted else '  _gr_lines_of "$_gr_cmd"')
         exempt = rule.get("exempt")
         if exempt:
             out += [
@@ -398,7 +406,8 @@ def render_destructive(rules):
                 f"  if {' && '.join([engine_test(exempt['engines'])] + [match_call(p, t) for p, t in rule['match']] + [f'! {match_call(p, t)}' for p, t in exempt['refuse']])}; then",
                 f"    _gr_exempt {sh(','.join(exempt['allowed_commands']))} {sh(' '.join(exempt['command_prefixes']))} \\",
                 f"      {sh(exempt['boundaries'])} {sh(exempt['regex'])} {sh(exempt['replacement'])} \\",
-                f"      {sh(' '.join(exempt['refuse_short_flags']))}",
+                f"      {sh(' '.join(exempt['refuse_short_flags']))}" +
+                (" 1" if exempt.get("read_only_compound") else ""),
                 "  fi",
             ]
         matches = [match_call(p, t) for p, t in rule["match"]]

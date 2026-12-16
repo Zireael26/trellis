@@ -38,7 +38,7 @@ type RuleEngine = "claude" | "codex";
 type GuardExemption = {
   engines: RuleEngine[]; allowed_commands: string[]; command_prefixes: string[];
   refuse_if_line_matches: string[]; refuse_short_flags: string[]; boundaries: string;
-  identifier: string; identifier_boundary: string; replacement: string; why?: string;
+  identifier: string; identifier_boundary: string; replacement: string; why?: string; read_only_compound?: true;
 };
 type GuardRule = {
   id: string; effect: "warn" | "deny"; reason?: string; message?: string;
@@ -89,12 +89,13 @@ function checkKeys(value: unknown, required: string[], optional: string[] = []) 
 }
 
 function compileExemption(exempt: GuardExemption, ignoreCase: boolean) {
-  checkKeys(exempt, ["engines", "allowed_commands", "command_prefixes", "refuse_if_line_matches", "refuse_short_flags", "boundaries", "identifier", "identifier_boundary", "replacement"], ["why"]);
+  checkKeys(exempt, ["engines", "allowed_commands", "command_prefixes", "refuse_if_line_matches", "refuse_short_flags", "boundaries", "identifier", "identifier_boundary", "replacement"], ["why", "read_only_compound"]);
   const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string" && item.length > 0);
   if (!strings(exempt.engines) || !exempt.engines.length || exempt.engines.some(engine => !["claude", "codex"].includes(engine))
       || !strings(exempt.allowed_commands) || !exempt.allowed_commands.length || exempt.allowed_commands.some(command => !/^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*$/.test(command))
       || !strings(exempt.command_prefixes) || exempt.command_prefixes.some(prefix => !/^[A-Za-z0-9_.-]+$/.test(prefix))
       || !strings(exempt.refuse_if_line_matches) || !strings(exempt.refuse_short_flags) || exempt.refuse_short_flags.some(flag => !/^-[A-Za-z0-9]$/.test(flag))
+      || (exempt.read_only_compound !== undefined && exempt.read_only_compound !== true)
       || typeof exempt.boundaries !== "string" || !/^[!-~]+$/.test(exempt.boundaries) || new Set(exempt.boundaries).size !== exempt.boundaries.length
       || typeof exempt.identifier !== "string" || !exempt.identifier || typeof exempt.identifier_boundary !== "string" || !/^\[.*\]$/.test(exempt.identifier_boundary)
       || typeof exempt.replacement !== "string" || !/^[!-~]+$/.test(exempt.replacement) || exempt.replacement.includes("/")) throw new Error("invalid Trellis guard exemption");
@@ -104,6 +105,7 @@ function compileExemption(exempt: GuardExemption, ignoreCase: boolean) {
     allowedWords: exempt.allowed_commands.map(command => fold(command).split(" ")),
     prefixes: exempt.command_prefixes.map(fold), shortFlags: exempt.refuse_short_flags.map(fold),
     refusals: exempt.refuse_if_line_matches.map(pattern => rulePattern(pattern, ignoreCase)),
+    compound: exempt.read_only_compound === true,
     identifierPattern: rulePattern(`(${exempt.identifier_boundary})(${exempt.identifier})`, ignoreCase),
   };
 }
@@ -171,33 +173,124 @@ function identifierMatch(pattern: RegExp, text: string): RegExpExecArray | null 
   return best;
 }
 
+// Mirror _gr_exempt_check_decoded and native exempt_check_decoded.
+function exemptCheckDecoded(
+  seg: string,
+  offset: number,
+  isGit: boolean,
+  isGitGrep: boolean,
+  identifierPattern: RegExp,
+): boolean {
+  const dwords: string[] = [];
+  let q = "", w = "", inWord = false;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (q) {
+      if (q === "'") {
+        if (c === "'") q = "";
+        else w += c;
+      } else {
+        if (c === '"') q = "";
+        else if (c === "$" || c === "`") return false;
+        else if (c === "\\") {
+          i++;
+          if (i >= seg.length) return false;
+          const next = seg[i];
+          w += (next === '"' || next === "\\" || next === "$" || next === "`") ? next : "\\" + next;
+        } else w += c;
+      }
+    } else if (c === " " || c === "\t" || c === "\v" || c === "\f" || c === "\r") {
+      if (inWord) { dwords.push(w); w = ""; inWord = false; }
+    } else if (c === "'" || c === '"') {
+      q = c; inWord = true;
+    } else if (c === "$" || c === "`" || c === "{" || c === "}") {
+      return false;
+    } else if (c === "*" || c === "?" || c === "[") {
+      if (!w || w.startsWith("-")) return false;
+      w += c; inWord = true;
+    } else if (c === "\\") {
+      i++;
+      if (i >= seg.length) return false;
+      w += seg[i]; inWord = true;
+    } else {
+      w += c; inWord = true;
+    }
+  }
+  if (q) return false;
+  if (inWord) dwords.push(w);
+  let prevDw = "";
+  for (const dw of dwords.slice(offset + (isGit ? 2 : 1))) {
+    const dl = asciiLower(dw);
+    if (dl.startsWith("--")) {
+      const opt = dl.split("=", 1)[0];
+      if (opt.startsWith("--ou") || opt.startsWith("--ext") || opt.startsWith("--textc")
+          || opt.startsWith("--op") || opt === "--pre" || opt === "--pre-glob" || opt === "--hostname-bin") {
+        return false;
+      }
+    } else if (isGitGrep && /^-[a-z0-9]*o/.test(dl)) {
+      return false;
+    }
+    if (dw.startsWith("-") && dw.includes("=") && identifierPattern.test(` ${dw.slice(dw.indexOf("=") + 1)}`)) return false;
+    if (prevDw.startsWith("--") && prevDw.length > 2 && !prevDw.includes("=") && identifierPattern.test(` ${dw}`)) return false;
+    prevDw = dw;
+  }
+  return true;
+}
+
 // Same simple-command walk as _gr_exempt: one refused command anywhere cancels
 // the whole exemption. Command names, prefixes, refusals and rewrites are data.
 function exemptLines(lines: string[], exempt: ReturnType<typeof compileExemption>): string[] {
   if (exempt.refusals.some(pattern => lines.some(line => pattern.test(line)))) return lines;
   const commands = lines.map(line => {
     const segments: { text: string; separator: string }[] = [];
-    let start = 0;
-    for (let index = 0; index < line.length; index++) if (exempt.boundaries.includes(line[index])) {
+    const simple = exempt.compound && !/\$\(|`|\\['"]/.test(line);
+    let start = 0, quote = "";
+    for (let index = 0; index < line.length; index++) {
+      if (quote) {
+        if (line[index] === quote) quote = "";
+        continue;
+      }
+      if (simple && /['"]/.test(line[index])) quote = line[index];
+      if (!exempt.boundaries.includes(line[index])) continue;
       segments.push({ text: line.slice(start, index), separator: line[index] }); start = index + 1;
     }
+    if (quote) return;
     segments.push({ text: line.slice(start), separator: "" });
     return segments;
   });
-  for (const segments of commands) for (const { text } of segments) {
+  if (commands.some(segments => !segments)) return lines;
+  for (const segments of commands) for (const [index, { text }] of segments!.entries()) {
     const words = text.split(/[ \t\v\f\r]+/).filter(Boolean);
     if (!words.length) continue;
     const offset = exempt.prefixes.includes(words[0]) ? 1 : 0;
-    if (!exempt.allowedWords.some(allowed => allowed.every((word, index) => words[offset + index] === word))) return lines;
+    let ok = exempt.allowedWords.some(allowed => allowed.every((word, idx) => words[offset + idx] === word));
+    if (exempt.compound && !ok) {
+      if (words[0] === "hc" && ((words.length === 2 && words[1] === "--help")
+          || (words.length === 3 && words[2] === "--help" && /^[a-z][a-z0-9-]*$/.test(words[1])))) {
+        ok = true;
+      }
+      if (!ok && segments![index - 1]?.separator === ")" && !exempt.identifierPattern.test(" " + text)
+          && /^\/[a-zA-Z0-9_./-]+"[ \t]*$/.test(text)) continue;
+    }
+    if (!ok) return lines;
+    if (exempt.compound) {
+      const cmd = asciiLower(words[offset] ?? "");
+      if (cmd === "git" || cmd === "rg") {
+        const isGit = cmd === "git";
+        const isGitGrep = isGit && asciiLower(words[offset + 1] ?? "") === "grep";
+        if (!exemptCheckDecoded(text, offset, isGit, isGitGrep, exempt.identifierPattern)) return lines;
+      }
+    }
     let previous = "";
     for (const word of words.slice(offset + 1)) {
       if (exempt.shortFlags.some(flag => word.startsWith(flag))
           || (word.startsWith("-") && word.includes("=") && exempt.identifierPattern.test(` ${word.slice(word.indexOf("=") + 1)}`))
-          || (previous.startsWith("--") && previous.length > 2 && !previous.includes("=") && exempt.identifierPattern.test(` ${word}`))) return lines;
+          || (previous.startsWith("--") && previous.length > 2 && !previous.includes("=")
+             && exempt.identifierPattern.test(` ${word}`))) return lines;
       previous = word;
     }
   }
-  return commands.map(segments => segments.map(({ text, separator }) => {
+  return commands.map(segments => segments!.map(({ text, separator }) => {
     let remaining = ` ${text}`, rewritten = "";
     for (let match; (match = identifierMatch(exempt.identifierPattern, remaining));) {
       rewritten += remaining.slice(0, match.index) + match[1] + exempt.replacement;
@@ -207,17 +300,431 @@ function exemptLines(lines: string[], exempt: ReturnType<typeof compileExemption
   }).join(""));
 }
 
+// Same gh-only view as _gr_gh_input and native gh_input. Keep the raw
+// command if quote removal or a terminator cannot be established.
+function ghHeredocs(command: string): string | undefined {
+  const token = /^([^<'"\\#`]+|'[^']*'|"([^"\\]|\\.)*"|\\.|<<<|"\$\()/s;
+  const redirect = /^<<(-?)[ \t]*(([A-Za-z0-9_.-]|'[^']*'|"[^"\\]*"|\\.)+)([ \t;&|()<>]|$)/s;
+  const pending: { end: string; tabs: boolean; literal: boolean }[] = [];
+  let head = 0;
+  const lines: string[] = [];
+  const source = command.split("\n").filter(Boolean);
+  const last = source.findLastIndex(line => line.includes("<<"));
+  for (const [i, line] of source.entries()) {
+    if (head < pending.length) {
+      const { end, tabs, literal } = pending[head];
+      if (!literal && (line.includes("$(") || line.includes("`") || line.endsWith("\\"))) return;
+      if ((tabs ? line.replace(/^\t+/, "") : line) === end) {
+        head++;
+        lines.push(";");
+      }
+      continue;
+    }
+    let rest = line, result = "";
+    while (i <= last && rest) {
+      const part = token.exec(rest)?.[0];
+      if (part) {
+        if (part.includes("((") || part.includes("[[")) return;
+        result += part;
+        rest = rest.slice(part.length);
+      } else if (rest.startsWith("<<")) {
+        const match = redirect.exec(rest);
+        if (!match) return;
+        const word = match[2];
+        const end = word.replace(/'([^']*)'|"([^"]*)"|\\(.)/gs, "$1$2$3");
+        if (!end) return;
+        pending.push({ end, tabs: match[1] === "-", literal: end !== word });
+        rest = rest.slice(match[0].length - match[4].length);
+        result += "<<_";
+      } else if (rest.startsWith("<")) {
+        result += "<";
+        rest = rest.slice(1);
+      } else if (rest.startsWith("#")) break;
+      else return;
+    }
+    lines.push(result + rest);
+  }
+  return head === pending.length ? lines.join("\n") : undefined;
+}
+
+// Mirror _gr_gh_wrapper_opt and native gh_wrapper_opt.
+function ghWrapperOpt(
+  wrap: string,
+  decoded: string,
+  wrapPos: number,
+): "wrapper" | "wrapper_arg" | "wrapper_pos" | "wrapper_assign" | "head" | "raw" {
+  if (decoded === "--") {
+    if (wrapPos > 0) return "wrapper_pos";
+    if (wrap === "env" || wrap === "sudo") return "wrapper_assign";
+    return "head";
+  }
+  if (decoded === "-") return wrap === "env" ? "wrapper" : "raw";
+  if (decoded.startsWith("--")) {
+    const eq = decoded.indexOf("=");
+    const opt = eq >= 0 ? decoded.slice(0, eq) : decoded;
+    const hasVal = eq >= 0;
+    const zeroArg: Record<string, Set<string>> = {
+      env: new Set(["--ignore-environment", "--null", "--debug", "--list-signal-handling", "--default-signal", "--ignore-signal", "--block-signal"]),
+      sudo: new Set(["--askpass", "--background", "--preserve-env", "--set-home", "--non-interactive", "--preserve-groups"]),
+      xargs: new Set(["--null", "--interactive", "--no-run-if-empty", "--verbose", "--exit", "--open-tty"]),
+      timeout: new Set(["--foreground", "--preserve-status", "--verbose"]),
+      setsid: new Set(["--ctty", "--fork", "--wait"]),
+      ionice: new Set(["--ignore"]),
+      chrt: new Set(["--all-tasks", "--batch", "--deadline", "--fifo", "--idle", "--other", "--rr", "--reset-on-fork"]),
+    };
+    const eqOnly: Record<string, Set<string>> = {
+      env: new Set(["--default-signal", "--ignore-signal", "--block-signal"]),
+      sudo: new Set(["--preserve-env"]),
+      xargs: new Set(["--eof", "--replace", "--max-lines"]),
+    };
+    const oneArg: Record<string, Set<string>> = {
+      env: new Set(["--unset", "--chdir", "--argv0"]),
+      sudo: new Set(["--close-from", "--chdir", "--group", "--host", "--prompt", "--chroot", "--role", "--command-timeout", "--type", "--other-user", "--user"]),
+      xargs: new Set(["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"]),
+      timeout: new Set(["--kill-after", "--signal"]),
+      nice: new Set(["--adjustment"]),
+      stdbuf: new Set(["--input", "--output", "--error"]),
+      ionice: new Set(["--class", "--classdata", "--pid", "--pgid", "--uid"]),
+      chrt: new Set(["--sched-runtime", "--sched-period", "--sched-deadline"]),
+    };
+    if (hasVal) {
+      if (eqOnly[wrap]?.has(opt) || oneArg[wrap]?.has(opt)) return "wrapper";
+      return "raw";
+    }
+    if (zeroArg[wrap]?.has(opt)) return "wrapper";
+    if (oneArg[wrap]?.has(opt)) return "wrapper_arg";
+    if (wrap === "nice" && /^--[0-9]+$/.test(decoded)) return "wrapper";
+    return "raw";
+  }
+  if (wrap === "nice" && /^-[0-9]+$/.test(decoded)) return "wrapper";
+  const shortSpec: Record<string, [string, string]> = {
+    env: ["i0v", "uCPa"],
+    sudo: ["AbEHKknPv", "CDghpRrTtUu"],
+    command: ["pvV", ""],
+    exec: ["cl", "a"],
+    nohup: ["", ""],
+    time: ["plhavq", "fo"],
+    nice: ["", "n"],
+    builtin: ["", ""],
+    xargs: ["0oprtx", "adEIJLnPRSs"],
+    timeout: ["fv", "ks"],
+    stdbuf: ["", "ioe"],
+    setsid: ["cfw", ""],
+    ionice: ["t", "cnpPu"],
+    chrt: ["abdfiorR", "TPD"],
+  };
+  const spec = shortSpec[wrap];
+  if (!spec) return "raw";
+  const [flags0, flags1] = spec;
+  for (let k = 1; k < decoded.length; k++) {
+    const ch = decoded[k];
+    if (flags0.includes(ch)) continue;
+    if (flags1.includes(ch)) return k + 1 === decoded.length ? "wrapper_arg" : "wrapper";
+    return "raw";
+  }
+  return "wrapper";
+}
+
+// Mirror _gr_gh_input and native gh_input. Ordinary arguments cannot start
+// commands. Operators inside quotes are data unless they open substitutions.
+// Any shell, meta-executor or uncertain wrapper syntax falls back to raw.
+function ghInput(command: string): string {
+  const plain = /^([<>]&[0-9-]*|&>>?|>\||[^'"\\`$;&|()<># \t\n]+|[<>]|'[^']*'|\\.|[ \t]+)/s;
+  const quoted = /^([^"\\`$]+|\\.)/s;
+  let hadHeredoc = false;
+  let input: string | undefined = command;
+  if (command.includes("<<") && command.includes("\n")) {
+    input = ghHeredocs(command);
+    if (input === undefined) return command;
+    hadHeredoc = true;
+  }
+  type Position = "head" | "wrapper" | "wrapper_arg" | "wrapper_pos" | "wrapper_assign" | "redir_op" | "find" | "gh" | "gh_raw" | "skip";
+  const findZeroArg = new Set([
+    "-a", "-and", "-o", "-or", "-not", "-print", "-print0", "-ls", "-delete", "-prune",
+    "-depth", "-d", "-xdev", "-mount", "-empty", "-true", "-false", "-quit", "-daystart",
+    "-follow", "-warn", "-nowarn", "-ignore_readdir_race", "-noignore_readdir_race",
+    "-H", "-L", "-P", "-E", "-X", "-s", "-x",
+  ]);
+  const stack: {
+    kind: "s" | "b" | "g"; quoted: boolean; mode: Position; prevMode: Position;
+    wrap: string; wrapPos: number; wrapXargs: 0 | 1 | 2; inFind: boolean; findPrevOpt: boolean;
+  }[] = [];
+  let rest = input, result = "", segment = "", word = "", dq = false;
+  let mode: Position = "head";
+  let prevMode: Position = "head";
+  let wrap = "", wrapPos = 0;
+  let wrapXargs: 0 | 1 | 2 = 0;
+  let inFind = false, findPrevOpt = false;
+  while (true) {
+    const token = (dq ? quoted : plain).exec(rest)?.[0] ?? rest.charAt(0);
+    rest = rest.slice(token.length);
+    // Match the shell and native scanners. Only closing quotes end anchors.
+    if (token.startsWith("'") && token.endsWith("$'")) {
+      word += token.slice(0, -2) + "_'";
+      continue;
+    }
+    if (dq && token === "$" && rest.startsWith('"')) {
+      word += "_";
+      continue;
+    }
+    let op = token;
+    if (token === '"') {
+      dq = !dq;
+      word += token;
+      continue;
+    }
+    if (token === "$" && rest.startsWith("(")) {
+      op = "$(";
+      rest = rest.slice(1);
+    } else if (token && token !== "`") {
+      if (!dq && token === "#" && !word) {
+        const newline = rest.indexOf("\n");
+        rest = newline < 0 ? "" : rest.slice(newline);
+      } else if (!dq && token === "'") return command;
+      else if (dq || !/^([ \t]+|[\n;&|()])$/.test(token)) {
+        word += token;
+        continue;
+      }
+    }
+
+    if (word) {
+      let findTerm = false;
+      if (inFind && mode !== "find" && mode !== "redir_op") {
+        const decoded = /['"\\$]/.test(word) ? looseText(word) : word;
+        if (decoded === ";" || decoded === "+") {
+          if (wrapXargs === 2) return command;
+          if (mode === "gh" || mode === "gh_raw") {
+            segment += word;
+            result += segment;
+          }
+          segment = "";
+          mode = "find";
+          wrap = "";
+          wrapPos = 0;
+          wrapXargs = 0;
+          findPrevOpt = false;
+          findTerm = true;
+        }
+      }
+      if (findTerm) {
+        // Action terminated; resumed find expression scanning.
+      } else if (mode === "gh") segment += word.replace(/[Gg][Hh]/g, "__");
+      else if (mode === "gh_raw") segment += word;
+      else if (mode === "redir_op") mode = prevMode;
+      else if (mode === "find") {
+        const decoded = /['"\\$]/.test(word) ? looseText(word) : word;
+        if (/^-(exec|ok)(dir)?$/.test(decoded)) {
+          if (findPrevOpt) return command;
+          mode = "head";
+          wrap = "";
+          wrapPos = 0;
+          findPrevOpt = false;
+        } else if (decoded.startsWith("-")) {
+          findPrevOpt = !findZeroArg.has(decoded);
+        } else {
+          findPrevOpt = false;
+        }
+      } else if (mode !== "skip") {
+        if (/^([0-9]*[<>]|&>)/.test(word)) {
+          segment += ">_";
+          if (/[<>&|]$/.test(word)) { prevMode = mode; mode = "redir_op"; }
+        } else if (mode === "wrapper_arg") {
+          segment += word;
+          mode = "wrapper";
+        } else if (mode === "wrapper_pos") {
+          segment += word;
+          wrapPos -= 1;
+          if (wrapPos <= 0) {
+            mode = "head";
+            wrap = "";
+            wrapPos = 0;
+          }
+        } else if (mode === "head" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+          segment += word.slice(0, word.indexOf("=")) + "=_";
+        } else {
+          const rawWord = word.split(/[<>]/, 1)[0];
+          if ((mode === "wrapper" || mode === "wrapper_assign") && rawWord.includes("$")) return command;
+          const decoded = /['"\\$]/.test(rawWord) ? looseText(rawWord) : rawWord;
+          if (!decoded) return command;
+          let handled = false;
+          if (mode === "wrapper") {
+            if (decoded.startsWith("-")) {
+              const next = ghWrapperOpt(wrap, decoded, wrapPos);
+              if (next === "raw") return command;
+              segment += word;
+              mode = next;
+              if (next === "head") wrap = "";
+              handled = true;
+            } else if ((wrap === "env" || wrap === "sudo") && /^[A-Za-z_][A-Za-z0-9_]*=/.test(decoded)) {
+              segment += decoded.slice(0, decoded.indexOf("=")) + "=_";
+              handled = true;
+            } else if ((wrap === "env" || wrap === "sudo") && decoded.includes("=")) {
+              return command;
+            } else if (wrapPos > 0) {
+              segment += word;
+              wrapPos -= 1;
+              if (wrapPos <= 0) {
+                mode = "head";
+                wrap = "";
+                wrapPos = 0;
+              }
+              handled = true;
+            } else {
+              mode = "head";
+              wrap = "";
+            }
+          } else if (mode === "wrapper_assign") {
+            if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(decoded)) {
+              segment += decoded.slice(0, decoded.indexOf("=")) + "=_";
+              handled = true;
+            } else if (decoded.includes("=")) {
+              return command;
+            } else {
+              mode = "head";
+              wrap = "";
+            }
+          }
+          if (!handled) {
+            if (inFind && /^-(exec|ok)(dir)?$/.test(decoded)) return command;
+            const name = decoded.slice(decoded.lastIndexOf("/") + 1);
+            if (!name) return command;
+            if (/^(\{|if|then|elif|else|while|until|do|!)$/.test(name)) {
+              mode = "head";
+              wrap = "";
+              wrapPos = 0;
+              wrapXargs = 0;
+              segment += word;
+            } else if (name === "find") {
+              if (wrapXargs >= 1) return command;
+              mode = "find";
+              wrap = "";
+              wrapPos = 0;
+              inFind = true;
+              findPrevOpt = false;
+            } else if (/^(sh|bash|zsh|dash|ksh|ash|csh|tcsh|fish|mksh|pdksh|posh|eval|source|\.|alias|function|trap|parallel|coproc)$/.test(name)) {
+              return command;
+            } else if (/^[Gg][Hh]$/.test(name)) {
+              mode = "gh";
+              wrap = "";
+              wrapPos = 0;
+              wrapXargs = 0;
+              segment += word;
+            } else if (/[*?\[{]/.test(name)) {
+              if (wrapXargs >= 1) return command;
+              mode = "gh_raw";
+              wrap = "";
+              wrapPos = 0;
+              wrapXargs = 0;
+              segment += word;
+            } else if (name === "xargs") {
+              if (hadHeredoc) return command;
+              mode = "wrapper";
+              wrap = "xargs";
+              wrapPos = 0;
+              wrapXargs = wrapXargs >= 1 ? 2 : 1;
+              segment += word;
+            } else if (name === "timeout" || name === "chrt") {
+              if (wrapXargs >= 1) wrapXargs = 2;
+              mode = "wrapper";
+              wrap = name;
+              wrapPos = 1;
+              segment += word;
+            } else if (/^(env|sudo|command|exec|nohup|time|nice|builtin|stdbuf|setsid|ionice)$/.test(name)) {
+              if (wrapXargs >= 1) wrapXargs = 2;
+              mode = "wrapper";
+              wrap = name;
+              wrapPos = 0;
+              segment += word;
+            } else if (rawWord.includes("$")) {
+              return command;
+            } else {
+              mode = "skip";
+              wrap = "";
+              wrapPos = 0;
+              wrapXargs = 0;
+            }
+          }
+        }
+      }
+      word = "";
+    }
+    if (/^[ \t]/.test(op)) {
+      if (mode !== "skip" && mode !== "find") segment += op;
+      continue;
+    }
+    if ((op === "$(" || (op === "`" && stack.at(-1)?.kind !== "b"))
+        && (mode === "wrapper" || mode === "wrapper_arg" || mode === "wrapper_pos" || mode === "wrapper_assign")) {
+      return command;
+    }
+    if (wrapXargs === 2) return command;
+    if (inFind && (mode === "head" || mode === "wrapper" || mode === "wrapper_arg" || mode === "wrapper_pos" || mode === "wrapper_assign")) {
+      return command;
+    }
+    if (mode === "gh" || mode === "gh_raw") result += segment;
+    segment = "";
+    if (!op) {
+      if (dq) return command;
+      break;
+    }
+    if (op === ")" || (op === "`" && stack.at(-1)?.kind === "b")) {
+      const outer = stack.pop();
+      dq = outer?.quoted ?? false;
+      if (!outer || outer.kind === "g") {
+        mode = "head";
+        prevMode = "head";
+        wrap = "";
+        wrapPos = 0;
+        wrapXargs = 0;
+        inFind = false;
+        findPrevOpt = false;
+      } else {
+        mode = outer.mode;
+        prevMode = outer.prevMode;
+        wrap = outer.wrap;
+        wrapPos = outer.wrapPos;
+        wrapXargs = outer.wrapXargs;
+        inFind = outer.inFind;
+        findPrevOpt = outer.findPrevOpt;
+      }
+    } else if (op === "$(" || op === "(" || op === "`") {
+      stack.push({ kind: op === "$(" ? "s" : op === "`" ? "b" : "g", quoted: dq, mode, prevMode, wrap, wrapPos, wrapXargs, inFind, findPrevOpt });
+      dq = false;
+      mode = "head";
+      prevMode = "head";
+      wrap = "";
+      wrapPos = 0;
+      wrapXargs = 0;
+      inFind = false;
+      findPrevOpt = false;
+    } else {
+      if (op === "\n" && rest) result += ";";
+      mode = "head";
+      prevMode = "head";
+      wrap = "";
+      wrapPos = 0;
+      wrapXargs = 0;
+      inFind = false;
+      findPrevOpt = false;
+    }
+    result += op;
+  }
+  return result;
+}
+
 export function destructiveMatches(policy: GuardRules, command: string, engine: RuleEngine = "codex") {
   const events: { id: string; effect: "warn" | "deny"; reason: string }[] = [];
-  let loose: string | undefined;
+  let gh: string | undefined;
+  const loose: { gh?: string; raw?: string } = {};
   for (const rule of policy.rules) {
-    let lines = (rule.input === "unquoted" ? unquotedText(command) : command).split("\n");
+    const scope = rule.id.startsWith("gh-") ? "gh" : "raw";
+    const input = scope === "gh" ? (gh ??= ghInput(command)) : command;
+    let lines = (rule.input === "unquoted" ? unquotedText(input) : input).split("\n");
     if (rule.ignore_case) lines = lines.map(asciiLower);
     if (rule.exemption?.engines.includes(engine)) lines = exemptLines(lines, rule.exemption);
     if (!(rule.matches.every(pattern => lines.some(line => pattern.test(line)))
           || (rule.or_multiline && lines.filter(line => line).length > 1))
         || rule.exceptions.some(pattern => lines.some(line => pattern.test(line)))
-        || !rule.loosePatterns.every(pattern => pattern.test(loose ??= looseText(command)))) continue;
+        || !rule.loosePatterns.every(pattern => pattern.test(loose[scope] ??= looseText(input)))) continue;
     events.push({ id: rule.id, effect: rule.effect, reason: (rule.effect === "deny" ? rule.reason : rule.message_by_engine?.[engine] ?? rule.message)! });
     if (rule.effect === "deny") break;
   }
@@ -230,7 +737,11 @@ export function rereadDecision(policy: GuardRules, path: string, state: ReadStat
   const count = state.warns.get(path) ?? 0;
   const blocked = count >= budget;
   if (!blocked) state.warns.set(path, count + 1);
-  const template: string = policy.reread.messages[blocked ? "block" : "warn"];
+  // Pi's local in-process reread guard does not consult CLI override records or
+  // TRELLIS_REREAD_OVERRIDE, so offer Pi's working read tool remedy directly.
+  const template: string = blocked
+    ? "reread-guard: BLOCKED edit of {path} — it was not Read this turn and the re-read warn budget is exhausted. Read it with the read tool first (Pi's in-process reread guard does not accept CLI or env overrides)."
+    : "reread-guard: about to edit {path} not Read this turn (warn {count}/{budget}). Read it with the read tool first (Pi's in-process reread guard does not accept CLI or env overrides). Repeated FAILED stale edits will BLOCK.";
   const values: Record<string, string> = { path, count: String(count + 1), budget: String(budget) };
   return { schema_version: 1, capability_status: "enforced", decision: blocked ? "deny" : "warn",
     reason: template.replace(/\{(path|count|budget)\}/g, (_, key) => values[key]) };
@@ -572,6 +1083,19 @@ function session(ctx: HandlerContext) {
 }
 
 const MAX_DISPATCH_EVENT_BYTES = 64 * 1024 * 1024;
+// Match Claude/Codex/antigravity's 310 s Stop registration timeout: 300 s native
+// Stop deadline (protocol::STOP_DEADLINE_SECS) plus 10 s transport margin so the
+// bridge can verify the companion, wait out a deadline-adjacent worker, and flush
+// its completion record without Pi killing it mid-delivery.
+export const DISPATCH_TRANSPORT_MARGIN_MS = 10_000;
+export const STOP_DISPATCH_DEADLINE_MS = 300_000;
+export const DEFAULT_DISPATCH_TIMEOUT_MS = 300_000;
+
+export function dispatchTimeoutMs(phase: unknown): number {
+  return phase === "agent_before_settle"
+    ? STOP_DISPATCH_DEADLINE_MS + DISPATCH_TRANSPORT_MARGIN_MS
+    : DEFAULT_DISPATCH_TIMEOUT_MS;
+}
 
 function missingPath(error: unknown): boolean {
   return !!error && typeof error === "object" && "code" in error && error.code === "ENOENT";
@@ -611,7 +1135,8 @@ async function dispatch(pi: ExtensionAPI, event: NormalizedAction | Record<strin
     // Pi exec has no env option. env sets this invocation's nonce without
     // mutating process.env (dispatches can overlap). An explicit executable
     // keeps env from interpreting a script path containing '=' as an assignment.
-    result = await pi.exec("/usr/bin/env", [`TRELLIS_PI_DISPATCH_NONCE=${nonce}`, "/bin/bash", script, "--event-file", eventFile], { cwd: root, timeout: 300_000, signal: ctx.signal });
+    const timeout = dispatchTimeoutMs((event as { phase?: unknown }).phase);
+    result = await pi.exec("/usr/bin/env", [`TRELLIS_PI_DISPATCH_NONCE=${nonce}`, "/bin/bash", script, "--event-file", eventFile], { cwd: root, timeout, signal: ctx.signal });
   } catch (error) {
     dispatchError = `Trellis Pi dispatcher could not run: ${error instanceof Error ? error.message : String(error)}`;
   } finally {
@@ -700,7 +1225,8 @@ function unhandledDecision(phase: string, family: string): Decision {
 // aligned when its scanner learns spellings. Prose can trigger a harmless fork.
 function mayCreatePr(command: unknown): boolean {
   if (typeof command !== "string") return false;
-  const text = command.replace(/\\\n/g, "").replace(/['"\\]/g, "");
+  const scoped = ghInput(command);
+  const text = scoped.replace(/\\\n/g, "").replace(/['"\\]/g, "");
   return text.includes("gh") && text.includes("pr") && text.includes("create");
 }
 
@@ -939,6 +1465,56 @@ async function slopPostTargets(pi: ExtensionAPI, paths: string[], root: string, 
     } catch (error) { onError(error); }
   }
   if (messages.length) return `${messages.join("\n")}${total > messages.length ? ` (+${total - messages.length} more)` : ""} — evidence doctrine: ${doctrine}`;
+}
+
+const HOOKSPATH_WORDS = /(^|[^A-Za-z0-9_.-])(npm|pnpm|yarn|bun|npx|husky|corepack|make|just)([^A-Za-z0-9_.-]|$)/;
+
+function hookspathCommandMatch(command: string): { hit: boolean; override: boolean; worktreeAdd: boolean } {
+  const lower = asciiLower(command);
+  const override = lower.includes("core.hookspath") || lower.includes("core_hookspath");
+  const worktreeAdd = lower.includes("worktree add");
+  const hit = override || worktreeAdd || HOOKSPATH_WORDS.test(lower);
+  return { hit, override, worktreeAdd };
+}
+
+function unseededWorktreeNotice(command: string): string {
+  const idx = asciiLower(command).indexOf("worktree add");
+  const tail = idx >= 0 ? command.slice(idx + "worktree add".length).trim() : "";
+  const words = tail ? tail.split(/\s+/) : [];
+  let target = "<path>", skip = false;
+  for (const word of words) {
+    if (skip) { skip = false; continue; }
+    if (word === "-b" || word === "-B" || word === "--reason") { skip = true; continue; }
+    if (word.startsWith("-")) continue;
+    target = word;
+    break;
+  }
+  return `\`git worktree add\` ran with core.hooksPath overridden, so the new worktree was never seeded with Trellis hooks. Operator remedy (report it; never run it yourself): \`trellis worktree sync ${target}\`, before its first push.`;
+}
+
+async function localShellPostAction(pi: ExtensionAPI, command: string, root: string, ctx: HandlerContext): Promise<Decision> {
+  const match = hookspathCommandMatch(command);
+  if (!match.hit) return { schema_version: 1, capability_status: "advisory", decision: "allow" };
+  const messages: string[] = [];
+  const checkLib = resolve(root, ".trellis/runtime/core-rules/hooks/lib/hookspath-check.sh");
+  if (existsSync(checkLib)) {
+    try {
+      const result = await pi.exec(
+        "/bin/bash",
+        ["--noprofile", "--norc", "-c", '. "$1" && trellis_hookspath_drift_line "$2"', "hookspath-check", checkLib, ctx.cwd],
+        { cwd: ctx.cwd, timeout: 10_000, signal: ctx.signal },
+      );
+      const line = result.stdout.trim();
+      if (result.code === 0 && !result.killed && line) messages.push(line);
+    } catch { /* advisory drift check never blocks */ }
+  }
+  if (match.override && match.worktreeAdd) messages.push(unseededWorktreeNotice(command));
+  return {
+    schema_version: 1,
+    capability_status: "advisory",
+    decision: "allow",
+    ...(messages.length ? { context: messages.join("\n") } : {}),
+  };
 }
 
 // One captured ordered batch; each stage is awaited even after another fails.
@@ -1262,11 +1838,13 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     if (pre && pre.binding === readBinding(ctx.cwd) && (action.family === "file_read" || action.family === "file_mutation")) {
       recordReadTargets(pre.state, action.targets, pre.cwd, failed);
     }
-    // Native Pi output is a content-block array. Read/shell have no post work
-    // beyond the captured in-process read update. Never fork just to no-op.
+    // Native Pi output is a content-block array. Read has no post work beyond
+    // the captured in-process read update; shell runs the targeted hooksPath
+    // drift pre-filter (zero subprocesses for ordinary commands).
     const root = attachedRoot(ctx.cwd);
     const decision: Decision = !root ? deny(runtimeUnavailable)
-      : action.family === "file_read" || action.family === "shell" ? { schema_version: 1, capability_status: "advisory", decision: "allow" }
+      : action.family === "file_read" ? { schema_version: 1, capability_status: "advisory", decision: "allow" }
+      : action.family === "shell" ? await localShellPostAction(pi, typeof action.input.command === "string" ? action.input.command : "", root, ctx)
       : action.family === "file_mutation" && !failed ? await localPostAction(pi, { ...envelope, in_process_read_tracking: true }, ctx)
       : action.family === "file_mutation" ? { schema_version: 1 as const, capability_status: "unsupported" as const, decision: "allow" as const, reason: "post_action/file_mutation: unsupported — checks skipped due to failed result" }
       : unhandledDecision("post_action", action.family);

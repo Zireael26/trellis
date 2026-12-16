@@ -185,6 +185,33 @@ check_dispatched_roster() {
   done
 }
 
+@test "G8: fork dispatches session-context on both Claude and Codex launchers and adapters" {
+  local harness_dir out ctx var direct
+  stub_context_hooks
+  for harness_dir in core-rules/hooks core-rules/codex/hooks; do
+    rm -f "$RECORD"
+    out="$(dispatch "$harness_dir" fork)"
+    [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" = "session-context" ] ||
+      { echo "$harness_dir fork stub: $out"; false; }
+    [ "$(grep '^hook=' "$RECORD" | tr '\n' ' ')" = "hook=session-context " ] || { cat "$RECORD"; false; }
+  done
+  # Real session-context.sh adapters must also accept source=fork, not drop it.
+  cp -R "$HOOKS_DIR/session-context.sh" "$PAYLOAD/core-rules/hooks/session-context.sh"
+  cp -R "$CODEX_HOOKS_DIR/session-context.sh" "$PAYLOAD/core-rules/codex/hooks/session-context.sh"
+  for harness_dir in core-rules/hooks core-rules/codex/hooks; do
+    case "$harness_dir" in
+      core-rules/hooks) var=CLAUDE_PROJECT_DIR ;;
+      *) var=CODEX_PROJECT_DIR ;;
+    esac
+    out="$(dispatch "$harness_dir" fork PATH="$SANDBOX/bin:/usr/bin:/bin:/usr/sbin:/sbin")"
+    ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext // ""')"
+    [[ "$ctx" == *"Branch:"* ]] || { echo "$harness_dir fork real: $out"; false; }
+    direct="$(printf '{"source":"fork"}' | env -i HOME="$SANDBOX" TRELLIS_HOME="$TRELLIS_HOME" PATH="$SANDBOX/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+      "$var=$SANDBOX/project" TRELLIS_ROOT="$PAYLOAD" "$PAYLOAD/$harness_dir/session-context.sh")"
+    [[ "$direct" == *"Branch:"* ]] || { echo "$harness_dir fork direct: $direct"; false; }
+  done
+}
+
 @test "the hooks get the canonical project dir, the payload root and the launcher route's Git pins" {
   stub_context_hooks
   git -C "$SANDBOX/project" config core.fsmonitor "$SANDBOX/evil-monitor"

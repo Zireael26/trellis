@@ -2197,6 +2197,446 @@
       "expect": "deny:gate-verdict-ancestor-write"
     },
     {
+      "id": "gate-verdict-inspection-ls",
+      "command": "ls -la .trellis",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-hc",
+      "command": "ls -la .trellis; hc ls",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-tree",
+      "command": "ls -la .trellis; git ls-tree HEAD audits",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-git-grep",
+      "command": "ls -la .trellis; git grep -n baseline -- audits",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-hooks-path",
+      "command": "cat \"$(git config --get core.hooksPath)/pre-push\"; ls -la .trellis",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-help",
+      "command": "hc send --help | head -5; ls -la .trellis",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-echo",
+      "command": "ls -la .trellis && echo ok",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-combined",
+      "command": "head -40 core-rules/skills/process-gate/SKILL.md; ls -la .trellis && rg -n baseline core-rules/skills/process-gate/scripts | head -10; git ls-tree HEAD audits; git grep -n baseline -- audits",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-read-pipes",
+      "command": "git show HEAD:.trellis | grep version && git log -5 -- .trellis | head -5",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-cat-file",
+      "command": "git cat-file -p HEAD:.trellis; cat .trellis/state/status",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-config",
+      "command": "git config --get core.hooksPath && rg -n baseline .trellis",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-help-path",
+      "command": "hc workspace list --help .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-path",
+      "command": "git grep baseline -- .trellis; git ls-tree HEAD .trellis",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-unrelated",
+      "command": "pwd && ls -la .trellis; uname -s",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-rg-pipe",
+      "command": "ls .trellis && rg -n 'baseline|receipt' scripts | head -10",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-write-before",
+      "command": "touch file; ls -la .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-write-after",
+      "command": "ls -la .trellis && rm -f file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-move",
+      "command": "ls -la .trellis; mv a b",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-copy",
+      "command": "cp foo .trellis/state/k; git log",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-tee",
+      "command": "ls .trellis | tee file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-redirect",
+      "command": "ls .trellis; git log > log",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-fd",
+      "command": "ls .trellis; cat file 2>>err",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-xargs",
+      "command": "ls .trellis | xargs rm",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-variable",
+      "command": "base=.trellis; rm -f \"$base\"",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-substitution",
+      "command": "rm -f \"$(ls .trellis)\"",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-sub-writer",
+      "command": "ls .trellis; echo \"$(git add file)\"",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-add",
+      "command": "ls .trellis && git add file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-commit",
+      "command": "git commit -m msg; head .trellis/state/status",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-config",
+      "command": "ls .trellis; git config core.hooksPath somewhere",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-checkout",
+      "command": "git checkout main; ls .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-output",
+      "command": "ls .trellis; git log --output=log",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-redirect",
+      "command": "ls .trellis; git show --output result",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-git-exec",
+      "command": "ls .trellis; git grep --open-files-in-pager=cmd baseline",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-rg-exec",
+      "command": "ls .trellis; rg --pre cmd pattern file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-unknown-home",
+      "command": "unknown-tool .trellis && head file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-help-fake",
+      "command": "hc send --helpful .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-hc-write",
+      "command": "hc send message .trellis; git show",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-mutating-middle",
+      "command": "git log; git reset --soft HEAD~2; ls .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-config-lookalike",
+      "command": "git config --get-regexp key .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-home-via-var",
+      "command": "echo \"$TRELLIS_HOME\" | xargs cp file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-unknown-pipe",
+      "command": "echo .trellis | unknown-tool",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-qualified-writer",
+      "command": "ls .trellis; bin/rm file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-quoted-rg",
+      "command": "ls .trellis && rg -n '\\.log$|\\.lock$' scripts | head -10",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-inspection-qualified-git",
+      "command": "bin/git add file; ls .trellis",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-sub-pipeline",
+      "command": "ls .trellis; echo \"$(cat input | tee file)\"",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-hc-mutator",
+      "command": "ls .trellis; hc send hello",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-relative-state",
+      "command": "cd .trellis && unknown-tool state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-hooks-writer",
+      "command": "cat \"$(git config --get core.hooksPath)/pre-push\"; ls .trellis; tee file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-inspection-script-unknown",
+      "command": "ls .trellis; ./update file",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-git-grep-open",
+      "command": "git grep --open=touch -l x ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-git-grep-open-compound",
+      "command": "git grep --open=sh -l x -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-git-grep-open-files",
+      "command": "git grep --open-files=sh -l x -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-git-grep-op-abbrev",
+      "command": "git grep --op=sh -l x -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-nohup-rm",
+      "command": "ls ~/.trellis/state; nohup rm -rf foo",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-nohup-touch",
+      "command": "ls ~/.trellis/state; nohup touch /tmp/x",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-timeout-rm",
+      "command": "ls ~/.trellis/state; timeout 5 rm x",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-time-rm",
+      "command": "ls ~/.trellis/state; time rm x",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-bun-run",
+      "command": "ls ~/.trellis/state; bun run evil",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-uv-run",
+      "command": "ls ~/.trellis/state; uv run evil.py",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-hc-exec-help",
+      "command": "hc exec touch ~/.trellis/state/x --help",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-hc-help-extra",
+      "command": "hc --help ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r1-e5-hc-help-exact-allow",
+      "command": "hc --help; ls -la .trellis",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-quoted-o-echo",
+      "command": "git grep '-Oecho' -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-quoted-o-cat",
+      "command": "git grep '-Ocat' -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-dquoted-o-cat",
+      "command": "git grep \"-Ocat\" -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-midquote-o",
+      "command": "git grep -'O'echo -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-clustered-quoted-lo",
+      "command": "git grep -l'O'echo Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-escaped-o",
+      "command": "git grep \\-Oecho -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-digit-clustered-o",
+      "command": "git grep -1Oecho -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-quoted-digit-o",
+      "command": "git grep '-1Oecho' -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-ansic-o",
+      "command": "git grep $'-Oecho' -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-var-opt",
+      "command": "git grep \"$OPT\" -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-quoted-long-open",
+      "command": "git grep --'open=sh' -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-split-long-op",
+      "command": "git grep --o'p'=sh -l Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-show-quoted-output",
+      "command": "git show --o'utput'=/tmp/x HEAD; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-log-quoted-ext-diff",
+      "command": "git log --e'xt-diff' -1; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-show-quoted-textconv",
+      "command": "git show --t'extconv' HEAD; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-rg-quoted-pre",
+      "command": "rg --p're'=sh Trellis README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r2-e5-git-grep-quoted-pattern-allow",
+      "command": "git grep -l 'Trellis|gate' -- README.md; ls ~/.trellis/state",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-grep-brace-o-echo",
+      "command": "git grep -{Oecho,l} Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-grep-brace-word-o",
+      "command": "git grep {-Oecho,-l} Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-grep-brace-open",
+      "command": "git grep {--open=sh,-l} Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-show-brace-output",
+      "command": "git show {--output=/tmp/x,HEAD}; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r3-e5-rg-brace-pre",
+      "command": "rg {--pre=sh,-n} Trellis README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-grep-glob-opt",
+      "command": "git grep -[O]echo Trellis -- README.md; ls ~/.trellis/state",
+      "expect": "deny:gate-verdict-ancestor-write"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-grep-quoted-brace-regex-allow",
+      "command": "git grep -E 'foo{1,3}' -- README.md; ls ~/.trellis/state",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-r3-e5-git-grep-dquoted-brace-regex-allow",
+      "command": "git grep -E \"foo{1,3}\" -- README.md; ls ~/.trellis/state",
+      "expect": "allow"
+    },
+    {
+      "id": "gate-verdict-r3-e5-rg-quoted-brace-regex-allow",
+      "command": "rg -n 'a{2,4}' README.md; ls ~/.trellis/state",
+      "expect": "allow"
+    },
+    {
       "id": "gate-verdict-parent-read",
       "command": "ls -la ~/.trellis/state 2>/dev/null",
       "expect": "allow"
@@ -3560,6 +4000,951 @@
       "id": "gh-brace-read",
       "command": "gh pr view {42,43}",
       "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-literal-js",
+      "command": "cat > file.js <<'EOF'\nconst opts = { flag: '-f', files: ['*.js'] };\nconst label = ok ? `count ${n * 2}` : '?';\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-double",
+      "command": "cat << \"END JS\" >file.js\nconst opts = { query: `gh pr merge ${id}?` };\n$(gh pr merge 12)\nEND JS",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-multiple",
+      "command": "cat >a.js <<'A'\n// it's gh pr merge\nA\ncat <<-\"B\" >b.js\n\tgh pr view {1,2}\n\tB",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-escaped",
+      "command": "cat <<\\EOF\ngh api repos/o/r/pulls/42/merge\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-queued",
+      "command": "cat <<'ONE' <<T'WO'\ngh pr merge 12\nONE\ngh m 42\nTWO",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-next-read",
+      "command": "cat <<'JS'\nconst x = { options: flag ? `-f ${n * 2}` : '*' };\nJS\ngh pr view 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-after",
+      "command": "cat <<'JS'\nconst x = 'ok';\nJS\ngh pr view {42,43}",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-literal-before",
+      "command": "gh pr merge 42 && cat <<'JS'\n{}\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-pipe",
+      "command": "cat <<'JS' | gh pr comment 42 --body-file -\ntest\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-substitution",
+      "command": "gh issue create --title t --body \"$(cat <<'JS'\ngh pr merge 42\nJS\n)\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-unquoted-expands",
+      "command": "cat <<EOF\n$(gh pr merge 42)\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-fake-comment",
+      "command": "echo ok # <<'JS'\ngh pr merge 42\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-fake-quoted",
+      "command": "echo \"<<'JS'\"\ngh pr merge 42\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-here-string",
+      "command": "cat <<<'JS'\ngh pr merge 42\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-other-rule",
+      "command": "cat <<'JS'\nconst x = { flag: '-f' };\nJS\ngit clean -fd",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "gh-literal-unrelated-glob",
+      "command": "grep -F test *.js",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-argument",
+      "command": "printf '%s' 'gh pr merge 42'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-not-executable",
+      "command": "echo gh pr merge 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-unrelated-escape",
+      "command": "printf -v text $'\\x41' -f",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-real-glob",
+      "command": "command gh pr view *.js",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-literal-wrapper",
+      "command": "env FOO=bar /usr/bin/gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-literal-continuation",
+      "command": "cat <<'JS' && \\\ngh pr merge 42\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-multiline-quote",
+      "command": "printf '%s' \"text\ncat <<'JS'\n\"\ngh pr merge 42\nJS",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-xargs-data",
+      "command": "printf '%s' *.js | xargs -n 1 wc -l",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-assignment-data",
+      "command": "LANG=C grep -F test *.js",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-next-alias",
+      "command": "cat <<'JS'\nconst x = { yes: true };\nJS\ngh m 42",
+      "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-literal-mixed",
+      "command": "cat <<'JS'\nconst x = { flag: '-f' };\nJS\ncat <<OPEN\n$(gh pr merge 42)\nOPEN",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-literal-terminated-tabs",
+      "command": "cat <<-'JS'\n\t// gh pr merge 42\n\tJS\ngh pr view 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-exact",
+      "command": "cat <<'JS'\nJS more\nconst x = { flag: '-f' };\nJS\ngh pr view 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-literal-raw-retained",
+      "command": "cat <<'JS'\ngit clean -fd\nJS",
+      "expect": "deny:git-clean-force"
+    },
+    {
+      "id": "gh-literal-substitution-suffix",
+      "command": "gh issue create --body \"$(cat <<'JS'\ngh pr merge 42\nJS\n)\" --title example",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-python-contact-sheet",
+      "command": "python3 - <<'PY'\nfrom PIL import Image\nwidth, height = 240, 160\nlabels = ['highlights', 'bright light', 'gh', 'example; gh pr merge 42']\nsheet = Image.new('RGB', (width * 4, height * 3))\nprint(f'{width}x{height}', labels)\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-python-contact-inline",
+      "command": "python3 -c 'height = 48; label = \"bright; gh pr merge 42\"; print(height * 4)'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-quoted-operators",
+      "command": "printf '%s' 'x; gh pr merge 42' \"ok && gh pr merge 43\" 'a || gh pr merge 44' \"a | gh pr merge 45\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-quoted-substitution",
+      "command": "echo '$(gh pr merge 42)'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-escaped-substitution",
+      "command": "printf \"%s\" \"\\$(gh pr merge 42)\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-quoted-multiline",
+      "command": "printf '%s' 'high\ngh pr merge 42\nlight'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-identifier",
+      "command": "height=40; highlight=gh; gh_helper pr merge 42; bright_gh pr merge 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-assignment",
+      "command": "msg='gh pr merge 42' printf '%s' \"bright lights\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-wrapped-argument",
+      "command": "env LANG=C printf '%s' 'gh pr merge 42'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-comment",
+      "command": "echo 'height' # docs; gh pr merge 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-read-and-text",
+      "command": "printf '%s' 'gh pr merge 42' && gh pr view 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-read-and-glob",
+      "command": "gh pr view 42 && grep -F gh *.js",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-read-with-string",
+      "command": "gh pr list --search 'gh pr merge 42'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-semicolon",
+      "command": "echo high; gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-and",
+      "command": "echo high && gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-or",
+      "command": "false || gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-pipe",
+      "command": "printf hi | gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-substitution",
+      "command": "echo \"$(gh pr merge 42)\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-newline",
+      "command": "echo high\ngh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-newline-alias",
+      "command": "echo high\ngh m 42",
+      "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-position-mixed",
+      "command": "printf '%s' 'example; gh pr view 42' && gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-quoted-executable",
+      "command": "'gh' pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-position-nested",
+      "command": "echo \"$(printf \"%s\" \"$(gh pr merge 42)\")\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-redirect",
+      "command": "2>/dev/null gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-redirect-space",
+      "command": "> log gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-timeout",
+      "command": "timeout 5 gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-position-wrapper-option",
+      "command": "env -u EDITOR gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-position-xargs-option",
+      "command": "xargs -n 1 gh pr merge",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-position-shell",
+      "command": "bash -c 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-position-quoted-data",
+      "command": "printf 'gh pr merge 42' | cat",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-adjacent",
+      "command": "gh-helper pr merge; mygh pr merge; gh2 pr merge",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-identifier-string",
+      "command": "caption=\"height; gh pr merge 42\"; echo \"$caption\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-comment-after-read",
+      "command": "gh pr view 42 # example; gh pr merge 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-assignment-data-read",
+      "command": "LABEL='gh pr merge 42' gh pr view 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-substitution-last",
+      "command": "echo \"foo $(gh pr merge 42) bar\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-python-unexpanded",
+      "command": "python3 - <<PY\nheight = 100\nlabel = 'highlights; gh pr merge 42'\nprint(height * 3)\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-literal-shift",
+      "command": "printf '%s' 'gh pr merge 42 << text'\necho done",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-attached-redirect",
+      "command": "gh</dev/null pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-after-substitution-argument",
+      "command": "echo $(date) gh pr merge 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-position-after-substitution-merge",
+      "command": "gh pr -R \"$(echo o/r)\" merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-group",
+      "command": "{ gh pr merge 42; }",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-find-exec",
+      "command": "find . -exec gh pr merge 42 \\;",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-position-eval",
+      "command": "eval 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-anchor-grep",
+      "command": "grep -E '\\.log$|\\.lock$' files.txt",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-grep-double",
+      "command": "grep -E \"\\.(log|lock)$\" files.txt",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-grep-after-read",
+      "command": "gh pr view 42 --json files --jq '.files[].path' | grep -E '\\.log$|\\.lock$'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-grep-before-read",
+      "command": "grep -E -e '\\.log$' -e '\\.lock$' files.txt && gh pr view 42",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-sed",
+      "command": "gh pr list | sed -nE '/\\.(log|lock)$/p'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-awk",
+      "command": "gh pr list | awk '$1 ~ /\\.(log|lock)$/ { print $1 }'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-quoted-pipeline",
+      "command": "gh pr view 42 | grep -E '\\.log$|\\.lock$' | sed 's/\\.log$//' | awk '/lock$/ {print $1}'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-search-single",
+      "command": "gh pr list --search '\\.log$|\\.lock$'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-search-double",
+      "command": "gh pr list --search \"\\.(log|lock)$\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-search-multiple",
+      "command": "gh pr list --search 'log$' --state open --search 'lock$'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-body-single",
+      "command": "gh pr comment 42 --body 'Match filenames with [.]log$'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-body-double",
+      "command": "gh pr comment 42 --body \"Pattern ends with $\"",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-body-alone",
+      "command": "gh pr comment 42 --body '$'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-anchor-body-owner",
+      "command": "gh pr comment 42 --body 'owner-approved: 1234abcd$'",
+      "expect": "deny:gh-pr-owner-approval"
+    },
+    {
+      "id": "gh-anchor-expansion",
+      "command": "gh pr comment 42 --body $BODY",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-anchor-expansion-beside-anchor",
+      "command": "gh pr comment 42 --body \"match $BODY$\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-anchor-pid",
+      "command": "gh pr comment 42 --body \"$$\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-anchor-substitution",
+      "command": "gh pr comment 42 --body \"$(date)$\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-anchor-grep-substitution",
+      "command": "grep -E \"$(gh pr merge 42)$\" files.txt",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-anchor-ansi-c",
+      "command": "gh pr view 42 $'\\x34\\x32$'",
+      "expect": "deny:gh-escaped-word"
+    },
+    {
+      "id": "gh-anchor-ansi-c-after-anchor",
+      "command": "gh pr list --search 'log$' $'\\x34\\x32'",
+      "expect": "deny:gh-escaped-word"
+    },
+    {
+      "id": "gh-anchor-grep-beside-write",
+      "command": "grep -E '\\.(log|lock)$' files.txt && gh pr comment 42 --body $BODY",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-archive-receipts",
+      "command": "grep -F 'gh' audits/archive/*/receipts/*.json | jq -r '.status'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-archive-search",
+      "command": "grep -E 'merge|pr|gh' archive/receipts/*.jsonl | jq -r 'select(.exit == 0) | .command'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-archive-no-mention",
+      "command": "grep -F baseline audits/archive/*/receipts/*.jsonl | jq -r '.checks[]'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-archive-real",
+      "command": "grep -F baseline archive/receipts/*.json | jq -r '.pr' | gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-python-scan-progress",
+      "command": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nprogress = json.loads(Path(\"scan-progress.json\").read_text())\nphases = [\"collect\", \"scan\", \"merge\"]\nlatest = progress[\"batches\"][-1]\nprint(progress[\"pr\"], phases[progress[\"phase\"]], latest[\"done\"], latest[\"total\"])\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-python-scan-counts",
+      "command": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nrows = [json.loads(line) for line in Path(\"scan-progress.jsonl\").read_text().splitlines()]\nfields = [\"completed\", \"remaining\"]\nprint([rows[-1][key] for key in fields])\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-python-scan-then-merge",
+      "command": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nprogress = json.loads(Path(\"scan-progress.json\").read_text())\nphases = [\"collect\", \"scan\", \"merge\"]\nlatest = progress[\"batches\"][-1]\nprint(progress[\"pr\"], phases[progress[\"phase\"]], latest[\"done\"], latest[\"total\"])\nPY\ngh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-python-unpack-edit",
+      "command": "python3 - <<'PY'\nfrom pathlib import Path\np = Path('runner.py')\ncmd = [\"python3\", \"runner.py\"]\ncmd[1:1] = [\"-X\", \"utf8\"]\nupdated = [\"env\", *cmd]\np.write_text(p.read_text().replace('cmd = [\"python3\"]', f'cmd = {updated!r}'))\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-python-unpack-plain",
+      "command": "python3 - <<'PY'\ncmd = [\"run\", \"checks\"]\nargs = [\"python3\", *cmd]\nargs[1:2] = [\"verify\"]\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-python-unpack-real",
+      "command": "python3 - <<'PY'\nargs = [\"python3\", *cmd]\nPY\ngh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-sh-quoted-heredoc",
+      "command": "sh <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-bash-quoted-heredoc",
+      "command": "bash <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-sh-unquoted-heredoc",
+      "command": "sh <<EOF\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-zsh-quoted-heredoc",
+      "command": "zsh <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-sh-s-quoted-heredoc",
+      "command": "sh -s <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-cat-pipe-sh-heredoc",
+      "command": "cat <<'EOF' | sh\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-source-stdin-heredoc",
+      "command": "source /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-dot-stdin-heredoc",
+      "command": ". /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-eval-subst-heredoc",
+      "command": "eval \"$(cat <<'EOF'\ngh pr merge 42\nEOF\n)\"",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-bash-herestring",
+      "command": "bash <<< 'gh pr merge 42'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e1-sh-herestring-attached",
+      "command": "sh <<<'gh pr merge 42'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e2-fd-dup-2to1",
+      "command": "2>&1 gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e2-fd-dup-to2",
+      "command": ">&2 gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e2-amp-redirect",
+      "command": "&>/dev/null gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e2-fd-dup-spaced",
+      "command": "2>& 1 gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e2-attached-fd-dup",
+      "command": "gh>&2 pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e2-clobber-redirect",
+      "command": "2>|/tmp/out gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-xargs-i-pipe",
+      "command": "echo 42 | xargs -I{} gh pr merge {}",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-xargs-i-direct",
+      "command": "xargs -I{} gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-xargs-i-spaced",
+      "command": "echo 42 | xargs -I {} gh pr merge {}",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-xargs-i-spaced-direct",
+      "command": "xargs -I {} gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-parallel-shell",
+      "command": "parallel ::: 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e3-xargs-j-macos",
+      "command": "echo 42 | xargs -J % gh pr merge %",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-xargs-d-delim",
+      "command": "echo 42 | xargs -d '\\n' gh pr merge",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e3-env-chdir",
+      "command": "env -C . gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e3-env-split-string",
+      "command": "env -S 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e3-exec-argv0",
+      "command": "exec -a foo gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e3-timeout-signal",
+      "command": "timeout -s KILL 5 gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-eval-end-of-opts",
+      "command": "eval -- 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-eval-multi-arg",
+      "command": "eval 'echo ok' '; gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-eval-empty-first",
+      "command": "eval \"\" \"gh pr merge 42\"",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-eval-escaped-semi",
+      "command": "eval echo \\; gh pr merge 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e4-bash-o-errexit",
+      "command": "bash -o errexit -c 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-builtin-exec",
+      "command": "builtin exec gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-function-keyword",
+      "command": "function f { gh pr merge 42; }; f",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e4-function-posix",
+      "command": "f() { gh pr merge 42; }; f",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e4-alias",
+      "command": "alias x='gh pr merge'; x 42",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r1-e4-coproc",
+      "command": "coproc gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-coproc-named",
+      "command": "coproc MYPROC gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-trap",
+      "command": "trap 'gh pr merge 42' EXIT",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r1-e4-ksh-c",
+      "command": "ksh -c 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r2-e3-xargs-i-find",
+      "command": "printf '42\\n' | xargs -I find gh pr merge find",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e3-exec-argv0-find-bash",
+      "command": "exec -a find bash -c 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r2-e1-exec-argv0-find-bash-heredoc",
+      "command": "exec -a find bash <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e1-command-end-of-opts-dot-heredoc",
+      "command": "command -- . /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e1-command-p-dot-heredoc",
+      "command": "command -p . /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e1-builtin-end-of-opts-dot-heredoc",
+      "command": "builtin -- . /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e3-env-chdir-find",
+      "command": "env -C find gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r2-e3-env-chdir-eq-path-find",
+      "command": "env --chdir=/tmp/find gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r2-e1-env-end-of-opts-dot-heredoc",
+      "command": "env -- . /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e3-timeout-signal-find-bash",
+      "command": "timeout -s find 5 bash -c 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r2-e1-timeout-end-of-opts-dot-heredoc",
+      "command": "timeout -- 5 . /dev/stdin <<'EOF'\ngh pr merge 42\nEOF",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e4-exec-argv0-subst-bash",
+      "command": "exec -a \"$(echo x)\" bash -c 'gh pr merge 42'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e3-sudo-user-find-bash",
+      "command": "sudo -u find bash -c 'gh pr merge 42'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r2-e3-xargs-trailing-env",
+      "command": "printf 'gh pr merge 42' | xargs env",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r2-e3-env-chdir-dot-printf-allow",
+      "command": "env -C . printf '%s' 'gh pr merge 42'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r2-e3-xargs-i-find-printf-allow",
+      "command": "printf '42\\n' | xargs -I find printf '%s\\n' find",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r3-e1-env-end-of-opts-quoted-assign",
+      "command": "env -- 'FOO=bar' gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e1-env-quoted-assign",
+      "command": "env 'FOO=bar' gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e1-env-dquoted-assign",
+      "command": "env -- \"FOO=bar\" gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e1-env-partial-quoted-assign",
+      "command": "env -- F'O'O=bar gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e1-env-dash-assign",
+      "command": "env -- '-foo=bar' gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e1-env-gh-host-quoted",
+      "command": "env -- 'GH_HOST=example.com' gh pr view 42",
+      "expect": "deny:gh-write-config"
+    },
+    {
+      "id": "gh-r3-e1-sudo-quoted-assign",
+      "command": "sudo 'FOO=bar' gh pr merge 42",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e1-env-end-of-opts-quoted-assign-printf-allow",
+      "command": "env -- 'FOO=bar' printf '%s' 'gh pr merge 42'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r3-e2-xargs-env-end-of-opts",
+      "command": "printf 'gh pr merge 42' | xargs env --",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-xargs-env-end-of-opts-assign",
+      "command": "printf 'gh pr merge 42' | xargs env -- 'FOO=bar'",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-xargs-command-end-of-opts",
+      "command": "printf 'gh pr merge 42' | xargs command --",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-xargs-timeout-pos",
+      "command": "printf 'gh pr merge 42' | xargs timeout 5",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-xargs-env-end-of-opts-printf-allow",
+      "command": "printf '42\\n' | xargs env -- printf '%s\\n'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r3-e2-find-second-exec",
+      "command": "find README.md -exec true \\; -exec gh pr merge 42 \\;",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-find-second-exec-quoted-semi",
+      "command": "find README.md -exec true ';' -exec gh pr merge 42 ';'",
+      "expect": "deny:gh-pr-merge"
+    },
+    {
+      "id": "gh-r3-e2-find-second-exec-plus",
+      "command": "find README.md -exec true {} + -exec gh pr merge 42 \\;",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-find-name-exec-literal",
+      "command": "find . -name '-exec' -exec gh pr merge 42 \\;",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r3-e2-find-second-exec-echo-allow",
+      "command": "find README.md -exec true \\; -exec echo 'gh pr merge 42' \\;",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r3-e2-find-plus-second-exec-echo-allow",
+      "command": "find README.md -exec true {} + -exec echo 'gh pr merge 42' \\;",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r4-e2-xargs-find-stdin-exec",
+      "command": "printf '%s\\n' '-exec gh pr merge 42 ;' | xargs find README.md",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r4-e2-xargs-find-cli-exec",
+      "command": "printf '%s\\n' 'gh pr merge 42 ;' | xargs find README.md -exec",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r4-e2-xargs-env-find-stdin-exec",
+      "command": "printf '%s\\n' '-exec gh pr merge 42 ;' | xargs env -- find README.md",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r4-e2-xargs-find-after-exec-stdin-exec",
+      "command": "printf '%s\\n' '-exec gh pr merge 42 ;' | xargs find README.md -exec true \\;",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r4-e2-find-exec-xargs-env-terminated",
+      "command": "printf 'gh pr merge 42\\n' | find README.md -exec xargs env \\;",
+      "expect": "deny:gh-write-not-simple"
+    },
+    {
+      "id": "gh-r4-e2-xargs-find-data-only-allow",
+      "command": "printf 'README.md\\n' | xargs find",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-r4-e2-xargs-printf-data-only-allow",
+      "command": "printf '%s\\n' '-exec gh pr merge 42 ;' | xargs printf '%s\\n'",
+      "expect": "allow"
     },
     {
       "id": "gh-write-unquoted-glob",
@@ -5962,10 +7347,7 @@
           "error": "denied"
         }
       },
-      "expect": {
-        "claude": "record:{project}/a.txt",
-        "codex": "skip"
-      }
+      "expect": "skip"
     },
     {
       "id": "tab-in-path",

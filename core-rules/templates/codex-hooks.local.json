@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|MultiEdit|Write",
+        "matcher": "Bash|Edit|MultiEdit|Write|apply_patch|edit_file|write_file|multi_edit",
         "hooks": [
           {
             "type": "command",
@@ -20,7 +20,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Read|Write|Edit|MultiEdit|Bash",
+        "matcher": "Read|read_file|view_file|Write|Edit|MultiEdit|apply_patch|edit_file|write_file|multi_edit|Bash",
         "hooks": [
           {
             "type": "command",

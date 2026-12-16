@@ -49,9 +49,9 @@
 #   UI_REGEX    — case-insensitive POSIX ERE of UI extensions. Default below.
 #   UI_PORT     — dev-server port override (else .trellis.json ui_verify.port, default 3000).
 #   UI_PATH     — dev-server path override (else .trellis.json ui_verify.path, default "/").
-#   UI_STATIC   — static file:// mode override (true|false|auto; else .trellis.json ui_verify.static, default auto).
+#   UI_STATIC   — static file:// mode override (true|false|auto; else .trellis.json ui_verify.static, default false).
 #   UI_SHOT_CMD — override the screenshot command. Receives "<url> <out>" args.
-#                 Default: `npx --no-install playwright screenshot --full-page`.
+#                 Trusted overrides must enforce the static sandbox themselves.
 #   UI_VERIFY_TIMEOUT — wall-clock seconds for bounded probes (default 20).
 
 # --- Defaults (only set if caller hasn't) ----------------------------------
@@ -189,7 +189,7 @@ _uvc_load_config() {
   local dir="$1" top cand entry blob parsed tag val
   _UVC_CFG_PORT=3000
   _UVC_CFG_PATH="/"
-  _UVC_CFG_STATIC="auto"
+  _UVC_CFG_STATIC="false"
   _UVC_EXCLUDES=()
   _UVC_CFG_ERROR=""
   _UVC_CFG_FILE=""
@@ -340,7 +340,8 @@ _uvc_describe_paths() {
       my $full = "$prefix$rel";
       next unless lstat($full);
       my $real = abs_path($full);
-      if (!defined $real || index($real, $prefix) != 0 || index("$real/", "$prefix.git/") == 0) {
+      my $rel_real = (defined $real && index($real, $prefix) == 0) ? substr($real, length($prefix)) : undef;
+      if (!defined $rel_real || grep { /^\.git\z/i } split(/\//, $rel_real)) {
         print "ESCAPE\t", display($rel), "\n" if ++$escaped <= 50;
         next;
       }
@@ -372,26 +373,237 @@ ui_changed_files() (
   set -o pipefail
   command -v git >/dev/null 2>&1 || return 2
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 2
-  [[ "" =~ $UI_REGEX ]] || [ "$?" -eq 1 ] || return 3
+  local _uvc_re_rc=0
+  # shellcheck disable=SC2319  # [[ =~ ]] returns 2 on invalid regex
+  [[ "" =~ $UI_REGEX ]] || _uvc_re_rc=$?
+  [ "$_uvc_re_rc" -le 1 ] || return 3
   _uvc_git_changed_paths | _uvc_match_paths | _uvc_filter_excludes |
     LC_ALL=C sort -zu | _uvc_describe_paths "$1" "$2" || return 2
 )
 
-# detect_visual_tool
+# _uvc_external_tool <tool_name> [project_dir]
+#   Locate a canonical external executable for <tool_name> (npx or node) and
+#   build a filtered child PATH that excludes relative/empty entries, project
+#   directories (including case-variant aliases on case-insensitive volumes),
+#   external symlink directories targeting the project, and directories holding
+#   node/npx/playwright symlinks targeting the project. Prints two lines on
+#   stdout: canonical executable path, then filtered PATH. Returns non-zero if
+#   no safe external executable is found.
+_uvc_external_tool() {
+  local tool="$1" project_dir="${2:-$PWD}"
+  command -v perl >/dev/null 2>&1 || return 125
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MCwd=abs_path -e '
+    use strict;
+    my ($tool, $root) = @ARGV;
+    my $real_root = abs_path($root);
+    exit 1 unless defined $real_root;
+    my @rs = stat($real_root);
+    exit 1 unless @rs;
+    my ($rdev, $rino) = ($rs[0], $rs[1]);
+    my $root_prefix = $real_root eq "/" ? "/" : "$real_root/";
+    my $inside = sub {
+      my ($p) = @_;
+      return 1 unless defined $p;
+      return 1 if $p eq $real_root || index($p, $root_prefix) == 0;
+      my $cur = $p;
+      while (1) {
+        my @s = stat($cur);
+        return 1 if @s && $s[0] == $rdev && $s[1] == $rino;
+        last if $cur eq "/" || $cur eq "";
+        $cur =~ s{/[^/]*\z}{};
+        $cur = "/" if $cur eq "";
+      }
+      return 0;
+    };
+    my (@safe_dirs, %seen, $exe);
+    for my $d (split(/:/, $ENV{PATH} // "", -1)) {
+      next unless length($d) && substr($d, 0, 1) eq "/";
+      next if $d =~ /[\n\r\0]/;
+      my $rd = abs_path($d);
+      next unless defined $rd && -d $rd;
+      next if $rd =~ /[\n\r\0]/;
+      next if $inside->($rd);
+      my $tainted = 0;
+      for my $name (qw(node npx playwright)) {
+        my $cand = "$rd/$name";
+        next unless -l $cand || -e $cand;
+        my $target = abs_path($cand);
+        if (defined $target && $inside->($target)) {
+          $tainted = 1;
+          last;
+        }
+      }
+      next if $tainted;
+      push @safe_dirs, $rd unless $seen{$rd}++;
+      if (!defined $exe) {
+        my $cand = "$rd/$tool";
+        if (-f $cand && -x $cand) {
+          my $real_exe = abs_path($cand);
+          if (defined $real_exe && $real_exe !~ /[\n\r\0]/ && -f $real_exe && -x $real_exe && !$inside->($real_exe)) {
+            $exe = $real_exe;
+          }
+        }
+      }
+    }
+    exit 1 unless defined $exe && @safe_dirs;
+    print "$exe\n", join(":", @safe_dirs), "\n";
+  ' "$tool" "$project_dir" 2>/dev/null
+}
+
+# _uvc_run_external_npx <project_dir> <npx_args...>
+#   Run a canonical external `npx` from `/` with a filtered PATH and isolated
+#   npm configuration so inherited npm_config_prefix, NPM_CONFIG_*, user/global
+#   npmrc files, npm cache, or NODE_PATH cannot reintroduce a project CLI.
+_uvc_run_external_npx() {
+  local project_dir="$1" resolved npx_exe safe_path
+  shift
+  resolved="$(_uvc_external_tool npx "$project_dir")" || return 125
+  npx_exe="${resolved%%$'\n'*}"
+  safe_path="${resolved#*$'\n'}"
+  run_with_timeout "$UI_VERIFY_TIMEOUT" \
+    /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MCwd=abs_path -e '
+      use strict;
+      my ($npx_exe, $safe_path, $root, @args) = @ARGV;
+      my $real_root = abs_path($root);
+      exit 125 unless defined $real_root;
+      my @rs = stat($real_root);
+      exit 125 unless @rs;
+      my ($rdev, $rino) = ($rs[0], $rs[1]);
+      my $root_prefix = $real_root eq "/" ? "/" : "$real_root/";
+      my $inside = sub {
+        my ($p) = @_;
+        return 1 unless defined $p;
+        return 1 if $p eq $real_root || index($p, $root_prefix) == 0;
+        my $cur = $p;
+        while (1) {
+          my @s = stat($cur);
+          return 1 if @s && $s[0] == $rdev && $s[1] == $rino;
+          last if $cur eq "/" || $cur eq "";
+          $cur =~ s{/[^/]*\z}{};
+          $cur = "/" if $cur eq "";
+        }
+        return 0;
+      };
+      my $prefix_ok = sub {
+        my ($dir) = @_;
+        return undef unless defined $dir && length($dir) && substr($dir, 0, 1) eq "/";
+        return undef if $dir =~ /[\n\r\0]/;
+        my $canon = abs_path($dir);
+        return undef unless defined $canon && -d $canon && $canon !~ /[\n\r\0]/;
+        return undef if $inside->($canon);
+        for my $rel (qw(
+          bin lib lib/node_modules
+          bin/node bin/npx bin/playwright
+          lib/node_modules/playwright
+          lib/node_modules/@playwright/test
+          lib/node_modules/playwright-core
+        )) {
+          my $cand = "$canon/$rel";
+          next unless -l $cand || -e $cand;
+          my $target = abs_path($cand);
+          return undef if !defined($target) || $inside->($target);
+        }
+        return $canon;
+      };
+
+      exit 125 if $inside->("/");
+      if (-l "/node_modules/.bin/playwright" || -e "/node_modules/.bin/playwright") {
+        my $rt = abs_path("/node_modules/.bin/playwright");
+        exit 125 if !defined($rt) || $inside->($rt);
+      }
+
+      my @prefix_keys = grep { /^npm_config_prefix\z/i } keys %ENV;
+      my $chosen_prefix;
+      if (@prefix_keys) {
+        my $all_ok = 1;
+        for my $k (@prefix_keys) {
+          my $p = $prefix_ok->($ENV{$k});
+          if (!defined $p) { $all_ok = 0; last; }
+          $chosen_prefix = $p unless defined $chosen_prefix;
+        }
+        $chosen_prefix = undef unless $all_ok;
+      }
+
+      if (!defined $chosen_prefix) {
+        for my $d (split(/:/, $safe_path, -1)) {
+          my $pw = "$d/playwright";
+          if (-f $pw && -x $pw) {
+            my $rp = abs_path($pw);
+            if (defined $rp && !$inside->($rp) && $d =~ m{^(.+)/bin\z}) {
+              my $p = $prefix_ok->($1);
+              if (defined $p) { $chosen_prefix = $p; last; }
+            }
+          }
+        }
+      }
+      if (!defined $chosen_prefix) {
+        for my $d (split(/:/, $safe_path, -1)) {
+          my $nd = "$d/node";
+          if (-f $nd && -x $nd) {
+            my $rn = abs_path($nd);
+            if (defined $rn && !$inside->($rn) && $rn =~ m{^(.+)/bin/[^/]+\z}) {
+              my $p = $prefix_ok->($1);
+              if (defined $p) { $chosen_prefix = $p; last; }
+            }
+          }
+        }
+      }
+      $chosen_prefix = "/nonexistent/trellis-npm-prefix" unless defined $chosen_prefix;
+
+      if (defined $ENV{NODE_PATH}) {
+        my @safe_np;
+        for my $np (split(/:/, $ENV{NODE_PATH}, -1)) {
+          next unless length($np) && substr($np, 0, 1) eq "/";
+          next if $np =~ /[\n\r\0]/;
+          my $cnp = abs_path($np);
+          next unless defined $cnp && -d $cnp && !$inside->($cnp);
+          my $bad = 0;
+          for my $pkg (qw(playwright @playwright/test playwright-core)) {
+            my $cand = "$cnp/$pkg";
+            next unless -l $cand || -e $cand;
+            my $t = abs_path($cand);
+            if (!defined($t) || $inside->($t)) { $bad = 1; last; }
+          }
+          push @safe_np, $cnp unless $bad;
+        }
+        if (@safe_np) { $ENV{NODE_PATH} = join(":", @safe_np); }
+        else { delete $ENV{NODE_PATH}; }
+      }
+
+      for my $k (keys %ENV) {
+        delete $ENV{$k} if $k =~ /^npm_config_/i;
+      }
+      delete @ENV{qw(NODE_OPTIONS PREFIX npm_execpath npm_node_execpath npm_package_json)};
+
+      $ENV{PATH} = $safe_path;
+      $ENV{npm_config_prefix} = $chosen_prefix;
+      $ENV{npm_config_userconfig} = "/nonexistent/trellis-npm-userconfig";
+      $ENV{npm_config_globalconfig} = "/nonexistent/trellis-npm-globalconfig";
+      $ENV{npm_config_cache} = "/nonexistent/trellis-npm-cache";
+      $ENV{npm_config_offline} = "true";
+      $ENV{npm_config_update_notifier} = "false";
+      $ENV{npm_config_script_shell} = "/bin/sh";
+
+      chdir("/") or exit 125;
+      exec($npx_exe, @args) or exit 127;
+    ' "$npx_exe" "$safe_path" "$project_dir" "$@"
+}
+
+# detect_visual_tool [project_dir]
 #   Echo the name of an available visual/screenshot tool, or nothing.
 #   - If UI_SHOT_CMD is set, the operator/test has supplied a tool → echo "custom".
-#   - Else probe `npx playwright --version`, bounded by the perl-alarm shim and
-#     `--no-install` so it cannot trigger a network install. Echo "playwright"
-#     on success, nothing otherwise. Fail-open: any probe error → nothing
-#     (caller maps "no tool" → advisory, never block).
+#   - Else locate a canonical external `npx` and probe `npx --no-install
+#     playwright --version` with a filtered child PATH, isolated npm config,
+#     and the perl-alarm shim.
+#     Echo "playwright" on success, nothing otherwise. Fail-open: any probe
+#     error → nothing (caller maps "no tool" → advisory, never block).
 detect_visual_tool() {
   if [ -n "${UI_SHOT_CMD:-}" ]; then
     printf 'custom'
     return 0
   fi
-  command -v npx >/dev/null 2>&1 || return 0
-  if run_with_timeout "$UI_VERIFY_TIMEOUT" \
-       npx --no-install playwright --version >/dev/null 2>&1; then
+  local project_dir="${1:-$PWD}"
+  if _uvc_run_external_npx "$project_dir" --no-install playwright --version >/dev/null 2>&1; then
     printf 'playwright'
     return 0
   fi
@@ -498,18 +710,126 @@ _uvc_valid_shot() {
   ' "$1" "$2"
 }
 
-# _uvc_run_shot <url> <out_path>
+# Keep the helper inline: native Stop embeds just this shell core. Never give
+# Chromium a file origin. Fulfill requests for a synthetic origin from checked
+# local files only, so even absolute file: URLs cannot bypass interception.
+_uvc_static_shot() {
+  local resolved node_exe safe_path
+  resolved="$(_uvc_external_tool node "$3")" || return 125
+  node_exe="${resolved%%$'\n'*}"
+  safe_path="${resolved#*$'\n'}"
+  (
+    cd / || exit 125
+    run_with_timeout "$UI_VERIFY_TIMEOUT" \
+      /usr/bin/env -u NODE_OPTIONS \
+        -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+        -u http_proxy -u https_proxy -u all_proxy \
+        PATH="$safe_path" \
+      "$node_exe" --input-type=commonjs - "$1" "$2" "$3" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const { fileURLToPath } = require('node:url');
+const [target, output, root] = process.argv.slice(2);
+const realRoot = fs.realpathSync.native(root);
+const rootPrefix = realRoot === '/' ? '/' : realRoot + '/';
+const entry = fs.realpathSync.native(fileURLToPath(target));
+const dir = path.dirname(entry);
+const dirPrefix = dir === '/' ? '/' : dir + '/';
+const insideRoot = p => p === realRoot || p.startsWith(rootPrefix);
+
+// Resolve Playwright only from trusted non-project locations (never from the
+// project worktree or its node_modules). Canonicalize and refuse any driver
+// that resolves inside the project root.
+const driver = require('node:module').createRequire('/ui-verify.cjs');
+const extraPaths = [];
+if (process.env.npm_config_prefix) {
+  extraPaths.push(path.resolve(process.env.npm_config_prefix, 'lib', 'node_modules'));
+}
+extraPaths.push(path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules'));
+let modulePath;
+for (const name of ['playwright', '@playwright/test']) {
+  const searchPaths = [
+    ...(driver.resolve.paths(name) || []),
+    ...extraPaths,
+  ].filter(p => {
+    try {
+      return !insideRoot(fs.realpathSync.native(p));
+    } catch {
+      return !insideRoot(path.resolve(p));
+    }
+  });
+  if (!searchPaths.length) continue;
+  try {
+    const candidate = driver.resolve(name, { paths: searchPaths });
+    const resolved = fs.realpathSync.native(candidate);
+    if (!insideRoot(resolved)) {
+      modulePath = resolved;
+      break;
+    }
+  } catch { /* Try the other installed package. */ }
+}
+if (!modulePath) process.exit(125);
+const { chromium } = require(modulePath);
+const origin = 'https://ui-verify.invalid';
+const start = origin + '/' + encodeURIComponent(path.basename(entry));
+
+function localFile(url) {
+  if (url.protocol !== 'https:' || url.origin !== origin) return;
+  const name = path.join(dir, fileURLToPath('file://' + url.pathname));
+  const real = fs.realpathSync.native(name);
+  if (!real.startsWith(dirPrefix) || !real.startsWith(rootPrefix) ||
+      path.relative(realRoot, real).split('/').some(part => part.toLowerCase() === '.git')) return;
+  if (fs.statSync(real).isFile()) return real;
+}
+
+async function capture() {
+  if (!entry.startsWith(rootPrefix) || localFile(new URL(start)) !== entry) throw Error('Unsafe static page');
+  const browser = await chromium.launch({
+    args: ['--host-resolver-rules=MAP * ~NOTFOUND', '--no-proxy-server'],
+  });
+  try {
+    const context = await browser.newContext({
+      javaScriptEnabled: false, offline: true, serviceWorkers: 'block',
+    });
+    await context.route('**/*', async route => {
+      const request = route.request();
+      let file;
+      try { file = localFile(new URL(request.url())); }
+      catch { /* Missing, invalid or inaccessible resource. */ }
+      if (!file || (request.isNavigationRequest() && file !== entry)) return route.abort();
+      await route.fulfill({
+        path: file,
+        headers: {
+          'Content-Security-Policy': "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; media-src 'self'; base-uri 'none'",
+          'X-DNS-Prefetch-Control': 'off',
+        },
+      });
+    });
+    const page = await context.newPage();
+    await page.goto(start);
+    await page.screenshot({ path: output, fullPage: true });
+  } finally {
+    await browser.close();
+  }
+}
+capture().catch(() => process.exitCode = 1);
+JS
+  )
+}
+
+# _uvc_run_shot <url> <out_path> [project_root]
 #   Run the configured screenshot command under the perl-alarm timeout ceiling.
 _uvc_run_shot() {
-  local target_url="$1" out_path="$2"
+  local target_url="$1" out_path="$2" project_dir="${3:-$PWD}"
   if [ -n "${UI_SHOT_CMD:-}" ]; then
     # Operator/test-supplied command. Word-split intentionally so a multi-word
     # command works; receives "<url> <out>".
     # shellcheck disable=SC2086
     run_with_timeout "$UI_VERIFY_TIMEOUT" $UI_SHOT_CMD "$target_url" "$out_path" >/dev/null 2>&1
+  elif [[ "$target_url" == file://* ]]; then
+    _uvc_static_shot "$target_url" "$out_path" "$project_dir" >/dev/null 2>&1
   else
-    run_with_timeout "$UI_VERIFY_TIMEOUT" \
-      npx --no-install playwright screenshot --full-page "$target_url" "$out_path" >/dev/null 2>&1
+    _uvc_run_external_npx "$project_dir" --no-install playwright screenshot --full-page "$target_url" "$out_path" >/dev/null 2>&1
   fi
 }
 
@@ -531,7 +851,11 @@ ui_verify_decision() (
   }
 
   # --- Load portable project ui_verify settings from .trellis.json (as data). ---
-  project_dir="$(pwd -P)"
+  if command -v perl >/dev/null 2>&1; then
+    project_dir="$(/usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MCwd=getcwd -e 'print getcwd()' 2>/dev/null)" || project_dir="$(pwd -P)"
+  else
+    project_dir="$(pwd -P)"
+  fi
   _uvc_load_config "$project_dir"
 
   local eff_port="${UI_PORT:-$_UVC_CFG_PORT}"
@@ -592,7 +916,7 @@ ui_verify_decision() (
 
   # --- Probe for a visual tool. ---
   local tool
-  tool="$(detect_visual_tool)"
+  tool="$(detect_visual_tool "$project_dir")"
   if [ -z "$tool" ]; then
     _uvc_emit advisory \
       "ui-verify: UI files changed (${touched_line}) but no screenshot tool is available (npx playwright not found). Cannot verify visually — note this in your response. Install Playwright or set UI_SHOT_CMD to enable the gate." \
@@ -614,7 +938,7 @@ ui_verify_decision() (
     # running `set -e` cannot abort the function between the call and the capture
     # (a perl-alarm timeout returns 142 — a non-zero we must observe, not crash on).
     local rc=0
-    _uvc_run_shot "$url" "$shot_path" && rc=0 || rc=$?
+    _uvc_run_shot "$url" "$shot_path" "$project_dir" && rc=0 || rc=$?
 
     if [ "$rc" -eq 142 ]; then
       _uvc_valid_shot "$project_dir" "$shot_path" || true
@@ -653,7 +977,12 @@ ui_verify_decision() (
           _uvc_emit advisory "$unsafe_output"
           return 0
         fi
-        _uvc_run_shot "$target_url" "$shot_path" && rc=0 || rc=$?
+        _uvc_run_shot "$target_url" "$shot_path" "$project_dir" && rc=0 || rc=$?
+        if [ "$rc" -eq 125 ] && [ "$tool" = playwright ]; then
+          _uvc_valid_shot "$project_dir" "$shot_path" || true
+          _uvc_emit advisory "ui-verify: sandboxed static capture requires Node and the playwright or @playwright/test module. Re-verify manually." ""
+          return 0
+        fi
         if [ "$rc" -eq 142 ]; then
           _uvc_valid_shot "$project_dir" "$shot_path" || true
           _uvc_emit advisory \

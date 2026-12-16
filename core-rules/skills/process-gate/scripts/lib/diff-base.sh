@@ -311,9 +311,15 @@ db_resolve() {
     esac
     if [ -z "$st" ] || [ -z "$en" ]; then DB_SOURCE="refused"; DB_REASON="explicit range invalid; pass --range=<start>..<end>"; DB_BASE_REF="-"; return 1; fi
     ss="$(db_rev "$st")" || ss=""; es="$(db_rev "$en")" || es=""
+    local empty_tree=""
+    if [ -z "$ss" ] && [ "$three" -eq 0 ]; then
+      empty_tree="$(git hash-object -t tree /dev/null 2>/dev/null)" || empty_tree=""
+      if [ -n "$empty_tree" ] && [ "$st" = "$empty_tree" ]; then ss="$st"; fi
+    fi
     if [ -z "$ss" ] || [ -z "$es" ]; then DB_SOURCE="refused"; DB_REASON="explicit range unresolvable; pass --base"; DB_BASE_REF="-"; return 1; fi
     DB_BASE_SHA="$ss"; DB_HEAD_SHA="$es"; DB_BASE_REF="-"; DB_SOURCE="explicit"; DB_RANGE="$range"
     if [ "$three" -eq 1 ]; then DB_REASON="explicit";
+    elif [ -n "$empty_tree" ] && [ "$ss" = "$empty_tree" ]; then DB_REASON="explicit (empty tree)";
     elif db_anc "$ss" "$es"; then DB_REASON="explicit";
     else DB_REASON="explicit; start not ancestor of head (tree diff)"; fi
     return 0

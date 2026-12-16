@@ -739,6 +739,14 @@ run_project_checks() {
     fi
   fi
 
+  # --- multi-suite test command check (WARN) — REPORT-ONLY ---
+  if multi_suite_msg="$(hc_multi_suite_test_cmd "$proj")"; then :; else
+    if [ -n "$multi_suite_msg" ]; then
+      emit "  " hc_multi_suite_test_cmd "$proj" || true
+      add_hint "$name: $multi_suite_msg"
+    fi
+  fi
+
   # --- hook freshness (WARN) — [manual], never auto-repairable here ---
   # sync-hooks.sh reconciles a hook surface ONLY through the recorded immutable
   # release of a registered, attached row. A legacy direct-link project has
@@ -2553,6 +2561,7 @@ while IFS= read -r row; do
   # declared discovery leaf.  Inspect the concrete checkout before computing any
   # safe-repair route; this drift is detection-only and requires detach/attach.
   run_check '  ' health_checks_missing_leaves "$root" "$harnesses" "$HOME_PATH" "$release" || true
+  run_check '  ' hc_harness_reload_and_trust "$harnesses" "$root" || true
   layout_errors_at_start="$N_ERROR"
   run_check '  ' hc_portable_layout "$root" "$owner_state" "$project_id" || true
   layout_error_count=$((N_ERROR - layout_errors_at_start))
@@ -2567,6 +2576,10 @@ while IFS= read -r row; do
   test_runner_status=0
   test_runner_message="$(hc_test_runner_exposure "$root")" || test_runner_status=$?
   [ "$test_runner_status" -eq 0 ] || report '  ' "$test_runner_status" "$test_runner_message"
+  # Multi-suite test command check (1.8.0): read-only, WARN or nothing.
+  multi_suite_status=0
+  multi_suite_message="$(hc_multi_suite_test_cmd "$root")" || multi_suite_status=$?
+  [ "$multi_suite_status" -eq 0 ] || report '  ' "$multi_suite_status" "$multi_suite_message"
   # Stale roster copies (owner direction 2026-12-07): read-only, WARN or nothing.
   roster_status=0
   roster_message="$(hc_roster_copies "$root" "$HOME")" || roster_status=$?

@@ -26,7 +26,9 @@ setup() {
   mkdir -p "$BATS_TEST_TMPDIR/security-gate/scripts/lib"
   cp "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/baseline_state.py" \
     "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/engine.sh" \
-    "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/osv.sh" "$BATS_TEST_TMPDIR/security-gate/scripts/lib/"
+    "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/semgrep.sh" \
+    "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/osv.sh" \
+    "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/garak.sh" "$BATS_TEST_TMPDIR/security-gate/scripts/lib/"
   VALIDATOR="$BATS_TEST_TMPDIR/security-gate/scripts/lib/baseline_state.py"
   SCRIPT="${PG_TEST_SCRIPT:-$ADAPTER/scripts/check-security-diff.sh}"
   PROJECT_DIR="$(mktemp -d)"
@@ -137,7 +139,7 @@ SH
   local alt="$BATS_TEST_TMPDIR/alternate/security-gate/scripts"
   mkdir -p "$alt/lib"
   cp "$BATS_TEST_TMPDIR/security-gate/scripts/run-diff.sh" "$alt/run-diff.sh"
-  cp "$BATS_TEST_TMPDIR/security-gate/scripts/lib/"{osv.sh,baseline_state.py} "$alt/lib/"
+  cp "$BATS_TEST_TMPDIR/security-gate/scripts/lib/"{semgrep.sh,osv.sh,garak.sh,baseline_state.py} "$alt/lib/"
   printf ': > "%s"\n' "$BATS_TEST_TMPDIR/project-engine-ran" > "$PROJECT_DIR/.tools/engine.sh"
   ln -s "$PROJECT_DIR/.tools/engine.sh" "$alt/lib/engine.sh"
   mv "$BATS_TEST_TMPDIR/security-gate/scripts/run-diff.sh" "$BATS_TEST_TMPDIR/safe-diff.sh"
@@ -199,7 +201,9 @@ SH
   local -a args=("$SOURCE_SCRIPTS/check-security-diff.sh" "$copy"
     "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/osv.sh"
     "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/engine.sh"
-    "$SOURCE_SCRIPTS/lib/common.sh" "$SOURCE_SCRIPTS/lib/diff-base.sh")
+    "$SOURCE_SCRIPTS/lib/common.sh" "$SOURCE_SCRIPTS/lib/diff-base.sh"
+    "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/semgrep.sh"
+    "$SOURCE_SCRIPTS/../../security-gate/scripts/lib/garak.sh")
   cp "$SOURCE_SCRIPTS/../../security-gate/scripts/run-diff.sh" "$copy"
   run python3 -I "$helper" "${args[@]}"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -298,7 +302,7 @@ SH
 @test "a sibling gate symlink whose chain stays outside the project is accepted" {
   local scripts="$BATS_TEST_TMPDIR/trusted/security-gate/scripts" gate
   mkdir -p "$scripts/lib"
-  cp "$BATS_TEST_TMPDIR/security-gate/scripts/lib/"{engine.sh,baseline_state.py,osv.sh} "$scripts/lib/"
+  cp "$BATS_TEST_TMPDIR/security-gate/scripts/lib/"{engine.sh,baseline_state.py,semgrep.sh,osv.sh,garak.sh} "$scripts/lib/"
   gate="$scripts/run-diff.sh"
   printf '#!/bin/sh\necho SAFE-LINKED-GATE\necho "Baseline:          complete — b.json"\necho "Overall: MERGEABLE"\n' > "$gate"
   ln -s "$gate" "$BATS_TEST_TMPDIR/security-gate/scripts/run-diff.sh"
@@ -386,7 +390,9 @@ stage_source_checkout() {
   cp "$SOURCE_SCRIPTS/lib/common.sh" "$SOURCE_SCRIPTS/lib/diff-base.sh" "$SOURCE_SKILLS/process-gate/scripts/lib/"
   cp "$BATS_TEST_TMPDIR/security-gate/scripts/lib/baseline_state.py" \
     "$BATS_TEST_TMPDIR/security-gate/scripts/lib/engine.sh" \
-    "$BATS_TEST_TMPDIR/security-gate/scripts/lib/osv.sh" "$SOURCE_SKILLS/security-gate/scripts/lib/"
+    "$BATS_TEST_TMPDIR/security-gate/scripts/lib/semgrep.sh" \
+    "$BATS_TEST_TMPDIR/security-gate/scripts/lib/osv.sh" \
+    "$BATS_TEST_TMPDIR/security-gate/scripts/lib/garak.sh" "$SOURCE_SKILLS/security-gate/scripts/lib/"
 }
 
 @test "the invoking Trellis source checkout may run its own sibling gate" {
@@ -600,6 +606,17 @@ SH
   STUB_BASELINE_ROW='Baseline:          baseline completeness unknown (pre-1.4.2 baseline) — b.json' stub_run_diff 2
   run_check
   [ "$status" -eq 2 ] || { echo "$output"; false; }
+}
+
+@test "a complete bootstrap full-scan Baseline row passes, and an incomplete one fails" {
+  STUB_BASELINE_ROW='Baseline:          bootstrap (full scan of head; complete) — abcdef123456 (web-next)' stub_run_diff 0
+  run_check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  STUB_BASELINE_ROW='Baseline:          ❌ bootstrap incomplete (semgrep failed) — abcdef123456 (web-next)' stub_run_diff 0
+  run_check
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"without exactly one complete Baseline row"* ]] || { echo "$output"; false; }
 }
 
 @test "without the shared baseline validator a passing verdict fails closed" {

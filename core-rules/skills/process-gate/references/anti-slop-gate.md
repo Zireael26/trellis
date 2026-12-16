@@ -15,13 +15,13 @@ Declared in the project's tracked `.trellis.json` — it validates against the e
 | Posture | Row | Blocks? |
 |---|---|---|
 | key absent, or `"off"` | `➖ n/a` — nothing is scanned | no |
-| `"advisory"` | `⚠️ warn` when findings exist | no (`NEEDS CHANGES`) |
-| `"enforced"` | `❌ fail` when findings exist | yes (`BLOCKED`) |
-| malformed (bad JSON, wrong type, unknown value) | `⚠️ warn` plus one line naming the breakage | no |
+| `"advisory"` | `ℹ️  notice` when findings exist | no (`MERGEABLE`, exit 0) |
+| `"enforced"` | `❌ fail` when findings exist | yes (`BLOCKED`, exit 1) |
+| malformed (bad JSON, wrong type, unknown value) | `ℹ️  notice` plus one line naming the breakage | no (`MERGEABLE`, exit 0) |
 
-Malformed posture is **fail-open** — treated as `advisory` — unlike `mandatory_pipeline`, which fails closed. v1 of the tier is advisory-by-design, so a typo in the declaration must not block a branch. Revisit that choice when the first project sets `enforced`.
+Malformed posture is **fail-open** — treated as `advisory` — unlike `mandatory_pipeline`, which fails closed. Advisory mode emits `ℹ️  notice` (exit 0, never blocks merge), so a typo in the declaration must not block a branch. Only an explicit `"enforced"` posture blocks.
 
-When `jq` is unavailable, a vetted system interpreter reads only the posture; no anti-slop scan runs. Enforced or unknown posture **fails**, off/undeclared remains n/a, advisory remains n/a with an explicit scan-not-run notice, and malformed remains an advisory warning. If the trusted interpreter is unavailable, posture is unknown and the row fails.
+When `jq` is unavailable, a vetted system interpreter reads only the posture; no anti-slop scan runs. Enforced or unknown posture **fails**, off/undeclared remains n/a, advisory remains n/a with an explicit scan-not-run notice, and malformed remains an advisory notice. If the trusted interpreter is unavailable, posture is unknown and the row fails.
 
 ## Scope: the ratchet
 
@@ -42,7 +42,7 @@ The engine-to-pattern map in `check-slop.sh` prevents a native-covered pattern f
 
 Go, Rust and Java are pattern-only in v1. A declared profile with no runnable linter falls back to the pattern set — the `detection:` line names the mode actually used per language, including `+patterns` when native and uncovered pattern rules run together.
 
-**A native engine or native-output parser that fails is a warn, never a pass.** Exit ≥ 2 from oxlint/ruff/mypy means the tool itself failed (broken config, missing plugin); its empty output would otherwise render as a clean row. A parser error likewise cannot establish native coverage. The row falls back to the full pattern set and names the failing engine or parser and its rc. A configured engine with no executable also triggers the full pattern fallback. For Python, a failure or missing executable in *either* configured half discards both halves' native findings. Pattern fallback cannot replace native type-flow analysis; `detection:` identifies it.
+**A native engine or native-output parser that fails never renders as pass.** Exit ≥ 2 from oxlint/ruff/mypy means the tool itself failed (broken config, missing plugin); its empty output would otherwise render as a clean row. A parser error likewise cannot establish native coverage. The row falls back to the full pattern set and names the failing engine or parser and its rc (`warn` under `enforced`, `notice` under `advisory`). A configured engine with no executable also triggers the full pattern fallback. For Python, a failure or missing executable in *either* configured half discards both halves' native findings. Pattern fallback cannot replace native type-flow analysis; `detection:` identifies it.
 
 Carve-out globs come from the same lib, so test code (including `__tests__/`, `__mocks__/`, `e2e/`, `cypress/`, `playwright/`), generated files, fixtures, migrations, vendored trees, and lockfiles are never scanned. Grep cannot see `#[cfg(test)]` or a decorator, so the carve-outs are path-based and uniform across languages.
 
@@ -53,7 +53,7 @@ Deliberately unlike the other validators, which use the shared `pg_exit_code` (`
 - `0` — n/a, pass, **and** advisory-with-findings. The gate never blocks below `enforced`.
 - `1` — `enforced` with findings.
 
-The exit code carries only *whether the gate blocks*; the level is the first token of the first printed line (`pass` / `warn` / `fail` / `info`, where `info` is the n/a row). `run-all.sh` reads that token, because `n/a` is a state no exit code can express. Anyone calling `check-slop.sh` directly should read the token, not the rc.
+The exit code carries only *whether the gate blocks*; the level is the first token of the first printed line (`pass` / `notice` / `warn` / `fail` / `info`, where `info` is the n/a row). `run-all.sh` reads that token, because `n/a` is a state no exit code can express. Anyone calling `check-slop.sh` directly should read the token, not the rc.
 
 ## What this gate does NOT cover
 

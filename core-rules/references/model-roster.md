@@ -1,5 +1,7 @@
 # Model roster
 
+Model names mean the latest version (owner, 16 Dec): when the owner names a model without a version (Astra, Neon, Ember, Opus, ...), it always means the newest released version of that model, today Astra = GPT 6.3 Astra (gpt-6.3-astra). Never assign work to an older version of a named model; when a newer version ships, it replaces the old one automatically.
+
 Updated: 2026-12-14 (owner-approved)
 
 ## Routing principles

@@ -57,26 +57,29 @@ gate() {
   grep -Fq -- "--search $HEAD_SHA" "$GH_LOG"
 }
 
-@test "each missing required section fails at merge" {
+@test "each missing required section emits a notice at merge (exit 0)" {
   local section body
   for section in Testing Risk 'How to revert'; do
     body="${GOOD_BODY/\#\# $section/## Notes}"
     pr "$body"
     gate --mode=merge
-    [ "$status" -eq 1 ] || { echo "$section: $output"; false; }
+    [ "$status" -eq 0 ] || { echo "$section: $output"; false; }
+    grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$section: $output"; false; }
     [[ "$output" == *"pr-body: PR #7 has no \"$section\" section"* ]] || { echo "$output"; false; }
   done
 }
 
-@test "an empty section warns, and comment-only or heading-adjacent sections are empty" {
+@test "an empty section emits a notice (exit 0), and comment-only or heading-adjacent sections are empty" {
   pr $'## Testing\n<!-- what ran -->\n\n## Risk\nlow\n## How to revert\nrevert it\n'
   gate --mode=merge
-  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   [[ "$output" == *'pr-body: PR #7 has an empty "Testing" section'* ]] || { echo "$output"; false; }
 
   pr $'## Testing\n<!--\nfill this in\n-->\n## Risk\n## How to revert\nrevert it\n'
   gate --mode=merge
-  [ "$status" -eq 2 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   [[ "$output" == *'empty "Testing" section'* ]] || { echo "$output"; false; }
   [[ "$output" == *'empty "Risk" section'* ]] || { echo "$output"; false; }
 }
@@ -85,11 +88,13 @@ gate() {
   pr $'# TESTING:\n### Unit\nbats, exit 0\n### Risk ###\nhigh tier\n#### how to revert\ngit revert -m 1 <merge>\n'
   gate --mode=merge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
 
   # A heading that only starts with the name is a different section.
   pr $'## Testing notes\nran things\n## Risk\nlow\n## How to revert\nrevert it\n'
   gate --mode=merge
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   [[ "$output" == *'has no "Testing" section'* ]] || { echo "$output"; false; }
 }
 
@@ -191,16 +196,19 @@ gate() {
 @test "a heading inside a code fence or an HTML comment is not a section" {
   pr $'## Why\n\x60\x60\x60sh\n# Testing\nmake test\n\x60\x60\x60\n## Risk\nlow\n## How to revert\nrevert it\n'
   gate --mode=merge
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   [[ "$output" == *'has no "Testing" section'* ]] || { echo "$output"; false; }
 
   pr $'## Why\nx\n<!--\n## Testing\nexample\n-->\n## Risk\nlow\n## How to revert\nrevert it\n'
   gate --mode=merge
-  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'notice PR hygiene' <<<"$output" || { echo "$output"; false; }
   [[ "$output" == *'has no "Testing" section'* ]] || { echo "$output"; false; }
 
   # Control: a fenced block inside a real Testing section is its content.
   pr $'## Testing\n\x60\x60\x60sh\n# ran\nbats x.bats\n\x60\x60\x60\n## Risk\nlow\n## How to revert\nrevert it\n'
   gate --mode=merge
   [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Fq 'pass PR hygiene' <<<"$output" || { echo "$output"; false; }
 }

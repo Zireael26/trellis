@@ -425,11 +425,19 @@ class FastPathUnavailable(ValueError):
 # render is checked through the canonical renderer, which makes that decision
 # once for the batch, never by substituting the template here.
 CLAUDE_SETTINGS_TEMPLATE = 'core-rules/templates/claude-settings.local.json'
+AGY_HOOKS_TEMPLATE = 'core-rules/templates/agy-hooks.local.json'
 # The attach boundary's decision, from this call's environment only (main).
 CLAUDE_DECISION = ''
 
 
 MARKERS = ('__TRELLIS_USER_HOME__', '__TRELLIS_HOME__', '__TRELLIS_LAUNCHER__')
+AGY_MARKERS = frozenset((
+    '__TRELLIS_SESSION_START__',
+    '__TRELLIS_PRE_INVOCATION__',
+    '__TRELLIS_PRE_TOOL_USE__',
+    '__TRELLIS_POST_TOOL_USE__',
+    '__TRELLIS_STOP__',
+))
 
 
 def native_shaped(template):
@@ -453,9 +461,14 @@ def native_shaped(template):
         return False
     if walk(template):
         return True
-    hooks = template.get('hooks') if isinstance(template, dict) else None
-    return (any('__TRELLIS_' in v for v in strings) and isinstance(hooks, dict)
-            and ('WorktreeCreate' in hooks or 'WorktreeRemove' in hooks))
+    if not isinstance(template, dict):
+        return False
+    hooks = template.get('hooks')
+    if (any('__TRELLIS_' in v for v in strings) and isinstance(hooks, dict)
+            and ('WorktreeCreate' in hooks or 'WorktreeRemove' in hooks)):
+        return True
+    trellis = template.get('trellis')
+    return isinstance(trellis, dict) and any(v in AGY_MARKERS for v in strings)
 
 
 COMPANION = re.compile(r'/bin/native/([^/]+)/([^/]+)/([0-9a-f]{64})/trellis-hooks')
@@ -609,7 +622,7 @@ def current_inventory(donor, payload, harnesses, native=None, observed=None, fac
             else:
                 require(entry['merge'] == 'explicit-json', 'unknown render merge')
                 value = json.loads(data)
-                if native_shaped(value) or template == CLAUDE_SETTINGS_TEMPLATE:
+                if native_shaped(value) or template in (CLAUDE_SETTINGS_TEMPLATE, AGY_HOOKS_TEMPLATE):
                     require(native is not None, 'native render needs the canonical renderer')
                     native.append({'template': template, 'destination': destination, 'mode': entry['mode'], 'merge': 'explicit-json'})
                     expected[destination] = ('native', None, entry['mode'])

@@ -187,7 +187,7 @@ while [ "$attempt" -lt "$attempts" ]; do
     export CLAUDE_PROJECT_DIR
     unset CODEX_PROJECT_DIR
     if pg_load_config --range="$tip..$tip" >/dev/null 2>&1; then
-      printf '%s\t%s\n' "${PROCESS_GATE_SPLIT:-0}" "${PROCESS_GATE_STATUS_POSTER:-}"
+      printf '%s\t%s\n' "${PROCESS_GATE_SPLIT:-1}" "${PROCESS_GATE_STATUS_POSTER:-}"
     else
       printf 'invalid\t\n'
     fi
@@ -240,12 +240,35 @@ print(newest)
   rmdir "$review_wt"
   git -C "$repo_dir" worktree add --quiet --detach "$review_wt" "$head" >>"$log_file" 2>&1 || later "review worktree failed"
   review_rc=0
-  review_out="$(cd "$review_wt" && pg_default_branch_run_bounded "$review_timeout" env -u BASH_ENV -u ENV \
+  review_out_file="$(umask 077 && mktemp "$state_dir/worktrees/review-out-${repo_key}-pr${pr_num}-XXXXXX")"
+  (cd "$review_wt" && pg_default_branch_run_bounded "$review_timeout" env -u BASH_ENV -u ENV \
     CLAUDE_PROJECT_DIR="$review_wt" HUSKY=0 bash -p "$runall_script" --mode=review --config-base=left \
-    "--range=$tip...$head" "--branch=$head_ref" 2>&1)" || review_rc=$?
-  printf '%s\n' "$review_out" >> "$log_file"
+    "--range=$tip...$head" "--branch=$head_ref") >"$review_out_file" 2>&1 || review_rc=$?
+  cat "$review_out_file" >> "$log_file"
+  review_ok=0
+  if [ "$review_rc" -eq 0 ] && awk '
+    /^## process-gate verdict \(mode=review\)$/ { headers++; inside = 1; next }
+    /^## Findings$/ { inside = 0; next }
+    inside && /^Overall: / {
+      overall_count++
+      overall = substr($0, 10)
+      next
+    }
+    inside && /^(PR hygiene|Secrets|Bypass markers|Tests & coverage|Docs discipline|Stack profile|Security \(diff\)|Anti-slop|Review):/ {
+      val = $0
+      sub(/^[^:]*:[[:space:]]*/, "", val)
+      if (val !~ /(^|[[:space:]])pass([[:space:]]|$)/ && val !~ /(^|[[:space:]])n\/a([[:space:]]|$)/ && val !~ /(^|[[:space:]])notice([[:space:]]|$)/) bad++
+    }
+    END {
+      if (headers == 1 && overall_count == 1 && overall == "REVIEW" && bad == 0) exit 0
+      exit 1
+    }
+  ' "$review_out_file"; then
+    review_ok=1
+  fi
+  rm -f "$review_out_file"
   cleanup
-  if [ "$review_rc" -ne 0 ] || ! printf '%s\n' "$review_out" | grep -qx 'Overall: REVIEW'; then
+  if [ "$review_ok" -ne 1 ]; then
     refuse "review blocked (rc=$review_rc) on $default_branch $tip"
   fi
 

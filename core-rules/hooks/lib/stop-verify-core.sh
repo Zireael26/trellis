@@ -221,10 +221,15 @@ fi
 # emit_block fires both before and after the subtree cd). A clean pass removes it.
 case "$__se_harness" in
   claude) STATE_DIR="${PROJECT_DIR}/.claude" ;;
+  pi) STATE_DIR="${PROJECT_DIR}/.pi" ;;
   antigravity) STATE_DIR="${PROJECT_DIR}/.agents" ;;
   *) STATE_DIR="${PROJECT_DIR}/.codex" ;;
 esac
 STATE_FILE="${STATE_DIR}/.fail-counter"
+
+__se_sid=$(printf '%s' "$INPUT" | jq -r '(.session_id // .conversationId) | strings' 2>/dev/null) || __se_sid=""
+__se_tp=$(printf '%s' "$INPUT" | jq -r '(.transcript_path // .session_file // .transcriptPath) | strings' 2>/dev/null) || __se_tp=""
+__se_session_key=$(_se_state_key "$__se_tp" "$__se_sid") || __se_session_key="default"
 
 # --- Change since the last recorded Stop decision (N-TB). last-verified.json
 # is the only state. When its tree fingerprint equals the tree now, nothing
@@ -242,6 +247,9 @@ __se_lv_missing=0
 __se_now=""
 __se_lv_unverified=""
 __se_lv_block=""
+__se_lv_clean=""
+__se_lv_deferred=""
+__se_lv_committed=""
 # Reuse only index visibility candidates within this Stop. A private cache is
 # optional; an unavailable temp directory falls back to uncached scans.
 __se_flag_cache=$(umask 077; mktemp -d "$__se_tmp_root/trellis-stop-flags.XXXXXX") || __se_flag_cache=""
@@ -279,9 +287,23 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
       # an unverified one is the decision already taken for this tree.
       TURN_RANGE_FILES=""
       if [ -n "$__se_lv_why" ]; then
-        TURN_STATE=same
-        __se_lv_unverified="$__se_lv_why"
         __se_lv_block=${__se_lv%%$'\n'*}
+        __se_lv=${__se_lv#*$'\n'}
+        __se_lv_clean=${__se_lv%%$'\n'*}
+        __se_lv=${__se_lv#*$'\n'}
+        __se_lv_deferred=${__se_lv%%$'\n'*}
+        __se_lv=${__se_lv#*$'\n'}
+        __se_lv_committed=${__se_lv%%$'\n'*}
+        [ "$__se_lv_clean" != "." ] || __se_lv_clean=""
+        [ "$__se_lv_deferred" != "." ] || __se_lv_deferred=""
+        [ "$__se_lv_committed" != "." ] || __se_lv_committed=""
+        if [ "$__se_lv_why" = "deferred to the push gate" ] && { { [ "$__se_lv_clean" != "true" ] && [ "$__se_lv_clean" != "false" ]; } || [ -z "$__se_lv_deferred" ]; }; then
+          TURN_RANGE_FILES=".trellis-turn-range-unknown"
+          __se_lv_block="" __se_lv_clean="" __se_lv_deferred="" __se_lv_committed=""
+        else
+          TURN_STATE=same
+          __se_lv_unverified="$__se_lv_why"
+        fi
       fi
     elif TURN_RANGE_FILES=$(_se_lv_range_files "$PROJECT_DIR" "${__se_now%% *}" "${__se_lv_fp%% *}"); then
       :
@@ -304,7 +326,7 @@ _se_changed_files() {
     _se_hook_state_git -C "$PROJECT_DIR" ls-files --others --exclude-standard -z 2>/dev/null | _se_nul_lines) || return 1
   flagged=$(_se_flagged_changed_lines "$PROJECT_DIR") || return 1
   printf '%s\n%s\n%s\n' "$tracked" "$untracked" "$flagged" \
-    | awk 'NF && $0 != ".claude/.fail-counter" && $0 != ".codex/.fail-counter" && $0 != ".agents/.fail-counter"' | sort -u
+    | awk 'NF && $0 != ".claude/.fail-counter" && $0 != ".codex/.fail-counter" && $0 != ".pi/.fail-counter" && $0 != ".agents/.fail-counter"' | sort -u
 }
 
 # _se_doc_path <path> — documentation, not a build or test input. A text
@@ -376,13 +398,23 @@ ${VERIFICATION_DEFERRED}"
   # set, no fingerprint, write failure). The counter stays, so a later Stop
   # on the same set escapes again.
   if [ "$escapable" = 1 ] && [ "$vcount" -ge 2 ] && [ "$fileset_hash" != git-unreadable ]; then
-    local esc_fp esc_clean=false
+    local esc_fp esc_clean=false esc_committed=false esc_path
     [ -n "$fileset" ] || esc_clean=true
-    if esc_fp=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}" 2>/dev/null) && [ -n "$esc_fp" ] &&
-       _se_last_verified_write_escaped "$PROJECT_DIR" "$esc_fp" "$__se_harness" "$__se_defer_dir" "$esc_clean" "$reason"; then
-      _sv_advisory "${reason}
+    if esc_fp=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}" 2>/dev/null) && [ -n "$esc_fp" ]; then
+      if [ "$esc_clean" = false ] && [ "${esc_fp%% *}" != "unborn" ] && [ -n "${TURN_RANGE_FILES:-}" ]; then
+        while IFS= read -r esc_path; do
+          [ -n "$esc_path" ] || continue
+          if ! _se_doc_path "$esc_path"; then
+            esc_committed=true
+            break
+          fi
+        done <<< "$TURN_RANGE_FILES"
+      fi
+      if SE_ESCAPED_COMMITTED="$esc_committed" _se_last_verified_write_escaped "$PROJECT_DIR" "$esc_fp" "$__se_harness" "$__se_defer_dir" "$esc_clean" "$reason"; then
+        _sv_advisory "${reason}
 stop-verify: escaped after ${vcount} blocks on the same files. This Stop is allowed, but the change is unverified and last-verified.json records it so; the push gate refuses this head until a Stop verifies it. Tell the user the work is unverified and why."
-      exit 0
+        exit 0
+      fi
     fi
   fi
   if [ "$count" -ge 2 ]; then
@@ -529,6 +561,9 @@ _se_receipt_gate() {
       _se_changed_files >/dev/null || emit_block "git changed files" "could not inspect staged, unstaged and untracked changes"
       rm -f "$STATE_FILE"
       _se_verification_advisory ''
+      if [ -n "${__se_reuse_advised_fp:-}" ] && [ -n "${__se_reuse_advised_key:-}" ]; then
+        _se_advised_write "$PROJECT_DIR" reuse "$__se_harness" "$__se_session_key" "$__se_reuse_advised_fp" "$__se_reuse_advised_key" "$__se_defer_dir"
+      fi
       exit 0
     fi
     local __se_lv_check_fp="${__se_now:-}"
@@ -540,6 +575,9 @@ _se_receipt_gate() {
        && _se_last_verified_match "$PROJECT_DIR" "$__se_lv_check_fp" "${STOP_KEY:-}"; then
       rm -f "$STATE_FILE"
       _se_verification_advisory ''
+      if [ -n "${__se_reuse_advised_fp:-}" ] && [ -n "${__se_reuse_advised_key:-}" ]; then
+        _se_advised_write "$PROJECT_DIR" reuse "$__se_harness" "$__se_session_key" "$__se_reuse_advised_fp" "$__se_reuse_advised_key" "$__se_defer_dir"
+      fi
       exit 0
     fi
     # Doc-only skip: every changed file has a doc extension (.md/.mdx/.rst/.txt).
@@ -549,13 +587,20 @@ _se_receipt_gate() {
     if ! CHANGED_FILES=$(_se_changed_files); then
       emit_block "git changed files" "could not inspect staged, unstaged and untracked changes"
     fi
-    # The set includes paths committed since the last recorded Stop (TURN_RANGE_FILES).
-    NONDOC_COUNT=0
+    # Distinguish committed scope (TURN_RANGE_FILES) from pending dirty work
+    # (CHANGED_FILES) so an unrelated dirty doc never hides a committed code
+    # deferral for HEAD.
+    COMMITTED_NONDOC_COUNT=0
     while IFS= read -r __se_path; do
       [ -n "$__se_path" ] || continue
-      _se_doc_path "$__se_path" || NONDOC_COUNT=$((NONDOC_COUNT + 1))
-    done <<< "$CHANGED_FILES
-$TURN_RANGE_FILES"
+      _se_doc_path "$__se_path" || COMMITTED_NONDOC_COUNT=$((COMMITTED_NONDOC_COUNT + 1))
+    done <<< "$TURN_RANGE_FILES"
+    DIRTY_NONDOC_COUNT=0
+    while IFS= read -r __se_path; do
+      [ -n "$__se_path" ] || continue
+      _se_doc_path "$__se_path" || DIRTY_NONDOC_COUNT=$((DIRTY_NONDOC_COUNT + 1))
+    done <<< "$CHANGED_FILES"
+    NONDOC_COUNT=$((COMMITTED_NONDOC_COUNT + DIRTY_NONDOC_COUNT))
     if [ "$NONDOC_COUNT" != "0" ]; then
       # Option A (2026-12-08): deferral is not failure. When every check that
       # ran at Stop passed (a failure or a moved tree already blocked) and the
@@ -566,20 +611,33 @@ $TURN_RANGE_FILES"
       # blocks below.
       if [ -n "${VERIFICATION_DEFERRED:-}" ] && [ -z "${TOOL_MISSING_NOTE:-}" ] && [ -z "${VERIFICATION_UNAVAILABLE:-}" ] \
          && _se_deferral_substantive; then
-        local __se_deferred_recorded="no receipt recorded" __se_def_fp="$__se_lv_check_fp" __se_def_clean=false
+        local __se_def_fp="$__se_lv_check_fp" __se_def_clean=false __se_def_committed=false
         # Bind the record to the tree the checks ran on, as the verified path.
         case "${CHECKS_RUN-unplanned}" in
           ''|unplanned|*[!0-9]*) ;;
           *) [ "$CHECKS_RUN" -eq 0 ] || [ -z "${STOP_FP2:-}" ] || __se_def_fp="$STOP_FP2" ;;
         esac
-        [ -n "${CHANGED_FILES:-}" ] || __se_def_clean=true
-        if [ -n "$__se_def_fp" ]; then
-          _se_last_verified_write_deferred "$PROJECT_DIR" "$__se_def_fp" "$__se_harness" "$__se_defer_dir" "$__se_def_clean" \
-            "${STOP_DEFERRED_NAMES[@]}"
-          __se_deferred_recorded="receipt recorded as unverified (deferred to the push gate)"
+        if [ -z "${CHANGED_FILES:-}" ]; then
+          __se_def_clean=true
+        elif [ "$COMMITTED_NONDOC_COUNT" -gt 0 ]; then
+          __se_def_committed=true
+        fi
+        # G1 / H2 / H3: a deferral passes Stop only when its push-gate obligation
+        # (including durable per-head persistence when clean or committed code
+        # contributed) is actually recorded or staged for native publication.
+        # Required receipt persistence failure is non-escapable and must never
+        # enter B-ESC.
+        if [ -z "$__se_def_fp" ] || ! SE_DEFERRED_COMMITTED="$__se_def_committed" _se_last_verified_write_deferred "$PROJECT_DIR" "$__se_def_fp" "$__se_harness" "$__se_defer_dir" "$__se_def_clean" \
+            "${STOP_DEFERRED_NAMES[@]}"; then
+          local __se_def_block="receipts: could not record the deferred push-gate receipt in last-verified.json; refusing to pass Stop without persisting the push-gate requirement."
+          if [ -n "${VERIFICATION_DEFERRED:-}" ]; then
+            __se_def_block="${__se_def_block}
+${VERIFICATION_DEFERRED}"
+          fi
+          _sv_block "$__se_def_block"
         fi
         rm -f "$STATE_FILE"
-        _se_verification_advisory "stop-verify: every check that ran at Stop passed; the checks named above are deferred to the push gate, which must run them before this work is pushed; $__se_deferred_recorded. Task completion is unverified until the push gate passes — state this to the user."
+        _se_verification_advisory "stop-verify: every check that ran at Stop passed; the checks named above are deferred to the push gate, which must run them before this work is pushed; receipt recorded as unverified (deferred to the push gate). Task completion is unverified until the push gate passes — state this to the user."
         exit 0
       fi
       # Owner ruling 2026-12-07: a repo with no checks configured must not
@@ -594,9 +652,11 @@ $TURN_RANGE_FILES"
          && { [ -z "${VERIFICATION_DEFERRED:-}" ] || { [ "$__se_lv_missing" = 1 ] && ! _se_deferral_substantive; }; } \
          && [ -z "${SUBTREE:-}" ] && { [ "$__se_lv_missing" = 1 ] || ! _se_turn_range_uninspected; } \
          && ! _se_checks_config_touched; then
+        if [ -n "$__se_lv_check_fp" ] && ! _se_reconcile_lv_head_obligation "$PROJECT_DIR" "$__se_defer_dir" ""; then
+          _sv_block "receipts: could not reconcile the prior per-head push-gate obligation before updating last-verified.json; refusing to pass Stop."
+        fi
         local __se_recorded="no receipt recorded"
-        if [ -n "$__se_lv_check_fp" ]; then
-          _se_last_verified_write "$PROJECT_DIR" "$__se_lv_check_fp" "$__se_harness" 0 "$__se_defer_dir" ""
+        if [ -n "$__se_lv_check_fp" ] && _se_last_verified_write "$PROJECT_DIR" "$__se_lv_check_fp" "$__se_harness" 0 "$__se_defer_dir" ""; then
           __se_recorded="receipt recorded as unverified"
         fi
         rm -f "$STATE_FILE"
@@ -635,11 +695,37 @@ fi
 # can close todos via TodoWrite without touching files; receipts-required must
 # still hold). ---
 if [ -z "${TODOS_FILE:-}" ]; then
-  if [ "$_sv_protocol" = codex ] && [ -f "${PROJECT_DIR}/.codex/todos.json" ]; then
-    TODOS_FILE="${PROJECT_DIR}/.codex/todos.json"
-  else
-    TODOS_FILE="${PROJECT_DIR}/.claude/todos.json"
-  fi
+  case "$__se_harness" in
+    claude) TODOS_FILE="${PROJECT_DIR}/.claude/todos.json" ;;
+    codex)
+      if [ -f "${PROJECT_DIR}/.codex/todos.json" ]; then
+        TODOS_FILE="${PROJECT_DIR}/.codex/todos.json"
+      else
+        TODOS_FILE="${PROJECT_DIR}/.claude/todos.json"
+      fi
+      ;;
+    pi)
+      if [ -f "${PROJECT_DIR}/.pi/todos.json" ]; then
+        TODOS_FILE="${PROJECT_DIR}/.pi/todos.json"
+      else
+        TODOS_FILE="${PROJECT_DIR}/.claude/todos.json"
+      fi
+      ;;
+    antigravity)
+      if [ -f "${PROJECT_DIR}/.agents/todos.json" ]; then
+        TODOS_FILE="${PROJECT_DIR}/.agents/todos.json"
+      else
+        TODOS_FILE="${PROJECT_DIR}/.claude/todos.json"
+      fi
+      ;;
+    *)
+      if [ "$_sv_protocol" = codex ] && [ -f "${PROJECT_DIR}/.codex/todos.json" ]; then
+        TODOS_FILE="${PROJECT_DIR}/.codex/todos.json"
+      else
+        TODOS_FILE="${PROJECT_DIR}/.claude/todos.json"
+      fi
+      ;;
+  esac
 fi
 if [ -f "$TODOS_FILE" ]; then
   # Parse before slicing so jq's status cannot be hidden by the head pipeline.
@@ -675,54 +761,6 @@ _se_all_doc_paths() {
   return "$docs"
 }
 
-# _sv_unverified_advised_{match,write,clear} — persist an owner-only marker
-# beside last-verified.json so repeat Stops on the same unverified tree
-# fingerprint (TURN_STATE=same) emit the unverified advisory once, then pass
-# quietly while leaving last-verified.json and push-gate refusal unchanged.
-_sv_unverified_advised_match() {
-  local lv_file marker key="$2"
-  [ -n "$key" ] || return 1
-  lv_file=$(_se_last_verified_file "$1") || return 1
-  marker="${lv_file%/*}/unverified-advised"
-  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MFcntl -e '
-    my ($f, $k) = @ARGV;
-    (my $d = $f) =~ s{/[^/]*$}{};
-    my @d = lstat $d;
-    exit 1 unless @d && ($d[2] & 0170000) == 0040000 && $d[4] == $< && ($d[2] & 07777) == 0700;
-    # A FIFO with no writer would otherwise block before the descriptor check.
-    sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
-    my @s = stat $h;
-    exit 1 unless @s && ($s[2] & 0170000) == 0100000 && $s[4] == $< && ($s[2] & 07777) == 0600 && $s[3] == 1 && $s[7] <= 4096;
-    my $raw = do { local $/; <$h> } // "";
-    close $h;
-    exit($raw eq "trellis-unverified-advised v1 $k\n" ? 0 : 1);
-  ' "$marker" "$key" 2>/dev/null
-}
-
-_sv_unverified_advised_write() {
-  local lv_file dir target tmp key="$2"
-  [ -n "$key" ] || return 0
-  lv_file=$(_se_last_verified_file "$1") || return 0
-  dir="${lv_file%/*}"
-  target="$dir/unverified-advised"
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$target" ] && [ ! -d "$target" ] || return 0
-  tmp=$(umask 077; mktemp "$dir/.ua.XXXXXX" 2>/dev/null) || return 0
-  if [ ! -L "$tmp" ] && [ ! -L "$target" ] && printf 'trellis-unverified-advised v1 %s\n' "$key" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"; then
-    return 0
-  fi
-  rm -f "$tmp" 2>/dev/null || true
-  return 0
-}
-
-_sv_unverified_advised_clear() {
-  local lv_file dir target
-  lv_file=$(_se_last_verified_file "$1") || return 0
-  dir="${lv_file%/*}"
-  target="$dir/unverified-advised"
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$target" ] && [ ! -L "$target" ] || return 0
-  rm -f "$target" 2>/dev/null || true
-}
-
 # --- Guard 2: no file edits this turn → pure chat; skip typecheck/lint/test.
 # The shortcut applies only to an inspectable Git worktree. Otherwise the
 # downstream receipt gate blocks when it cannot inspect changes (unless receipt
@@ -740,23 +778,43 @@ ${WORKTREE_STATUS}"
   fi
   if [ "$TURN_STATE" = "same" ]; then
     # Nothing changed since the last recorded Stop decision: no receipt is
-    # owed. A record that stamped this tree unverified advises once per tree
-    # fingerprint; later Stops on the same tree pass quietly while keeping
-    # last-verified.json and the push-gate refusal unchanged.
+    # owed. Before reusing an unverified head-bound decision (including legacy
+    # clean deferrals/escapes without per-head entries), reconcile its durable
+    # per-head record and refuse on repair failure.
     if [ -n "$__se_lv_unverified" ]; then
-      __se_ua_key="${__se_now} ${__se_lv_unverified}"
-      if ! _sv_unverified_advised_match "$PROJECT_DIR" "$__se_ua_key"; then
+      if ! _se_reconcile_lv_head_obligation "$PROJECT_DIR" "$__se_defer_dir" ""; then
+        _sv_block "receipts: could not reconcile the per-head push-gate obligation for this tree; refusing to reuse the unverified Stop decision without persisting it."
+      fi
+      __se_ua_result="${__se_lv_unverified}|${__se_lv_clean}|${__se_lv_deferred}|${__se_lv_block}"
+      if ! _se_advised_match "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key" "$__se_now" "$__se_ua_result"; then
         __se_lv_gate=""
         case "$__se_lv_unverified" in
-          'deferred to the push gate'|'escaped after 2 blocks') __se_lv_gate=" The push gate refuses this head until a Stop verifies it." ;;
+          'escaped after 2 blocks')
+            __se_lv_gate=" The push gate refuses this head until a Stop verifies it."
+            ;;
+          'deferred to the push gate')
+            __se_def_label="the deferred checks"
+            [ -z "$__se_lv_deferred" ] || __se_def_label="the deferred checks (${__se_lv_deferred})"
+            if [ "$__se_lv_clean" = "true" ]; then
+              __se_lv_gate=" The push gate must run and pass ${__se_def_label} for this head before pushing."
+            elif [ "$__se_lv_committed" = "true" ]; then
+              __se_lv_gate=" Committed code on this head and uncommitted changes remain; the push gate must run and pass ${__se_def_label} before pushing."
+            else
+              __se_lv_gate=" Uncommitted changes remain; once committed, the push gate must run and pass ${__se_def_label} before pushing."
+            fi
+            ;;
         esac
         _sv_advisory "stop-verify: nothing changed since the last Stop, which recorded this tree as unverified (${__se_lv_unverified}${__se_lv_block:+: $__se_lv_block}).${__se_lv_gate} Tell the user the work is unverified and why."
-        _sv_unverified_advised_write "$PROJECT_DIR" "$__se_ua_key"
+        _se_advised_write "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key" "$__se_now" "$__se_ua_result" "$__se_defer_dir"
+      elif [ -n "$__se_defer_dir" ] && [ -d "$__se_defer_dir" ] && [ ! -L "$__se_defer_dir" ]; then
+        # HI1: tell the native coordinator that an unresolved unverified
+        # warning was suppressed so it is never mistaken for positive resolution.
+        ( umask 077 && printf '1\n' > "$__se_defer_dir/suppressed-unverified" && chmod 600 "$__se_defer_dir/suppressed-unverified" ) 2>/dev/null || true
       fi
     fi
     exit 0
   fi
-  _sv_unverified_advised_clear "$PROJECT_DIR"
+  _se_advised_clear "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key"
   # Git's ordinary status intentionally hides flagged tracked files. Include
   # their actual content changes before applying the clean/doc-only shortcuts.
   if ! FLAGGED_CHANGED=$(_se_flagged_changed_lines "$PROJECT_DIR"); then
@@ -1470,16 +1528,20 @@ _se_run_checks() {
 }
 
 if [ "$CHECKS_RUN" -gt 0 ]; then
-  STOP_RECEIPT="" STOP_KEY="" STOP_FP="" __se_lv_ok=0 __se_lv_fp="" __se_lv_key="" __se_tree_moved=0
+  STOP_RECEIPT="" STOP_KEY="" STOP_FP="" __se_lv_ok=0 __se_lv_fp="" __se_lv_key="" __se_tree_moved=0 __se_reuse_advised_fp="" __se_reuse_advised_key=""
   if [ -z "$VERIFICATION_UNAVAILABLE" ] && [ -z "$VERIFICATION_DEFERRED" ] && [ -z "$STOP_FAST_CMD" ] \
      && STOP_RECEIPT=$(_se_stop_receipt_file "$PROJECT_DIR" "$__se_harness") \
      && { [ -n "$__se_now" ] && STOP_FP="$__se_now" \
           || STOP_FP=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}"); } \
      && STOP_KEY=$(_se_stop_key "$STOP_FP"); then
     if _se_stop_receipt_match "$STOP_RECEIPT" "$STOP_KEY"; then
-      VERIFICATION_NOTE="${VERIFICATION_NOTE:+$VERIFICATION_NOTE$'\n'}stop-verify: checks reused, not re-run: pass receipt ${STOP_KEY:0:12} matches this tree, commands, tools and policy (${STOP_RECEIPT})."
+      if ! _se_advised_match "$PROJECT_DIR" reuse "$__se_harness" "$__se_session_key" "$STOP_FP" "$STOP_KEY"; then
+        VERIFICATION_NOTE="${VERIFICATION_NOTE:+$VERIFICATION_NOTE$'\n'}stop-verify: checks reused, not re-run: pass receipt ${STOP_KEY:0:12} matches this tree, commands, tools and policy (${STOP_RECEIPT})."
+        __se_reuse_advised_fp="$STOP_FP" __se_reuse_advised_key="$STOP_KEY"
+      fi
       __se_lv_ok=1 __se_lv_fp="$STOP_FP" __se_lv_key="$STOP_KEY"
     else
+      _se_advised_clear "$PROJECT_DIR" reuse "$__se_harness" "$__se_session_key"
       __se_pre_fp=$(_se_tree_fingerprint "$PROJECT_DIR" "${__se_sdir:+$__se_sdir/fp-cache}") || __se_pre_fp=""
       _se_run_checks
       # A receipt certifies exactly what the checks consumed: every input in
@@ -1535,7 +1597,14 @@ if [ "$CHECKS_RUN" -gt 0 ]; then
   elif [ -z "$VERIFICATION_UNAVAILABLE" ] && [ -z "$VERIFICATION_DEFERRED" ] && [ -z "$TOOL_MISSING_NOTE" ]; then
     __se_verified_by_hook=1
     if [ "$__se_lv_ok" = 1 ] && [ -z "$STOP_FAST_CMD" ]; then
-      _se_last_verified_write "$PROJECT_DIR" "$__se_lv_fp" "$__se_harness" "$CHECKS_RUN" "$__se_defer_dir" "$__se_lv_key" "${__se_ck_cmd[@]}"
+      __se_exempt_head=""
+      [ -n "${WORKTREE_STATUS:-}" ] || __se_exempt_head="${__se_lv_fp%% *}"
+      if ! _se_reconcile_lv_head_obligation "$PROJECT_DIR" "$__se_defer_dir" "$__se_exempt_head"; then
+        _sv_block "receipts: could not reconcile the prior per-head push-gate obligation before updating last-verified.json; refusing to pass Stop."
+      fi
+      if SE_EXEMPT_CLEAN_HEAD="$__se_exempt_head" _se_last_verified_write "$PROJECT_DIR" "$__se_lv_fp" "$__se_harness" "$CHECKS_RUN" "$__se_defer_dir" "$__se_lv_key" "${__se_ck_cmd[@]}"; then
+        [ -n "${WORKTREE_STATUS:-}" ] || _se_deferred_head_clear "$PROJECT_DIR" "${__se_lv_fp%% *}" "$__se_defer_dir"
+      fi
     fi
   fi
 fi
@@ -1555,4 +1624,7 @@ if [ "$CHECKS_RUN" -eq 0 ] && [ -z "$VERIFICATION_UNAVAILABLE" ] && [ -z "$VERIF
   exit 0
 fi
 _se_verification_advisory ''
+if [ -n "${__se_reuse_advised_fp:-}" ] && [ -n "${__se_reuse_advised_key:-}" ]; then
+  _se_advised_write "$PROJECT_DIR" reuse "$__se_harness" "$__se_session_key" "$__se_reuse_advised_fp" "$__se_reuse_advised_key"
+fi
 exit 0

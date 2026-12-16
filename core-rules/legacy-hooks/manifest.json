@@ -4,8 +4,8 @@
     "claude-settings.local.json": "60923addf5d58027aa0223625a031e10c4a04db845d8d785c6e4add4576cffe0",
     "claude-shell-hooks.json": "ddbdee571ab2f2e5d2ead0172f227f6c9ad6a5597acd2098c1864c6b244f9076",
     "claude-user-settings.json": "9dc79bd4c431c9e155218b450039c8f8858765569640df4a40c71b04a9cf5ba2",
-    "codex-hooks.local.json": "331db0db7bf40b3dbd2917f19d2826cae09290f7c69b37550eb6df7b5a8e6f39",
-    "declared-deltas.json": "3683731ebdfe9a1b65dc75ffb1eb2c0a1631395b9cd6a6c707468d4241baab87"
+    "codex-hooks.local.json": "048e5d59b790f59eb93c7db692c9a5b592d8eb1771450cfd7481b587f6552f37",
+    "declared-deltas.json": "36f9ffef1ab320313212a596ff2bb0fae90e59fa76f8392dcf29994999838a53"
   },
   "schema_version": 1,
   "source_paths": {

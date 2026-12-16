@@ -2125,3 +2125,42 @@ assert_no_record_hook_state_never_hides_committed_code() {
     jq -e '.unverified == "no checks configured"' "$(lv_record)" >/dev/null || { echo "$h: record: $(cat "$(lv_record)" 2>/dev/null)"; return 1; }
   done
 }
+
+run_stop_harness_session() {
+  local h="$1" sid="$2" hook
+  if [ "$h" = claude ]; then hook="$HOOKS_DIR/stop-verify.sh"; else hook="$CODEX_HOOKS_DIR/stop-verify.sh"; fi
+  seed_last_verified
+  run env ${HOOK_ENV_UNSET[@]+"${HOOK_ENV_UNSET[@]}"} PATH="$FAKE_BIN:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HARNESS="$h" \
+    FAKE_STATE="$FAKE_STATE" bash "$hook" <<< "{\"session_id\":\"${sid}\"}"
+}
+
+assert_g7_dirty_verified_reuse_dedup() {
+  local h="$1"
+  seed_ruff
+  # Stop 1: runs ruff once, writes pass receipt and verified last-verified.json.
+  run_stop_harness_session "$h" reuse-s1
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h stop1: status=$status calls=$(calls ruff) $output"; return 1; }
+
+  # Stop 2 (first reuse on same harness & session): reuses pass and emits notice once.
+  run_stop_harness_session "$h" reuse-s1
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h stop2: status=$status calls=$(calls ruff) $output"; return 1; }
+  reused || { echo "$h stop2 missing first reuse notice: $output"; return 1; }
+
+  # Stop 3 (repeat reuse on same harness, session & tree): still reuses, suppresses duplicate notice.
+  run_stop_harness_session "$h" reuse-s1
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h stop3: status=$status calls=$(calls ruff) $output"; return 1; }
+  [ -z "$output" ] || { echo "$h stop3 expected silent duplicate reuse, got: $output"; return 1; }
+
+  # Different session on same harness: sees its first reuse notice, then silence.
+  run_stop_harness_session "$h" reuse-s2
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h s2: status=$status calls=$(calls ruff) $output"; return 1; }
+  reused || { echo "$h s2 missed first reuse notice: $output"; return 1; }
+  run_stop_harness_session "$h" reuse-s2
+  [ "$status" -eq 0 ] && [ "$(calls ruff)" -eq 1 ] || { echo "$h s2 repeat: status=$status calls=$(calls ruff) $output"; return 1; }
+  [ -z "$output" ] || { echo "$h s2 repeat expected silent, got: $output"; return 1; }
+}
+@test "G7 Claude dirty verified pass-reuse notice deduplicates after first per session" { assert_g7_dirty_verified_reuse_dedup claude; }
+@test "G7 Codex dirty verified pass-reuse notice deduplicates after first per session" { assert_g7_dirty_verified_reuse_dedup codex; }
+@test "G7 Pi dirty verified pass-reuse notice deduplicates after first per session" { assert_g7_dirty_verified_reuse_dedup pi; }
+@test "G7 antigravity dirty verified pass-reuse notice deduplicates after first per session" { assert_g7_dirty_verified_reuse_dedup antigravity; }

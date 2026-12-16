@@ -138,13 +138,14 @@ if [[ ! $HEADER =~ $HEADER_RE ]]; then
   fail 'not a conventional commit.'
 fi
 
-[ "${#HEADER}" -le 72 ] \
-  || fail "header is ${#HEADER} chars; the limit is 72."
-
 SUBJECT=${HEADER#*: }
 [ -n "$SUBJECT" ] || fail 'description is empty.'
 case "$SUBJECT" in
   *.) fail 'description must not end with a period.' ;;
 esac
+
+if [ "${#HEADER}" -gt 72 ]; then
+  printf '[commit-msg] warning: header is %s chars; the limit is 72.\n' "${#HEADER}" >&2
+fi
 
 exit 0

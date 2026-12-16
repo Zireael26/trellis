@@ -506,3 +506,35 @@ test('parent policy resolves .agents/AGENTS.md and skips duplicate injection whe
   const deduped = f.fire('before_agent_start', { systemPrompt: 'host base\n\nCanonical AGENTS parent policy\n\nproject rules', messageType: 'user' });
   assert.equal(deduped.systemPrompt, 'host base\n\nCanonical AGENTS parent policy\n\nproject rules');
 });
+
+test('G9: Pi reread warnings and block offer the working read tool remedy without false CLI/env override guidance', async t => {
+  const { loadGuardRules, rereadDecision } = await import('../extensions/trellis.ts');
+  const f = await deliveredFixture(t);
+  const target = resolve(f.cwd, 'README.md');
+  writeFileSync(target, 'hello\n');
+  const policy = loadGuardRules(resolve(f.runtime, 'core-rules/hooks/rules'));
+  const state = { known: new Set(), warns: new Map() };
+  const results = [
+    rereadDecision(policy, target, state, policy.reread.warn_budget.default),
+    rereadDecision(policy, target, state, policy.reread.warn_budget.default),
+    rereadDecision(policy, target, state, policy.reread.warn_budget.default),
+  ];
+  assert.deepEqual(results.map(r => r.decision), ['warn', 'warn', 'deny']);
+  for (const r of results) {
+    assert.match(r.reason, /read tool/i, `missing Pi read tool remedy: ${r.reason}`);
+    assert.doesNotMatch(r.reason, /trellis reread override|TRELLIS_REREAD_OVERRIDE/, `false override guidance on Pi: ${r.reason}`);
+  }
+  // Delivered tool_call path: two warns then block, and a real read unblocks it.
+  const notificationsBefore = f.notifications.length;
+  assert.equal(await blocked(f, 'edit', { path: 'README.md' }), undefined);
+  assert.equal(await blocked(f, 'edit', { path: 'README.md' }), undefined);
+  const denied = await blocked(f, 'edit', { path: 'README.md' });
+  assert.equal(denied.block, true);
+  assert.match(denied.reason, /read tool/i);
+  assert.doesNotMatch(denied.reason, /trellis reread override|TRELLIS_REREAD_OVERRIDE/);
+  for (const [msg] of f.notifications.slice(notificationsBefore)) {
+    assert.doesNotMatch(msg, /trellis reread override|TRELLIS_REREAD_OVERRIDE/);
+  }
+  await read(f, 'README.md');
+  assert.equal(await blocked(f, 'edit', { path: 'README.md' }), undefined);
+});

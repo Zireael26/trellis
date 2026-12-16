@@ -74,6 +74,13 @@ for x in r['cases']:
 assert r['cases'][2]['evidence_class'] == 'registration'
 pre = r['cases'][10]['observations']
 assert pre['response']['block'] is True and pre['allowed'] is None and pre['envelopes'] == []
+agy_cases = [x for x in r['cases'] if x['harness'] == 'antigravity']
+assert [x['id'] for x in agy_cases] == [
+    'antigravity.surface-registration',
+    'antigravity.action-normalize',
+    'antigravity.adapter-fail-closed',
+], [x['id'] for x in agy_cases]
+assert agy_cases[0]['evidence_class'] == 'registration'
 PY
 }
 
@@ -82,7 +89,7 @@ PY
 import json, sys
 from pathlib import Path
 p = Path(sys.argv[1]); good = json.loads((p/'positive.json').read_text()); bad = json.loads((p/'negative.json').read_text())
-assert bad['complete'] and not bad['passed'] and len(bad['cases']) == 16
+assert bad['complete'] and not bad['passed'] and len(bad['cases']) == len(good['cases']) and len(bad['cases']) == 19
 assert bad['cases'][0]['assertion'] == 'fail'
 assert 'warn 3/99' in bad['cases'][0]['observations']['responses'][2]['stderr']
 changed = [k for k in good['source_inputs'] if good['source_inputs'][k] != bad['source_inputs'][k]]
@@ -118,7 +125,7 @@ PY
   "$PYTHON" - "$EVIDENCE/missing-dependency.json" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
-assert not r['complete'] and not r['passed'] and len(r['cases']) == 16
+assert not r['complete'] and not r['passed'] and len(r['cases']) == 19
 assert all(c['assertion'] == 'unknown' and 'dependencies' in c['reason'] for c in r['cases'])
 assert r['runtime']['node']['executable'] is None
 PY

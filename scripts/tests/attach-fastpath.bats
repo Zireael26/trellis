@@ -113,7 +113,13 @@ path.write_text(text.replace(old, new))
 PY
     ATTACH="$SANDBOX/scripts-copy/attach-project.sh"
   fi
-  printf '%s\n' '{"schema_version":1,"harnesses":{"claude":{"links":[{"source":"core-rules/CLAUDE.md","destination":".claude/rules/trellis.md"}],"render":[{"template":"core-rules/templates/claude-settings.local.json","destination":".claude/settings.local.json","merge":"explicit-json","mode":"0600","required":true}]},"codex":{"links":[{"source":"core-rules/CLAUDE.md","destination":".agents/rules/trellis.md"}],"render":[{"template":"core-rules/templates/codex-hooks.local.json","destination":".codex/hooks.json","merge":"explicit-json","mode":"0600","required":true}]}}}' > "$SANDBOX/source/core-rules/inheritance-manifest.json"
+  if [[ "$BATS_TEST_DESCRIPTION" == 'T34B native four-harness'* ]]; then
+    mkdir -p "$SANDBOX/source/core-rules/pi/extensions"
+    printf '// pi fixture extension\n' > "$SANDBOX/source/core-rules/pi/extensions/trellis.ts"
+    printf '%s\n' '{"schema_version":3,"harnesses":{"claude":{"links":[{"source":"core-rules/CLAUDE.md","destination":".claude/rules/trellis.md"}],"render":[{"template":"core-rules/templates/claude-settings.local.json","destination":".claude/settings.local.json","merge":"explicit-json","mode":"0600","required":true}]},"codex":{"links":[{"source":"core-rules/CLAUDE.md","destination":".agents/rules/trellis.md"}],"render":[{"template":"core-rules/templates/codex-hooks.local.json","destination":".codex/hooks.json","merge":"explicit-json","mode":"0600","required":true}]},"pi":{"links":[{"source":"core-rules/pi/extensions/trellis.ts","destination":".pi/extensions/trellis.ts"}],"render":[]},"antigravity":{"links":[],"render":[{"template":"core-rules/templates/agy-hooks.local.json","destination":".agents/hooks.json","merge":"explicit-json","mode":"0600","required":true}]},"shared_agents":{"links":[],"render":[]},"opencode":{"links":[],"render":[]}}}' > "$SANDBOX/source/core-rules/inheritance-manifest.json"
+  else
+    printf '%s\n' '{"schema_version":1,"harnesses":{"claude":{"links":[{"source":"core-rules/CLAUDE.md","destination":".claude/rules/trellis.md"}],"render":[{"template":"core-rules/templates/claude-settings.local.json","destination":".claude/settings.local.json","merge":"explicit-json","mode":"0600","required":true}]},"codex":{"links":[{"source":"core-rules/CLAUDE.md","destination":".agents/rules/trellis.md"}],"render":[{"template":"core-rules/templates/codex-hooks.local.json","destination":".codex/hooks.json","merge":"explicit-json","mode":"0600","required":true}]}}}' > "$SANDBOX/source/core-rules/inheritance-manifest.json"
+  fi
   release_fixture_install "$HOME" "$TRELLIS_HOME" 1.2.3 "$SANDBOX/source"
   PROJECT="$SANDBOX/project"
   git init -q "$PROJECT"
@@ -125,7 +131,12 @@ PY
     mkdir -p "$PROJECT/.githooks"
     git -C "$PROJECT" config core.hooksPath .githooks
   fi
-  "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$PROJECT"
+  if [[ "$BATS_TEST_DESCRIPTION" == 'T34B native four-harness'* ]]; then
+    "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 \
+      --harness claude --harness codex --harness pi --harness antigravity "$PROJECT"
+  else
+    "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$PROJECT"
+  fi
   DONOR="$(find "$TRELLIS_HOME/state/attachments" -name '*.json' -type f)"
   TARGET="$SANDBOX/target"
   git -C "$PROJECT" worktree add -q -b fast-fixture "$TARGET"
@@ -1296,10 +1307,15 @@ import json, sys
 lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
 hooks = [(index, json.loads(line[5:])) for index, line in enumerate(lines) if line.startswith('hook ')]
 assert hooks, 'configured fsmonitor hook did not run in this fixture'
+fastpath_hooks = []
 for index, hook in hooks:
     assert hook['pins'] == [], hook
-    assert 'capture' in lines[:index] and 'postjournal' in lines[index + 1:], lines
-    assert any('attach-fastpath.py' in item['command'] for item in hook['ancestry']), hook
+    if any('attach-fastpath.py' in item['command'] for item in hook['ancestry']):
+        assert 'capture' in lines[:index] and 'postjournal' in lines[index + 1:], lines
+        fastpath_hooks.append(hook)
+    else:
+        assert 'postjournal' in lines[:index], lines
+assert fastpath_hooks, hooks
 PY
   [ "$status" -eq 0 ] || { echo "$output"; grep -E '^(hook |capture|postjournal|git )' "$witness"; return 1; }
 }
@@ -1844,6 +1860,67 @@ PY
     native_render_fixture_strings "$TARGET/$file" | grep -qF "$NATIVE_COMPANION"
     native_render_fixture_strings "$TARGET/$file" | grep -qF "$TARGET"
     ! native_render_fixture_strings "$TARGET/$file" | grep -qF "$PROJECT"
+  done
+}
+
+@test "T34B native four-harness donor including antigravity takes the fast path with parity" {
+  local file
+  for file in .claude/settings.local.json .codex/hooks.json .agents/hooks.json; do
+    native_render_fixture_strings "$PROJECT/$file" | grep -qF "$NATIVE_COMPANION"
+    native_render_fixture_strings "$PROJECT/$file" | grep -qF "$PROJECT"
+  done
+
+  # A tampered antigravity donor (when it is the sole donor) must fail closed to full attach without reuse.
+  cp "$DONOR" "$SANDBOX/donor-four-before"
+  cp "$PROJECT/.agents/hooks.json" "$SANDBOX/agy-four-before"
+  native_render_fixture_rewrite "$DONOR" "$PROJECT" .agents/hooks.json timeout
+  run bash -c '
+    . "$1"
+    release_store_locate() { printf "full-path\n" >&2; return 5; }
+    attach_cmd_attach --home "$2" --fleet personal --release 1.2.3 \
+      --harness claude --harness codex --harness pi --harness antigravity "$3"
+  ' g11 "$ATTACH" "$TRELLIS_HOME" "$TARGET"
+  printf '%s\n' "$output"
+  [ "$status" -eq 5 ]
+  [[ "$output" == *'full-path'* ]] || false
+  [[ "$output" == *'trellis attach: donor not reused (donor render differs from its own root render'* ]] || false
+  [[ "$output" != *'attached (donor fast path)'* ]] || false
+  chmod 600 "$DONOR" "$PROJECT/.agents/hooks.json"
+  cp "$SANDBOX/donor-four-before" "$DONOR"
+  cp "$SANDBOX/agy-four-before" "$PROJECT/.agents/hooks.json"
+
+  # Restored, the four-harness donor takes the fast path and matches a fresh render.
+  run env TRELLIS_FASTPATH_TRACE=1 "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 \
+    --harness claude --harness codex --harness pi --harness antigravity "$TARGET"
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'attached (donor fast path):'* ]] || false
+  [[ "$output" != *'donor not reused'* ]] || false
+  for file in .claude/settings.local.json .codex/hooks.json .agents/hooks.json; do
+    native_render_fixture_strings "$TARGET/$file" | grep -qF "$NATIVE_COMPANION"
+    native_render_fixture_strings "$TARGET/$file" | grep -qF "$TARGET"
+    ! native_render_fixture_strings "$TARGET/$file" | grep -qF "$PROJECT"
+  done
+  [ -L "$TARGET/.pi/extensions/trellis.ts" ]
+
+  # Compare fast-path rendered files against a fresh full attach on a sibling worktree.
+  local fresh="$SANDBOX/fresh-four"
+  git -C "$PROJECT" worktree add -q -b fresh-four "$fresh"
+  run bash -c '
+    . "$1"
+    attach_try_donor_fastpath() { return 10; }
+    attach_cmd_attach --home "$2" --fleet personal --release 1.2.3 \
+      --harness claude --harness codex --harness pi --harness antigravity "$3"
+  ' g11 "$ATTACH" "$TRELLIS_HOME" "$fresh"
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ]
+  for file in .claude/settings.local.json .codex/hooks.json .agents/hooks.json; do
+    /usr/bin/python3 - "$TARGET/$file" "$fresh/$file" "$TARGET" "$fresh" <<'PY'
+import json, sys
+fast_doc = json.loads(open(sys.argv[1]).read().replace(sys.argv[3], '<ROOT>'))
+slow_doc = json.loads(open(sys.argv[2]).read().replace(sys.argv[4], '<ROOT>'))
+assert fast_doc == slow_doc, (sys.argv[1], fast_doc, slow_doc)
+PY
   done
 }
 

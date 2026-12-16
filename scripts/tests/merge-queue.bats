@@ -439,7 +439,7 @@ SH
     > "$CLONE/.claude/skills/security-gate-local/local.config.sh"
   printf '%s\n' '{"schema":"security-gate.baseline.v2","profile":"web-next","complete":true,"engines":{"semgrep":{"status":"ok","exit":0},"osv-scanner":{"status":"ok","exit":0},"gitleaks":{"status":"ok","exit":0}},"findings":[],"historical_findings":[]}' \
     > "$CLONE/audits/2026-01-01-baseline-widget.json"
-  printf 'PROCESS_GATE_STACK_PROFILE=n-a\nPROCESS_GATE_TYPECHECK_CMD=%s\nPROCESS_GATE_LINT_CMD=true\nPROCESS_GATE_TEST_CMD="%s"\n' \
+  printf 'PROCESS_GATE_STATUS_POSTER=laptop-bot\nPROCESS_GATE_STACK_PROFILE=n-a\nPROCESS_GATE_TYPECHECK_CMD=%s\nPROCESS_GATE_LINT_CMD=true\nPROCESS_GATE_TEST_CMD="%s"\n' \
     "$typecheck_cmd" "$test_cmd" > "$CLONE/.claude/skills/process-gate-local/local.config.sh"
   printf 'tests/a.bats::known flake\ttiming\t2026-12-10\t2026-12-20\n' > "$CLONE/.claude/skills/process-gate-local/quarantine.tsv"
   { printf '@test "known flake" {\n  false\n}\n'; for i in $(seq 60); do printf '@test "t%s" {\n  true\n}\n' "$i"; done; } > "$CLONE/tests/a.bats"
@@ -616,7 +616,7 @@ EOF
 
   # Split off at the default tip: the queue does not land; trellis merge does.
   request_merge "$(git -C "$REMOTE" rev-parse refs/pull/9/head)" 9
-  advance_default .claude/skills/process-gate-local/local.config.sh "PROCESS_GATE_STACK_PROFILE=n-a"
+  advance_default .claude/skills/process-gate-local/local.config.sh $'PROCESS_GATE_SPLIT=0\nPROCESS_GATE_STACK_PROFILE=n-a'
   run "$MERGE_QUEUE" --no-slot --repo "$CLONE" --pr 9 --state-dir "$SANDBOX/state"
   [ "$status" -eq 1 ] && [[ "$output" == *"split is off"* ]] || { echo "$output"; false; }
 }
@@ -764,4 +764,52 @@ EOF
   [[ "${lines[0]}" == "queue --repo $CLONE --pr 3 --land push --label trellis-merge-queue "* ]] || false
   [[ "${lines[1]}" == "queue --repo $CLONE --pr 4 "* ]] || false
   [[ "${lines[2]}" == "check --repo $CLONE --pr 2 "* ]] || false
+}
+
+@test "merge-queue (F6): accepts green review summary with 1 MiB Findings notice tail" {
+  init_merge_remote main 1
+  local head
+  head="$(push_pr 22 feature.txt one)"
+  fake_pr 22 labels=trellis-merge-queue headRefName=feat/pr-22
+  queue_env
+  request_merge "$head" 22
+
+  cat > "$SANDBOX/review.sh" <<'EOF'
+#!/usr/bin/env bash
+cat <<'OUT'
+## process-gate verdict (mode=review)
+
+PR hygiene:        ℹ️  notice
+Secrets:           ➖ n/a
+Bypass markers:    ➖ n/a
+Tests & coverage:  ➖ n/a — not run
+Docs discipline:   ➖ n/a
+Stack profile:     ➖ n/a
+Security (diff):   ➖ n/a
+Anti-slop:         ➖ n/a
+Review:            ✅ pass
+
+Overall: REVIEW
+
+Tests: not run
+
+Security: not run
+
+## Findings
+
+### PR hygiene
+notice PR hygiene
+OUT
+python3 -I -c '
+line = "  detail: " + ("r" * 90) + "\n"
+for _ in range(12000):
+    print(line, end="")
+'
+exit 0
+EOF
+  chmod +x "$SANDBOX/review.sh"
+
+  run "$MERGE_QUEUE" --no-slot --repo "$CLONE" --pr 22 --state-dir "$SANDBOX/state"
+  [ "$status" -eq 0 ] || { echo "$output"; tail -n 30 "$SANDBOX"/state/logs/queue-*.log; false; }
+  grep -q '"sha": "'"$head"'", "state": "success", "context": "trellis/merge-queue"' "$SANDBOX/gh/statuses.jsonl"
 }

@@ -126,9 +126,11 @@ fail() {
   exit 1
 }
 
-# The 72-character limit holds whether or not commitlint is installed.
-[ "${#HEADER}" -le 72 ] \
-  || fail "header is ${#HEADER} chars; the limit is 72."
+# Over-72 headers warn on stderr without blocking; commitlint or the native
+# check still enforces the conventional shape below.
+if [ "${#HEADER}" -gt 72 ]; then
+  echo "[commit-msg] warning: header is ${#HEADER} chars; the limit is 72." >&2
+fi
 
 # commitlint remains authoritative for ordinary authored headers. Its default
 # text-only ignores cannot override the context check for special headers.

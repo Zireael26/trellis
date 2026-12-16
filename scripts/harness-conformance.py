@@ -25,10 +25,16 @@ CASE_IDS = [
     'codex.unsafe-targets', 'pi.pre-denial', 'pi.post-advisory',
     'pi.compact-missing', 'pi.failed-mutation', 'pi.spawner-boundary',
     'pi.command-discovery',
+    'antigravity.surface-registration', 'antigravity.action-normalize',
+    'antigravity.adapter-fail-closed',
 ]
 INPUT_ROOTS = ['core-rules/hooks', 'core-rules/codex/hooks', 'core-rules/pi',
+               'core-rules/inheritance-manifest.json',
                'core-rules/templates/claude-settings.local.json',
+               'core-rules/templates/codex-hooks.local.json',
+               'core-rules/templates/agy-hooks.local.json',
                'core-rules/legacy-hooks/claude-settings.local.json',
+               'core-rules/native/hook-adapter.sh',
                'scripts/harness-conformance.py']
 PATCH = ('*** Begin Patch\n*** Add File: new.py\n+x = 1\n'
          '*** Update File: existing.py\n@@\n-x = 0\n+x = 1\n'
@@ -210,16 +216,106 @@ class Corpus:
                             root, json.dumps(event), {**(extra_env or {}), **runtime,
                             'CLAUDE_PROJECT_DIR': str(root), 'CODEX_PROJECT_DIR': str(root)})
 
-    def normalize(self, case, root, event):
+    def normalize(self, case, root, event, harness='codex', phase='post_action'):
         result = self.command(case['commands'], [self.runtime['bash']['executable'], '-c',
-            '. "$1"; _ta_normalize_action codex post_action "$2"', '_',
-            self.source / 'core-rules/hooks/lib/action-normalize.sh', json.dumps(event)], root)
+            '. "$1"; _ta_normalize_action "$2" "$3" "$4"', '_',
+            self.source / 'core-rules/hooks/lib/action-normalize.sh', harness, phase, json.dumps(event)], root)
         if result[0] != 0:
             raise Incomplete('normalizer did not produce an envelope')
         return json.loads(result[1])
 
     def observe(self, case):
         ident, obs = case['id'], case['observations']
+        if ident.startswith('antigravity.'):
+            if ident == 'antigravity.surface-registration':
+                manifest_name = 'core-rules/inheritance-manifest.json'
+                template_name = 'core-rules/templates/agy-hooks.local.json'
+                manifest_path = self.source / manifest_name
+                template_path = self.source / template_name
+                manifest = json.loads(manifest_path.read_text())
+                template = json.loads(template_path.read_text())
+                renders = manifest.get('harnesses', {}).get('antigravity', {}).get('render', [])
+                matched = [r for r in renders if r.get('template') == template_name and r.get('destination') == '.agents/hooks.json' and r.get('merge') == 'explicit-json']
+                trellis = template.get('trellis', {})
+                expected_markers = {
+                    'SessionStart': '__TRELLIS_SESSION_START__',
+                    'PreInvocation': '__TRELLIS_PRE_INVOCATION__',
+                    'PreToolUse': '__TRELLIS_PRE_TOOL_USE__',
+                    'PostToolUse': '__TRELLIS_POST_TOOL_USE__',
+                    'Stop': '__TRELLIS_STOP__',
+                }
+                obs.update(
+                    manifest_path=manifest_name,
+                    template_path=template_name,
+                    template_sha256=hashlib.sha256(template_path.read_bytes()).hexdigest(),
+                    renders=matched,
+                    events=sorted(trellis) if isinstance(trellis, dict) else [],
+                )
+                assert len(matched) == 1, 'antigravity manifest render entry missing'
+                assert set(template) == {'trellis'} and isinstance(trellis, dict), 'antigravity template missing trellis group'
+                assert set(trellis) == set(expected_markers), 'antigravity template event set drifted'
+                for ev, marker in expected_markers.items():
+                    items = trellis[ev]
+                    hooks = [h for blk in items for h in blk.get('hooks', [])] if ev in ('PreToolUse', 'PostToolUse') else items
+                    assert hooks and all(h.get('command') == marker for h in hooks), f'antigravity {ev} placeholder mismatch'
+                pre_matchers = [blk.get('matcher', '') for blk in trellis['PreToolUse']]
+                post_matchers = [blk.get('matcher', '') for blk in trellis['PostToolUse']]
+                obs.update(pre_matchers=pre_matchers, post_matchers=post_matchers)
+                assert any('run_command' in m and 'edit_file' in m and 'write_file' in m for m in pre_matchers), 'antigravity PreToolUse matcher missing core tools'
+                assert any('read_file' in m and 'edit_file' in m and 'run_command' in m for m in post_matchers), 'antigravity PostToolUse matcher missing core tools'
+                return
+            root = self.fixture(case)
+            if ident == 'antigravity.action-normalize':
+                read_ok = {'cwd': str(root), 'conversationId': ident, 'hookEventName': 'PostToolUse',
+                           'toolName': 'read_file', 'input': {'Path': str(root / 'existing.txt')},
+                           'result': {'isError': False}}
+                read_fail = {'cwd': str(root), 'conversationId': ident, 'hookEventName': 'PostToolUse',
+                             'toolName': 'read_file', 'input': {'Path': str(root / 'existing.txt')},
+                             'result': {'isError': True, 'error': 'denied'}}
+                edit_pre = {'cwd': str(root), 'conversationId': ident, 'hookEventName': 'PreToolUse',
+                            'toolName': 'edit_file', 'input': {'Path': str(root / 'existing.txt')}}
+                shell_post = {'cwd': str(root), 'conversationId': ident, 'hookEventName': 'PostToolUse',
+                              'toolName': 'run_command', 'input': {'CommandLine': 'cat existing.txt'},
+                              'result': {'isError': False}}
+                obs['read_ok'] = self.normalize(case, root, read_ok, harness='antigravity', phase='post_action')
+                obs['read_fail'] = self.normalize(case, root, read_fail, harness='antigravity', phase='post_action')
+                obs['edit_pre'] = self.normalize(case, root, edit_pre, harness='antigravity', phase='pre_action')
+                obs['shell_post'] = self.normalize(case, root, shell_post, harness='antigravity', phase='post_action')
+                assert obs['read_ok']['action']['family'] == 'file_read' and obs['read_ok']['action']['targets'] == [{'operation': 'read', 'path': str(root / 'existing.txt')}], 'antigravity read_file target missing'
+                assert obs['read_ok']['result']['status'] == 'succeeded', 'antigravity read_file success not recognized'
+                assert obs['read_fail']['result']['status'] == 'failed', 'antigravity failed read_file not recognized'
+                assert obs['edit_pre']['action']['family'] == 'file_mutation' and obs['edit_pre']['action']['targets'] == [{'operation': 'update', 'path': str(root / 'existing.txt')}], 'antigravity edit_file target missing'
+                assert obs['shell_post']['action']['family'] == 'shell' and obs['shell_post']['action']['targets'] == [], 'antigravity run_command received file targets'
+                return
+            if ident == 'antigravity.adapter-fail-closed':
+                adapter = self.source / 'core-rules/native/hook-adapter.sh'
+                missing_bin = root / 'nonexistent-trellis-hooks'
+                fail_closed = {}
+                for ev in ('PreToolUse', 'PostToolUse', 'Stop', 'PreInvocation'):
+                    code, stdout, stderr = self.command(
+                        case['commands'], ['/bin/sh', adapter, missing_bin, 'antigravity', ev, root],
+                        root, '{}')
+                    fail_closed[ev] = {'exit_code': code, 'stdout': stdout, 'stderr': stderr,
+                                       'json': json.loads(stdout) if stdout.strip() else None}
+                stub_allow = root / 'stub-allow.sh'
+                stub_allow.write_text('#!/bin/sh\nexit 10\n')
+                stub_allow.chmod(0o755)
+                allow_out = {}
+                for ev in ('PreToolUse', 'PostToolUse'):
+                    code, stdout, stderr = self.command(
+                        case['commands'], ['/bin/sh', adapter, stub_allow, 'antigravity', ev, root],
+                        root, '{}')
+                    allow_out[ev] = {'exit_code': code, 'stdout': stdout, 'stderr': stderr,
+                                     'json': json.loads(stdout) if stdout.strip() else None}
+                obs.update(fail_closed=fail_closed, allow=allow_out)
+                assert fail_closed['PreToolUse']['exit_code'] == 0 and fail_closed['PreToolUse']['json'].get('decision') == 'deny' and fail_closed['PreToolUse']['json'].get('reason'), 'antigravity PreToolUse did not fail closed with deny'
+                assert fail_closed['Stop']['exit_code'] == 0 and fail_closed['Stop']['json'].get('decision') == 'continue' and fail_closed['Stop']['json'].get('reason'), 'antigravity Stop did not fail closed with continue'
+                assert fail_closed['PreInvocation']['exit_code'] == 0 and fail_closed['PreInvocation']['json'].get('injectSteps') and fail_closed['PreInvocation']['json'].get('systemMessage'), 'antigravity PreInvocation did not fail closed with error injectSteps'
+                assert fail_closed['PostToolUse']['exit_code'] == 0 and fail_closed['PostToolUse']['json'] == {} and 'refusing' in fail_closed['PostToolUse']['stderr'], 'antigravity PostToolUse did not emit empty JSON plus refusal diagnostic'
+                assert allow_out['PreToolUse']['exit_code'] == 0 and allow_out['PreToolUse']['json'] == {'decision': 'allow'}, 'antigravity PreToolUse allow contract drifted'
+                assert allow_out['PostToolUse']['exit_code'] == 0 and allow_out['PostToolUse']['json'] == {}, 'antigravity PostToolUse allow contract drifted'
+                return
+            raise Incomplete(f'unknown antigravity conformance case: {ident}')
         if ident.startswith('pi.'):
             result = self.command(case['commands'], [self.runtime['node']['executable'],
                 self.source / 'core-rules/pi/tests/conformance-observations.mjs', ident, self.scratch], self.scratch,
@@ -348,7 +444,7 @@ def main():
     receipt = {'schema_version': 1, 'evidence_class': 'fixture', 'source_root': str(source),
                'source_inputs': {}, 'scratch_root': str(scratch), 'runtime': {}, 'cases': [],
                'complete': False, 'passed': False, 'limitations': [
-                   'Source fixture evidence only; no native host loading, exercise, or enforcement proof.',
+                   'Source fixture evidence only (Claude, Codex, Pi, antigravity); no live host loading, trust approval, exercise, or enforcement proof.',
                    'Caller supplies OS write/network fence; this CLI is not a sandbox.',
                    'Pi ExtensionAPI and named transport hooks, and ruff call logger, are explicit fixtures.',
                    'No installed project/release identity, doctor/store integration, lint quality, or native discovery claim.',

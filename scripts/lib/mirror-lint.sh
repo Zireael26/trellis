@@ -549,18 +549,32 @@ $mirror_allowed_tokens"
           scripts/lib/disk-janitor-host.sh|scripts/tests/disk-janitor-lane-d.bats)
             mirror_allowed_tokens="antigravity-cli $mirror_allowed_tokens"
             ;;
+          # Sealed native hook adapter writes adapter failures to $TRELLIS_HOME/state/antigravity-notices.
+          core-rules/native/hook-adapter.sh)
+            mirror_allowed_tokens="antigravity-notices $mirror_allowed_tokens"
+            ;;
         esac
         scan_file="$f"
+        is_verified_native_bin=0
         case "$rel" in
           core-rules/native/*)
             if [ -n "$scan_dir" ] && [ -f "$scan_dir/${rel#core-rules/native/}" ]; then
               scan_file="$scan_dir/${rel#core-rules/native/}"
+              case "$rel" in
+                core-rules/native/*/trellis-hooks) is_verified_native_bin=1 ;;
+              esac
             fi
             ;;
         esac
-        if /usr/bin/env LC_ALL=C tr '\000' '\n' < "$scan_file" | awk -v allowed_tokens="$mirror_allowed_tokens" '
+        if /usr/bin/env LC_ALL=C tr '\000' '\n' < "$scan_file" | awk -v allowed_tokens="$mirror_allowed_tokens" -v native_bin="$is_verified_native_bin" '
           {
             line = $0
+            # Verified native Rust binaries pack adjacent &str literals in .rodata
+            # without NUL separators (e.g. adapter-failure.txt + antigravity-notices
+            # + terminal_stop); strip only the exact lowercase state-dir token there.
+            if (native_bin == 1) {
+              gsub(/antigravity-notices/, "", line)
+            }
             # Match the longer, path-scoped exceptions before the bare id.
             n = split(allowed_tokens, allowed, /[ \t\n]+/)
             for (i = 1; i <= n; i++) {

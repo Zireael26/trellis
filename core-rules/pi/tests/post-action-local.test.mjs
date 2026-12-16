@@ -395,3 +395,147 @@ test('a result without its matching pending input cannot grant read credit', asy
   for (let i = 0; i < 2; i++) assert.equal(await f.fire('tool_call', f.call('edit', { path: 'file' })), undefined);
   assert.equal((await f.fire('tool_call', f.call('edit', { path: 'file' }))).block, true);
 });
+
+test('G10: Pi detects core.hooksPath drift after package-install bash commands while keeping ordinary bash local', async t => {
+  const { createHash } = await import('node:crypto');
+  const f = await deliveredFixture(t);
+  const git = args => {
+    const r = spawnSync('git', ['-C', f.cwd, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null' } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(['init', '-q', '-b', 'main']);
+  const root = realpathSync.native(f.cwd);
+  const common = realpathSync.native(resolve(root, '.git'));
+  const checkout = createHash('sha256').update(common).digest('hex');
+  const worktree = createHash('sha256').update(root).digest('hex');
+  const trellisHome = resolve(f.cwd, 'trellis');
+  const managed = resolve(trellisHome, 'state/git-hooks', checkout);
+  mkdirSync(resolve(trellisHome, 'state/attachments', checkout), { recursive: true });
+  mkdirSync(managed, { recursive: true });
+  writeFileSync(
+    resolve(trellisHome, 'state/attachments', checkout, `${worktree}.json`),
+    JSON.stringify({ git_hooks: { enabled: true, managed_hooks_path: managed } }),
+  );
+  // Displace local core.hooksPath to .husky/_ (simulating pnpm install's husky prepare).
+  git(['config', '--local', 'core.hooksPath', '.husky/_']);
+
+  // 1. Extension tool_result for pnpm install surfaces the drift advisory while preserving tool output.
+  const installEvent = f.call('bash', { command: 'pnpm install' });
+  assert.equal(await f.fire('tool_call', installEvent), undefined);
+  const patch = await f.fire('tool_result', {
+    ...installEvent, content: [{ type: 'text', text: 'Packages: +1' }], isError: false, details: {},
+  });
+  assert.ok(patch, 'expected drift advisory patch after pnpm install');
+  assert.equal(patch.content[0].text, 'Packages: +1');
+  assert.match(patch.content.at(-1).text, /core\.hooksPath.*\.husky\/_.*trellis doctor --fix/s);
+
+  // 2. git -c core.hooksPath=/dev/null worktree add ../wt also surfaces the unseeded-worktree notice.
+  const wtEvent = f.call('bash', { command: 'git -c core.hooksPath=/dev/null worktree add ../wt' });
+  assert.equal(await f.fire('tool_call', wtEvent), undefined);
+  const wtPatch = await f.fire('tool_result', {
+    ...wtEvent, content: [{ type: 'text', text: 'Preparing worktree' }], isError: false, details: {},
+  });
+  assert.ok(wtPatch, 'expected unseeded-worktree advisory patch');
+  assert.match(wtPatch.content.at(-1).text, /trellis worktree sync \.\.\/wt/);
+
+  // 3. Bridge dispatch.sh post_action/shell also reports drift on pnpm install.
+  const bridgeEvent = {
+    schema_version: 1, harness: 'pi', phase: 'post_action', native_event: 'tool_result',
+    cwd: root, session_id: 'g10-bridge',
+    action: { id: 'b1', family: 'shell', tool_name: 'bash', input: { command: 'pnpm install' }, targets: [], target_coverage: 'none' },
+    result: { status: 'succeeded', is_error: false, output: [] },
+  };
+  const bridge = spawnSync('bash', [resolve(f.runtime, 'core-rules/pi/hooks/dispatch.sh'), '--base64', Buffer.from(JSON.stringify(bridgeEvent)).toString('base64')], {
+    cwd: root, encoding: 'utf8', timeout: 30_000,
+    env: { PATH: process.env.PATH, HOME: f.base, TRELLIS_HOME: trellisHome, TMPDIR: process.env.TMPDIR },
+  });
+  assert.equal(bridge.status, 0, bridge.stderr);
+  const bridgeDecision = JSON.parse(bridge.stdout);
+  assert.match(bridgeDecision.context ?? '', /core\.hooksPath.*\.husky\/_.*trellis doctor --fix/s);
+});
+
+test('J3: Pi dispatch validates native post_action members by tool family (singleton shell and 3-member mutation)', async t => {
+  const { createHash } = await import('node:crypto');
+  const { chmodSync, unlinkSync } = await import('node:fs');
+  const f = await deliveredFixture(t);
+  const root = realpathSync.native(f.cwd);
+  const target = `${process.platform === 'darwin' ? 'aarch64-apple-darwin' : (process.arch === 'arm64' ? 'aarch64-unknown-linux-musl' : 'x86_64-unknown-linux-musl')}`;
+
+  // Install a stub native companion under TRELLIS_HOME/bin/native/9.9.9/<target>/<sha>/trellis-hooks
+  // that emits valid native batches for shell (1 member: hookspath-guard) and file_mutation (3 members).
+  const trellisHome = resolve(f.base, 'trellis-j3');
+  const stubBody = `#!/bin/sh
+payload="$(cat)"
+case "$payload" in
+  *'"family":"shell"'*|*'"family": "shell"'*)
+    printf '%s\\n' '{"schema_version":1,"harness":"pi","phase":"post_action","boundary":null,"batch":{"decision":"warn","members":[{"member":"hookspath-guard","result":{"status":"advice","exit_code":0,"context":"native-shell-drift-sentinel","reason":""}}]}}'
+    exit 0
+    ;;
+  *'"family":"file_mutation"'*|*'"family": "file_mutation"'*)
+    printf '%s\\n' '{"schema_version":1,"harness":"pi","phase":"post_action","boundary":null,"batch":{"decision":"warn","members":[{"member":"post-edit-verify","result":{"status":"no_op","exit_code":0,"context":"","reason":""}},{"member":"slop-tripwire","result":{"status":"advice","exit_code":0,"context":"native-mutation-slop-sentinel","reason":""}},{"member":"track-read","result":{"status":"no_op","exit_code":0,"context":"","reason":""}}]}}'
+    exit 0
+    ;;
+esac
+exit 1
+`;
+  const digest = createHash('sha256').update(stubBody).digest('hex');
+  const binDir = resolve(trellisHome, 'bin/native/9.9.9', target, digest);
+  mkdirSync(binDir, { recursive: true });
+  for (const dir of [
+    trellisHome,
+    resolve(trellisHome, 'bin'),
+    resolve(trellisHome, 'bin/native'),
+    resolve(trellisHome, 'bin/native/9.9.9'),
+    resolve(trellisHome, 'bin/native/9.9.9', target),
+    binDir,
+  ]) chmodSync(dir, 0o700);
+  const companion = resolve(binDir, 'trellis-hooks');
+  writeFileSync(companion, stubBody);
+  chmodSync(companion, 0o500);
+
+  mkdirSync(resolve(f.runtime, 'core-rules/native'), { recursive: true });
+  writeFileSync(
+    resolve(f.runtime, 'core-rules/native/artifacts.json'),
+    JSON.stringify({ schema_version: 1, version: '9.9.9', assets: { [target]: { sha256: digest, size: Buffer.byteLength(stubBody) } } }),
+  );
+
+  // Remove the shell fallback wrappers so fallback cannot hide a rejected native response!
+  for (const wrapper of ['hookspath-guard.sh', 'post-edit-verify.sh', 'slop-tripwire.sh', 'track-read.sh']) {
+    const p = resolve(f.runtime, 'core-rules/codex/hooks', wrapper);
+    try { unlinkSync(p); } catch {}
+  }
+
+  const runBridge = ev => spawnSync(
+    'bash',
+    [resolve(f.runtime, 'core-rules/pi/hooks/dispatch.sh'), '--base64', Buffer.from(JSON.stringify(ev)).toString('base64')],
+    { cwd: root, encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH, HOME: f.base, TRELLIS_HOME: trellisHome, TMPDIR: process.env.TMPDIR } },
+  );
+
+  // 1. Singleton shell native response must be accepted without falling back to unavailable wrapper.
+  const shellRes = runBridge({
+    schema_version: 1, harness: 'pi', phase: 'post_action', native_event: 'tool_result',
+    cwd: root, session_id: 'j3-shell',
+    action: { id: 's1', family: 'shell', tool_name: 'bash', input: { command: 'pnpm install' }, targets: [], target_coverage: 'none' },
+    result: { status: 'succeeded', is_error: false, output: [] },
+  });
+  assert.equal(shellRes.status, 0, shellRes.stderr);
+  const shellOut = JSON.parse(shellRes.stdout);
+  assert.equal(shellOut.decision, 'warn', shellRes.stdout);
+  assert.match(shellOut.context ?? '', /native-shell-drift-sentinel/, shellRes.stdout);
+  assert.doesNotMatch(shellRes.stderr, /fallback/i, shellRes.stderr);
+
+  // 2. Three-member mutation native response must also be accepted without fallback.
+  const mutRes = runBridge({
+    schema_version: 1, harness: 'pi', phase: 'post_action', native_event: 'tool_result',
+    cwd: root, session_id: 'j3-mut',
+    action: { id: 'm1', family: 'file_mutation', tool_name: 'edit', input: { path: 'a.ts' }, targets: [{ operation: 'update', path: 'a.ts' }], target_coverage: 'complete' },
+    result: { status: 'succeeded', is_error: false, output: [] },
+    in_process_read_tracking: true,
+  });
+  assert.equal(mutRes.status, 0, mutRes.stderr);
+  const mutOut = JSON.parse(mutRes.stdout);
+  assert.equal(mutOut.decision, 'warn', mutRes.stdout);
+  assert.match(mutOut.context ?? '', /native-mutation-slop-sentinel/, mutRes.stdout);
+  assert.doesNotMatch(mutRes.stderr, /fallback/i, mutRes.stderr);
+});

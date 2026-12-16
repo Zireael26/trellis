@@ -239,25 +239,32 @@ check_autosquash() {
   check_all 0
 }
 
-@test "headers longer than 72 characters are rejected, 72 passes" {
-  local h72 h73
+@test "headers longer than 72 characters warn on stderr and exit 0; non-conventional still fails" {
+  local h72 h73 bad73 checker
   h72="fix: $(printf '%67s' '' | tr ' ' 'a')"
   h73="${h72}a"
+  bad73="not conventional $(printf '%56s' '' | tr ' ' 'a')"
   [ "${#h72}" -eq 72 ] && [ "${#h73}" -eq 73 ]
   printf '%s\n' "$h72" > "$MESSAGE"
   check_all 0
   printf '%s\n' "$h73" > "$MESSAGE"
+  check_all 0
+  for checker in "$ROOT/scripts/check-commit-message.sh" \
+    "$ROOT/core-rules/githooks/commit-msg" "$ROOT/core-rules/husky/commit-msg"; do
+    run bash -c 'cd "$1" && "$2" "$3" 2>&1 1>/dev/null' fixture "$PROJECT" "$checker" "$MESSAGE"
+    [ "$status" -eq 0 ] || { echo "$checker returned $status: $output"; false; }
+    [[ "$output" == *"the limit is 72"* ]] || { echo "$checker stderr: $output"; false; }
+  done
+  printf '%s\n' "$bad73" > "$MESSAGE"
   check_all 1
-  run "$ROOT/core-rules/githooks/commit-msg" "$MESSAGE"
-  [[ "$output" == *"the limit is 72"* ]] || { echo "$output"; false; }
 }
 
-@test "installed commitlint cannot lift the 72-character limit" {
+@test "installed commitlint receives over-72 headers after stderr warning" {
   mkdir -p "$PROJECT/node_modules/.bin"
   printf '#!/bin/sh\nexit 0\n' > "$PROJECT/node_modules/.bin/commitlint"
   chmod +x "$PROJECT/node_modules/.bin/commitlint"
   printf 'fix: %s\n' "$(printf '%68s' '' | tr ' ' 'b')" > "$MESSAGE"
-  check_all 1
+  check_all 0
 }
 
 @test "a generated merge header longer than 72 characters stays exempt" {

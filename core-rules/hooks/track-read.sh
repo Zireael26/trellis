@@ -29,16 +29,62 @@ _gr_jq_fields "$input" \
   '.tool_name // empty' \
   '.tool_response | type' \
   'if (.tool_response | type) == "object" then
-     ((.tool_response.error // "") != "")
-     or ((.tool_response.is_error // false) == true)
-     or ((.tool_response.tool_use_error // "") != "")
+     .tool_response
+     | (((.error // "") != "")
+        or ((.is_error // false) == true)
+        or ((.isError // false) == true)
+        or (.success == false)
+        or (.ok == false)
+        or (.succeeded == false)
+        or ((.tool_use_error // "") != "")
+        or ((.status? | type) == "string" and (.status | test("^(error|failed|failure|denied|rejected|cancelled|canceled|aborted|timeout)$"; "i")))
+        or ((.type? | type) == "string" and (.type | test("^(error|failed|failure)$"; "i")))
+        or ((.exit_code? | type) == "number" and .exit_code != 0)
+        or ((.exitCode? | type) == "number" and .exitCode != 0)
+        or (has("success") and .success != true)
+        or (has("ok") and .ok != true)
+        or (has("succeeded") and .succeeded != true)
+        or (has("is_error") and .is_error != false)
+        or (has("isError") and .isError != false)
+        or (has("status") and ((.status | type) != "string" or (.status | test("^(ok|success|succeeded|completed)$"; "i") | not)))
+        or (has("exit_code") and .exit_code != 0)
+        or (has("exitCode") and .exitCode != 0)
+        or (((.success == true) or (.ok == true) or (.succeeded == true)
+             or (.is_error == false) or (.isError == false) or (.error == false)
+             or ((.status? | type) == "string" and (.status | test("^(ok|success|succeeded|completed)$"; "i")))
+             or ((.exit_code? | type) == "number" and .exit_code == 0)
+             or ((.exitCode? | type) == "number" and .exitCode == 0)
+             or ([.filePath?, .file_path?, .originalFile?, .structuredPatch?, .newString?, .oldString?, .file?, .content?, .contents?, .text?, .lines?, .output?, .stdout?, .data?] | any(. != null and . != false))
+             or ((.type? | type) == "string" and (.type | length) > 0 and (.type | test("^(error|failed|failure)$"; "i") | not))) | not))
    else empty end' \
   'if (.tool_response | type) == "string" then .tool_response else empty end' \
   '.transcript_path // empty' \
-  '.session_id // empty'
+  '.session_id // empty' \
+  '(((.error // "") != "")
+    or ((.is_error // false) == true)
+    or ((.isError // false) == true)
+    or (.success == false)
+    or (.ok == false)
+    or (.succeeded == false)
+    or ((.tool_use_error // "") != "")
+    or ((.status? | type) == "string" and (.status | test("^(error|failed|failure|denied|rejected|cancelled|canceled|aborted|timeout)$"; "i")))
+    or ((.type? | type) == "string" and (.type | test("^(error|failed|failure)$"; "i")))
+    or ((.exit_code? | type) == "number" and .exit_code != 0)
+    or ((.exitCode? | type) == "number" and .exitCode != 0)
+    or (has("success") and .success != true)
+    or (has("ok") and .ok != true)
+    or (has("succeeded") and .succeeded != true)
+    or (has("is_error") and .is_error != false)
+    or (has("isError") and .isError != false)
+    or (has("status") and ((.status | type) != "string" or (.status | test("^(ok|success|succeeded|completed)$"; "i") | not)))
+    or (has("exit_code") and .exit_code != 0)
+    or (has("exitCode") and .exitCode != 0)
+    or (.tool_response == false))'
 
 project_dir=$(_se_project_dir)
 target=$(_tr_normalize_target "$project_dir" "${GR_FV[0]}") || exit 0
+# Apply explicit top-level envelope failure checks before any tool shortcut.
+if [ "${GR_FE[7]}" = 0 ] && [ "${GR_FV[7]##*$'\n'}" = true ]; then exit 0; fi
 case "${GR_FV[1]}" in
   Edit|Write|MultiEdit)
     # Test error keys on an object, not the text of the echoed source.
@@ -51,7 +97,13 @@ case "${GR_FV[1]}" in
         [ "${GR_FE[4]}" = 0 ] || response=""
         if _gr_edit_failed "$response"; then exit 0; fi ;;
     esac ;;
-  Read|'') ;;   # Claude Read bodies are not status; allow legacy unnamed events.
+  Read|'')
+    # Structured Read objects must not carry explicit failure or lack affirmative
+    # evidence; plain string Read bodies are literal source text and are preserved.
+    case "${GR_FE[2]}:${GR_FV[2]}" in
+      0:object)
+        if [ "${GR_FE[3]}" = 0 ] && [ "${GR_FV[3]##*$'\n'}" = true ]; then exit 0; fi ;;
+    esac ;;
   *) exit 0 ;;  # Shell/unknown tools get no credit, even with file_path.
 esac
 [ "${GR_FE[5]}" = 0 ] && [ "${GR_FE[6]}" = 0 ] || exit 0

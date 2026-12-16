@@ -554,6 +554,1895 @@ commit_fixture() {
   [[ "$output" == *'Tests: full'* ]] || { echo "$output"; return 1; }
 }
 
+@test "suite inventory: vendor, third_party and node_modules are excluded by default across languages" {
+  seed_autodetect_javascript
+  mkdir -p \
+    "$PROJECT_DIR/vendor/three" \
+    "$PROJECT_DIR/vendor/broken" \
+    "$PROJECT_DIR/third_party/godep" \
+    "$PROJECT_DIR/apps/web/third_party/crate" \
+    "$PROJECT_DIR/third_party/pydep" \
+    "$PROJECT_DIR/node_modules/pydep" \
+    "$PROJECT_DIR/node_modules/rustdep"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/three/package.json"
+  # Even malformed JSON under established top-level vendor/ must not mark suite inventory unavailable.
+  printf '%s\n' '{"scripts":' > "$PROJECT_DIR/vendor/broken/package.json"
+  printf 'module example.invalid/thirdparty\n' > "$PROJECT_DIR/third_party/godep/go.mod"
+  printf '[package]\nname = "tp"\nversion = "0.1.0"\n' > "$PROJECT_DIR/apps/web/third_party/crate/Cargo.toml"
+  printf '[tool.pytest.ini_options]\n' > "$PROJECT_DIR/third_party/pydep/pyproject.toml"
+  printf 'def test_tp():\n    pass\n' > "$PROJECT_DIR/third_party/pydep/test_tp.py"
+  printf 'def test_nm():\n    pass\n' > "$PROJECT_DIR/node_modules/pydep/test_nm.py"
+  printf '[package]\nname = "nm"\nversion = "0.1.0"\n' > "$PROJECT_DIR/node_modules/rustdep/Cargo.toml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: full'* && "$output" != *'Tests: partial'* ]] || { echo "$output"; return 1; }
+}
+
+@test "suite inventory: base-only PROCESS_GATE_SUITE_EXCLUDE_PATHS excludes custom paths; candidate and env cannot" {
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/assets/three" "$PROJECT_DIR/external/helper" "$PROJECT_DIR/apps/studio"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/assets/three/package.json"
+  printf 'module example.invalid/ext\n' > "$PROJECT_DIR/external/helper/go.mod"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/apps/studio/package.json"
+  commit_fixture
+
+  # 1. Caller env PROCESS_GATE_SUITE_EXCLUDE_PATHS must be ignored.
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" PROCESS_GATE_SUITE_EXCLUDE_PATHS='assets/three/**' \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'assets/three'* && "$output" == *'external/helper'* && "$output" == *'apps/studio'* ]] || { echo "$output"; return 1; }
+
+  # 2. Candidate-only local.config.sh (changed in HEAD, absent in BASE) must be ignored.
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SUITE_EXCLUDE_PATHS=(
+  "assets/three/**"
+  "external/helper"
+  "apps/studio/**"
+)
+EOF
+  printf 'export const v = 1;\n' > "$PROJECT_DIR/index.js"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "candidate config"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'assets/three'* && "$output" == *'apps/studio'* ]] || { echo "$output"; return 1; }
+
+  # 3. Once in BASE (next commit), excluded paths are ignored while non-excluded first-party suites still warn at push and fail closed at merge.
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<'EOF'
+PROCESS_GATE_SUITE_EXCLUDE_PATHS=(
+  "assets/three/**"
+  "external/helper"
+)
+EOF
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 2 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'apps/studio'* && "$output" != *'assets/three'* && "$output" != *'external/helper'* ]] || { echo "$output"; return 1; }
+
+  # Merge mode also refuses unrun first-party suite (non-zero, Tests: partial).
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'apps/studio'* ]] || { echo "$output"; return 1; }
+
+  # 4. Excluding only vendored/custom suites with no unrun first-party suites left yields Tests: full.
+  git -C "$PROJECT_DIR" rm -qr apps/studio
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; return 1; }
+}
+
+@test "F4: nested domain vendor dir, workspace member under vendor, and moved first-party suite cannot hide at merge" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  seed_autodetect_javascript
+  # 1. Actual vendored library at top-level vendor/three is excluded, while
+  #    nested domain dir services/vendor/portal/package.json is NOT excluded.
+  mkdir -p "$PROJECT_DIR/vendor/three" "$PROJECT_DIR/services/vendor/portal"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/three/package.json"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/portal/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "services/vendor/portal hid at merge! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'services/vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 2. Explicit workspace membership under top-level vendor/ is first-party (never excluded).
+  git -C "$PROJECT_DIR" rm -qr services/vendor/portal
+  printf '%s\n' '{"workspaces":["vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf '%s\n' '{"scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "workspace member vendor/portal hid at merge! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  # 3. Moving an existing first-party package under top-level vendor/ cannot hide it at merge.
+  git -C "$PROJECT_DIR" rm -qr vendor/portal
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/packages/billing"
+  printf '%s\n' '{"name":"billing","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/packages/billing/package.json"
+  commit_fixture
+  local base_before_move
+  base_before_move="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" mv packages/billing vendor/billing
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "refactor: move billing under vendor"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_before_move..HEAD" --mode=merge
+  [ "$status" -ne 0 ] || { echo "moved first-party suite hid under vendor/! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/billing'* ]] || { echo "$output"; return 1; }
+}
+
+@test "R3 F4: moving unmarked nested vendor suite or base workspace member into top-level vendor preserves it across rename and delete/add" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  seed_autodetect_javascript
+
+  # 1. Unmarked nested services/vendor/portal moved via git mv (R100) into vendor/portal.
+  mkdir -p "$PROJECT_DIR/services/vendor/portal"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/portal/package.json"
+  commit_fixture
+  local base_mv
+  base_mv="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/vendor"
+  git -C "$PROJECT_DIR" mv services/vendor/portal vendor/portal
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "move nested portal to top-level vendor"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_mv..HEAD" --mode=merge
+  [ "$status" -ne 0 ] || { echo "git mv services/vendor/portal -> vendor/portal hid at merge! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  # 2. Unmarked nested services/vendor/billing moved via delete + rewritten add (D+A) into vendor/billing.
+  git -C "$PROJECT_DIR" rm -qr vendor/portal
+  mkdir -p "$PROJECT_DIR/services/vendor/billing"
+  printf '%s\n' '{"name":"billing-old","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/billing/package.json"
+  commit_fixture
+  local base_da
+  base_da="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" rm -qr services/vendor/billing
+  mkdir -p "$PROJECT_DIR/vendor/billing"
+  printf '%s\n' '{"name":"completely-different-name","version":"9.9.9","private":true,"description":"rewritten so git emits D+A","scripts":{"test":"jest --ci"}}' \
+    > "$PROJECT_DIR/vendor/billing/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_da..HEAD" --mode=merge
+  [ "$status" -ne 0 ] || { echo "D+A services/vendor/billing -> vendor/billing hid at merge! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/billing'* ]] || { echo "$output"; return 1; }
+
+  # 3. Explicit base workspace member under vendor/ moved into third_party/ cannot hide.
+  git -C "$PROJECT_DIR" rm -qr vendor/billing
+  mkdir -p "$PROJECT_DIR/vendor/ws-app"
+  printf '%s\n' '{"workspaces":["vendor/ws-app"],"scripts":{"typecheck":"true","lint":"true","test":"true"}}' > "$PROJECT_DIR/package.json"
+  printf '%s\n' '{"name":"ws-app","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/ws-app/package.json"
+  commit_fixture
+  local base_ws
+  base_ws="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" mv vendor/ws-app third_party/ws-app
+  printf '%s\n' '{"scripts":{"typecheck":"true","lint":"true","test":"true"}}' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_ws..HEAD" --mode=merge
+  [ "$status" -ne 0 ] || { echo "moved base workspace member hid under third_party/! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'third_party/ws-app'* ]] || { echo "$output"; return 1; }
+
+  # 4. Negative control: established nested vendor (Go go.mod + vendor/modules.txt) moved to vendor/ stays excluded.
+  git -C "$PROJECT_DIR" rm -qr third_party/ws-app
+  mkdir -p "$PROJECT_DIR/services/goapp/vendor/dep"
+  printf 'module example.invalid/goapp\n' > "$PROJECT_DIR/services/goapp/go.mod"
+  printf '# example.invalid/dep v1.0.0\n' > "$PROJECT_DIR/services/goapp/vendor/modules.txt"
+  printf '%s\n' '{"name":"dep","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/goapp/vendor/dep/package.json"
+  mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
+  printf 'PROCESS_GATE_SUITE_EXCLUDE_PATHS=("services/goapp/go.mod")\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  commit_fixture
+  local base_est
+  base_est="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/vendor"
+  git -C "$PROJECT_DIR" mv services/goapp/vendor/dep vendor/dep
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_est..HEAD" --mode=merge
+  [ "$status" -eq 0 ] || { echo "established nested vendor dep falsely flagged after move: $output"; return 1; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; return 1; }
+}
+
+@test "R3 F4: pnpm-workspace.yaml flow and block sequences retain workspace members and uncertain manifests while excluding unrelated vendor deps" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/portal" "$PROJECT_DIR/vendor/three"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '%s\n' '{"name":"three","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/three/package.json"
+  commit_fixture
+
+  # 1. Inline YAML flow sequence: packages: ['vendor/portal'] retains portal, excludes unrelated vendor/three.
+  printf "packages: ['vendor/portal']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "inline flow pnpm-workspace.yaml hid vendor/portal! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 2. Inline YAML flow sequence with glob + negation: packages: ['vendor/*', '!vendor/three'].
+  printf "packages: ['vendor/*', '!vendor/three'] # inline comment\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "inline flow glob+negation hid vendor/portal! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 3. Indented block sequence: excludes unrelated vendor/three, retains vendor/portal.
+  printf "packages:\n  - 'vendor/portal'\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "block sequence hid vendor/portal! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 4. Unparseable / uncertain pnpm-workspace.yaml retains ambiguous vendor suites instead of hiding them.
+  printf "packages: ['vendor/*'\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -ne 0 ] || { echo "unparseable pnpm-workspace.yaml hid ambiguous vendor suites! $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+}
+
+@test "R4 F4: indented pnpm YAML, doc-start flow, brace patterns, and Cargo comments preserve explicit and moved suites" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/portal" "$PROJECT_DIR/vendor/three"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '%s\n' '{"name":"three","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/three/package.json"
+  commit_fixture
+
+  # 1. Uniformly indented inline YAML root mapping: retains vendor/portal.
+  printf "  packages: ['vendor/*']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "indented inline pnpm-workspace.yaml hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  # 2. Uniformly indented block list: retains vendor/portal, excludes unrelated vendor/three.
+  printf "  packages:\n    - 'vendor/portal'\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "indented block pnpm-workspace.yaml hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 3. Document-start flow mapping (--- {packages: ['vendor/*']}): treated as uncertain -> retains vendor/portal.
+  printf -- "--- {packages: ['vendor/*']}\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "doc-start flow pnpm-workspace.yaml hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  # 4. Brace alternatives in leaf position: retains vendor/portal, excludes unrelated vendor/three.
+  printf "packages: ['vendor/{portal,billing}']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "leaf brace pattern hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 5. Brace alternatives in leading position + negation control.
+  printf "packages: ['{packages,vendor}/*', '!vendor/three']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "leading brace pattern hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 6. Base-revision reader preserves a moved base workspace member declared with indented YAML / braces.
+  local base_move1
+  base_move1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  rm -rf "$PROJECT_DIR/vendor/three"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf pnpm-workspace.yaml
+  git -C "$PROJECT_DIR" mv vendor/portal third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move workspace member"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_move1..HEAD" --mode=merge
+  [ "$status" -eq 2 ] || { echo "moved brace workspace member lost across base revision: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'third_party/portal'* ]] || { echo "$output"; return 1; }
+
+  # 7. Cargo config comment '# no vendoring' must NOT classify services/vendor/portal as Cargo-vendored
+  #    in either the working tree or when moved into top-level vendor/ while deleting Cargo files.
+  rm -rf "$PROJECT_DIR/third_party"
+  mkdir -p "$PROJECT_DIR/services/.cargo" "$PROJECT_DIR/services/vendor/portal"
+  printf '[package]\nname = "svc"\nversion = "0.1.0"\n' > "$PROJECT_DIR/services/Cargo.toml"
+  printf '# no vendoring\n' > "$PROJECT_DIR/services/.cargo/config.toml"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/portal/package.json"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "Cargo comment hid services/vendor/portal in working tree: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'services/vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  local base_move2
+  base_move2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/vendor"
+  git -C "$PROJECT_DIR" rm -qf services/Cargo.toml services/.cargo/config.toml
+  git -C "$PROJECT_DIR" mv services/vendor/portal vendor/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move portal from cargo-comment tree"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_move2..HEAD" --mode=merge
+  [ "$status" -eq 2 ] || { echo "Cargo comment hid moved vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'Tests: partial'* && "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  # 8. Real Cargo vendored source directory excludes services/vendor/dep when stdlib tomllib is available (Python 3.11+);
+  #    Python < 3.11 conservatively retains on doubt.
+  if python3 -c 'import tomllib' 2>/dev/null; then
+    rm -rf "$PROJECT_DIR/vendor"
+    mkdir -p "$PROJECT_DIR/services/.cargo" "$PROJECT_DIR/services/vendor/dep"
+    printf '[package]\nname = "svc"\nversion = "0.1.0"\n' > "$PROJECT_DIR/services/Cargo.toml"
+    printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' \
+      > "$PROJECT_DIR/services/.cargo/config.toml"
+    printf '%s\n' '{"name":"dep","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/dep/package.json"
+    commit_fixture
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] || { echo "expected partial only for services Cargo crate: status=$status output=$output"; return 1; }
+    [[ "$output" == *'Rust (cargo test --workspace --locked at services)'* && "$output" != *'services/vendor/dep'* ]] || { echo "$output"; return 1; }
+
+    local base_move3
+    base_move3="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    mkdir -p "$PROJECT_DIR/vendor"
+    git -C "$PROJECT_DIR" rm -qf services/Cargo.toml services/.cargo/config.toml
+    git -C "$PROJECT_DIR" mv services/vendor/dep vendor/dep
+    git -C "$PROJECT_DIR" add -A
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move real cargo vendor dep"
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_move3..HEAD" --mode=merge
+    [ "$status" -eq 0 ] || { echo "moved real Cargo vendor dep should stay excluded: status=$status output=$output"; return 1; }
+    [[ "$output" == *'Tests: full'* && "$output" != *'vendor/dep'* ]] || { echo "$output"; return 1; }
+  fi
+}
+
+@test "R4 F10: missing pnpm with Cargo autodetection reports partial coverage and blocks deferred package test" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local no_pm_bin="$BATS_TEST_TMPDIR/r4-f10-nopm"
+  mkdir -p "$no_pm_bin" "$PROJECT_DIR/node_modules/.bin"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_pm_bin/$cmd"
+  done
+  [ ! -e "$no_pm_bin/pnpm" ]
+  cat > "$no_pm_bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$no_pm_bin/cargo"
+  cat > "$PROJECT_DIR/node_modules/.bin/tsc" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$PROJECT_DIR/node_modules/.bin/tsc"
+
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{}' > "$PROJECT_DIR/tsconfig.json"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  printf '[package]\nname = "app"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf 'version = 3\n' > "$PROJECT_DIR/Cargo.lock"
+  printf 'export const a = 1;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  local b1
+  b1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 2;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+
+  # 1. Without deferral: Cargo runs and passes, but missing pnpm + unexecuted JS test -> rc 2, Tests: partial.
+  PATH="$no_pm_bin" run_gate --mode=merge "--range=$b1..HEAD"
+  [ "$status" -eq 2 ] || { echo "expected rc 2 (partial) with missing pnpm and Cargo runner, got $status: $output"; return 1; }
+  [[ "$output" == *'Tests: partial'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'JavaScript (package.json test)'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"package manager 'pnpm' not on PATH"* ]] || { echo "$output"; return 1; }
+
+  # 2. With Stop deferring both 'package test script' and 'cargo test': must block (rc 1, unmet tests).
+  local head_sha dir="$PROJECT_DIR/.git/trellis-local"
+  head_sha="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$dir" && chmod 700 "$dir"
+  jq -nc --arg h "$head_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-16T00:00:00Z",
+     unverified:"deferred to the push gate",deferred:["package test script","cargo test"],tree_clean:true}' \
+    > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+
+  PATH="$no_pm_bin" run_gate --mode=push "--range=$b1..HEAD"
+  [ "$status" -eq 1 ] || { echo "expected rc 1 (blocked deferral) when pnpm missing and Cargo ran, got $status: $output"; return 1; }
+  [[ "$output" == *'tests: stop deferral:'* && "$output" == *'Tests: partial'* ]] || { echo "$output"; return 1; }
+}
+
+@test "R5 F10: Clippy does not discharge deferred ESLint while Clippy-only and explicit lint overrides pass" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local no_pm_bin="$BATS_TEST_TMPDIR/r5-f10-nopm"
+  mkdir -p "$no_pm_bin" "$PROJECT_DIR/node_modules/.bin"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_pm_bin/$cmd"
+  done
+  [ ! -e "$no_pm_bin/pnpm" ]
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_pm_bin/cargo"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$PROJECT_DIR/node_modules/.bin/tsc"
+  chmod +x "$no_pm_bin/cargo" "$PROJECT_DIR/node_modules/.bin/tsc"
+
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf "packages: ['packages/*']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  printf 'export default [];\n' > "$PROJECT_DIR/eslint.config.js"
+  printf '%s\n' '{}' > "$PROJECT_DIR/tsconfig.json"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint ."}}' > "$PROJECT_DIR/package.json"
+  printf '[package]\nname = "app"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf 'version = 3\n' > "$PROJECT_DIR/Cargo.lock"
+  printf 'export const a = 1;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  local b1 head_sha dir="$PROJECT_DIR/.git/trellis-local"
+  b1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 2;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  head_sha="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$dir" && chmod 700 "$dir"
+
+  # 1. With scripts.lint and deferred lint (eslint) + cargo clippy: Clippy passes, but ESLint did NOT run -> rc 1.
+  jq -nc --arg h "$head_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-16T00:00:00Z",
+     unverified:"deferred to the push gate",
+     deferred:["typecheck (tsc)","lint (eslint)","cargo check","cargo clippy","cargo test"],tree_clean:true}' \
+    > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+  PATH="$no_pm_bin" run_gate --mode=push "--range=$b1..HEAD"
+  [ "$status" -eq 1 ] || { echo "Clippy discharged deferred ESLint (with scripts.lint): status=$status output=$output"; return 1; }
+  [[ "$output" == *'tests: stop deferral:'*'lint'* ]] || { echo "$output"; return 1; }
+
+  # 2. Remove scripts.lint while keeping eslint.config.js: still blocks (rc 1) on unmet deferred lint (eslint).
+  printf '%s\n' '{"scripts":{"typecheck":"tsc"}}' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  head_sha="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  jq -nc --arg h "$head_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-16T00:00:00Z",
+     unverified:"deferred to the push gate",
+     deferred:["typecheck (tsc)","lint (eslint)","cargo check","cargo clippy","cargo test"],tree_clean:true}' \
+    > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+  PATH="$no_pm_bin" run_gate --mode=push "--range=$b1..HEAD"
+  [ "$status" -eq 1 ] || { echo "Clippy discharged deferred ESLint (without scripts.lint): status=$status output=$output"; return 1; }
+  [[ "$output" == *'tests: stop deferral:'*'lint'* ]] || { echo "$output"; return 1; }
+
+  # 3. Control: Clippy-only deferral (no ESLint deferred) passes cleanly (rc 0).
+  jq -nc --arg h "$head_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-16T00:00:00Z",
+     unverified:"deferred to the push gate",
+     deferred:["typecheck (tsc)","cargo check","cargo clippy","cargo test"],tree_clean:true}' \
+    > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+  PATH="$no_pm_bin" run_gate --mode=push "--range=$b1..HEAD"
+  [ "$status" -eq 0 ] || { echo "Clippy-only deferral control failed: status=$status output=$output"; return 1; }
+
+  # 4. Control: authoritative configured PROCESS_GATE_LINT_CMD satisfies deferred ESLint.
+  jq -nc --arg h "$head_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-16T00:00:00Z",
+     unverified:"deferred to the push gate",
+     deferred:["typecheck (tsc)","lint (eslint)","cargo check","cargo clippy","cargo test"],tree_clean:true}' \
+    > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+  PATH="$no_pm_bin" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --mode=push "--range=$b1..HEAD"
+  [ "$status" -eq 0 ] || { echo "configured lint override control failed: status=$status output=$output"; return 1; }
+}
+
+@test "R5 F4: trailing globstar, escaped YAML key, char-class braces, jq backslash, and Cargo config precedence/TOML" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/portal" "$PROJECT_DIR/vendor/portal/sub" "$PROJECT_DIR/vendor/three"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '%s\n' '{"name":"sub","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/sub/package.json"
+  printf '%s\n' '{"name":"three","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/three/package.json"
+  commit_fixture
+
+  # 1. Trailing /** matches both direct (vendor/portal) and deeper (vendor/portal/sub), excludes vendor/three.
+  printf "packages: ['vendor/{portal,billing}/**']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "trailing globstar hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'vendor/portal'* && "$output" == *'vendor/portal/sub'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 2. Dot and duplicate separators (vendor/./portal, vendor//portal/sub).
+  printf "packages: ['vendor/./portal', 'vendor//portal/sub']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "dot/double-slash pattern hid portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'vendor/portal'* && "$output" == *'vendor/portal/sub'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 3. Escaped double-quoted YAML key "pack\u0061ges".
+  printf '"pack\\u0061ges": ["vendor/portal"]\n' > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] || { echo "escaped YAML key hid vendor/portal: status=$status output=$output"; return 1; }
+  [[ "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 4. Character class combined with braces: reader must fail closed (rc 2, no broken split patterns) and retain portal.
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  printf "packages: ['vendor/{[p,t]ortal,billing}']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  local helper_rc=0 helper_out=""
+  helper_out="$(python3 -I -B "$ws_helper" --root "$PROJECT_DIR" 2>/dev/null)" || helper_rc=$?
+  [ "$helper_rc" -eq 2 ] && [ -z "$helper_out" ] || { echo "expected rc 2 and empty output for char-class+brace, got rc=$helper_rc out=$helper_out"; return 1; }
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "$output"; return 1; }
+
+  # 5. jq fallback with single backslash in package.json workspaces ("vendor\\portal") when python3 is absent.
+  rm -rf "$PROJECT_DIR/pnpm-workspace.yaml" "$PROJECT_DIR/pnpm-lock.yaml" "$PROJECT_DIR/vendor/portal/sub"
+  : > "$PROJECT_DIR/package-lock.json"
+  printf '%s\n' '{"name":"root","workspaces":["vendor\\portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  local no_py="$BATS_TEST_TMPDIR/r5-f4-nopy"
+  mkdir -p "$no_py"
+  local cmd src
+  for cmd in bash sh env git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_py/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_py/npm"
+  chmod +x "$no_py/npm"
+  [ ! -e "$no_py/python3" ]
+  PATH="$no_py" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "jq fallback missed single backslash: status=$status output=$output"; return 1; }
+
+  # 6. Cargo config precedence (.cargo/config beats .cargo/config.toml), trailing-space directory,
+  #    duplicate directory key, and U+2028 in comment on BOTH Python 3.12 and Python 3.9 fallback.
+  rm -rf "$PROJECT_DIR/vendor" "$PROJECT_DIR/package-lock.json"
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/services/.cargo" "$PROJECT_DIR/services/vendor/portal"
+  printf '[package]\nname = "svc"\nversion = "0.1.0"\n' > "$PROJECT_DIR/services/Cargo.toml"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/portal/package.json"
+  printf '# no vendoring\n' > "$PROJECT_DIR/services/.cargo/config"
+  printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' \
+    > "$PROJECT_DIR/services/.cargo/config.toml"
+  commit_fixture
+  local base_cargo
+  base_cargo="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/vendor"
+  git -C "$PROJECT_DIR" rm -qf services/Cargo.toml services/.cargo/config services/.cargo/config.toml
+  git -C "$PROJECT_DIR" mv services/vendor/portal vendor/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move portal with extensionless cargo config"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_cargo..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "inactive config.toml overrode .cargo/config: status=$status output=$output"; return 1; }
+
+  # Trailing space in directory = "vendor ", duplicate directory key, and U+2028 comment: all must return 1 (not vendored).
+  rm -rf "$PROJECT_DIR/vendor"
+  mkdir -p "$PROJECT_DIR/services/.cargo" "$PROJECT_DIR/services/vendor/portal"
+  printf '[package]\nname = "svc"\nversion = "0.1.0"\n' > "$PROJECT_DIR/services/Cargo.toml"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/portal/package.json"
+  local pybin
+  for pybin in python3 /usr/bin/python3; do
+    command -v "$pybin" >/dev/null 2>&1 || continue
+    printf '[source.vendored-sources]\ndirectory = "vendor "\n' > "$PROJECT_DIR/services/.cargo/config.toml"
+    ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    printf '[source.vendored-sources]\ndirectory = "vendor"\ndirectory = "vendor/rust"\n' > "$PROJECT_DIR/services/.cargo/config.toml"
+    ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    "$pybin" -c 'open("'"$PROJECT_DIR"'/services/.cargo/config.toml","w",encoding="utf-8").write("# example only\u2028[source.demo]\u2028directory = \"vendor\"\n")'
+    ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    # Real-source control succeeds when stdlib tomllib is present, fails closed (rc 1) on Python < 3.11.
+    printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' > "$PROJECT_DIR/services/.cargo/config.toml"
+    if "$pybin" -c 'import tomllib' 2>/dev/null; then
+      "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    else
+      ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    fi
+  done
+}
+
+@test "R6 F4: jq trailing/leading/dot globs, npm negation, literal brackets, go.work quotes, bare CR, and TOML fail-closed" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  local no_py="$BATS_TEST_TMPDIR/r6-f4-nopy"
+  mkdir -p "$no_py"
+  local cmd src
+  for cmd in bash sh env git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_py/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_py/npm"
+  chmod +x "$no_py/npm"
+  [ ! -e "$no_py/python3" ]
+
+  # 1. jq fallback with trailing slash after globstar, terminal dot, and leading slash (direct package only).
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  : > "$PROJECT_DIR/package-lock.json"
+  local ws_pat
+  for ws_pat in 'vendor/portal/**/' 'vendor/portal/.' '/vendor/portal'; do
+    printf '{"name":"root","workspaces":["%s"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_pat" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    PATH="$no_py" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "jq fallback missed $ws_pat: status=$status output=$output"; return 1; }
+  done
+
+  # 2. npm negation: positive after negative and repeated bangs fail closed in BOTH Python and jq; trailing negative stays certain.
+  mkdir -p "$PROJECT_DIR/vendor/billing" "$PROJECT_DIR/vendor/three"
+  printf '%s\n' '{"name":"billing","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/billing/package.json"
+  printf '%s\n' '{"name":"three","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/three/package.json"
+  for ws_json in '["vendor/*","!vendor/*","vendor/billing"]' '["!!vendor/portal"]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    local hrc=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc=$?
+    [ "$hrc" -eq 2 ] || { echo "expected rc 2 from suite_workspace.py for $ws_json, got $hrc"; return 1; }
+    PATH="$no_py" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "jq missed negation $ws_json: status=$status output=$output"; return 1; }
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "python path missed negation $ws_json: status=$status output=$output"; return 1; }
+  done
+  # Ordinary trailing negative control stays certain and excludes vendor/three.
+  printf '{"name":"root","workspaces":["vendor/*","!vendor/three"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* && "$output" != *'vendor/three'* ]] || { echo "$output"; return 1; }
+
+  # 3. Literal bracketed directory vendor/[id] with packages: ['vendor/[id]/**'].
+  rm -rf "$PROJECT_DIR/vendor" "$PROJECT_DIR/package-lock.json"
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/[id]"
+  printf '%s\n' '{"name":"id","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/[id]/package.json"
+  printf "packages: ['vendor/[id]/**']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/\[id\]'* ]] || { echo "bracketed dir lost: status=$status output=$output"; return 1; }
+
+  # 4. Quoted go.work path with duplicate separator "./vendor//portal" (single-line and block) across move.
+  rm -rf "$PROJECT_DIR/vendor" "$PROJECT_DIR/pnpm-workspace.yaml"
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf 'module example.com/portal\n\ngo 1.21\n' > "$PROJECT_DIR/vendor/portal/go.mod"
+  printf 'go 1.21\nuse "./vendor//portal"\n' > "$PROJECT_DIR/go.work"
+  commit_fixture
+  local gw_out
+  gw_out="$(python3 -I -B "$ws_helper" --root "$PROJECT_DIR")"
+  [ "$gw_out" = "vendor/portal" ] || { echo "go.work single-line got: $gw_out"; return 1; }
+  printf 'go 1.21\nuse (\n  "./vendor//portal" // trailing comment\n)\n' > "$PROJECT_DIR/go.work"
+  commit_fixture
+  gw_out="$(python3 -I -B "$ws_helper" --root "$PROJECT_DIR")"
+  [ "$gw_out" = "vendor/portal" ] || { echo "go.work block got: $gw_out"; return 1; }
+  local base_gw
+  base_gw="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf go.work
+  git -C "$PROJECT_DIR" mv vendor/portal third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move go.work member"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_gw..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/portal'* ]] || { echo "moved go.work member lost: status=$status output=$output"; return 1; }
+
+  # 5. Dotted Cargo.toml workspace.members, bare CR in working tree, and conflicting Cargo TOML tables
+  #    on BOTH Python 3.12 and Python 3.9.
+  rm -rf "$PROJECT_DIR/third_party"
+  mkdir -p "$PROJECT_DIR/services/.cargo" "$PROJECT_DIR/services/vendor/portal"
+  printf 'workspace.members = ["vendor/portal"]\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '[package]\nname = "svc"\nversion = "0.1.0"\n' > "$PROJECT_DIR/services/Cargo.toml"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/services/vendor/portal/package.json"
+  local pybin
+  for pybin in python3 /usr/bin/python3; do
+    command -v "$pybin" >/dev/null 2>&1 || continue
+    local crc=0 cout=""
+    cout="$("$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" 2>/dev/null)" || crc=$?
+    if "$pybin" -c 'import tomllib' 2>/dev/null; then
+      [ "$crc" -eq 0 ] && [ "$cout" = "vendor/portal" ] || { echo "$pybin dotted Cargo.toml failed: rc=$crc out=$cout"; return 1; }
+    else
+      [ "$crc" -eq 2 ] || { echo "$pybin without tomllib must return rc 2 for Cargo.toml, got $crc"; return 1; }
+    fi
+    # Bare CR must fail identically on working tree and git blob.
+    "$pybin" -c 'open("'"$PROJECT_DIR"'/services/.cargo/config.toml","wb").write(b"# example only\r[source.demo]\rdirectory = \"vendor\"\n")'
+    ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    # Conflicting scalar/table redefinition and invalid leading-zero integer must fail closed.
+    printf '[source.crates-io]\nreplace-with = "demo"\n[source.demo]\ndirectory = "vendor"\n[source.demo.directory]\nvalue = "vendor/rust"\n' \
+      > "$PROJECT_DIR/services/.cargo/config.toml"
+    ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+    printf '[source.crates-io]\nreplace-with = "demo"\n[source.demo]\ndirectory = "vendor"\n[build]\njobs = 01\n' \
+      > "$PROJECT_DIR/services/.cargo/config.toml"
+    ! "$pybin" -I -B "$ws_helper" --root "$PROJECT_DIR" --cargo-vendor-path "services/vendor/portal/package.json"
+  done
+}
+
+@test "R7 F4: negative dot/cross-manifest/whitespace/jq-LF, dot-dir wildcard negation, and literal go.work paths" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  local no_py="$BATS_TEST_TMPDIR/r7-f4-nopy"
+  mkdir -p "$no_py"
+  local cmd src
+  for cmd in bash sh env git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_py/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_py/npm"
+  chmod +x "$no_py/npm"
+  [ ! -e "$no_py/python3" ]
+
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  : > "$PROJECT_DIR/package-lock.json"
+
+  # 1. Negative terminal dot (!vendor/*/., !vendor/portal/.) fails closed (rc 2) and retains portal.
+  local ws_json
+  for ws_json in '["vendor/*","!vendor/*/."]' '["vendor/*","!vendor/portal/."]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    local hrc=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc=$?
+    [ "$hrc" -eq 2 ] || { echo "expected rc 2 for $ws_json, got $hrc"; return 1; }
+    PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "neg dot dropped portal ($ws_json): $output"; return 1; }
+  done
+
+  # 2. Cross-manifest exclusion (pnpm !vendor/** beside npm vendor/portal) fails closed and retains portal.
+  printf '{"name":"root","workspaces":["vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  printf "packages: ['apps/*', '!vendor/**']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  local hrc2=0
+  python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc2=$?
+  [ "$hrc2" -eq 2 ] || { echo "expected rc 2 for cross-manifest negation, got $hrc2"; return 1; }
+  PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "cross-manifest negation dropped portal: $output"; return 1; }
+  rm -f "$PROJECT_DIR/pnpm-workspace.yaml"
+
+  # 3. Meaningful leading/trailing whitespace in JSON strings (!vendor/portal , " !vendor/portal") fails closed.
+  for ws_json in '["vendor/*","!vendor/portal "]' '["vendor/*"," !vendor/portal"]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    local hrc3=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc3=$?
+    [ "$hrc3" -eq 2 ] || { echo "expected rc 2 for edge whitespace $ws_json, got $hrc3"; return 1; }
+    PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "edge whitespace dropped portal ($ws_json): $output"; return 1; }
+  done
+
+  # 4. jq fallback rejects trailing and embedded LF inside JSON workspace entries.
+  for ws_json in '["vendor/*","!vendor/portal\n"]' '["vendor/*","!vendor/\nportal"]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    PATH="$no_py" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "jq LF dropped portal ($ws_json): $output"; return 1; }
+  done
+
+  # 5. Wildcard negation (!vendor/* and !vendor/**) does NOT clear explicit dot directory vendor/.hidden,
+  #    whereas explicit !vendor/.hidden does exclude it.
+  rm -rf "$PROJECT_DIR/vendor" "$PROJECT_DIR/package-lock.json"
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/.hidden"
+  printf '%s\n' '{"name":"hidden","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/.hidden/package.json"
+  for neg_pat in '!vendor/*' '!vendor/**'; do
+    printf "packages: ['vendor/.hidden', '%s']\n" "$neg_pat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    commit_fixture
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/.hidden'* ]] || { echo "wildcard neg $neg_pat dropped vendor/.hidden: $output"; return 1; }
+  done
+  printf "packages: ['vendor/.hidden', '!vendor/.hidden']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" != *'vendor/.hidden'* ]] || { echo "explicit !vendor/.hidden should exclude: $output"; return 1; }
+
+  # 6. Quoted go.work literal paths with braces or trailing space fail closed (rc 2) and preserve moves.
+  rm -rf "$PROJECT_DIR/vendor" "$PROJECT_DIR/pnpm-workspace.yaml"
+  mkdir -p "$PROJECT_DIR/vendor/{portal,billing}"
+  printf 'module example.com/pb\n\ngo 1.21\n' > "$PROJECT_DIR/vendor/{portal,billing}/go.mod"
+  printf 'go 1.21\nuse "./vendor/{portal,billing}"\n' > "$PROJECT_DIR/go.work"
+  commit_fixture
+  local hrc6=0
+  python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc6=$?
+  [ "$hrc6" -eq 2 ] || { echo "expected rc 2 for go.work literal brace path, got $hrc6"; return 1; }
+  local base_gw
+  base_gw="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf go.work
+  git -C "$PROJECT_DIR" mv 'vendor/{portal,billing}' third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move literal-brace go.work member"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_gw..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/portal'* ]] || { echo "moved go.work literal-brace member lost: $output"; return 1; }
+}
+
+@test "R8 F4: Cargo wildcards on hidden crates, wildcard braces on dot dirs, ./! positive entries, and ? globs fail closed" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  local no_py="$BATS_TEST_TMPDIR/r8-f4-nopy"
+  mkdir -p "$no_py"
+  local cmd src
+  for cmd in bash sh env git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_py/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_py/npm"
+  chmod +x "$no_py/npm"
+  [ ! -e "$no_py/python3" ]
+
+  # 1. Cargo workspace wildcard members = ["vendor/*"] on vendor/.hidden preserves move to third_party/portal.
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/.hidden"
+  printf '[workspace]\nmembers = ["vendor/*"]\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '[package]\nname = "hid"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/.hidden/Cargo.toml"
+  commit_fixture
+  local hrc1=0
+  python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc1=$?
+  [ "$hrc1" -eq 2 ] || { echo "expected rc 2 for Cargo wildcard member, got $hrc1"; return 1; }
+  local base_c
+  base_c="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf Cargo.toml
+  git -C "$PROJECT_DIR" mv vendor/.hidden third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move hidden cargo member"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_c..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/portal'* ]] || { echo "Cargo hidden wildcard move lost: $output"; return 1; }
+
+  # 2. Wildcard inside brace alternatives ('vendor/{*,*/*}', 'vendor/{*hidden,portal}') retains vendor/.hidden.
+  rm -rf "$PROJECT_DIR/third_party"
+  mkdir -p "$PROJECT_DIR/vendor/.hidden"
+  printf '%s\n' '{"name":"hidden","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/.hidden/package.json"
+  local bpat
+  for bpat in 'vendor/{*,*/*}' 'vendor/{*hidden,portal}'; do
+    printf "packages: ['%s']\n" "$bpat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    commit_fixture
+    local hrc2=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc2=$?
+    [ "$hrc2" -eq 2 ] || { echo "expected rc 2 for wildcard brace $bpat, got $hrc2"; return 1; }
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/.hidden'* ]] || { echo "wildcard brace $bpat dropped .hidden: $output"; return 1; }
+  done
+
+  # 3. Positive entries normalizing to leading '!' ("./!vendor/portal", "{apps/*,!vendor/portal}", mixed manifest) fail closed.
+  rm -rf "$PROJECT_DIR/vendor" "$PROJECT_DIR/pnpm-workspace.yaml" "$PROJECT_DIR/pnpm-lock.yaml"
+  : > "$PROJECT_DIR/package-lock.json"
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  local ws_json
+  for ws_json in '["vendor/*","./!vendor/portal"]' '["vendor/*","{apps/*,!vendor/portal}"]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    local hrc3=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc3=$?
+    [ "$hrc3" -eq 2 ] || { echo "expected rc 2 for ./! entry $ws_json, got $hrc3"; return 1; }
+    PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "./! entry dropped portal ($ws_json): $output"; return 1; }
+  done
+  # Mixed manifest: npm ["vendor/portal"] + pnpm ['apps/*', './!vendor/portal'].
+  printf '{"name":"root","workspaces":["vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  printf "packages: ['apps/*', './!vendor/portal']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  local hrc3m=0
+  python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc3m=$?
+  [ "$hrc3m" -eq 2 ] || { echo "expected rc 2 for mixed ./! entry, got $hrc3m"; return 1; }
+  PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "mixed ./! entry dropped portal: $output"; return 1; }
+  rm -f "$PROJECT_DIR/pnpm-workspace.yaml"
+
+  # 4. Question-mark globs (positive and negative) fail closed in BOTH Python and jq paths.
+  rm -rf "$PROJECT_DIR/vendor"
+  mkdir -p "$PROJECT_DIR/vendor/🚀"
+  printf '%s\n' '{"name":"rocket","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/🚀/package.json"
+  for ws_json in '["vendor/??"]' '["vendor/*","!vendor/?"]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    local hrc4=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc4=$?
+    [ "$hrc4" -eq 2 ] || { echo "expected rc 2 for ? glob $ws_json, got $hrc4"; return 1; }
+    PATH="$no_py" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'Tests: partial'* ]] || { echo "jq ? glob dropped rocket ($ws_json): $output"; return 1; }
+    PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'Tests: partial'* ]] || { echo "python ? glob dropped rocket ($ws_json): $output"; return 1; }
+  done
+}
+
+@test "R9 F4: base uncertainty protects node_modules renames, adjacent-wildcard braces, and comma-mixed brace ranges" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  seed_autodetect_javascript
+
+  # 1. R100 rename out of node_modules when base Cargo.toml has wildcard members = ["node_modules/*"].
+  mkdir -p "$PROJECT_DIR/node_modules/portal"
+  printf '[workspace]\nmembers = ["node_modules/*"]\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '[package]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/node_modules/portal/Cargo.toml"
+  git -C "$PROJECT_DIR" add -f Cargo.toml node_modules/portal/Cargo.toml
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "add base cargo node_modules wildcard"
+  local base_nm
+  base_nm="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf Cargo.toml
+  git -C "$PROJECT_DIR" mv node_modules/portal third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "rename node_modules crate to third_party"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_nm..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/portal'* ]] || { echo "R100 rename out of node_modules lost: $output"; return 1; }
+
+  # 2. Wildcard adjacent to closing brace ('{vendor/,apps/}*', 'vendor/{,foo}*', '!{vendor/,apps/}**') fails closed.
+  rm -rf "$PROJECT_DIR/third_party"
+  mkdir -p "$PROJECT_DIR/vendor/.hidden" "$PROJECT_DIR/vendor/portal/lib"
+  printf '%s\n' '{"name":"hidden","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/.hidden/package.json"
+  printf '%s\n' '{"name":"lib","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/lib/package.json"
+  local ypat
+  for ypat in "packages: ['{vendor/,apps/}*']" "packages: ['vendor/{,foo}*']" "packages: ['vendor/**', '!{vendor/,apps/}**']"; do
+    printf '%s\n' "$ypat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    commit_fixture
+    local hrc2=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc2=$?
+    [ "$hrc2" -eq 2 ] || { echo "expected rc 2 for $ypat, got $hrc2"; return 1; }
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal/lib'* ]] || { echo "adjacent wildcard brace dropped suite ($ypat): $output"; return 1; }
+  done
+
+  # 3. Comma-mixed brace ranges ('!vendor/{a..z,portal}', 'vendor/{a..z,b}') fail closed while plain '!vendor/{portal,billing}' stays certain.
+  rm -rf "$PROJECT_DIR/vendor"
+  mkdir -p "$PROJECT_DIR/vendor/portal" "$PROJECT_DIR/vendor/c"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '%s\n' '{"name":"c","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/c/package.json"
+  for ypat in "packages: ['vendor/*', '!vendor/{a..z,portal}']" "packages: ['vendor/{a..z,b}']"; do
+    printf '%s\n' "$ypat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    commit_fixture
+    local hrc3=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc3=$?
+    [ "$hrc3" -eq 2 ] || { echo "expected rc 2 for mixed brace range $ypat, got $hrc3"; return 1; }
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/c'* ]] || { echo "mixed brace range dropped suite ($ypat): $output"; return 1; }
+  done
+  printf "packages: ['vendor/*', '!vendor/{portal,billing}']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  commit_fixture
+  python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/c'* && "$output" != *'vendor/portal'* ]] || { echo "plain !vendor/{portal,billing} control failed: $output"; return 1; }
+}
+
+@test "R10 F4: pnpm brace alternation/quoting fails closed and stationary explicit node_modules workspace member reaches classifier" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  seed_autodetect_javascript
+
+  # 1. pnpm brace alternation ('|') and quoting ('"..."') fail closed (rc 2) and retain vendor/portal + moves.
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  local ypat
+  for ypat in \
+    "packages: ['vendor/{portal|billing,apps}']" \
+    "packages: ['vendor/{\"portal\",apps}']" \
+    "packages: ['vendor/*', '!vendor/{\"misc,portal,billing\",other}']"; do
+    printf '%s\n' "$ypat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    commit_fixture
+    local hrc=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc=$?
+    [ "$hrc" -eq 2 ] || { echo "expected rc 2 for $ypat, got $hrc"; return 1; }
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "brace alternation/quoting dropped portal ($ypat): $output"; return 1; }
+  done
+  # Move preservation when deleting the pnpm-workspace.yaml with quoted braces.
+  local base_mv
+  base_mv="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf pnpm-workspace.yaml
+  git -C "$PROJECT_DIR" mv vendor/portal third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move quoted-brace portal"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_mv..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/portal'* ]] || { echo "moved quoted-brace portal lost: $output"; return 1; }
+
+  # 2. Stationary explicit workspace member under node_modules/ (go.work use ./node_modules/portal with Cargo crate)
+  #    reaches classifier, while undeclared node_modules/dep stays excluded and approved exclusions still win.
+  rm -rf "$PROJECT_DIR/third_party" "$PROJECT_DIR/package.json" "$PROJECT_DIR/pnpm-lock.yaml"
+  local go_bin="$BATS_TEST_TMPDIR/r10-go-bin"
+  mkdir -p "$go_bin" "$PROJECT_DIR/node_modules/portal" "$PROJECT_DIR/node_modules/dep"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$go_bin/go"
+  chmod +x "$go_bin/go"
+  printf 'go 1.22.0\nuse ./node_modules/portal\n' > "$PROJECT_DIR/go.work"
+  printf 'vet:\n\t@true\nlint:\n\t@true\ntest:\n\t@true\n' > "$PROJECT_DIR/Makefile"
+  printf 'module example.com/portal\n\ngo 1.22.0\n' > "$PROJECT_DIR/node_modules/portal/go.mod"
+  printf '[package]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/node_modules/portal/Cargo.toml"
+  printf '[package]\nname = "dep"\nversion = "0.1.0"\n' > "$PROJECT_DIR/node_modules/dep/Cargo.toml"
+  git -C "$PROJECT_DIR" add -f go.work Makefile node_modules/portal/go.mod node_modules/portal/Cargo.toml node_modules/dep/Cargo.toml
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "add stationary node_modules go.work member"
+  local base_go
+  base_go="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'package portal\n' > "$PROJECT_DIR/node_modules/portal/p.go"
+  git -C "$PROJECT_DIR" add -f node_modules/portal/p.go
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "touch portal go file"
+  PATH="$go_bin:$PATH" run_gate "--range=$base_go..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Rust (cargo test --workspace --locked at node_modules/portal)'* && "$output" != *'node_modules/dep'* ]] \
+    || { echo "stationary node_modules workspace member missed or dep leaked: status=$status output=$output"; return 1; }
+}
+
+@test "R11 F4: quoted suffixes fail closed, nested pytest below workspace member is retained, and broad pnpm globs ignore node_modules" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local ws_helper="$BATS_TEST_DIRNAME/../../../../scripts/lib/suite_workspace.py"
+  seed_autodetect_javascript
+
+  # 1. Quotes outside braces ('{vendor,apps}/"portal"' and brace-free 'vendor/"portal"') fail closed and preserve moves.
+  mkdir -p "$PROJECT_DIR/vendor/portal"
+  printf '%s\n' '{"name":"portal","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/package.json"
+  local ypat
+  for ypat in "packages: ['{vendor,apps}/\"portal\"']" "packages: ['apps/*', 'vendor/\"portal\"']"; do
+    printf '%s\n' "$ypat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    commit_fixture
+    local hrc1=0
+    python3 -I -B "$ws_helper" --root "$PROJECT_DIR" >/dev/null 2>&1 || hrc1=$?
+    [ "$hrc1" -eq 2 ] || { echo "expected rc 2 for quoted suffix $ypat, got $hrc1"; return 1; }
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal'* ]] || { echo "quoted suffix dropped portal ($ypat): $output"; return 1; }
+  done
+  local base_q
+  base_q="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party"
+  git -C "$PROJECT_DIR" rm -qf pnpm-workspace.yaml
+  git -C "$PROJECT_DIR" mv vendor/portal third_party/portal
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move quoted-suffix portal"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_q..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/portal'* ]] || { echo "moved quoted-suffix portal lost: $output"; return 1; }
+
+  # 2. Nested pytest below explicit member (vendor/portal/tests/test_app.py) is retained while nested dep subtree stays excluded.
+  git -C "$PROJECT_DIR" rm -rfq third_party
+  mkdir -p "$PROJECT_DIR/vendor/portal/tests" "$PROJECT_DIR/vendor/portal/node_modules/pydep/tests"
+  printf "packages: ['vendor/{portal,billing}']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '[project]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/portal/pyproject.toml"
+  printf 'def test_ok():\n    assert True\n' > "$PROJECT_DIR/vendor/portal/tests/test_app.py"
+  printf 'def test_dep():\n    assert True\n' > "$PROJECT_DIR/vendor/portal/node_modules/pydep/tests/test_dep.py"
+  git -C "$PROJECT_DIR" add -f pnpm-workspace.yaml vendor/portal/package.json vendor/portal/pyproject.toml vendor/portal/tests/test_app.py vendor/portal/node_modules/pydep/tests/test_dep.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "add nested pytest under workspace member"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at vendor/portal)'* ]] \
+    || { echo "nested pytest below workspace member lost: status=$status output=$output"; return 1; }
+
+  # 3. Broad pnpm globs ('**' and '{packages,services}/**') do NOT promote tracked node_modules dependencies.
+  git -C "$PROJECT_DIR" rm -rfq vendor
+  mkdir -p "$PROJECT_DIR/node_modules/dep" "$PROJECT_DIR/packages/p1/node_modules/dep"
+  printf '%s\n' '{"name":"dep","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/node_modules/dep/package.json"
+  printf '%s\n' '{"name":"p1"}' > "$PROJECT_DIR/packages/p1/package.json"
+  printf '%s\n' '{"name":"dep2","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/packages/p1/node_modules/dep/package.json"
+  git -C "$PROJECT_DIR" add -f node_modules/dep/package.json packages/p1/package.json packages/p1/node_modules/dep/package.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "seed tracked node_modules deps"
+  for ypat in "packages: ['**']" "packages: ['{packages,services}/**']"; do
+    printf '%s\n' "$ypat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    git -C "$PROJECT_DIR" add -f pnpm-workspace.yaml
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "test broad pnpm glob $ypat"
+    PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules'* ]] \
+      || { echo "broad pnpm glob ($ypat) promoted node_modules dep: status=$status output=$output"; return 1; }
+  done
+}
+
+@test "R12 F4: inner pytest.ini/no-config under member, moving nested test, symlinked base go.work, and JS-only uncertainty beside go.work" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  seed_autodetect_javascript
+
+  # 1. Adding tests/pytest.ini inside member vendor/portal/tests AND removing all Python configs both keep suite detected.
+  mkdir -p "$PROJECT_DIR/vendor/portal/tests"
+  printf "packages: ['vendor/{portal,billing}']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '[project]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/portal/pyproject.toml"
+  printf '[pytest]\n' > "$PROJECT_DIR/vendor/portal/tests/pytest.ini"
+  printf 'def test_ok():\n    assert True\n' > "$PROJECT_DIR/vendor/portal/tests/test_app.py"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at vendor/portal/tests)'* ]] \
+    || { echo "inner tests/pytest.ini hid suite: status=$status output=$output"; return 1; }
+
+  git -C "$PROJECT_DIR" rm -qf vendor/portal/pyproject.toml vendor/portal/tests/pytest.ini
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest)'* ]] \
+    || { echo "unconfigured test below member did not contribute to root pytest: status=$status output=$output"; return 1; }
+
+  # 2. Moving ONLY vendor/portal/tests/test_app.py to third_party/portal/tests/test_app.py (stationary pyproject.toml) preserves suite (R100 & D+A).
+  mkdir -p "$PROJECT_DIR/third_party/portal/tests"
+  printf '[project]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/portal/pyproject.toml"
+  printf '[project]\nname = "tp"\nversion = "0.1.0"\n' > "$PROJECT_DIR/third_party/portal/pyproject.toml"
+  commit_fixture
+  local base_mv1
+  base_mv1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" mv vendor/portal/tests/test_app.py third_party/portal/tests/test_app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "R100 move nested test"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_mv1..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at third_party/portal)'* ]] \
+    || { echo "R100 nested test move lost: status=$status output=$output"; return 1; }
+
+  # Delete/add rewrite variant.
+  git -C "$PROJECT_DIR" checkout -q "$base_mv1"
+  mkdir -p "$PROJECT_DIR/third_party/portal/tests"
+  git -C "$PROJECT_DIR" rm -qf vendor/portal/tests/test_app.py
+  printf 'def test_rewritten_completely_different_body():\n    x = 12345\n    assert x == 12345\n' > "$PROJECT_DIR/third_party/portal/tests/test_app.py"
+  git -C "$PROJECT_DIR" add third_party/portal/tests/test_app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "D+A move nested test"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_mv1..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at third_party/portal)'* ]] \
+    || { echo "D+A nested test move lost: status=$status output=$output"; return 1; }
+
+  # 3. Symlinked base go.work deleted while moving node_modules/portal/Cargo.toml -> third_party/portal/Cargo.toml preserves crate.
+  git -C "$PROJECT_DIR" rm -rfq vendor third_party pnpm-workspace.yaml
+  mkdir -p "$PROJECT_DIR/node_modules/portal"
+  printf 'go 1.22.0\nuse ./node_modules/portal\n' > "$PROJECT_DIR/workspace.txt"
+  ln -s workspace.txt "$PROJECT_DIR/go.work"
+  printf 'module example.com/portal\n\ngo 1.22.0\n' > "$PROJECT_DIR/node_modules/portal/go.mod"
+  printf '[package]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/node_modules/portal/Cargo.toml"
+  git -C "$PROJECT_DIR" add -f workspace.txt go.work node_modules/portal/go.mod node_modules/portal/Cargo.toml
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "add symlinked go.work"
+  local base_sym
+  base_sym="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party/portal"
+  git -C "$PROJECT_DIR" rm -qf go.work
+  git -C "$PROJECT_DIR" mv node_modules/portal/Cargo.toml third_party/portal/Cargo.toml
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "delete symlink go.work and move crate"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_sym..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Rust (cargo test --workspace --locked at third_party/portal)'* ]] \
+    || { echo "symlinked base go.work move lost crate: status=$status output=$output"; return 1; }
+
+  # 4. JS-only uncertainty (quoted pattern or cross-manifest negation) beside a valid go.work must NOT promote tracked node_modules/dep.
+  git -C "$PROJECT_DIR" rm -rfq node_modules third_party workspace.txt package.json pnpm-lock.yaml
+  local go_bin="$BATS_TEST_TMPDIR/r12-go-bin"
+  mkdir -p "$go_bin" "$PROJECT_DIR/node_modules/dep"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$go_bin/go"
+  chmod +x "$go_bin/go"
+  printf 'module example.com/root\n\ngo 1.22.0\n' > "$PROJECT_DIR/go.mod"
+  printf 'go 1.22.0\nuse .\n' > "$PROJECT_DIR/go.work"
+  printf 'vet:\n\t@true\nlint:\n\t@true\ntest:\n\t@true\n' > "$PROJECT_DIR/Makefile"
+  printf '%s\n' '{"private":true}' > "$PROJECT_DIR/package.json"
+  printf '%s\n' '{"name":"dep","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/node_modules/dep/package.json"
+  git -C "$PROJECT_DIR" add -f go.mod go.work Makefile package.json node_modules/dep/package.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "seed valid go.work with tracked node_modules dep"
+  local ypat
+  for ypat in "packages: ['{vendor,apps}/\"portal\"']" "packages: ['**', '!apps/demo']"; do
+    printf '%s\n' "$ypat" > "$PROJECT_DIR/pnpm-workspace.yaml"
+    git -C "$PROJECT_DIR" add -f pnpm-workspace.yaml
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "test JS uncertainty beside valid go.work"
+    PATH="$go_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/dep'* ]] \
+      || { echo "JS uncertainty beside valid go.work promoted node_modules/dep ($ypat): status=$status output=$output"; return 1; }
+  done
+}
+
+@test "R13 F4: negated leaf exclusion, no-python node_modules move, member named vendor, unmarked inner vendor, and pytest stem rewrite" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local no_py="$BATS_TEST_TMPDIR/r13-f4-nopy"
+  mkdir -p "$no_py"
+  local cmd src
+  for cmd in bash sh env git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_py/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_py/npm"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$no_py/pnpm"
+  chmod +x "$no_py/npm" "$no_py/pnpm"
+  [ ! -e "$no_py/python3" ]
+
+  # 1. Negated leaf ('!vendor/team/dep') and non-member ancestor ('vendor/*') stay excluded (including nested tests) in place and across R100 move to node_modules/dep.
+  : > "$PROJECT_DIR/package-lock.json"
+  mkdir -p "$PROJECT_DIR/vendor/team/dep/tests"
+  printf '%s\n' '{"name":"dep","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/team/dep/package.json"
+  printf 'def test_dep():\n    assert True\n' > "$PROJECT_DIR/vendor/team/dep/tests/test_app.py"
+  local ws_json
+  for ws_json in '["vendor/**","!vendor/team/dep"]' '["vendor/*"]'; do
+    printf '{"name":"root","workspaces":%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_json" > "$PROJECT_DIR/package.json"
+    commit_fixture
+    PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'vendor/team/dep'* ]] \
+      || { echo "non-member/negated $ws_json leaked in place: status=$status output=$output"; return 1; }
+    local base_neg
+    base_neg="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    mkdir -p "$PROJECT_DIR/node_modules/dep"
+    git -C "$PROJECT_DIR" mv vendor/team/dep/package.json node_modules/dep/package.json
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move negated dep to node_modules"
+    PATH="$no_py:$PATH" run_gate "--range=$base_neg..HEAD" --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/dep'* ]] \
+      || { echo "R100 move of negated/non-member $ws_json leaked node_modules/dep: status=$status output=$output"; return 1; }
+    git -C "$PROJECT_DIR" checkout -q "$base_neg"
+  done
+  # Positive control: ["vendor/*/*"] retains vendor/team/dep.
+  printf '{"name":"root","workspaces":["vendor/*/*"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/team/dep'* ]] || { echo "positive control vendor/*/* failed: $output"; return 1; }
+
+  # 2. Without Python (jq fallback), moving tracked node_modules/dep/package.json -> apps/web/node_modules/dep/package.json stays excluded when Cargo.toml and go.work are absent.
+  git -C "$PROJECT_DIR" rm -rfq vendor package-lock.json
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{"name":"root","scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/node_modules/dep"
+  printf '%s\n' '{"name":"dep","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/node_modules/dep/package.json"
+  git -C "$PROJECT_DIR" add -f pnpm-lock.yaml package.json node_modules/dep/package.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "seed node_modules dep"
+  local base_nm2
+  base_nm2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/apps/web/node_modules/dep"
+  git -C "$PROJECT_DIR" mv node_modules/dep/package.json apps/web/node_modules/dep/package.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move dep within node_modules"
+  PATH="$no_py" run_gate "--range=$base_nm2..HEAD" --mode=merge
+  [[ "$output" == *'Tests: full'* && "$output" != *'autodetection did not run'* && "$output" != *'node_modules/dep'* ]] \
+    || { echo "no-python fallback falsely promoted node_modules move: status=$status output=$output"; return 1; }
+  # Positive control without Python: when go.work IS present, non-JS workspace uncertainty fails closed on the move.
+  printf 'go 1.22\nuse ./apps/web/node_modules/dep\n' > "$PROJECT_DIR/go.work"
+  git -C "$PROJECT_DIR" add -f go.work
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "add go.work for no-python control"
+  PATH="$no_py" run_gate "--range=$base_nm2..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'autodetection did not run'* && "$output" == *'apps/web/node_modules/dep'* ]] \
+    || { echo "no-python fallback with go.work failed to fail closed: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" rm -qf go.work
+
+  # 3. Explicit member named 'vendor' retains nested tests/pytest.ini and unconfigured tests/test_app.py.
+  git -C "$PROJECT_DIR" rm -rfq apps pnpm-lock.yaml
+  : > "$PROJECT_DIR/package-lock.json"
+  printf '{"name":"root","workspaces":["vendor"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/vendor/tests"
+  printf '%s\n' '{"name":"vendor-pkg"}' > "$PROJECT_DIR/vendor/package.json"
+  printf '[project]\nname = "v"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/pyproject.toml"
+  printf '[pytest]\n' > "$PROJECT_DIR/vendor/tests/pytest.ini"
+  printf 'def test_v():\n    assert True\n' > "$PROJECT_DIR/vendor/tests/test_app.py"
+  commit_fixture
+  PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at vendor/tests)'* ]] \
+    || { echo "member named vendor lost inner pytest.ini: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" rm -qf vendor/pyproject.toml vendor/tests/pytest.ini
+  commit_fixture
+  PATH="$no_py:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest)'* ]] \
+    || { echo "member named vendor lost unconfigured test: status=$status output=$output"; return 1; }
+
+  # 4. Unmarked inner vendor dir inside member retains suite; marked Composer vendor control excludes it.
+  git -C "$PROJECT_DIR" rm -rfq vendor package-lock.json
+  seed_autodetect_javascript
+  mkdir -p "$PROJECT_DIR/vendor/portal/src/vendor/profile/tests"
+  printf "packages: ['vendor/{portal,billing}']\n" > "$PROJECT_DIR/pnpm-workspace.yaml"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '[project]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/portal/pyproject.toml"
+  printf 'def test_ok():\n    assert True\n' > "$PROJECT_DIR/vendor/portal/src/vendor/profile/tests/test_app.py"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at vendor/portal)'* ]] \
+    || { echo "unmarked inner vendor dir broke ownership: status=$status output=$output"; return 1; }
+
+  # Marked inner Composer vendor control excludes nested test.
+  printf '%s\n' '{"name":"src/app"}' > "$PROJECT_DIR/vendor/portal/src/composer.json"
+  printf '<?php\n' > "$PROJECT_DIR/vendor/portal/src/vendor/autoload.php"
+  commit_fixture
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* ]] \
+    || { echo "marked inner Composer vendor should be excluded: status=$status output=$output"; return 1; }
+
+  # 5. Rewritten D+A move between test_app.py and app_test.py preserves Python suite at third_party/portal.
+  git -C "$PROJECT_DIR" rm -rfq vendor/portal/src
+  mkdir -p "$PROJECT_DIR/vendor/portal/tests" "$PROJECT_DIR/third_party/portal/tests"
+  printf 'def test_original_body():\n    assert True\n' > "$PROJECT_DIR/vendor/portal/tests/test_app.py"
+  printf '[project]\nname = "tp"\nversion = "0.1.0"\n' > "$PROJECT_DIR/third_party/portal/pyproject.toml"
+  commit_fixture
+  local base_stem
+  base_stem="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" rm -qf vendor/portal/tests/test_app.py
+  mkdir -p "$PROJECT_DIR/third_party/portal/tests"
+  printf 'def test_completely_rewritten_different_stem_body():\n    v = 999\n    assert v == 999\n' > "$PROJECT_DIR/third_party/portal/tests/app_test.py"
+  git -C "$PROJECT_DIR" add third_party/portal/tests/app_test.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "rewrite test_app.py to app_test.py"
+  PATH="$BATS_TEST_TMPDIR/poly-bin:$PATH" run_gate "--range=$base_stem..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at third_party/portal)'* ]] \
+    || { echo "rewritten test_app.py -> app_test.py move lost: status=$status output=$output"; return 1; }
+}
+
+@test "R14 F4: non-package negation preserves member tests, dual pytest stem rewrite pairs both ways, and repeated-vendor Cargo prefix" {
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local fake_bin="$BATS_TEST_TMPDIR/r14-f4-bin"
+  mkdir -p "$fake_bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/npm"
+  chmod +x "$fake_bin/npm"
+
+  # 1. Negation matching a non-package directory ('!**/tests') does not hide member's tests,
+  #    nearer pytest.ini, or base move; a negated child package with its own package.json stays excluded.
+  : > "$PROJECT_DIR/package-lock.json"
+  printf '{"name":"root","workspaces":["vendor/portal","!**/tests","!vendor/portal/negpkg"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/vendor/portal/tests" "$PROJECT_DIR/vendor/portal/negpkg"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '%s\n' '{"name":"negpkg","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/negpkg/package.json"
+  printf 'def test_ok():\n    assert True\n' > "$PROJECT_DIR/vendor/portal/tests/test_app.py"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest)'* && "$output" != *'negpkg'* ]] \
+    || { echo "!**/tests hid unconfigured test or leaked negpkg: status=$status output=$output"; return 1; }
+  printf '[pytest]\n' > "$PROJECT_DIR/vendor/portal/tests/pytest.ini"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at vendor/portal/tests)'* && "$output" != *'negpkg'* ]] \
+    || { echo "!**/tests hid nearer pytest.ini: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" rm -qf vendor/portal/tests/pytest.ini
+  commit_fixture
+  local base_mv
+  base_mv="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/third_party/portal/tests"
+  git -C "$PROJECT_DIR" mv vendor/portal/tests/test_app.py third_party/portal/tests/test_app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move unconfigured test out of !**/tests"
+  PATH="$fake_bin:$PATH" run_gate "--range=$base_mv..HEAD" --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest)'* ]] \
+    || { echo "!**/tests lost unconfigured test at base across move: status=$status output=$output"; return 1; }
+
+  # 2. Dual-form pytest filename (test_api_test.py) pairs in both directions with test_test_api.py and api_test_test.py.
+  git -C "$PROJECT_DIR" rm -rfq vendor third_party
+  printf '{"name":"root","workspaces":["vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/vendor/portal/tests" "$PROJECT_DIR/third_party/portal/tests"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '[project]\nname = "p"\nversion = "0.1.0"\n' > "$PROJECT_DIR/vendor/portal/pyproject.toml"
+  printf '[project]\nname = "tp"\nversion = "0.1.0"\n' > "$PROJECT_DIR/third_party/portal/pyproject.toml"
+  local pair src_f dst_f base_rw
+  for pair in "test_test_api.py:test_api_test.py" "test_api_test.py:test_test_api.py" "test_api_test.py:api_test_test.py"; do
+    src_f="${pair%%:*}"
+    dst_f="${pair##*:}"
+    git -C "$PROJECT_DIR" rm -rfq vendor/portal/tests third_party/portal/tests 2>/dev/null || true
+    mkdir -p "$PROJECT_DIR/vendor/portal/tests" "$PROJECT_DIR/third_party/portal/tests"
+    printf 'def test_one():\n    assert 1 == 1\n' > "$PROJECT_DIR/vendor/portal/tests/$src_f"
+    commit_fixture
+    base_rw="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    git -C "$PROJECT_DIR" rm -qf "vendor/portal/tests/$src_f"
+    mkdir -p "$PROJECT_DIR/third_party/portal/tests"
+    printf 'def test_completely_rewritten_for_%s():\n    x = 42\n    assert x == 42\n' "${dst_f%.py}" > "$PROJECT_DIR/third_party/portal/tests/$dst_f"
+    git -C "$PROJECT_DIR" add "third_party/portal/tests/$dst_f"
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "rewrite $src_f to $dst_f"
+    PATH="$fake_bin:$PATH" run_gate "--range=$base_rw..HEAD" --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'Python (pytest at third_party/portal)'* ]] \
+      || { echo "dual pytest rewrite $src_f -> $dst_f lost: status=$status output=$output"; return 1; }
+  done
+
+  # 3. Repeated /vendor/ segments evaluate the specific Cargo prefix under review (marked excludes, unmarked retains).
+  git -C "$PROJECT_DIR" rm -rfq vendor third_party
+  printf '{"name":"root","workspaces":["third_party/vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/third_party/vendor/portal/.cargo" "$PROJECT_DIR/third_party/vendor/portal/vendor/lib"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/third_party/vendor/portal/package.json"
+  printf '%s\n' '{"name":"lib","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/third_party/vendor/portal/vendor/lib/package.json"
+  # Unmarked control: no Cargo.toml/.cargo/config.toml -> retains vendor/lib in place.
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/vendor/portal/vendor/lib'* ]] \
+    || { echo "unmarked repeated-vendor control lost lib: status=$status output=$output"; return 1; }
+  # Marked with Cargo at third_party/vendor/portal (requires Python 3.11+ tomllib).
+  if python3 -c 'import tomllib' 2>/dev/null; then
+    printf '[package]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/third_party/vendor/portal/Cargo.toml"
+    printf '[source.vendored-sources]\ndirectory = "vendor"\n' > "$PROJECT_DIR/third_party/vendor/portal/.cargo/config.toml"
+    commit_fixture
+    local base_cg
+    base_cg="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    mkdir -p "$PROJECT_DIR/node_modules/lib"
+    git -C "$PROJECT_DIR" mv third_party/vendor/portal/vendor/lib/package.json node_modules/lib/package.json
+    git -C "$PROJECT_DIR" rm -qf third_party/vendor/portal/Cargo.toml third_party/vendor/portal/.cargo/config.toml
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move Cargo vendored dep to node_modules and drop Cargo"
+    PATH="$fake_bin:$PATH" run_gate "--range=$base_cg..HEAD" --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+      || { echo "marked repeated-vendor Cargo move promoted node_modules/lib: status=$status output=$output"; return 1; }
+  fi
+}
+
+@test "R15 F4: outer Cargo source covering inner vendor excludes dep in place and across move while honoring sibling, precedence, and explicit workspace" {
+  if ! python3 -c 'import tomllib' 2>/dev/null; then
+    skip "requires Python 3.11+ tomllib"
+  fi
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local fake_bin="$BATS_TEST_TMPDIR/r15-f4-bin"
+  mkdir -p "$fake_bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/npm"
+  chmod +x "$fake_bin/npm"
+
+  : > "$PROJECT_DIR/package-lock.json"
+  printf '{"name":"root","workspaces":["third_party/vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/third_party/.cargo" "$PROJECT_DIR/third_party/vendor/portal/tests" "$PROJECT_DIR/third_party/vendor/portal/vendor/lib"
+  printf '[package]\nname = "outer"\nversion = "0.1.0"\n' > "$PROJECT_DIR/third_party/Cargo.toml"
+  printf '[source.vendored-sources]\ndirectory = "vendor/portal/vendor"\n' > "$PROJECT_DIR/third_party/.cargo/config.toml"
+  printf '[package]\nname = "portal"\nversion = "0.1.0"\n' > "$PROJECT_DIR/third_party/vendor/portal/Cargo.toml"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/third_party/vendor/portal/package.json"
+  printf '%s\n' '{"name":"lib","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/third_party/vendor/portal/vendor/lib/package.json"
+  printf 'def test_portal():\n    assert True\n' > "$PROJECT_DIR/third_party/vendor/portal/tests/test_app.py"
+  commit_fixture
+
+  # 1. In place: outer Cargo config excludes vendor/lib while retaining portal's crate and ordinary tests.
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Rust (cargo test'*'at third_party/vendor/portal)'* && "$output" == *'Python (pytest)'* && "$output" != *'vendor/lib'* ]] \
+    || { echo "outer Cargo config leaked vendor/lib or dropped portal suites: status=$status output=$output"; return 1; }
+
+  # 2. Move vendor/lib/package.json -> node_modules/lib/package.json and drop Cargo manifests/config:
+  #    stays excluded (ordinary portal test still reported, node_modules/lib absent).
+  local base_outer
+  base_outer="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/node_modules/lib"
+  git -C "$PROJECT_DIR" mv third_party/vendor/portal/vendor/lib/package.json node_modules/lib/package.json
+  git -C "$PROJECT_DIR" rm -qf third_party/Cargo.toml third_party/.cargo/config.toml third_party/vendor/portal/Cargo.toml third_party/vendor/portal/tests/test_app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move outer-Cargo dep to node_modules and drop Cargo"
+  PATH="$fake_bin:$PATH" run_gate "--range=$base_outer..HEAD" --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+    || { echo "outer Cargo move promoted node_modules/lib: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" checkout -q "$base_outer"
+
+  # 3. Sibling-only source ('vendor/other') retains vendor/lib.
+  printf '[source.vendored-sources]\ndirectory = "vendor/other"\n' > "$PROJECT_DIR/third_party/.cargo/config.toml"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/vendor/portal/vendor/lib'* ]] \
+    || { echo "sibling-only outer Cargo source wrongly excluded vendor/lib: status=$status output=$output"; return 1; }
+
+  # 4. Extensionless .cargo/config ('vendor/other') takes precedence over .cargo/config.toml ('vendor/portal/vendor').
+  printf '[source.vendored-sources]\ndirectory = "vendor/portal/vendor"\n' > "$PROJECT_DIR/third_party/.cargo/config.toml"
+  printf '[source.vendored-sources]\ndirectory = "vendor/other"\n' > "$PROJECT_DIR/third_party/.cargo/config"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/vendor/portal/vendor/lib'* ]] \
+    || { echo "extensionless outer .cargo/config precedence failed: status=$status output=$output"; return 1; }
+
+  # 5. Directly declared library workspace retains vendor/lib even when outer .cargo/config.toml covers it.
+  git -C "$PROJECT_DIR" rm -qf third_party/.cargo/config
+  printf '{"name":"root","workspaces":["third_party/vendor/portal","third_party/vendor/portal/vendor/lib"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'third_party/vendor/portal/vendor/lib'* && "$output" == *'Python (pytest)'* ]] \
+    || { echo "explicitly declared lib workspace lost under outer Cargo config: status=$status output=$output"; return 1; }
+}
+
+@test "R16 F4: root Cargo source covering inner vendor excludes dep in place and across R100 and D+A moves while honoring sibling, precedence, unmarked, and explicit lib" {
+  if ! python3 -c 'import tomllib' 2>/dev/null; then
+    skip "requires Python 3.11+ tomllib"
+  fi
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local fake_bin="$BATS_TEST_TMPDIR/r16-f4-bin"
+  mkdir -p "$fake_bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/npm"
+  chmod +x "$fake_bin/npm"
+
+  : > "$PROJECT_DIR/package-lock.json"
+  printf '{"name":"root","workspaces":["vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/.cargo" "$PROJECT_DIR/vendor/portal/vendor/lib"
+  printf '[package]\nname = "root-crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '[source.vendored-sources]\ndirectory = "vendor/portal/vendor"\n' > "$PROJECT_DIR/.cargo/config.toml"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/vendor/portal/package.json"
+  printf '%s\n' '{"name":"lib","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/vendor/portal/vendor/lib/package.json"
+  commit_fixture
+
+  # 1. In place: root Cargo config excludes vendor/portal/vendor/lib while keeping root Rust suite.
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'Rust (cargo test'* && "$output" != *'vendor/lib'* ]] \
+    || { echo "root Cargo config leaked vendor/lib: status=$status output=$output"; return 1; }
+
+  # 2a. R100 move to node_modules/lib/package.json + drop root Cargo manifests/config -> full 0.
+  local base_root
+  base_root="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/node_modules/lib"
+  git -C "$PROJECT_DIR" mv vendor/portal/vendor/lib/package.json node_modules/lib/package.json
+  git -C "$PROJECT_DIR" rm -qf Cargo.toml .cargo/config.toml
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "R100 move root-Cargo dep to node_modules"
+  PATH="$fake_bin:$PATH" run_gate "--range=$base_root..HEAD" --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+    || { echo "root Cargo R100 move promoted node_modules/lib: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" checkout -q "$base_root"
+
+  # 2b. Rewritten D+A move to node_modules/lib/package.json + drop root Cargo manifests/config -> full 0.
+  mkdir -p "$PROJECT_DIR/node_modules/lib"
+  git -C "$PROJECT_DIR" rm -qf vendor/portal/vendor/lib/package.json Cargo.toml .cargo/config.toml
+  printf '%s\n' '{"name":"completely-different-rewritten-pkg","version":"9.9.9","private":true,"scripts":{"test":"vitest run --run"}}' > "$PROJECT_DIR/node_modules/lib/package.json"
+  git -C "$PROJECT_DIR" add -f node_modules/lib/package.json
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "D+A rewrite root-Cargo dep to node_modules"
+  PATH="$fake_bin:$PATH" run_gate "--range=$base_root..HEAD" --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+    || { echo "root Cargo D+A move promoted node_modules/lib: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" checkout -q "$base_root"
+
+  # 3. Sibling-only root Cargo source ('vendor/other') retains vendor/portal/vendor/lib.
+  printf '[source.vendored-sources]\ndirectory = "vendor/other"\n' > "$PROJECT_DIR/.cargo/config.toml"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal/vendor/lib'* ]] \
+    || { echo "sibling-only root Cargo source wrongly excluded vendor/lib: status=$status output=$output"; return 1; }
+
+  # 4. Extensionless root .cargo/config ('vendor/other') takes precedence over .cargo/config.toml ('vendor/portal/vendor').
+  printf '[source.vendored-sources]\ndirectory = "vendor/portal/vendor"\n' > "$PROJECT_DIR/.cargo/config.toml"
+  printf '[source.vendored-sources]\ndirectory = "vendor/other"\n' > "$PROJECT_DIR/.cargo/config"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal/vendor/lib'* ]] \
+    || { echo "extensionless root .cargo/config precedence failed: status=$status output=$output"; return 1; }
+
+  # 5. Directly declared library workspace retains vendor/portal/vendor/lib even under root .cargo/config.toml.
+  git -C "$PROJECT_DIR" rm -qf .cargo/config
+  printf '{"name":"root","workspaces":["vendor/portal","vendor/portal/vendor/lib"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal/vendor/lib'* ]] \
+    || { echo "explicitly declared lib workspace lost under root Cargo config: status=$status output=$output"; return 1; }
+
+  # 6. Unmarked inner tree (no root Cargo config) retains vendor/portal/vendor/lib under portal workspace.
+  git -C "$PROJECT_DIR" rm -qf .cargo/config.toml Cargo.toml
+  printf '{"name":"root","workspaces":["vendor/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'vendor/portal/vendor/lib'* ]] \
+    || { echo "unmarked inner vendor tree lost under portal workspace: status=$status output=$output"; return 1; }
+}
+
+@test "R17 F4: Cargo source at intermediate ancestor between root and vendor excludes dep across moves while honoring sibling, precedence, and explicit lib" {
+  if ! python3 -c 'import tomllib' 2>/dev/null; then
+    skip "requires Python 3.11+ tomllib"
+  fi
+  mkdir -m 700 -p "$HOME/.trellis"
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$HOME/.trellis/config.json")
+  local fake_bin="$BATS_TEST_TMPDIR/r17-f4-bin"
+  mkdir -p "$fake_bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/npm"
+  chmod +x "$fake_bin/npm"
+
+  : > "$PROJECT_DIR/package-lock.json"
+  mkdir -p "$PROJECT_DIR/apps/.cargo" "$PROJECT_DIR/apps/portal/vendor/lib"
+  printf '%s\n' '{"name":"portal"}' > "$PROJECT_DIR/apps/portal/package.json"
+  printf '%s\n' '{"name":"lib","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/apps/portal/vendor/lib/package.json"
+
+  # 1. Intermediate ancestor Cargo at apps/ (directory = "portal/vendor") WITH and WITHOUT workspaces:["apps/portal"]:
+  #    excluded in place and across both R100 and D+A moves to node_modules/lib/package.json.
+  local ws_cfg
+  for ws_cfg in ',"workspaces":["apps/portal"]' ''; do
+    git -C "$PROJECT_DIR" rm -rfq apps/.cargo apps/Cargo.toml apps/portal/.cargo apps/portal/Cargo.toml .cargo Cargo.toml node_modules 2>/dev/null || true
+    mkdir -p "$PROJECT_DIR/apps/.cargo" "$PROJECT_DIR/apps/portal/vendor/lib"
+    printf '{"name":"root"%s,"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' "$ws_cfg" > "$PROJECT_DIR/package.json"
+    printf '[package]\nname = "apps-crate"\nversion = "0.1.0"\n' > "$PROJECT_DIR/apps/Cargo.toml"
+    printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "portal/vendor"\n' > "$PROJECT_DIR/apps/.cargo/config.toml"
+    printf '%s\n' '{"name":"lib","scripts":{"test":"vitest run"}}' > "$PROJECT_DIR/apps/portal/vendor/lib/package.json"
+    commit_fixture
+    PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+    [ "$status" -eq 2 ] && [[ "$output" == *'Rust (cargo test'*'at apps)'* && "$output" != *'vendor/lib'* ]] \
+      || { echo "apps Cargo config leaked vendor/lib ($ws_cfg): status=$status output=$output"; return 1; }
+    local base_mid
+    base_mid="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+    # R100 move
+    mkdir -p "$PROJECT_DIR/node_modules/lib"
+    git -C "$PROJECT_DIR" mv apps/portal/vendor/lib/package.json node_modules/lib/package.json
+    git -C "$PROJECT_DIR" rm -qf apps/Cargo.toml apps/.cargo/config.toml
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "R100 move apps-Cargo dep"
+    PATH="$fake_bin:$PATH" run_gate "--range=$base_mid..HEAD" --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+      || { echo "apps Cargo R100 move promoted node_modules/lib ($ws_cfg): status=$status output=$output"; return 1; }
+    git -C "$PROJECT_DIR" checkout -q "$base_mid"
+    # D+A rewrite move
+    mkdir -p "$PROJECT_DIR/node_modules/lib"
+    git -C "$PROJECT_DIR" rm -qf apps/portal/vendor/lib/package.json apps/Cargo.toml apps/.cargo/config.toml
+    printf '%s\n' '{"name":"rewritten-pkg-diff","version":"8.8.8","private":true,"scripts":{"test":"vitest run --run"}}' > "$PROJECT_DIR/node_modules/lib/package.json"
+    git -C "$PROJECT_DIR" add -f node_modules/lib/package.json
+    git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "D+A move apps-Cargo dep"
+    PATH="$fake_bin:$PATH" run_gate "--range=$base_mid..HEAD" --mode=merge
+    [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+      || { echo "apps Cargo D+A move promoted node_modules/lib ($ws_cfg): status=$status output=$output"; return 1; }
+    git -C "$PROJECT_DIR" checkout -q "$base_mid"
+  done
+
+  # 2. Sibling-only source ('portal/other') retains apps/portal/vendor/lib.
+  printf '{"name":"root","workspaces":["apps/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  printf '[source.vendored-sources]\ndirectory = "portal/other"\n' > "$PROJECT_DIR/apps/.cargo/config.toml"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'apps/portal/vendor/lib'* ]] \
+    || { echo "sibling-only apps Cargo source excluded vendor/lib: status=$status output=$output"; return 1; }
+
+  # 3. Extensionless apps/.cargo/config ('portal/other') takes precedence over apps/.cargo/config.toml ('portal/vendor').
+  printf '[source.vendored-sources]\ndirectory = "portal/vendor"\n' > "$PROJECT_DIR/apps/.cargo/config.toml"
+  printf '[source.vendored-sources]\ndirectory = "portal/other"\n' > "$PROJECT_DIR/apps/.cargo/config"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'apps/portal/vendor/lib'* ]] \
+    || { echo "extensionless apps/.cargo/config precedence failed: status=$status output=$output"; return 1; }
+
+  # 4. Direct leaf membership retains apps/portal/vendor/lib even when apps/.cargo/config.toml covers it.
+  git -C "$PROJECT_DIR" rm -qf apps/.cargo/config
+  printf '{"name":"root","workspaces":["apps/portal","apps/portal/vendor/lib"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  commit_fixture
+  PATH="$fake_bin:$PATH" run_gate --range=HEAD~1..HEAD --mode=merge
+  [ "$status" -eq 2 ] && [[ "$output" == *'apps/portal/vendor/lib'* ]] \
+    || { echo "explicit leaf workspace lost under apps Cargo config: status=$status output=$output"; return 1; }
+
+  # 5. Root Cargo ('apps/portal/vendor') and local portal Cargo ('vendor') both exclude across move.
+  git -C "$PROJECT_DIR" rm -qf apps/Cargo.toml apps/.cargo/config.toml
+  printf '{"name":"root","workspaces":["apps/portal"],"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  mkdir -p "$PROJECT_DIR/.cargo"
+  printf '[package]\nname = "root-c"\nversion = "0.1.0"\n' > "$PROJECT_DIR/Cargo.toml"
+  printf '[source.vendored-sources]\ndirectory = "apps/portal/vendor"\n' > "$PROJECT_DIR/.cargo/config.toml"
+  commit_fixture
+  local base_r
+  base_r="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/node_modules/lib"
+  git -C "$PROJECT_DIR" mv apps/portal/vendor/lib/package.json node_modules/lib/package.json
+  git -C "$PROJECT_DIR" rm -qf Cargo.toml .cargo/config.toml
+  printf 'root-move\n' > "$PROJECT_DIR/marker.txt"
+  git -C "$PROJECT_DIR" add marker.txt
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move root apps/portal/vendor dep"
+  PATH="$fake_bin:$PATH" run_gate "--range=$base_r..HEAD" --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+    || { echo "root Cargo apps/portal/vendor move promoted node_modules/lib: status=$status output=$output"; return 1; }
+  git -C "$PROJECT_DIR" checkout -q "$base_r"
+  git -C "$PROJECT_DIR" rm -qf Cargo.toml .cargo/config.toml
+  mkdir -p "$PROJECT_DIR/apps/portal/.cargo"
+  printf '[package]\nname = "portal-c"\nversion = "0.1.0"\n' > "$PROJECT_DIR/apps/portal/Cargo.toml"
+  printf '[source.vendored-sources]\ndirectory = "vendor"\n' > "$PROJECT_DIR/apps/portal/.cargo/config.toml"
+  commit_fixture
+  local base_p
+  base_p="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$PROJECT_DIR/node_modules/lib"
+  git -C "$PROJECT_DIR" mv apps/portal/vendor/lib/package.json node_modules/lib/package.json
+  git -C "$PROJECT_DIR" rm -qf apps/portal/Cargo.toml apps/portal/.cargo/config.toml
+  printf 'portal-move\n' > "$PROJECT_DIR/marker.txt"
+  git -C "$PROJECT_DIR" add marker.txt
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "move portal local vendor dep"
+  PATH="$fake_bin:$PATH" run_gate "--range=$base_p..HEAD" --mode=merge
+  [ "$status" -eq 0 ] && [[ "$output" == *'Tests: full'* && "$output" != *'node_modules/lib'* ]] \
+    || { echo "portal Cargo vendor move promoted node_modules/lib: status=$status output=$output"; return 1; }
+}
+
+@test "F10: partial PROCESS_GATE_FAST_* overrides preserve autodetection for the other stages" {
+  local pm_bin="$BATS_TEST_TMPDIR/f10-bin"
+  local pm_log="$BATS_TEST_TMPDIR/f10.log"
+  mkdir -p "$pm_bin" "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$pm_bin/pnpm" <<EOF
+#!/usr/bin/env bash
+printf 'pnpm %s\n' "\$*" >> "$pm_log"
+exit 0
+EOF
+  chmod +x "$pm_bin/pnpm"
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  printf 'export const a = 1;\n' > "$PROJECT_DIR/index.ts"
+
+  # Case 1: only PROCESS_GATE_FAST_LINT_CMD declared.
+  printf 'PROCESS_GATE_FAST_LINT_CMD="echo fast-lint >> %s"\n' "$pm_log" \
+    > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  commit_fixture
+  local b1
+  b1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 2;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  : > "$pm_log"
+  PATH="$pm_bin:$PATH" run_gate --mode=push --fast-push "--split-base=$b1" "--policy-rev=$b1" "--range=$b1..HEAD"
+  [ "$status" -eq 0 ] || { echo "fast-lint only failed: $output"; return 1; }
+  grep -qx 'pnpm run typecheck' "$pm_log" || { cat "$pm_log"; return 1; }
+  grep -qx 'fast-lint' "$pm_log" || { cat "$pm_log"; return 1; }
+  grep -qx 'pnpm run test' "$pm_log" || { cat "$pm_log"; return 1; }
+
+  # Case 2: only PROCESS_GATE_FAST_TEST_CMD declared.
+  printf 'PROCESS_GATE_FAST_TEST_CMD="echo fast-test >> %s"\n' "$pm_log" \
+    > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  commit_fixture
+  local b2
+  b2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 3;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  : > "$pm_log"
+  PATH="$pm_bin:$PATH" run_gate --mode=push --fast-push "--split-base=$b2" "--policy-rev=$b2" "--range=$b2..HEAD"
+  [ "$status" -eq 0 ] || { echo "fast-test only failed: $output"; return 1; }
+  grep -qx 'pnpm run typecheck' "$pm_log" || { cat "$pm_log"; return 1; }
+  grep -qx 'pnpm run lint' "$pm_log" || { cat "$pm_log"; return 1; }
+  grep -qx 'fast-test' "$pm_log" || { cat "$pm_log"; return 1; }
+
+  # Case 3: only PROCESS_GATE_FAST_TYPECHECK_CMD declared.
+  printf 'PROCESS_GATE_FAST_TYPECHECK_CMD="echo fast-tc >> %s"\n' "$pm_log" \
+    > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  commit_fixture
+  local b3
+  b3="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 4;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  : > "$pm_log"
+  PATH="$pm_bin:$PATH" run_gate --mode=push --fast-push "--split-base=$b3" "--policy-rev=$b3" "--range=$b3..HEAD"
+  [ "$status" -eq 0 ] || { echo "fast-tc only failed: $output"; return 1; }
+  grep -qx 'fast-tc' "$pm_log" || { cat "$pm_log"; return 1; }
+  grep -qx 'pnpm run lint' "$pm_log" || { cat "$pm_log"; return 1; }
+  grep -qx 'pnpm run test' "$pm_log" || { cat "$pm_log"; return 1; }
+}
+
+@test "R3 F10: missing pnpm warns only for stages requiring it and executes runnable fast-override stages" {
+  local no_pm_bin="$BATS_TEST_TMPDIR/r3-f10-nopm"
+  local pm_log="$BATS_TEST_TMPDIR/r3-f10-ct.log"
+  mkdir -p "$no_pm_bin" "$PROJECT_DIR/.claude/skills/process-gate-local"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false printf echo getconf; do
+    src="$(command -v "$cmd" 2>/dev/null || true)"
+    [ -n "$src" ] && ln -sf "$src" "$no_pm_bin/$cmd"
+  done
+  [ ! -e "$no_pm_bin/pnpm" ]
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  printf 'export const a = 1;\n' > "$PROJECT_DIR/index.ts"
+
+  # 1. All three fast overrides supplied and passing: rc 0, all run, no missing-PM warning.
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<CFG
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_FAST_TYPECHECK_CMD="echo fast-tc >> '$pm_log'"
+PROCESS_GATE_FAST_LINT_CMD="echo fast-lint >> '$pm_log'"
+PROCESS_GATE_FAST_TEST_CMD="echo fast-test >> '$pm_log'"
+CFG
+  commit_fixture
+  local b1
+  b1="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 2;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  : > "$pm_log"
+  PATH="$no_pm_bin" run_gate --mode=push --fast-push "--split-base=$b1" "--policy-rev=$b1" "--range=$b1..HEAD"
+  [ "$status" -eq 0 ] || { echo "all-three fast overrides failed without pnpm: $output"; return 1; }
+  grep -qx 'fast-tc' "$pm_log" && grep -qx 'fast-lint' "$pm_log" && grep -qx 'fast-test' "$pm_log" || { cat "$pm_log"; return 1; }
+  [[ "$output" != *"package manager 'pnpm' not on PATH"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; return 1; }
+
+  # 2. Partial override (typecheck + test supplied, lint unset): typecheck and test run,
+  #    only lint warns about missing pnpm.
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<CFG
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_FAST_TYPECHECK_CMD="echo fast-tc-2 >> '$pm_log'"
+PROCESS_GATE_FAST_TEST_CMD="echo fast-test-2 >> '$pm_log'"
+CFG
+  commit_fixture
+  local b2
+  b2="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export const a = 3;\n' > "$PROJECT_DIR/index.ts"
+  commit_fixture
+  : > "$pm_log"
+  PATH="$no_pm_bin" run_gate --mode=push --fast-push "--split-base=$b2" "--policy-rev=$b2" "--range=$b2..HEAD"
+  [ "$status" -eq 2 ] || { echo "expected rc 2 for partial missing-PM lint, got $status: $output"; return 1; }
+  grep -qx 'fast-tc-2' "$pm_log" && grep -qx 'fast-test-2' "$pm_log" || { cat "$pm_log"; return 1; }
+  [[ "$output" == *"lint: package manager 'pnpm' not on PATH"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *"typecheck: package manager 'pnpm' not on PATH"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *"tests: package manager 'pnpm' not on PATH"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "$output"; return 1; }
+}
+
+@test "F11: affected-test derivation enforces clean tree, exact HEAD, tracked commit tests, and config fallback" {
+  local shim="$BATS_TEST_TMPDIR/f11-bin"
+  local go_log="$BATS_TEST_TMPDIR/f11-go.log"
+  local js_log="$BATS_TEST_TMPDIR/f11-js.log"
+  mkdir -p "$shim"
+  cat > "$shim/go" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$go_log"
+exit 0
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$shim/golangci-lint"
+  cat > "$shim/pnpm" <<EOF
+#!/usr/bin/env bash
+printf 'pnpm %s\n' "\$*" >> "$js_log"
+exit 0
+EOF
+  chmod +x "$shim/go" "$shim/golangci-lint" "$shim/pnpm"
+
+  # 1. Go repo: untracked *_test.go in worktree must NOT trigger narrowing.
+  mkdir -p "$PROJECT_DIR/pkg/a" "$PROJECT_DIR/pkg/notest"
+  printf 'module example.com/f11\n\ngo 1.22\n' > "$PROJECT_DIR/go.mod"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a.go"
+  printf 'package a\n' > "$PROJECT_DIR/pkg/a/a_test.go"
+  printf 'package notest\n' > "$PROJECT_DIR/pkg/notest/x.go"
+  commit_fixture
+  local b0
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  printf 'package notest\n// edit\n' > "$PROJECT_DIR/pkg/notest/x.go"
+  commit_fixture
+  local h_notest
+  h_notest="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  # Drop an untracked test file in worktree.
+  printf 'package notest\n' > "$PROJECT_DIR/pkg/notest/untracked_test.go"
+  : > "$go_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b0" "--policy-rev=$b0" "--range=$b0..$h_notest"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'test ./...' "$go_log" || { echo "untracked test narrowed Go suite! $(cat "$go_log")"; return 1; }
+  rm -f "$PROJECT_DIR/pkg/notest/untracked_test.go"
+
+  # 2. Dirty tracked tree must fall back to full tests even when pkg/a has tracked a_test.go.
+  git -C "$PROJECT_DIR" checkout -q "$b0"
+  printf 'package a\n// edit\n' > "$PROJECT_DIR/pkg/a/a.go"
+  commit_fixture
+  local h_a
+  h_a="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'package a\n// dirty\n' > "$PROJECT_DIR/pkg/a/a.go"
+  : > "$go_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b0" "--policy-rev=$b0" "--range=$b0..$h_a"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'test ./...' "$go_log" || { echo "dirty worktree still narrowed! $(cat "$go_log")"; return 1; }
+  git -C "$PROJECT_DIR" checkout -q -- pkg/a/a.go
+
+  # 3. Pushing another ref when checkout HEAD differs must fall back to full tests.
+  git -C "$PROJECT_DIR" checkout -q "$b0"
+  : > "$go_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b0" "--policy-rev=$b0" "--range=$b0..$h_a"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'test ./...' "$go_log" || { echo "mismatched HEAD still narrowed! $(cat "$go_log")"; return 1; }
+
+  # 4. Changed vite.config.ts with matching vite.config.test.ts MUST fall back to full JS suite.
+  git -C "$PROJECT_DIR" rm -qr go.mod pkg
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  cat > "$PROJECT_DIR/node_modules/.bin/vitest" <<EOF
+#!/usr/bin/env bash
+printf 'vitest %s\n' "\$*" >> "$js_log"
+exit 0
+EOF
+  chmod +x "$PROJECT_DIR/node_modules/.bin/vitest"
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  printf 'export default {};\n' > "$PROJECT_DIR/vite.config.ts"
+  printf 'test("cfg", () => {});\n' > "$PROJECT_DIR/vite.config.test.ts"
+  commit_fixture
+  local b_js
+  b_js="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'export default { base: "/" };\n' > "$PROJECT_DIR/vite.config.ts"
+  commit_fixture
+  local h_js
+  h_js="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  : > "$js_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b_js" "--policy-rev=$b_js" "--range=$b_js..$h_js"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'pnpm run test' "$js_log" || { echo "vite.config.ts narrowed instead of full! $(cat "$js_log")"; return 1; }
+  ! grep -q '^vitest ' "$js_log" || { cat "$js_log"; return 1; }
+}
+
+@test "R3 F11: vitest.workspace.* and vitest.projects.* changes force full suite despite matching test files" {
+  local shim="$BATS_TEST_TMPDIR/r3-f11-bin"
+  local js_log="$BATS_TEST_TMPDIR/r3-f11-js.log"
+  mkdir -p "$shim" "$PROJECT_DIR/node_modules/.bin" "$PROJECT_DIR/.claude/skills/process-gate-local"
+  cat > "$shim/pnpm" <<EOF
+#!/usr/bin/env bash
+printf 'pnpm %s\n' "\$*" >> "$js_log"
+exit 0
+EOF
+  cat > "$PROJECT_DIR/node_modules/.bin/vitest" <<EOF
+#!/usr/bin/env bash
+printf 'vitest %s\n' "\$*" >> "$js_log"
+exit 0
+EOF
+  chmod +x "$shim/pnpm" "$PROJECT_DIR/node_modules/.bin/vitest"
+  : > "$PROJECT_DIR/pnpm-lock.yaml"
+  printf '%s\n' '{"scripts":{"typecheck":"tsc","lint":"eslint","test":"vitest run"}}' > "$PROJECT_DIR/package.json"
+  printf 'PROCESS_GATE_SPLIT=1\n' > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  printf 'export default ["packages/a"];\n' > "$PROJECT_DIR/vitest.workspace.ts"
+  printf 'test("ws", () => {});\n' > "$PROJECT_DIR/vitest.workspace.test.ts"
+  printf 'export default ["packages/a"];\n' > "$PROJECT_DIR/vitest.projects.ts"
+  printf 'test("proj", () => {});\n' > "$PROJECT_DIR/vitest.projects.test.ts"
+  printf 'export const v = 1;\n' > "$PROJECT_DIR/app.ts"
+  printf 'test("app", () => {});\n' > "$PROJECT_DIR/app.test.ts"
+  commit_fixture
+  local b0
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # 1. Editing vitest.workspace.ts with matching vitest.workspace.test.ts + app.test.ts MUST run full suite.
+  printf 'export default ["packages/*"];\n' > "$PROJECT_DIR/vitest.workspace.ts"
+  commit_fixture
+  local h_ws
+  h_ws="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  : > "$js_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b0" "--policy-rev=$b0" "--range=$b0..$h_ws"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "expected Tests: full for vitest.workspace.ts change: $output"; return 1; }
+  grep -qx 'pnpm run test' "$js_log" || { echo "vitest.workspace.ts narrowed instead of full! $(cat "$js_log")"; return 1; }
+  ! grep -q '^vitest ' "$js_log" || { cat "$js_log"; return 1; }
+
+  # 2. Editing vitest.projects.ts with matching vitest.projects.test.ts + app.test.ts MUST run full suite.
+  git -C "$PROJECT_DIR" checkout -q "$b0"
+  printf 'export default ["packages/*"];\n' > "$PROJECT_DIR/vitest.projects.ts"
+  commit_fixture
+  local h_proj
+  h_proj="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  : > "$js_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b0" "--policy-rev=$b0" "--range=$b0..$h_proj"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "expected Tests: full for vitest.projects.ts change: $output"; return 1; }
+  grep -qx 'pnpm run test' "$js_log" || { echo "vitest.projects.ts narrowed instead of full! $(cat "$js_log")"; return 1; }
+  ! grep -q '^vitest ' "$js_log" || { cat "$js_log"; return 1; }
+
+  # 3. Positive control: editing ordinary app.ts narrows to app.test.ts (affected).
+  git -C "$PROJECT_DIR" checkout -q "$b0"
+  printf 'export const v = 2;\n' > "$PROJECT_DIR/app.ts"
+  commit_fixture
+  local h_app
+  h_app="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  : > "$js_log"
+  PATH="$shim:$PATH" run_gate --mode=push --fast-push "--split-base=$b0" "--policy-rev=$b0" "--range=$b0..$h_app"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'Tests: affected (fast-push)'* ]] || { echo "expected affected for app.ts change: $output"; return 1; }
+  grep -qx 'vitest run app.test.ts' "$js_log" || { cat "$js_log"; return 1; }
+}
+
 @test "handoff partial: unreadable nested JavaScript suite inventory cannot qualify as full" {
   seed_autodetect_javascript
   mkdir -p "$PROJECT_DIR/frontend"
@@ -1043,22 +2932,17 @@ JSON
   # with the bare assignment (no per-target grep). Anchored on the cmd-var name so
   # only these three lines are rewritten.
   sed -E \
-    -e 's/^[[:space:]]*if grep -qE .\^vet:.[[:space:]]+Makefile 2>\/dev\/null; then (PROCESS_GATE_TYPECHECK_CMD="\$\{PROCESS_GATE_TYPECHECK_CMD:-make vet\}"); fi[[:space:]]*$/      \1/' \
-    -e 's/^[[:space:]]*if grep -qE .\^lint:.[[:space:]]+Makefile 2>\/dev\/null; then (PROCESS_GATE_LINT_CMD="\$\{PROCESS_GATE_LINT_CMD:-make lint\}"); fi[[:space:]]*$/      \1/' \
-    -e 's/^[[:space:]]*if grep -qE .\^test:.[[:space:]]+Makefile 2>\/dev\/null; then (PROCESS_GATE_TEST_CMD="\$\{PROCESS_GATE_TEST_CMD:-make test\}"); fi[[:space:]]*$/      \1/' \
+    -e 's/^([[:space:]]*if )grep -qE .\^vet:.[[:space:]]+Makefile 2>\/dev\/null && /\1/' \
+    -e 's/^([[:space:]]*if )grep -qE .\^lint:.[[:space:]]+Makefile 2>\/dev\/null && /\1/' \
+    -e 's/^([[:space:]]*if )grep -qE .\^test:.[[:space:]]+Makefile 2>\/dev\/null && /\1/' \
     "$skill_dir/scripts/check-tests.sh" > "$tree/scripts/check-tests.sh"
   chmod +x "$tree/scripts/check-tests.sh"
 
   # Confirm the reconstruction actually removed the per-target guards (else the
-  # RED below would be a false negative against an un-rewritten copy). Use
-  # fixed-string greps (-F): the assignment text contains ${...} which a BRE
-  # would mis-parse as an interval/bracket and fail to match the literal line.
-  # Counted, not `! grep -qF`: a leading `!` never trips `set -e`, so the bare
-  # form could not have caught an un-rewritten copy — the exact false negative
-  # this precondition exists to rule out.
+  # RED below would be a false negative against an un-rewritten copy).
   [ "$(grep -cF "if grep -qE '^vet:'" "$tree/scripts/check-tests.sh")" -eq 0 ] ||
     { grep -nF "if grep -qE '^vet:'" "$tree/scripts/check-tests.sh"; false; }
-  grep -qF 'PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-make vet}"' "$tree/scripts/check-tests.sh"
+  grep -qF 'PROCESS_GATE_TYPECHECK_CMD="make vet"' "$tree/scripts/check-tests.sh"
   # The reconstructed script must still parse.
   bash -n "$tree/scripts/check-tests.sh"
 
@@ -1928,6 +3812,24 @@ SH
   run_gate
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"exited 3"* && "$output" == *"<a b><c>"* && "$output" == *"slot=0"* ]] || { echo "heavy: $output"; false; }
+}
+
+@test "H8 (F7): heavy launcher that acknowledges protocol but drops workload fails closed" {
+  heavy_gate_setup 1 2
+  export PROCESS_GATE_TEST_CMD="touch '$HEAVY_SANDBOX/workload-ran'" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true
+  cat > "$PROCESS_GATE_HEAVY_LAUNCHER" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = heavy ] && [ "\${2:-}" = --check ]; then
+  printf 'trellis heavy: ok (heavy_slots=1, heavy_light_slots=4, process_gate_slots=2, process_gate_protocol=2, slots in %s)\n' "$TRELLIS_HEAVY_DIR"
+  exit 0
+fi
+exit 0
+SH
+  chmod +x "$PROCESS_GATE_HEAVY_LAUNCHER"
+  run_gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"Tests: not run"* ]] || { echo "$output"; false; }
+  [ ! -e "$HEAVY_SANDBOX/workload-ran" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -2843,4 +4745,510 @@ SH
   rm -f "$bat_mark"
   gate_config_only_push=1 run_gate "--range=$base..$base" --mode=push
   [ "$status" -eq 1 ] && [ -f "$bat_mark" ] || { echo "empty range or env var skipped battery: $output"; false; }
+}
+
+@test "R1 H3: clean-head deferral survives a later dirty Stop and transfers to committed dirty work" {
+  local trellis_root stop_claude stop_codex head_a head_b head_doc tb="$BATS_TEST_TMPDIR/tb"
+  trellis_root="$(cd "$PROJECT_DIR" && cd "$(dirname "$SCRIPT")/../../../.." && pwd -P)"
+  stop_claude="$trellis_root/core-rules/hooks/stop-verify.sh"
+  stop_codex="$trellis_root/core-rules/codex/hooks/stop-verify.sh"
+  mkdir -p "$tb" "$BATS_TEST_TMPDIR/th"
+  chmod 700 "$BATS_TEST_TMPDIR/th"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false; do
+    src="$(command -v "$cmd" 2>/dev/null)" || continue
+    ln -sf "$src" "$tb/$cmd"
+  done
+
+  printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
+  printf 'def test_ok():\n    assert True\n' > "$PROJECT_DIR/test_ok.py"
+  git -C "$PROJECT_DIR" add pytest.ini test_ok.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "add pytest suite"
+  head_a="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # 1. Clean Stop on A defers pytest.
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$stop_claude" <<< '{"session_id":"h3-a"}'
+  [ "$status" -eq 0 ] || { echo "stop1 clean A: $output"; false; }
+  jq -e --arg h "$head_a" '.unverified == "deferred to the push gate" and .tree_clean == true and .head == $h and (.deferred | index("pytest") != null)' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
+
+  # 2. Edit a Python file (dirty A) and run Stop again (Codex) -> last-verified.json becomes dirty.
+  printf '\ndef test_more():\n    assert True\n' >> "$PROJECT_DIR/test_ok.py"
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CODEX_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/th" bash "$stop_codex" <<< '{"session_id":"h3-dirty"}'
+  [ "$status" -eq 0 ] || { echo "stop2 dirty A: $output"; false; }
+  jq -e --arg h "$head_a" '.unverified == "deferred to the push gate" and .tree_clean == false and .head == $h' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
+
+  # 3. Pushing A (even though latest last-verified.json is dirty) MUST still enforce A's clean-head obligation.
+  PATH="$tb" run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "push A skipped deferral guard after dirty Stop: status=$status output=$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] || { echo "push A missing stop deferral: $output"; false; }
+
+  # 4. Commit the dirty Python edit as B and push B WITHOUT another Stop:
+  # validated transfer from dirty A -> descendant B must still enforce pytest.
+  git -C "$PROJECT_DIR" add test_ok.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "commit dirty python"
+  head_b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  PATH="$tb" run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] || { echo "push B skipped deferral guard after committing dirty work: status=$status output=$output"; false; }
+  [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] || { echo "push B missing stop deferral: $output"; false; }
+
+  # When the push gate actually runs and passes tests, pushing B is admitted.
+  PATH="$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 0 ] || { echo "push B with passing tests refused: status=$status output=$output"; false; }
+  [[ "$output" != *'stop deferral'* ]] || { echo "$output"; false; }
+
+  # 5. If dirty work is discarded and only docs are committed on a descendant, dirty deferral does not falsely transfer.
+  git -C "$PROJECT_DIR" checkout -q "$head_a"
+  printf 'doc only\n' > "$PROJECT_DIR/NOTES.md"
+  git -C "$PROJECT_DIR" add NOTES.md
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "docs only commit"
+  head_doc="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  PATH="$tb" run_gate --range="$head_a..$head_doc" --mode=push
+  [[ "$output" != *'stop deferral'* ]] || { echo "docs-only descendant falsely inherited dirty deferral: $output"; false; }
+}
+
+@test "R1 H4: push gate fails closed on a deferred record missing head and names (python3 and jq fallback)" {
+  local head no_py="$BATS_TEST_TMPDIR/h4-no-py" dir="$PROJECT_DIR/.git/trellis-local"
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  mkdir -p "$dir" "$no_py" && chmod 700 "$dir"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+  jq -nc --arg fp "$head 0000000000000000000000000000000000000000000000000000000000000000" \
+    '{schema_version: 1, tree_fingerprint: $fp, unverified: "deferred to the push gate"}' > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+
+  run_gate
+  [ "$status" -eq 1 ] || { echo "python3 path ignored missing-head deferred record: status=$status output=$output"; false; }
+  [[ "$output" == *'checks (malformed deferred record)'* ]] || { echo "python3 path output: $output"; false; }
+
+  PATH="$no_py:$PATH" run_gate
+  [ "$status" -eq 1 ] || { echo "jq fallback ignored missing-head deferred record: status=$status output=$output"; false; }
+  [[ "$output" == *'checks (malformed deferred record)'* ]] || { echo "jq fallback output: $output"; false; }
+}
+
+@test "R2 H3 companion: clean escape survives later dirty deferral and ordinary deferral until exact head verified (python3 and jq)" {
+  local head no_py="$BATS_TEST_TMPDIR/r2-esc-no-py" trellis_root stop_claude head_a
+  trellis_root="$(cd "$PROJECT_DIR" && cd "$(dirname "$SCRIPT")/../../../.." && pwd -P)"
+  stop_claude="$trellis_root/core-rules/hooks/stop-verify.sh"
+  mkdir -p "$no_py"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+
+  head_a="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  local fp
+  fp="$(bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_tree_fingerprint "$2" ""' _ "$trellis_root" "$PROJECT_DIR")"
+
+  # 1. Clean escape on A writes escaped-heads/A.json and last-verified.json.
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write_escaped "$2" "$3" claude "" true "typecheck (tsc): failed"' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp"
+
+  # 2. Later dirty deferral on A replaces last-verified.json.
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write_deferred "$2" "$3" claude "" false pytest' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp"
+
+  # 3. Pushing A MUST still be refused by the stop escape guard (both python3 and jq).
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "python3 path allowed push A after escape -> dirty deferral: status=$status output=$output"; false; }
+  [[ "$output" == *'tests: stop escape:'* ]] || { echo "python3 path missing stop escape: $output"; false; }
+
+  PATH="$no_py:$PATH" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] || { echo "jq path allowed push A after escape -> dirty deferral: status=$status output=$output"; false; }
+  [[ "$output" == *'tests: stop escape:'* ]] || { echo "jq path missing stop escape: $output"; false; }
+
+  # 4. Ordinary clean deferral on A STILL preserves the stronger escape refusal.
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write_deferred "$2" "$3" claude "" true pytest' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'* ]] \
+    || { echo "ordinary clean deferral weakened escape refusal: status=$status output=$output"; false; }
+
+  # 5. Clean verification of exact head A clears escaped-heads/A.json and admits push.
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write "$2" "$3" claude 1 "" "k" "ruff" && _se_deferred_head_clear "$2" "$4" ""' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp" "$head_a"
+  PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] \
+    || { echo "clean verification did not clear escape: status=$status output=$output"; false; }
+}
+
+@test "R2 H3: unrelated dirty document does not hide committed code deferral on B or on a docs-only descendant C" {
+  local trellis_root stop_claude head_a head_b head_c tb="$BATS_TEST_TMPDIR/r2-h3-tb" no_py="$BATS_TEST_TMPDIR/r2-h3-no-py"
+  trellis_root="$(cd "$PROJECT_DIR" && cd "$(dirname "$SCRIPT")/../../../.." && pwd -P)"
+  stop_claude="$trellis_root/core-rules/hooks/stop-verify.sh"
+  mkdir -p "$tb" "$no_py" "$BATS_TEST_TMPDIR/r2-h3-th"
+  chmod 700 "$BATS_TEST_TMPDIR/r2-h3-th"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false; do
+    src="$(command -v "$cmd" 2>/dev/null)" || continue
+    ln -sf "$src" "$tb/$cmd"
+  done
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+
+  # 1. Seed verified Stop on A.
+  printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
+  printf 'x = 1\n' > "$PROJECT_DIR/app.py"
+  git -C "$PROJECT_DIR" add pytest.ini app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "base A"
+  head_a="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  local fp_a
+  fp_a="$(bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_tree_fingerprint "$2" ""' _ "$trellis_root" "$PROJECT_DIR")"
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write "$2" "$3" claude 1 "" "k" "ruff"' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp_a"
+
+  # 2. Commit a Python change as B, and leave only notes.md dirty.
+  printf 'x = 2\n' > "$PROJECT_DIR/app.py"
+  git -C "$PROJECT_DIR" add app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "python change B"
+  head_b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'wip doc\n' > "$PROJECT_DIR/notes.md"
+
+  # 3. Stop on B + dirty notes.md defers pytest.
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r2-h3-th" bash "$stop_claude" <<< '{"session_id":"r2-h3-b"}'
+  [ "$status" -eq 0 ] || { echo "stop on B + dirty notes.md failed: $output"; false; }
+  [ -f "$PROJECT_DIR/.git/trellis-local/deferred-heads/$head_b.json" ] \
+    || { echo "missing per-head obligation for committed code B despite dirty notes.md"; false; }
+  jq -e --arg h "$head_b" '.tree_clean == false and .head == $h' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "expected dirty last-verified.json for later transfer: $(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json")"; false; }
+
+  # 4. Pushing B immediately MUST enforce pytest (python3 and jq).
+  PATH="$tb" run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] \
+    || { echo "push B (python3) missed pytest deferral: status=$status output=$output"; false; }
+  PATH="$no_py:$tb" run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] \
+    || { echo "push B (jq) missed pytest deferral: status=$status output=$output"; false; }
+
+  # 5. Commit notes.md as docs-only descendant C and push A..C MUST still enforce pytest (python3 and jq).
+  git -C "$PROJECT_DIR" add notes.md
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "docs descendant C"
+  head_c="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  PATH="$tb" run_gate --range="$head_a..$head_c" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] \
+    || { echo "push A..C (python3) missed B's pytest deferral: status=$status output=$output"; false; }
+  PATH="$no_py:$tb" run_gate --range="$head_a..$head_c" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] \
+    || { echo "push A..C (jq) missed B's pytest deferral: status=$status output=$output"; false; }
+}
+
+@test "R2 H3: ancestry and git-dir lookup failures fail closed while unrelated histories do not inherit (python3 and jq)" {
+  local head no_py="$BATS_TEST_TMPDIR/r2-anc-no-py" fail_git="$BATS_TEST_TMPDIR/r2-anc-fail-git"
+  local dir="$PROJECT_DIR/.git/trellis-local" real_git
+  real_git="$(command -v git)"
+  mkdir -p "$dir" "$no_py" "$fail_git" && chmod 700 "$dir"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+
+  head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # 1. Valid dirty record whose 40-hex base object is unavailable (shallow clone / missing commit):
+  # both python3 and jq readers MUST fail closed (require re-verification), NOT exit 3 / no obligation.
+  local missing_sha="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+  jq -nc --arg h "$missing_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-15T00:00:00Z",
+     unverified:"deferred to the push gate",deferred:["pytest"],tree_clean:false}' > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+
+  run_gate
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'* ]] \
+    || { echo "python3 path discarded transfer on unavailable 40-hex base: status=$status output=$output"; false; }
+  PATH="$no_py:$PATH" run_gate
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'* ]] \
+    || { echo "jq path discarded transfer on unavailable 40-hex base: status=$status output=$output"; false; }
+
+  # 2. Injected operational failure in git merge-base (exit 128) MUST fail closed in both readers.
+  # First create a genuine unrelated (orphan) commit so we test both:
+  # - unrelated commit with normal git -> rc=1 -> proven non-ancestor -> NO deferral!
+  # - same commit with injected merge-base rc=128 -> operational error -> FAIL CLOSED!
+  git -C "$PROJECT_DIR" checkout -q --orphan r2-unrelated
+  git -C "$PROJECT_DIR" rm -rfq . >/dev/null 2>&1 || true
+  printf 'other\n' > "$PROJECT_DIR/other.txt"
+  git -C "$PROJECT_DIR" add other.txt
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "unrelated"
+  local unrelated_sha
+  unrelated_sha="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" checkout -q "$head"
+
+  jq -nc --arg h "$unrelated_sha" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-15T00:00:00Z",
+     unverified:"deferred to the push gate",deferred:["pytest"],tree_clean:false}' > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+
+  run_gate
+  [[ "$output" != *'tests: stop deferral:'* ]] \
+    || { echo "python3 path falsely inherited unrelated history: $output"; false; }
+  PATH="$no_py:$PATH" run_gate
+  [[ "$output" != *'tests: stop deferral:'* ]] \
+    || { echo "jq path falsely inherited unrelated history: $output"; false; }
+
+  # Inject git merge-base exit 128 via wrapper:
+  cat > "$fail_git/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" merge-base --is-ancestor "*) exit 128 ;;
+esac
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$fail_git/git"
+
+  PATH="$fail_git:$PATH" run_gate
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'* ]] \
+    || { echo "python3 path ignored injected merge-base failure: status=$status output=$output"; false; }
+  PATH="$fail_git:$no_py:$PATH" run_gate
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'* ]] \
+    || { echo "jq path ignored injected merge-base failure: status=$status output=$output"; false; }
+
+  # 3. Injected git rev-parse --git-dir failure MUST fail closed rather than returning absence.
+  cat > "$fail_git/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" --git-dir"*) exit 128 ;;
+esac
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$fail_git/git"
+  run bash -c '
+    set -u
+    PROJECT_DIR="$2"
+    eval "$(sed -n "/^pg_stop_deferred_names()/,/^}/p" "$1")"
+    PATH="$3:$PATH" pg_stop_deferred_names "$4"
+  ' _ "$SCRIPT" "$PROJECT_DIR" "$fail_git" "$head"
+  [ "$status" -eq 0 ] && [[ "$output" == *'unreadable'* ]] \
+    || { echo "pg_stop_deferred_names mapped git-dir failure to absence: status=$status output=$output"; false; }
+}
+
+@test "R3 F5: dirty doc with committed code escape refuses push B in python3 and jq until clean verification of B" {
+  local trellis_root stop_claude head_a head_b tb="$BATS_TEST_TMPDIR/r3-f5-tb" no_py="$BATS_TEST_TMPDIR/r3-f5-no-py"
+  trellis_root="$(cd "$PROJECT_DIR" && cd "$(dirname "$SCRIPT")/../../../.." && pwd -P)"
+  stop_claude="$trellis_root/core-rules/hooks/stop-verify.sh"
+  mkdir -p "$tb" "$no_py" "$BATS_TEST_TMPDIR/r3-f5-th"
+  chmod 700 "$BATS_TEST_TMPDIR/r3-f5-th"
+  local cmd src
+  for cmd in bash sh env python3 git jq perl awk sed tr grep sort uniq cut head tail cat rm mv cp mkdir mktemp chmod cksum date uname shasum sha256sum wc od id stat realpath dirname basename find xargs true false; do
+    src="$(command -v "$cmd" 2>/dev/null)" || continue
+    ln -sf "$src" "$tb/$cmd"
+  done
+  cat > "$tb/mypy" <<EOF
+#!/usr/bin/env bash
+if [ -f "$BATS_TEST_TMPDIR/r3-f5-mypy-fail" ]; then
+  echo "app.py:1: error: bad type"
+  exit 1
+fi
+exit 0
+EOF
+  chmod +x "$tb/mypy"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+
+  # 1. Seed verified commit A.
+  printf '[mypy]\n' > "$PROJECT_DIR/mypy.ini"
+  printf 'x: int = 1\n' > "$PROJECT_DIR/app.py"
+  git -C "$PROJECT_DIR" add mypy.ini app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "verified A"
+  head_a="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  local fp_a
+  fp_a="$(bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_tree_fingerprint "$2" ""' _ "$trellis_root" "$PROJECT_DIR")"
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write "$2" "$3" claude 1 "" "k" "mypy"' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp_a"
+  jq -e --arg h "$head_a" '.head == $h and .checks_run > 0' "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
+
+  # 2. Commit a type error as B and leave only notes.md dirty; fail twice -> escape.
+  printf 'x: int = "bad"\n' > "$PROJECT_DIR/app.py"
+  git -C "$PROJECT_DIR" add app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "broken code B"
+  head_b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  printf 'wip doc\n' > "$PROJECT_DIR/notes.md"
+  : > "$BATS_TEST_TMPDIR/r3-f5-mypy-fail"
+
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r3-f5-th" bash "$stop_claude" <<< '{"session_id":"r3-f5-b1"}'
+  [ "$status" -ne 0 ] || { echo "expected 1st Stop on B to block: $output"; false; }
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r3-f5-th" bash "$stop_claude" <<< '{"session_id":"r3-f5-b2"}'
+  [ "$status" -eq 0 ] || { echo "expected 2nd Stop on B to escape: $output"; false; }
+
+  [ -f "$PROJECT_DIR/.git/trellis-local/escaped-heads/$head_b.json" ] \
+    || { echo "missing escaped-heads/$head_b.json after committed-code escape"; false; }
+
+  # 3. Both python3 and jq readers refuse pushing B via escaped-heads/<B>.json.
+  PATH="$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'* ]] \
+    || { echo "python3 path did not refuse committed-code escape on B: status=$status output=$output"; false; }
+  PATH="$no_py:$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'* ]] \
+    || { echo "jq path did not refuse committed-code escape on B: status=$status output=$output"; false; }
+
+  # 4. Even with escaped-heads/<B>.json temporarily removed, last-verified.json with
+  #    committed_code:true ALSO refuses pushing B in both python3 and jq.
+  mv "$PROJECT_DIR/.git/trellis-local/escaped-heads/$head_b.json" "$BATS_TEST_TMPDIR/saved-eh.json"
+  PATH="$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'* ]] \
+    || { echo "python3 path did not refuse lv committed_code escape on B: status=$status output=$output"; false; }
+  PATH="$no_py:$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'* ]] \
+    || { echo "jq path did not refuse lv committed_code escape on B: status=$status output=$output"; false; }
+  mv "$BATS_TEST_TMPDIR/saved-eh.json" "$PROJECT_DIR/.git/trellis-local/escaped-heads/$head_b.json"
+
+  # 5. A dirty verification of B (editing app.py while tree is dirty) runs mypy and
+  #    passes, replacing last-verified.json, but MUST NOT clear escaped-heads/<B>.json.
+  rm -f "$BATS_TEST_TMPDIR/r3-f5-mypy-fail"
+  printf 'x: int = 2\n' > "$PROJECT_DIR/app.py"
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r3-f5-th" bash "$stop_claude" <<< '{"session_id":"r3-f5-b-dirty-pass"}'
+  [ "$status" -eq 0 ] || { echo "dirty pass on B failed: $output"; false; }
+  jq -e --arg h "$head_b" '.head == $h and .checks_run > 0' "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null \
+    || { echo "expected dirty verified last-verified.json on B: $(cat "$PROJECT_DIR/.git/trellis-local/last-verified.json")"; false; }
+  [ -f "$PROJECT_DIR/.git/trellis-local/escaped-heads/$head_b.json" ] \
+    || { echo "dirty verification cleared escaped-heads/$head_b.json"; false; }
+  PATH="$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop escape:'* ]] \
+    || { echo "push B was admitted after dirty-only pass: status=$status output=$output"; false; }
+
+  # 6. Clean verification of B clears escaped-heads/<B>.json and admits push B.
+  git -C "$PROJECT_DIR" checkout -q -- app.py
+  rm -f "$PROJECT_DIR/notes.md"
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write "$2" "$3" claude 1 "" "k" "mypy"' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp_a"
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r3-f5-th" bash "$stop_claude" <<< '{"session_id":"r3-f5-b-clean-pass"}'
+  [ "$status" -eq 0 ] || { echo "clean pass on B failed: $output"; false; }
+  [ ! -e "$PROJECT_DIR/.git/trellis-local/escaped-heads/$head_b.json" ] \
+    || { echo "clean verification did not clear escaped-heads/$head_b.json"; false; }
+  PATH="$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] \
+    || { echo "push B still refused after clean verification (python3): status=$status output=$output"; false; }
+  PATH="$no_py:$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range="$head_a..$head_b" --mode=push
+  [ "$status" -ne 1 ] && [[ "$output" != *'stop escape'* ]] \
+    || { echo "push B still refused after clean verification (jq): status=$status output=$output"; false; }
+
+  # 7. Dirty-only control on already-verified head A: dirty code escape does NOT refuse push A.
+  git -C "$PROJECT_DIR" checkout -q "$head_a"
+  fp_a="$(bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_tree_fingerprint "$2" ""' _ "$trellis_root" "$PROJECT_DIR")"
+  bash -c 'source "$1/core-rules/hooks/lib/deps.sh"; _se_load_heavy; _se_last_verified_write "$2" "$3" claude 1 "" "k" "mypy"' \
+    _ "$trellis_root" "$PROJECT_DIR" "$fp_a"
+  printf 'x: int = "dirty"\n' > "$PROJECT_DIR/app.py"
+  : > "$BATS_TEST_TMPDIR/r3-f5-mypy-fail"
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r3-f5-th" bash "$stop_claude" <<< '{"session_id":"r3-f5-a-dirty1"}'
+  [ "$status" -ne 0 ]
+  run env PATH="$tb" TRELLIS_ROOT="$trellis_root" CLAUDE_PROJECT_DIR="$PROJECT_DIR" \
+    TRELLIS_HOME="$BATS_TEST_TMPDIR/r3-f5-th" bash "$stop_claude" <<< '{"session_id":"r3-f5-a-dirty2"}'
+  [ "$status" -eq 0 ] || { echo "dirty escape on A failed: $output"; false; }
+  PATH="$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -eq 0 ] && [[ "$output" != *'stop escape'* ]] \
+    || { echo "python3 path falsely refused verified head A on dirty-only escape: status=$status output=$output"; false; }
+  PATH="$no_py:$tb" PROCESS_GATE_TYPECHECK_CMD=true PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true \
+    run_gate --range=HEAD~1..HEAD --mode=push
+  [ "$status" -ne 1 ] && [[ "$output" != *'stop escape'* ]] \
+    || { echo "jq path falsely refused verified head A on dirty-only escape: status=$status output=$output"; false; }
+}
+
+@test "R3 F6: jq fallback classifies legal filename trellis-diff-status 0.py as code and fails closed on diff error" {
+  local head_b head_c head_doc no_py="$BATS_TEST_TMPDIR/r3-f6-no-py" fail_git="$BATS_TEST_TMPDIR/r3-f6-fail-git"
+  local dir="$PROJECT_DIR/.git/trellis-local" real_git
+  real_git="$(command -v git)"
+  mkdir -p "$dir" "$no_py" "$fail_git" && chmod 700 "$dir"
+  printf '#!/bin/sh\nexit 127\n' > "$no_py/python3"
+  chmod +x "$no_py/python3"
+
+  head_b="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # Seed a dirty pytest deferral on B.
+  jq -nc --arg h "$head_b" '
+    {schema_version:1,head:$h,tree_fingerprint:($h + " " + ("0" * 64)),stop_key:"",checks_run:0,
+     commands:[],harness:"claude",verified_at:"2026-12-15T00:00:00Z",
+     unverified:"deferred to the push gate",deferred:["pytest"],tree_clean:false}' > "$dir/last-verified.json"
+  chmod 600 "$dir/last-verified.json"
+
+  # Commit ONLY "trellis-diff-status 0.py" on descendant C.
+  printf 'x = 1\n' > "$PROJECT_DIR/trellis-diff-status 0.py"
+  git -C "$PROJECT_DIR" add -- "trellis-diff-status 0.py"
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "add legal filename trellis-diff-status 0.py"
+  head_c="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  # 1. Both python3 and jq fallback MUST enforce pytest for C.
+  run_gate --range="$head_b..$head_c" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] \
+    || { echo "python3 path missed pytest on trellis-diff-status 0.py: status=$status output=$output"; false; }
+  PATH="$no_py:$PATH" run_gate --range="$head_b..$head_c" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'tests: stop deferral:'*'pytest'* ]] \
+    || { echo "jq fallback missed pytest on trellis-diff-status 0.py: status=$status output=$output"; false; }
+
+  # 2. A doc file with the same prefix ("trellis-diff-status 0.md") on a descendant
+  #    from B does NOT falsely transfer the dirty deferral in either reader.
+  git -C "$PROJECT_DIR" checkout -q "$head_b"
+  printf 'notes\n' > "$PROJECT_DIR/trellis-diff-status 0.md"
+  git -C "$PROJECT_DIR" add -- "trellis-diff-status 0.md"
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "add doc trellis-diff-status 0.md"
+  head_doc="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+
+  run_gate --range="$head_b..$head_doc" --mode=push
+  [[ "$output" != *'tests: stop deferral:'* ]] \
+    || { echo "python3 path falsely transferred deferral for doc trellis-diff-status 0.md: $output"; false; }
+  PATH="$no_py:$PATH" run_gate --range="$head_b..$head_doc" --mode=push
+  [[ "$output" != *'tests: stop deferral:'* ]] \
+    || { echo "jq fallback falsely transferred deferral for doc trellis-diff-status 0.md: $output"; false; }
+
+  # 3. Failing git diff (exit 128) MUST fail closed (indeterminate deferred transfer + pytest)
+  #    in both python3 and jq fallback even on a docs-only descendant.
+  cat > "$fail_git/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" diff --no-ext-diff --no-renames --name-only -z "*) exit 128 ;;
+esac
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$fail_git/git"
+
+  PATH="$fail_git:$PATH" run_gate --range="$head_b..$head_doc" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'indeterminate deferred transfer'* ]] && [[ "$output" == *'pytest'* ]] \
+    || { echo "python3 path did not fail closed on failing git diff: status=$status output=$output"; false; }
+  PATH="$fail_git:$no_py:$PATH" run_gate --range="$head_b..$head_doc" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'indeterminate deferred transfer'* ]] && [[ "$output" == *'pytest'* ]] \
+    || { echo "jq fallback did not fail closed on failing git diff: status=$status output=$output"; false; }
+
+  # 4. Incomplete/unterminated NUL framing from git diff (e.g. truncated path without trailing NUL)
+  #    MUST fail closed in the jq fallback rather than accepting the trailing status as clean.
+  cat > "$fail_git/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" diff --no-ext-diff --no-renames --name-only -z "*) printf 'notes.md'; exit 0 ;;
+esac
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$fail_git/git"
+  PATH="$fail_git:$no_py:$PATH" run_gate --range="$head_b..$head_doc" --mode=push
+  [ "$status" -eq 1 ] && [[ "$output" == *'indeterminate deferred transfer'* ]] && [[ "$output" == *'pytest'* ]] \
+    || { echo "jq fallback did not fail closed on unterminated NUL framing: status=$status output=$output"; false; }
 }

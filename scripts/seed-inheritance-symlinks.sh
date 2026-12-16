@@ -316,6 +316,15 @@ attachment_reconcile() {
     printf 'verify: opted-in worktree is missing its local Trellis attachment: %s\n' "$TARGET" >&2
     return 1
   fi
+  # A new worktree created at a commit that predates Trellis has no .trellis.json
+  # at all: skip attach with one notice and change nothing. If .trellis.json
+  # exists as a symlink (including dangling) or non-regular file, fall through so
+  # attach still refuses it.
+  if [ "$PRE_ADD" -eq 0 ] && [ -z "$attachment_id" ] &&
+     [ ! -e "$TARGET/.trellis.json" ] && [ ! -L "$TARGET/.trellis.json" ]; then
+    printf 'trellis worktree: checkout has no .trellis.json manifest; skipping attach: %s\n' "$TARGET" >&2
+    return 0
+  fi
   if printf '%s\n' "$harnesses_json" | jq -e 'index("opencode") != null' >/dev/null 2>&1 &&
      { [ -e "$TARGET/.opencode/opencode.jsonc" ] || [ -L "$TARGET/.opencode/opencode.jsonc" ]; }; then
     printf 'trellis worktree: OpenCode sibling .opencode/opencode.jsonc conflicts with .opencode/opencode.json at %s\n' "$TARGET" >&2

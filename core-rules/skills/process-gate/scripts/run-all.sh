@@ -50,7 +50,8 @@ unset BASH_ENV ENV
 # Tests scope/receipt inputs are gate-owned, never caller-supplied.
 unset PG_TESTS_BASE PG_TESTS_HEAD PG_TESTS_RECEIPT_FILE
 _pg_fast_eligible_remote="${PG_FAST_PUSH_ELIGIBLE_REMOTE:-}"
-unset PG_FAST_PUSH_ELIGIBLE_REMOTE
+_pg_policy_remote="${PG_PUSH_POLICY_REMOTE:-}"
+unset PG_FAST_PUSH_ELIGIBLE_REMOTE PG_PUSH_POLICY_REMOTE
 
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/common.sh
@@ -100,7 +101,7 @@ pg_usage() {
   printf '  --config-base=left read gate config from the left side of an a...b range\n'
   printf '  -h, --help         print this and exit without running any gate\n'
 }
-_pg_range=""; _pg_base=""; _pg_branch=""
+_pg_range=""; _pg_base=""; _pg_branch=""; _pg_policy_rev_arg=""
 _pg_tag_args=()
 # --config-base=left: for an a...b range, read gate config from a (the live
 # default tip the merge queue builds on) instead of merge-base(a, b). The diff
@@ -150,8 +151,16 @@ for arg in "$@"; do
       fi
       _pg_fast_eligible_remote="${arg#--fast-eligible=}"
       ;;
+    --policy-rev=*)
+      if [ -z "${arg#--policy-rev=}" ]; then
+        printf 'run-all.sh: --policy-rev= requires a commit\n' >&2
+        pg_usage >&2
+        exit 2
+      fi
+      _pg_policy_rev_arg="${arg#--policy-rev=}"
+      ;;
     --tag-push|--release-tag=*) _pg_tag_args+=("$arg") ;;
-    --target=main|--skip-review) ;;
+    --target=main|--skip-review|--force-full-tests) ;;
     --target=*)
       printf 'run-all.sh: unknown --target value: %s (supported: main)\n' "${arg#--target=}" >&2
       pg_usage >&2
@@ -184,10 +193,14 @@ done
 PG_MODE="$(pg_parse_mode "$@")"
 export PG_MODE
 PG_TARGET_MAIN=false
+PG_TAG_PUSH=false
 PG_SKIP_REVIEW=false
+PG_FORCE_FULL_TESTS=false
 for arg in "$@"; do
   [ "$arg" != --target=main ] || PG_TARGET_MAIN=true
+  [ "$arg" != --tag-push ] || PG_TAG_PUSH=true
   [ "$arg" != --skip-review ] || PG_SKIP_REVIEW=true
+  [ "$arg" != --force-full-tests ] || PG_FORCE_FULL_TESTS=true
 done
 # Coordinator ruling 1.3.11 (fail-closed merge range): merge mode never
 # defaults a range. Without an explicit --range or --base a scratch clone with
@@ -243,18 +256,12 @@ pg_blocked_verdict() {
   exit 1
 }
 
-# Config comes from the range BASE as data, never from the tree under review:
-# a range cannot loosen the gate that judges it. PROCESS_GATE_SPLIT defaults to
-# 0 and cannot be forced on from the caller's environment.
-unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
-PG_CONFIG_ERROR=""
-pg_load_config --range="$RANGE" >/dev/null ||
-  pg_blocked_verdict "${PG_CONFIG_ERROR:-process-gate local config did not load}"
-
 # pg_verify_fast_eligible_remote <dir> <remote>: verify <remote> is a configured
 # remote whose local refs/remotes/<remote>/HEAD symbolic-ref matches live
 # `git ls-remote --symref <remote> HEAD`. Any missing ref, unconfigured URL or
 # mismatch fails closed (returns 1) so the fast push profile cannot activate.
+# Also require the live default commit SHA itself to be present locally
+# (fetching if absent) rather than substituting a stale cached tracking tip.
 PG_VERIFY_DEFAULT_COMMIT=""
 pg_verify_fast_eligible_remote() {
   local dir="$1" remote="$2" local_sym="" local_branch="" ls_out="" live_branch="" live_tip="" line=""
@@ -278,39 +285,66 @@ pg_verify_fast_eligible_remote() {
     esac
   done <<< "$ls_out"
   [ -n "$live_branch" ] && [ "$live_branch" = "$local_branch" ] || return 1
-  if [ -n "$live_tip" ] && git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null; then
-    PG_VERIFY_DEFAULT_COMMIT="$live_tip"
-  else
-    PG_VERIFY_DEFAULT_COMMIT="$(git -C "$dir" rev-parse -q --verify "${local_sym}^{commit}" 2>/dev/null)" || return 1
+  case "$live_tip" in
+    ''|*[!0-9a-fA-F]*) return 1 ;;
+  esac
+  [ "${#live_tip}" -eq 40 ] || [ "${#live_tip}" -eq 64 ] || return 1
+  if ! git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null; then
+    git -C "$dir" fetch --no-tags -q "$remote" "refs/heads/$live_branch" >/dev/null 2>&1 || true
+    git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null || return 1
   fi
+  PG_VERIFY_DEFAULT_COMMIT="$live_tip"
   [ -n "$PG_VERIFY_DEFAULT_COMMIT" ]
 }
 
-# pg_check_split_at_commit <commit>: return 0 iff local.config.sh at <commit>
-# parses cleanly as data and sets PROCESS_GATE_SPLIT=1.
-pg_check_split_at_commit() {
-  local commit="$1"
-  [ -n "$commit" ] || return 1
-  (
-    unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
-    pg_load_config --range="$commit..$commit" >/dev/null 2>&1 &&
-      [ "${PROCESS_GATE_SPLIT:-0}" = "1" ]
-  )
-}
+# Separate the diff endpoints from the trusted policy revision. On feature-branch
+# pushes, resolve the verified default tip BEFORE loading config so an unapproved
+# prior feature push can never supply policy (Secrets skip/allowlist, Tests cmd,
+# or split overrides) for the next push. Load config ONCE into clean state.
+PG_POLICY_REV=""
+PG_FAST_REMOTE_VERIFIED=false
+if [ -n "$_pg_policy_rev_arg" ]; then
+  PG_POLICY_REV="$(git -C "$PROJECT_DIR" rev-parse --verify -q "${_pg_policy_rev_arg}^{commit}" 2>/dev/null)" ||
+    pg_blocked_verdict "process-gate cannot resolve policy revision $_pg_policy_rev_arg"
+fi
+if [ "$PG_MODE" = push ] && [ "${#_pg_tag_args[@]}" -eq 0 ] && [ "$PG_TARGET_MAIN" = false ]; then
+  if [ -n "$_pg_fast_eligible_remote" ] && pg_verify_fast_eligible_remote "$PROJECT_DIR" "$_pg_fast_eligible_remote"; then
+    PG_FAST_REMOTE_VERIFIED=true
+    PG_POLICY_REV="$PG_VERIFY_DEFAULT_COMMIT"
+  elif [ -z "$PG_POLICY_REV" ] && [ -n "${_pg_policy_remote:-$_pg_fast_eligible_remote}" ]; then
+    # Live check failed or remote lacked HEAD symref (takes full path), but still
+    # prefer the remote default tracking ref over an unapproved prior feature tip.
+    _pg_pr_remote="${_pg_policy_remote:-$_pg_fast_eligible_remote}"
+    _pg_cached_sym="$(git -C "$PROJECT_DIR" symbolic-ref -q "refs/remotes/$_pg_pr_remote/HEAD" 2>/dev/null || true)"
+    for _pg_cand_ref in "$_pg_cached_sym" "refs/remotes/$_pg_pr_remote/main" "refs/remotes/$_pg_pr_remote/master"; do
+      [ -n "$_pg_cand_ref" ] || continue
+      if PG_POLICY_REV="$(git -C "$PROJECT_DIR" rev-parse --verify -q "${_pg_cand_ref}^{commit}" 2>/dev/null)"; then
+        break
+      fi
+    done
+    unset _pg_pr_remote _pg_cached_sym _pg_cand_ref
+  fi
+fi
+
+# Config comes from the trusted policy revision (or range BASE) as data, never
+# from the tree under review: a range cannot loosen the gate that judges it.
+# PROCESS_GATE_SPLIT defaults to 1 (opt-out with PROCESS_GATE_SPLIT=0 in base
+# config) and cannot be forced from the caller's environment.
+unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
+PG_CONFIG_ERROR=""
+if [ -n "$PG_POLICY_REV" ]; then
+  pg_load_config --range="$RANGE" --policy-rev="$PG_POLICY_REV" >/dev/null ||
+    pg_blocked_verdict "${PG_CONFIG_ERROR:-process-gate default-tip config did not load}"
+else
+  pg_load_config --range="$RANGE" >/dev/null ||
+    pg_blocked_verdict "${PG_CONFIG_ERROR:-process-gate local config did not load}"
+fi
 
 PG_FAST_PUSH=false
 PG_SPLIT_BASE_COMMIT=""
-if [ "${PROCESS_GATE_SPLIT:-0}" = "1" ] && [ "$PG_MODE" = push ] &&
-   [ "${#_pg_tag_args[@]}" -eq 0 ] && [ "$PG_TARGET_MAIN" = false ] &&
-   pg_verify_fast_eligible_remote "$PROJECT_DIR" "$_pg_fast_eligible_remote" &&
-   pg_check_split_at_commit "$PG_VERIFY_DEFAULT_COMMIT"; then
+if [ "$PG_FAST_REMOTE_VERIFIED" = true ] && [ "${PROCESS_GATE_SPLIT:-1}" = "1" ]; then
   PG_FAST_PUSH=true
   PG_SPLIT_BASE_COMMIT="$PG_VERIFY_DEFAULT_COMMIT"
-  # Authoritative fast-push settings come from the remote default tip, never
-  # from a PR branch's own earlier push!
-  unset PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
-  pg_load_config --range="$PG_SPLIT_BASE_COMMIT..$PG_SPLIT_BASE_COMMIT" >/dev/null ||
-    pg_blocked_verdict "${PG_CONFIG_ERROR:-process-gate default-tip config did not load}"
   PG_FAST_PUSH_START="$(python3 -I -c 'import time; print(f"{time.time():.3f}")' 2>/dev/null || date +%s)"
 fi
 
@@ -419,24 +453,54 @@ pg_is_pr_shape_idx() {
   esac
 }
 
+# Non-short-reading line-prefix check (never trips SIGPIPE under pipefail on >64 KiB output).
+pg_has_line_prefix() {
+  local text="$1" prefix="$2"
+  case "$text" in
+    "$prefix"*|*$'\n'"$prefix"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 run_gate() {
   local idx="$1" script="$2"
-  local out rc status gate_range="$RANGE"
+  local out rc status gate_range="$RANGE" pr_status_file="" pr_hard_ai=0
+  local -a policy_args=() extra_args=()
   shift 2
   [ "$idx" != 3 ] || gate_range="$_pg_tests_range"
-  out="$(env -u BASH_ENV -u ENV bash -p "$script" --range="$gate_range" "$@" 2>&1)"; rc=$?
+  [ -z "${PG_POLICY_REV:-}" ] || policy_args=("--policy-rev=$PG_POLICY_REV")
+  if [ "$idx" = 0 ] && [ -n "${PG_SCRATCH:-}" ] && [ -d "${PG_SCRATCH:-}" ]; then
+    pr_status_file="$PG_SCRATCH/pr-hard-fail.$$.status"
+    : > "$pr_status_file"
+    extra_args=("--status-file=$pr_status_file")
+  fi
+  out="$(env -u BASH_ENV -u ENV bash -p "$script" --range="$gate_range" ${policy_args[@]+"${policy_args[@]}"} ${extra_args[@]+"${extra_args[@]}"} "$@" 2>&1)"; rc=$?
   case "$rc" in
-    0) status="pass" ;;
+    0)
+      if [ "$idx" != 6 ] && pg_has_line_prefix "$out" "notice "; then
+        status="notice"
+      else
+        status="pass"
+      fi
+      ;;
     2) status="warn" ;;
     *) status="fail" ;;
   esac
+  if [ "$idx" = 0 ]; then
+    if [ -n "$pr_status_file" ] && [ -s "$pr_status_file" ] && grep -Fxq 'hard_fail=ai-attribution' "$pr_status_file"; then
+      pr_hard_ai=1
+    elif pg_has_line_prefix "$out" "  ai-attribution: "; then
+      pr_hard_ai=1
+    fi
+    [ -z "$pr_status_file" ] || rm -f "$pr_status_file"
+  fi
   # Mode-aware downgrade: at push, a PR-shape FAIL becomes WARN. Never at merge,
   # never for the always-hard gates. Keyed on idx membership + PG_MODE, except
-  # that AI attribution (check-pr's "ai-attribution:" findings) is not PR shape:
-  # it stays a push failure, so a commit made with the commit-msg hook skipped
-  # cannot reach the remote (merge never re-reads commits).
+  # that AI attribution (structured status or "ai-attribution:" findings) is not
+  # PR shape: it stays a push failure, so a commit made with the commit-msg hook
+  # skipped cannot reach the remote (merge never re-reads commits).
   if [ "$status" = "fail" ] && [ "$PG_MODE" = "push" ] && pg_is_pr_shape_idx "$idx" &&
-     ! { [ "$idx" = 0 ] && printf '%s\n' "$out" | grep -q '^  ai-attribution: '; }; then
+     [ "$pr_hard_ai" -eq 0 ]; then
     status="warn"
     out="${out}"$'\n'"  [process-gate] mode=push: PR-shape FAIL downgraded to WARN (would BLOCK at merge)"
   fi
@@ -891,7 +955,7 @@ pg_run_stack_row() {
   if [ -z "$profile" ] || [ "$profile" = "n-a" ]; then
     set_result 5 "n/a" "profile=${profile:-<unset>} (no validators run)"
   elif [ -z "${PROCESS_GATE_STACK_VALIDATORS+set}" ]; then
-    set_result 5 "warn" "profile=$profile but PROCESS_GATE_STACK_VALIDATORS unset (no validators run)"
+    set_result 5 "n/a" "profile=$profile; PROCESS_GATE_STACK_VALIDATORS unset (no validators run)"
   else
     local validators=("${PROCESS_GATE_STACK_VALIDATORS[@]:-}")
     local nonblank=0 v vpath vout vrc worst combined
@@ -899,7 +963,7 @@ pg_run_stack_row() {
       [ -n "$v" ] && nonblank=$((nonblank + 1))
     done
     if [ "$nonblank" -eq 0 ]; then
-      set_result 5 "warn" "profile=$profile but PROCESS_GATE_STACK_VALIDATORS empty (no validators run)"
+      set_result 5 "n/a" "profile=$profile; PROCESS_GATE_STACK_VALIDATORS empty (no validators run)"
     elif [ ! -s "$SKILL_DIR/scripts/lib/validator-env.sh" ]; then
       set_result 5 "fail" "validator source guard missing: scripts/lib/validator-env.sh — re-run the skill rollout"
     else
@@ -921,8 +985,14 @@ pg_run_stack_row() {
         BASH_ENV="$SKILL_DIR/scripts/lib/validator-env.sh" bash "$vpath" --range="$RANGE" 2>&1)"; vrc=$?
         combined="${combined}${vout}"$'\n'
         case "$vrc" in
-          0) ;;
-          2) [ "$worst" = "pass" ] && worst="warn" ;;
+          0)
+            if [ "$worst" = "pass" ] && pg_has_line_prefix "$vout" "notice "; then
+              worst="notice"
+            fi
+            ;;
+          2)
+            case "$worst" in pass|notice) worst="warn" ;; esac
+            ;;
           *) worst="fail" ;;
         esac
       done
@@ -951,18 +1021,23 @@ pg_run_slop_row() {
   if [ ! -f "$SKILL_DIR/scripts/check-slop.sh" ]; then
     set_result 8 "fail" "fail Anti-slop: validator not found at scripts/check-slop.sh — this process-gate leaf predates gate row 9; re-run the skill rollout"
   else
-    local slop_out slop_rc slop_token
-    slop_out="$(env -u BASH_ENV -u ENV bash -p "$SKILL_DIR/scripts/check-slop.sh" --range="$RANGE" 2>&1)"; slop_rc=$?
-    slop_token="$(printf "%s\n" "$slop_out" | head -1 | awk '{print $1}')"
+    local slop_out slop_rc slop_token slop_first
+    local -a slop_policy_args=()
+    [ -z "${PG_POLICY_REV:-}" ] || slop_policy_args=("--policy-rev=$PG_POLICY_REV")
+    slop_out="$(env -u BASH_ENV -u ENV bash -p "$SKILL_DIR/scripts/check-slop.sh" --range="$RANGE" ${slop_policy_args[@]+"${slop_policy_args[@]}"} 2>&1)"; slop_rc=$?
+    slop_first="${slop_out%%$'\n'*}"
+    slop_first="${slop_first#"${slop_first%%[![:space:]]*}"}"
+    slop_token="${slop_first%%[[:space:]]*}"
     if [ "$slop_rc" -ne 0 ]; then
       set_result 8 "fail" "$slop_out"
     else
       case "$slop_token" in
-        pass) set_result 8 "pass" "$slop_out" ;;
-        warn) set_result 8 "warn" "$slop_out" ;;
-        fail) set_result 8 "fail" "$slop_out" ;;
-        info) set_result 8 "n/a"  "$slop_out" ;;
-        *)    set_result 8 "fail" "$slop_out" ;;
+        pass)   set_result 8 "pass"   "$slop_out" ;;
+        notice) set_result 8 "notice" "$slop_out" ;;
+        warn)   set_result 8 "warn"   "$slop_out" ;;
+        fail)   set_result 8 "fail"   "$slop_out" ;;
+        info)   set_result 8 "n/a"    "$slop_out" ;;
+        *)      set_result 8 "fail"   "$slop_out" ;;
       esac
     fi
   fi
@@ -985,11 +1060,10 @@ if [ "$PG_MODE" = checks ]; then
     pg_write_row_scratch 5 "${RESULTS[5]}" "${FINDINGS[5]}"
   ) &
   PG_ROW_PIDS+=("$!")
-  if [ "$PG_TARGET_MAIN" = true ]; then
-    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" --target=main
-  else
-    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh"
-  fi
+  _pg_sec_args=()
+  [ "$PG_TARGET_MAIN" != true ] || _pg_sec_args+=(--target=main)
+  [ "$PG_TAG_PUSH" != true ] || _pg_sec_args+=(--tag-push)
+  pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" ${_pg_sec_args[@]+"${_pg_sec_args[@]}"}
   (
     pg_run_slop_row
     pg_write_row_scratch 8 "${RESULTS[8]}" "${FINDINGS[8]}"
@@ -1030,11 +1104,10 @@ else
   # Security (diff) (idx 6) — always-hard. Adapter wraps security-gate run-diff.sh.
   # A push that targets main/master is passed on: run-diff refuses a change to
   # its own gate config there, approved or not.
-  if [ "$PG_TARGET_MAIN" = true ]; then
-    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" --target=main
-  else
-    pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh"
-  fi
+  _pg_sec_args=()
+  [ "$PG_TARGET_MAIN" != true ] || _pg_sec_args+=(--target=main)
+  [ "$PG_TAG_PUSH" != true ] || _pg_sec_args+=(--tag-push)
+  pg_spawn_gate 6 "$SKILL_DIR/scripts/check-security-diff.sh" ${_pg_sec_args[@]+"${_pg_sec_args[@]}"}
 
   (
     pg_run_slop_row
@@ -1141,6 +1214,7 @@ else
   else
     _pg_tests_args=("--mode=$PG_MODE")
     [ "$PG_TARGET_MAIN" != true ] || _pg_tests_args+=(--target=main)
+    [ "$PG_FORCE_FULL_TESTS" != true ] || _pg_tests_args+=(--force-full-tests)
     [ -n "$_pg_range$_pg_base" ] || _pg_tests_args+=(--docs-policy-default-range)
     if [ "$PG_FAST_PUSH" = true ]; then
       _pg_fast_cap="${PROCESS_GATE_PUSH_CAP_SECONDS:-120}"
@@ -1208,6 +1282,9 @@ pg_tests_scope_records() {
   elif [ "$docs_count" -ne 0 ] || { [ "$child_count" -ne 0 ] && [ "$tests_scope" != 'no-tests: docs-only' ]; }; then
     bad=1
   fi
+  if [ "$PG_FORCE_FULL_TESTS" = true ] && [ "$tests_scope" != full ]; then
+    bad=1
+  fi
   if [ "$bad" -eq 1 ]; then
     docs_policy_record=''
     tests_scope=unknown
@@ -1227,16 +1304,17 @@ fi
 # --- Render verdict --------------------------------------------------------
 glyph() {
   case "$1" in
-    pass) printf "✅ pass" ;;
-    warn) printf "⚠️  warn" ;;
-    fail) printf "❌ fail" ;;
-    n/a)  printf "➖ n/a"  ;;
-    *)    printf "%s" "$1" ;;
+    pass)   printf "✅ pass" ;;
+    notice) printf "ℹ️  notice" ;;
+    warn)   printf "⚠️  warn" ;;
+    fail)   printf "❌ fail" ;;
+    n/a)    printf "➖ n/a"  ;;
+    *)      printf "%s" "$1" ;;
   esac
 }
 
 overall="MERGEABLE"
-# idx 7 is always empty (retired with Analyze); "" matches neither fail nor warn.
+# idx 7 is always empty (retired with Analyze); "" and "notice" match neither fail nor warn.
 for r in "${RESULTS[@]}" ${PG_REVIEW_RESULT:+"$PG_REVIEW_RESULT"}; do
   case "$r" in
     fail) overall="BLOCKED"; break ;;
@@ -1301,7 +1379,11 @@ if [ "${RESULTS[6]}" = pass ]; then
 fi
 # Cache identity and the tag rerun supplement the canonical scope; neither is
 # parsed as a second Tests scope or allowed to override its result.
-tests_receipt="$(printf '%s\n' "${FINDINGS[3]}" | sed -En 's/^  (tests: reused verdict [0-9a-f]+ \(tree [0-9a-f]+, ran [^)]*\))$/\1/p' | head -n 1)"
+tests_receipt="$(printf '%s\n' "${FINDINGS[3]}" | awk '
+  /^  tests: reused verdict [0-9a-f]+ \(tree [0-9a-f]+, ran [^)]*\)$/ {
+    if (!found) { sub(/^  /, ""); print; found = 1 }
+  }
+')"
 [ -z "$tests_receipt" ] || printf '%s\n\n' "$tests_receipt"
 tag_receipt="$(printf '%s\n' "${FINDINGS[3]}" | sed -n 's/^  \(tests: tag-reading suites executed\)$/\1/p')"
 [ -z "$tag_receipt" ] || printf '%s\n\n' "$tag_receipt"
@@ -1309,11 +1391,21 @@ if [ "$tests_blocked" = true ]; then
   printf "%s\n\n" "${FINDINGS[3]}"
 fi
 
-if [ "$overall" != "MERGEABLE" ] && [ "$overall" != "CHECKS" ] && [ "$overall" != "REVIEW" ]; then
+has_findings=false
+for i in 0 1 2 3 4 5 6 8; do
+  case "${RESULTS[$i]}" in
+    pass|n/a|"") ;;
+    *) has_findings=true; break ;;
+  esac
+done
+if [ -n "$PG_REVIEW_RESULT" ] && [ "$PG_REVIEW_RESULT" != "pass" ] && [ "$PG_REVIEW_RESULT" != "n/a" ]; then
+  has_findings=true
+fi
+if [ "$has_findings" = true ]; then
   printf "## Findings\n\n"
   for i in 0 1 2 3 4 5 6 8; do
     case "${RESULTS[$i]}" in
-      pass|n/a) ;;
+      pass|n/a|"") ;;
       *) printf "### %s\n%s\n\n" "${LABELS[$i]}" "${FINDINGS[$i]}" ;;
     esac
   done

@@ -44,12 +44,25 @@ REREAD_PATH = "core-rules/hooks/rules/reread.json"
 # Every =~ site in scripts/lib/guard-rules-runtime.bash, in order. Adding a new
 # runtime =~ fails closed until reviewed and registered here.
 CORE_SITES = (
+    # Quoted heredoc / command-position scanner for gh rules (1.8.0).
+    ("_gr_gh_heredocs", "$token", "gh-heredoc"),
+    ("_gr_gh_heredocs", "$redirect", "gh-heredoc"),
+    ("_gr_gh_word", "$redirect", "gh-word"),
+    ("_gr_gh_word", "$assignment", "gh-word"),
+    ("_gr_gh_word", "$assignment", "gh-word"),
+    ("_gr_gh_word", "$assignment", "gh-word"),
+    ("_gr_gh_input", "$re", "gh-word"),
     # A fixed escape test on at most 9 bytes of one piece.
     ("_gr_loose_of", "^(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3})", "loose-escape"),
     ("_gr_loose_m", "$1", "generated-loose"),
     ("_gr_m", "$1", "generated-match"),
     ("_gr_m", "$2", "generated-text"),
     ("_gr_m", "$1", "generated-match"),
+    # Read-only compound allowlist for Trellis-home exemptions (1.8.0).
+    ("_gr_exempt_check_decoded", "$re", "exempt-identifier"),
+    ("_gr_exempt_check_decoded", "$re", "exempt-identifier"),
+    ("_gr_exempt_segment", "$re", "exempt-identifier"),
+    ("_gr_exempt_segment", '^/[a-zA-Z0-9_./-]+\\"[[:blank:]]*$', "exempt-identifier"),
     ("_gr_exempt_segment", "$re", "exempt-identifier"),
     ("_gr_exempt_segment", "$re", "exempt-identifier"),
     ("_gr_exempt_segment", "$re", "exempt-identifier"),

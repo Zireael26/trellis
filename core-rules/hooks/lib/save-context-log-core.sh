@@ -263,17 +263,29 @@ _WRITE_FAILED=0
         | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
         | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
         | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
+      def dedup_consec:
+        reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
+      def rollout_text($kinds):
+        if type == "string" then select(length > 0)
+        elif type == "array" then
+          (map(select(type == "object" and (.type as $t | $kinds | index($t) != null) and (.text | type) == "string") | .text) | join("\n"))
+          | select(length > 0)
+        else empty end;
       def user_msg:
         if .type == "user" and (.message.content | type) == "string" then .message.content | redact
         elif .type == "USER_INPUT" and (.content | type) == "string" then .content | redact
+        elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "user_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact
+        elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "user" then .payload.content | rollout_text(["input_text", "text"]) | redact
         else empty end;
       def asst_msg:
         if .type == "assistant" and (.message.content | type) == "array" then (.message.content | map(select(.type == "text") | .text) | join("\n") | redact)
         elif .type == "PLANNER_RESPONSE" and (.content | type) == "string" and (.content | length) > 0 then .content | redact
+        elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "agent_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact
+        elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "assistant" then .payload.content | rollout_text(["output_text", "text"]) | redact
         else empty end;
-      ([ .[] | user_msg ] | .[-2:][]),
+      ([ .[] | user_msg ] | dedup_consec | .[-2:][]),
       $tok,
-      ([ .[] | asst_msg ] | .[-2:][])
+      ([ .[] | asst_msg ] | dedup_consec | .[-2:][])
     ' "$TRANSCRIPT" >"$_user_out" 2>/dev/null; then
       _scl_both=$(cat "$_user_out")
       USER_MSGS="${_scl_both%%"$_scl_tok"*}"
@@ -297,7 +309,15 @@ _WRITE_FAILED=0
           | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
           | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
           | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
-        [ .[] | if .type == "user" and (.message.content | type) == "string" then .message.content | redact elif .type == "USER_INPUT" and (.content | type) == "string" then .content | redact else empty end ] | .[-2:][]' "$TRANSCRIPT" >"$_user_out" 2>"$_user_err"; then
+        def dedup_consec:
+          reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
+        def rollout_text($kinds):
+          if type == "string" then select(length > 0)
+          elif type == "array" then
+            (map(select(type == "object" and (.type as $t | $kinds | index($t) != null) and (.text | type) == "string") | .text) | join("\n"))
+            | select(length > 0)
+          else empty end;
+        [ .[] | if .type == "user" and (.message.content | type) == "string" then .message.content | redact elif .type == "USER_INPUT" and (.content | type) == "string" then .content | redact elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "user_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "user" then .payload.content | rollout_text(["input_text", "text"]) | redact else empty end ] | dedup_consec | .[-2:][]' "$TRANSCRIPT" >"$_user_out" 2>"$_user_err"; then
         USER_MSGS=$(cat "$_user_out")
         if [ -n "$USER_MSGS" ]; then
           printf '## Last user asks\n%s\n\n' "$USER_MSGS" || _WRITE_FAILED=1
@@ -319,7 +339,15 @@ _WRITE_FAILED=0
           | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
           | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
           | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
-        [ .[] | if .type == "assistant" and (.message.content | type) == "array" then (.message.content | map(select(.type == "text") | .text) | join("\n") | redact) elif .type == "PLANNER_RESPONSE" and (.content | type) == "string" and (.content | length) > 0 then .content | redact else empty end ] | .[-2:][]' "$TRANSCRIPT" >"$_assist_out" 2>"$_assist_err"; then
+        def dedup_consec:
+          reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
+        def rollout_text($kinds):
+          if type == "string" then select(length > 0)
+          elif type == "array" then
+            (map(select(type == "object" and (.type as $t | $kinds | index($t) != null) and (.text | type) == "string") | .text) | join("\n"))
+            | select(length > 0)
+          else empty end;
+        [ .[] | if .type == "assistant" and (.message.content | type) == "array" then (.message.content | map(select(.type == "text") | .text) | join("\n") | redact) elif .type == "PLANNER_RESPONSE" and (.content | type) == "string" and (.content | length) > 0 then .content | redact elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "agent_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "assistant" then .payload.content | rollout_text(["output_text", "text"]) | redact else empty end ] | dedup_consec | .[-2:][]' "$TRANSCRIPT" >"$_assist_out" 2>"$_assist_err"; then
         ASSISTANT_MSGS=$(cat "$_assist_out")
         if [ -n "$ASSISTANT_MSGS" ]; then
           printf '## Last assistant decisions\n%s\n\n' "$ASSISTANT_MSGS" || _WRITE_FAILED=1

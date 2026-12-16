@@ -780,7 +780,24 @@ ROSTER
 # Append to the digest, outside the log window. Read only from the adapter's
 # physical payload, never from the project or a caller-supplied runtime anchor.
 _se_add_roster_pointer() {
-  local LC_ALL=C payload="${1%/scripts/lib}" version="$2" rel=core-rules/references/model-roster.md
+  local payload="${1%/scripts/lib}" version="$2" rel=core-rules/references/model-roster.md
+  local _se_lc_changed=0 _se_lc_set=${LC_ALL+x} _se_lc_old=${LC_ALL-}
+  if [ "$_se_lc_old" != C ] && [ "$_se_lc_old" != POSIX ]; then
+    LC_ALL=C
+    _se_lc_changed=1
+  fi
+  _se_add_roster_pointer_c "$payload" "$version" "$rel"
+  if [ "$_se_lc_changed" = 1 ]; then
+    if [ -n "$_se_lc_old" ]; then
+      LC_ALL=$_se_lc_old
+    elif [ -n "${LANG-}" ] || [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
+      if [ "$_se_lc_set" = x ]; then LC_ALL=''; else unset LC_ALL; fi
+    fi
+  fi
+}
+
+_se_add_roster_pointer_c() {
+  local payload="$1" version="$2" rel="$3"
   local home="${TRELLIS_HOME:-}" file display line i updated="" label="Model roster"
   [ -n "$payload" ] || return 0
   while [ "$home" != "/" ] && [ "${home%/}" != "$home" ]; do home="${home%/}"; done

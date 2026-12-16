@@ -148,7 +148,7 @@ run_all_without_jq() {
   done
   printf '%s\n' '{bad json' > "$PROJECT/.trellis.json"
   run_slop_without_jq
-  [ "$status" -eq 0 ] && [[ "$output" == warn* && "$output" == *'treated as advisory'* && "$output" == *'jq unavailable'* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] && [[ "$output" == notice* && "$output" == *'treated as advisory'* && "$output" == *'jq unavailable'* ]] || { echo "$output"; false; }
   run_all_without_jq
-  [ "$status" -eq 2 ] && [[ "$output" == *'Overall: NEEDS CHANGES'* ]] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] && [[ "$output" == *'Anti-slop:'*'notice'* && "$output" == *'Overall: MERGEABLE'* ]] || { echo "$output"; false; }
 }

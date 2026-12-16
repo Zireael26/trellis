@@ -99,6 +99,28 @@ Deep review accepts at most 12,000 visible-content characters plus a bounded, ma
 
 Local execution is bound to loopback `ollama run`; proxy/credential environment is removed and Ollama cloud model tags are rejected. Public probes use default ports, reject credentials/query strings/private addresses, pin validated DNS addresses into direct sockets, and prohibit cross-host redirects or HTTPS downgrade. A remote provider requires a provider-qualified model ID, `--confirm-remote`, an interactive TTY, and an exact `provider:model` confirmation immediately before the provider-neutral wrapper runs. Non-interactive scheduled execution never invokes deep review.
 
+## Mode 4: Readiness & Telemetry (v2)
+
+```bash
+# Audit materialized aeo-baseline manifest readiness (fails on planned-error / stale release / 0 active targets)
+python3 core-rules/skills/aeo-gate/scripts/aeo_gate.py readiness \
+  --manifest ~/.trellis/tasks/personal/aeo-baseline/manifest.json \
+  --expected-release 1.7.3
+
+# Multi-site v2 fleet run (supports 1 parent checkout -> N child sites with aliases & agent-readiness probes)
+python3 core-rules/skills/aeo-gate/scripts/aeo_gate.py fleet \
+  --targets /path/to/roster-v2.json \
+  --v2-roster \
+  --output /path/to/output
+
+# Render private weekly SQLite telemetry decision sheet (separate SEO, GenAI, Bing AI, GA4, RUM, leads, prompt panel)
+python3 core-rules/skills/aeo-gate/scripts/aeo_gate.py telemetry-report \
+  --db /path/to/telemetry.sqlite \
+  --output /path/to/decision-sheet.md
+```
+
+Baseline mode also accepts `--alias <url-or-host>` (repeatable first-hop `301`/`308` redirect check) and `--check-agent-readiness` (verifies `Accept: text/markdown` + `Vary: Accept`, negative `text/markdown;q=0` RFC 9110 check, and RFC 10008 `QUERY /.well-known/search` `no-store` hygiene). Mapping proofs use a neutral user agent (`neutral`, falling back to `gptbot`) so training-bot policies cannot break deployment identity proof, while `oai-searchbot` and `googlebot` are probed alongside `gptbot`, `claudebot`, `perplexitybot`, and `chatgpt-user`. Normalization additionally flags Cloudflare `/cdn-cgi/l/email-protection` obfuscation and enforced CSP headers that block an injected `static.cloudflareinsights.com/beacon.min.js` script.
+
 ## Manifest verification
 
 ```bash

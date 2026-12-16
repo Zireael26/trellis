@@ -33,22 +33,6 @@ if docs_base="$(pg_range_base "$PROJECT_DIR" "$RANGE")" &&
   config_range="$docs_base..$docs_head"
 fi
 
-# Doubt runs the full battery: when the range base does not resolve there is no
-# base-side config to load, so fall back to defaults with a notice instead of
-# failing closed. Every other config failure still exits: a range must not
-# loosen the gate that judges it.
-# Only the range-base config may declare that a battery covers static checks or
-# enable the gate split and its fast-push profile.
-unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
-PROCESS_GATE_TEST_COVERS_STATIC=()
-if ! pg_load_config --range="$config_range"; then
-  case "${PG_CONFIG_ERROR:-}" in
-    *"cannot resolve the base of range "*)
-      printf 'process-gate: notice (docs-only: full tests — %s)\n' "${PG_CONFIG_ERROR:-unresolvable range}" >&2
-      ;;
-    *) exit 1 ;;
-  esac
-fi
 # Push scope controls this gate only, never any command or nested fixture gate.
 pg_push_scope="${PG_PUSH_TEST_SCOPE:-}"
 unset PG_PUSH_TEST_SCOPE
@@ -58,6 +42,7 @@ docs_default_range=0
 fast_push_arg=0
 fast_cap_arg=""
 split_base_arg=""
+policy_rev_arg=""
 release_tag=""
 release_tag_count=0
 for arg in "$@"; do
@@ -68,27 +53,46 @@ for arg in "$@"; do
     --fast-push) fast_push_arg=1 ;;
     --fast-cap=*) fast_cap_arg="${arg#--fast-cap=}" ;;
     --split-base=*) split_base_arg="${arg#--split-base=}" ;;
+    --policy-rev=*) policy_rev_arg="${arg#--policy-rev=}" ;;
+    --force-full-tests) pg_push_scope=full ;;
     --release-tag=*) tag_push=1; release_tag="${arg#--release-tag=}"; release_tag_count=$((release_tag_count + 1)) ;;
   esac
 done
 [ "$release_tag_count" -eq 1 ] || release_tag=""
 [ "$tag_push" -eq 0 ] || pg_push_scope=full
 [ "$(pg_parse_mode "$@")" != checks ] || pg_push_scope=full
+
+# Doubt runs the full battery: when the range base does not resolve there is no
+# base-side config to load, so fall back to defaults with a notice instead of
+# failing closed. Every other config failure still exits: a range must not
+# loosen the gate that judges it.
+# Only the trusted policy revision (default tip on push updates, else range base)
+# may supply config; load it ONCE into clean state so a prior feature push can
+# never leak test/typecheck/lint/map/exclusion/fast settings into the next push.
+unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS PROCESS_GATE_SUITE_EXCLUDE_PATHS
+PROCESS_GATE_TEST_COVERS_STATIC=()
+effective_policy_rev="${policy_rev_arg:-$split_base_arg}"
+if [ -n "$effective_policy_rev" ]; then
+  pg_load_config --range="$config_range" --policy-rev="$effective_policy_rev" >/dev/null || exit 1
+else
+  if ! pg_load_config --range="$config_range"; then
+    case "${PG_CONFIG_ERROR:-}" in
+      *"cannot resolve the base of range "*)
+        printf 'process-gate: notice (docs-only: full tests — %s)\n' "${PG_CONFIG_ERROR:-unresolvable range}" >&2
+        ;;
+      *) exit 1 ;;
+    esac
+  fi
+fi
+
 pg_fast_push=0
 pg_fast_test_override=0
 pg_fast_cap=120
 pg_fast_cap_start=""
 pg_fast_cap_deferred=0
-if [ "$fast_push_arg" -eq 1 ] && [ "${PROCESS_GATE_SPLIT:-0}" = "1" ] &&
-   [ -n "$split_base_arg" ] &&
-   [ "$(pg_parse_mode "$@")" = push ] && [ "$tag_push" -eq 0 ] && [ "$protected_push" -eq 0 ] &&
-   (
-     unset PROCESS_GATE_SPLIT
-     pg_load_config --range="$split_base_arg..$split_base_arg" >/dev/null 2>&1 &&
-       [ "${PROCESS_GATE_SPLIT:-0}" = "1" ]
-   ); then
-  unset PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS
-  pg_load_config --range="$split_base_arg..$split_base_arg" >/dev/null || exit 1
+if [ "$fast_push_arg" -eq 1 ] && [ "${PROCESS_GATE_SPLIT:-1}" = "1" ] &&
+   [ -n "$effective_policy_rev" ] &&
+   [ "$(pg_parse_mode "$@")" = push ] && [ "$tag_push" -eq 0 ] && [ "$protected_push" -eq 0 ]; then
   pg_fast_push=1
   pg_fast_cap="${fast_cap_arg:-${PROCESS_GATE_PUSH_CAP_SECONDS:-120}}"
   case "$pg_fast_cap" in
@@ -234,53 +238,267 @@ gate_config_only_push=0
 # last-verified.json exists, a missing or failing python3 falls back to jq and
 # fails closed as unreadable if neither can parse it.
 pg_stop_deferred_names() {
-  local head="$1" gdir lv py_out py_rc=0 jq_out jq_rc=0 sz
+  local head="$1" range_base="${2:-}" gdir tl dh_dir dh lv py_out py_rc=0 jq_out jq_rc=0 sz
   [ -n "$head" ] || return 1
-  gdir="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
-  lv="$gdir/trellis-local/last-verified.json"
-  [ -f "$lv" ] && [ ! -L "$lv" ] || return 1
+  if ! gdir="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || [ -z "$gdir" ]; then
+    printf '%s\n' 'checks (unreadable deferred record)'
+    return 0
+  fi
+  tl="$gdir/trellis-local"
+  if [ -L "$tl" ] || { [ -e "$tl" ] && [ ! -d "$tl" ]; }; then
+    printf '%s\n' 'checks (unreadable deferred record)'
+    return 0
+  fi
+  dh_dir="$tl/deferred-heads"
+  if [ -L "$dh_dir" ] || { [ -e "$dh_dir" ] && [ ! -d "$dh_dir" ]; }; then
+    printf '%s\n' 'checks (unreadable deferred record)'
+    return 0
+  fi
+  dh="$dh_dir/$head.json"
+  if [ -L "$dh" ] || { [ -e "$dh" ] && { [ ! -f "$dh" ] || [ ! -r "$dh" ]; }; }; then
+    printf '%s\n' 'checks (unreadable deferred record)'
+    return 0
+  fi
+  lv="$tl/last-verified.json"
+  if [ -L "$lv" ] || { [ -e "$lv" ] && { [ ! -f "$lv" ] || [ ! -r "$lv" ]; }; }; then
+    printf '%s\n' 'checks (unreadable deferred record)'
+    return 0
+  fi
+  [ -d "$dh_dir" ] || [ -f "$lv" ] || return 1
   if command -v python3 >/dev/null 2>&1; then
     py_out="$(python3 -I -B -c '
-import json, sys
+import json, os, re, subprocess, sys
 DEFERRED = "deferred to the push gate"
-path, head = sys.argv[1], sys.argv[2]
-try:
-    with open(path, "rb") as handle:
-        raw = handle.read((1 << 20) + 1)
-    if len(raw) > (1 << 20):
-        print("checks (unreadable deferred record)")
-        sys.exit(0)
-    doc = json.loads(raw)
-except Exception:
-    print("checks (unreadable deferred record)")
-    sys.exit(0)
-if not isinstance(doc, dict):
-    sys.exit(3)
-if doc.get("unverified") != DEFERRED and "deferred" not in doc:
-    sys.exit(3)
-if doc.get("head") != head:
-    sys.exit(3)
+dh_dir, dh_path, lv_path, head, project_dir, range_base = sys.argv[1:7]
+HEX_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+HEX_FILE = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})\.json$")
+
 def integer(value):
     return isinstance(value, int) and not isinstance(value, bool)
+
 def plain(name):
     return isinstance(name, str) and name != "" and not any(ord(c) < 32 or ord(c) == 127 for c in name)
-# Same rules as lv_record_ok (native/trellis-hooks/src/stop/verify.rs) for this shape.
-fp = doc.get("tree_fingerprint")
-names = doc.get("deferred")
-shaped = (integer(doc.get("schema_version")) and doc.get("schema_version") == 1
-    and isinstance(fp, str) and fp != "" and doc.get("head") == fp.split(" ", 1)[0]
-    and integer(doc.get("checks_run")) and doc.get("checks_run") == 0
-    and doc.get("unverified") == DEFERRED and doc.get("commands") == []
-    and isinstance(names, list) and len(names) > 0 and all(plain(n) for n in names)
-    and isinstance(doc.get("tree_clean"), bool))
-if not shaped:
-    print("checks (malformed deferred record)")
-    sys.exit(0)
-if doc["tree_clean"] is not True:
+
+def is_shaped(doc, expected_head=None):
+    fp = doc.get("tree_fingerprint")
+    names = doc.get("deferred")
+    rec_head = doc.get("head")
+    if "committed_code" in doc and not isinstance(doc.get("committed_code"), bool):
+        return False
+    if not (integer(doc.get("schema_version")) and doc.get("schema_version") == 1
+        and isinstance(fp, str) and fp != "" and isinstance(rec_head, str) and rec_head == fp.split(" ", 1)[0]
+        and integer(doc.get("checks_run")) and doc.get("checks_run") == 0
+        and doc.get("unverified") == DEFERRED and doc.get("commands") == []
+        and isinstance(names, list) and len(names) > 0 and all(plain(n) for n in names)
+        and isinstance(doc.get("tree_clean"), bool)):
+        return False
+    if expected_head is not None and rec_head != expected_head:
+        return False
+    return True
+
+def is_head_bound(doc):
+    return doc.get("tree_clean") is True or doc.get("committed_code") is True
+
+def is_doc_path(p):
+    if not p:
+        return True
+    parts = p.split("/")
+    if any(seg.startswith(("requirements", "constraints")) for seg in parts[:-1]) and p.endswith(".txt"):
+        return False
+    base = parts[-1]
+    if base == "CMakeLists.txt":
+        return False
+    if base.endswith(".txt") and (
+        base.startswith(("requirements", "constraints"))
+        or base.endswith(("-requirements.txt", "_requirements.txt"))
+    ):
+        return False
+    return any(base.endswith(ext) and len(base) > len(ext) for ext in (".md", ".mdx", ".rst", ".txt"))
+
+def ancestry_status(anc_ref, desc_ref):
+    try:
+        res = subprocess.run(
+            ["git", "-C", project_dir, "merge-base", "--is-ancestor", anc_ref, desc_ref],
+            capture_output=True, check=False,
+        )
+    except Exception:
+        return "error"
+    if res.returncode == 0:
+        return "ancestor"
+    if res.returncode == 1:
+        return "not_ancestor"
+    return "error"
+
+def diff_has_code(base_ref, target_ref):
+    try:
+        diff = subprocess.run(
+            ["git", "-C", project_dir, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base_ref, target_ref],
+            capture_output=True, check=False,
+        )
+    except Exception:
+        return "error"
+    if diff.returncode != 0:
+        return "error"
+    for raw_p in diff.stdout.split(b"\0"):
+        if not raw_p:
+            continue
+        try:
+            p = raw_p.decode("utf-8")
+        except UnicodeDecodeError:
+            return "code"
+        if not is_doc_path(p):
+            return "code"
+    return "docs_only"
+
+def dirty_ancestor_transfer(rec_head, committed_code):
+    if rec_head == head:
+        return "no"
+    if rec_head == "unborn":
+        try:
+            empty = subprocess.run(
+                ["git", "-C", project_dir, "hash-object", "-t", "tree", "/dev/null"],
+                capture_output=True, text=True, check=False,
+            )
+        except Exception:
+            return "error"
+        if empty.returncode != 0:
+            return "error"
+        base_ref = empty.stdout.strip()
+    elif isinstance(rec_head, str) and HEX_SHA.match(rec_head):
+        anc = ancestry_status(rec_head, head)
+        if anc == "not_ancestor":
+            return "no"
+        if anc != "ancestor":
+            return "error"
+        base_ref = rec_head
+    else:
+        return "malformed"
+    diff_kind = diff_has_code(base_ref, head)
+    if diff_kind == "error":
+        return "error"
+    if diff_kind == "code":
+        return "yes"
+    if committed_code and isinstance(rec_head, str) and HEX_SHA.match(rec_head):
+        if range_base:
+            in_base = ancestry_status(rec_head, range_base)
+            if in_base == "error":
+                return "error"
+            if in_base == "not_ancestor":
+                return "yes"
+        else:
+            return "yes"
+    return "no"
+
+def load_json(path):
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None, "unreadable"
+        with open(path, "rb") as handle:
+            raw = handle.read((1 << 20) + 1)
+        if len(raw) > (1 << 20):
+            return None, "unreadable"
+        return json.loads(raw), None
+    except Exception:
+        return None, "unreadable"
+
+collected = []
+def add_name(n):
+    if n not in collected:
+        collected.append(n)
+
+def collect_dh_file(path, expected_sha):
+    doc, err = load_json(path)
+    if err is not None:
+        add_name("checks (unreadable deferred record)")
+    elif not isinstance(doc, dict) or not is_shaped(doc, expected_head=expected_sha) or not is_head_bound(doc):
+        add_name("checks (malformed deferred record)")
+    else:
+        for name in doc["deferred"]:
+            add_name(name)
+
+# 1. Per-head obligations (exact head and unverified ancestors in push range / docs-only descendants).
+if os.path.exists(dh_path):
+    collect_dh_file(dh_path, head)
+
+if os.path.isdir(dh_dir):
+    try:
+        dh_entries = sorted(os.listdir(dh_dir))
+    except Exception:
+        add_name("checks (unreadable deferred record)")
+        dh_entries = []
+    for fname in dh_entries:
+        m = HEX_FILE.match(fname)
+        if not m:
+            continue
+        sha = m.group(1)
+        if sha == head:
+            continue
+        anc = ancestry_status(sha, head)
+        if anc == "not_ancestor":
+            continue
+        entry_path = os.path.join(dh_dir, fname)
+        if anc != "ancestor":
+            add_name("checks (indeterminate deferred transfer)")
+            doc, err = load_json(entry_path)
+            if err is None and isinstance(doc, dict) and is_shaped(doc, expected_head=sha) and is_head_bound(doc):
+                for name in doc["deferred"]:
+                    add_name(name)
+            continue
+        if range_base:
+            in_base = ancestry_status(sha, range_base)
+            if in_base == "ancestor":
+                continue
+            if in_base != "not_ancestor":
+                add_name("checks (indeterminate deferred transfer)")
+                collect_dh_file(entry_path, sha)
+                continue
+            collect_dh_file(entry_path, sha)
+        else:
+            diff_kind = diff_has_code(sha, head)
+            if diff_kind == "error":
+                add_name("checks (indeterminate deferred transfer)")
+                collect_dh_file(entry_path, sha)
+            elif diff_kind == "docs_only":
+                collect_dh_file(entry_path, sha)
+
+# 2. Latest worktree decision (direct head match, malformed head/unbound deferral,
+#    or validated transfer from a dirty ancestor whose code changes were committed).
+if os.path.exists(lv_path):
+    doc, err = load_json(lv_path)
+    if err is not None:
+        add_name("checks (unreadable deferred record)")
+    elif isinstance(doc, dict) and (doc.get("unverified") == DEFERRED or "deferred" in doc):
+        rec_head = doc.get("head")
+        fp = doc.get("tree_fingerprint")
+        fp_head = fp.split(" ", 1)[0] if isinstance(fp, str) and fp else ""
+        shaped = is_shaped(doc)
+        if rec_head == head or fp_head == head or not isinstance(rec_head, str) or rec_head == "":
+            if not shaped:
+                add_name("checks (malformed deferred record)")
+            elif is_head_bound(doc):
+                for name in doc["deferred"]:
+                    add_name(name)
+        elif doc.get("tree_clean") is False or (not shaped and doc.get("tree_clean") is not True):
+            status = dirty_ancestor_transfer(rec_head, doc.get("committed_code") is True)
+            if status == "error":
+                add_name("checks (indeterminate deferred transfer)")
+                if shaped:
+                    for name in doc["deferred"]:
+                        add_name(name)
+            elif status == "malformed":
+                add_name("checks (malformed deferred record)")
+            elif status == "yes":
+                if not shaped:
+                    add_name("checks (malformed deferred record)")
+                else:
+                    for name in doc["deferred"]:
+                        add_name(name)
+
+if not collected:
     sys.exit(3)
-for name in names:
+for name in collected:
     print(name)
-' "$lv" "$head" 2>/dev/null)" || py_rc=$?
+' "$dh_dir" "$dh" "$lv" "$head" "$PROJECT_DIR" "$range_base" 2>/dev/null)" || py_rc=$?
     if [ "$py_rc" -eq 3 ]; then
       return 1
     elif [ "$py_rc" -eq 0 ] && [ -n "$py_out" ]; then
@@ -288,53 +506,270 @@ for name in names:
       return 0
     fi
   fi
-  if command -v jq >/dev/null 2>&1 && sz="$(wc -c < "$lv" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
-    jq_out="$(jq -r --arg head "$head" '
-      def plain: type == "string" and length > 0 and (explode | all(. >= 32 and . != 127));
-      if type != "object" then "NONE"
-      elif (.unverified != "deferred to the push gate") and (has("deferred") | not) then "NONE"
-      elif .head != $head then "NONE"
-      else
-        ((.schema_version | type == "number" and . == 1)
-          and (.tree_fingerprint | type == "string" and length > 0 and (split(" ")[0] == $head))
-          and (.checks_run | type == "number" and . == 0)
-          and (.unverified == "deferred to the push gate")
-          and (.commands | type == "array" and length == 0)
-          and (.deferred | type == "array" and length > 0 and all(plain))
-          and (.tree_clean | type == "boolean")) as $shaped |
-        if ($shaped | not) then "BIND\nchecks (malformed deferred record)"
-        elif .tree_clean != true then "NONE"
-        else "BIND\n" + (.deferred | join("\n"))
-        end
-      end
-    ' "$lv" 2>/dev/null)" || jq_rc=$?
-    if [ "$jq_rc" -eq 0 ]; then
-      if [ "$jq_out" = "NONE" ]; then
-        return 1
-      elif [[ "$jq_out" == $'BIND\n'* ]]; then
-        printf '%s\n' "${jq_out#$'BIND\n'}"
+  if command -v jq >/dev/null 2>&1; then
+    local collected="" line rec_head rec_committed base_ref anc_rc=0 base_rc=0 diff_rc=0
+    _pg_jq_read_dh() {
+      local fpath="$1" fsha="$2" fsz fout
+      if [ -L "$fpath" ] || [ ! -f "$fpath" ] || [ ! -r "$fpath" ]; then
+        printf '%s\n' 'checks (unreadable deferred record)'
         return 0
       fi
+      if fsz="$(wc -c < "$fpath" 2>/dev/null)" && [ "${fsz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
+        fout="$(jq -r --arg head "$fsha" '
+          def plain: type == "string" and length > 0 and (explode | all(. >= 32 and . != 127));
+          if type != "object" then "BIND\nchecks (malformed deferred record)"
+          else
+            ((.schema_version | type == "number" and . == 1)
+              and (.head | type == "string" and . == $head)
+              and (.tree_fingerprint | type == "string" and length > 0 and (split(" ")[0] == $head))
+              and (.checks_run | type == "number" and . == 0)
+              and (.unverified == "deferred to the push gate")
+              and (.commands | type == "array" and length == 0)
+              and (.deferred | type == "array" and length > 0 and all(plain))
+              and (.tree_clean | type == "boolean")
+              and ((has("committed_code") | not) or (.committed_code | type == "boolean"))
+              and ((.tree_clean == true) or (.committed_code == true))) as $ok |
+            if ($ok | not) then "BIND\nchecks (malformed deferred record)"
+            else "BIND\n" + (.deferred | join("\n"))
+            end
+          end
+        ' "$fpath" 2>/dev/null)" || fout=$'BIND\nchecks (unreadable deferred record)'
+      else
+        fout=$'BIND\nchecks (unreadable deferred record)'
+      fi
+      if [[ "$fout" == $'BIND\n'* ]]; then
+        printf '%s\n' "${fout#$'BIND\n'}"
+      else
+        printf '%s\n' 'checks (unreadable deferred record)'
+      fi
+    }
+    _pg_jq_diff_code() {
+      local dbase="$1" dhead="$2" dp="" hc=0 drc="" state=paths
+      # Separate paths from the trailing exit status with an empty NUL record
+      # (no valid Git path is empty), and fail closed on any framing error.
+      while IFS= read -r -d '' dp; do
+        case "$state" in
+          paths)
+            if [ -z "$dp" ]; then
+              state=status
+              continue
+            fi
+            [ "$hc" -eq 0 ] || continue
+            case "$dp" in
+              requirements*/*.txt|*/requirements*/*.txt|constraints*/*.txt|*/constraints*/*.txt) hc=1; continue ;;
+            esac
+            case "${dp##*/}" in
+              requirements*.txt|*-requirements.txt|*_requirements.txt|constraints*.txt|CMakeLists.txt) hc=1; continue ;;
+              ?*.md|?*.mdx|?*.rst|?*.txt) ;;
+              *) hc=1; continue ;;
+            esac
+            ;;
+          status)
+            case "$dp" in
+              ''|*[!0-9]*) state=bad ;;
+              *) drc="$dp"; state="done" ;;
+            esac
+            ;;
+          *)
+            state=bad
+            ;;
+        esac
+      done < <(git -C "$PROJECT_DIR" diff --no-ext-diff --no-renames --name-only -z "$dbase" "$dhead" 2>/dev/null; printf '\0%s\0' "$?")
+      if [ -n "$dp" ] || [ "$state" != "done" ] || [ "$drc" != "0" ]; then
+        return 2
+      elif [ "$hc" -eq 1 ]; then
+        return 0
+      else
+        return 1
+      fi
+    }
+    if [ -f "$dh" ]; then
+      jq_out="$(_pg_jq_read_dh "$dh" "$head")"
+      collected="${collected}${collected:+$'\n'}${jq_out}"
     fi
+    if [ -d "$dh_dir" ]; then
+      local fpath fname fsha
+      for fpath in "$dh_dir"/*.json; do
+        [ -e "$fpath" ] || [ -L "$fpath" ] || continue
+        fname="${fpath##*/}"
+        fsha="${fname%.json}"
+        case "$fsha" in *[!0-9a-f]*|'') continue ;; esac
+        [ "${#fsha}" -eq 40 ] || [ "${#fsha}" -eq 64 ] || continue
+        [ "$fsha" != "$head" ] || continue
+        anc_rc=0
+        git -C "$PROJECT_DIR" merge-base --is-ancestor "$fsha" "$head" 2>/dev/null || anc_rc=$?
+        if [ "$anc_rc" -eq 1 ]; then
+          continue
+        elif [ "$anc_rc" -ne 0 ]; then
+          collected="${collected}${collected:+$'\n'}checks (indeterminate deferred transfer)"
+          jq_out="$(_pg_jq_read_dh "$fpath" "$fsha")"
+          collected="${collected}${collected:+$'\n'}${jq_out}"
+          continue
+        fi
+        if [ -n "$range_base" ]; then
+          base_rc=0
+          git -C "$PROJECT_DIR" merge-base --is-ancestor "$fsha" "$range_base" 2>/dev/null || base_rc=$?
+          if [ "$base_rc" -eq 0 ]; then
+            continue
+          elif [ "$base_rc" -ne 1 ]; then
+            collected="${collected}${collected:+$'\n'}checks (indeterminate deferred transfer)"
+          fi
+          jq_out="$(_pg_jq_read_dh "$fpath" "$fsha")"
+          collected="${collected}${collected:+$'\n'}${jq_out}"
+        else
+          diff_rc=0
+          _pg_jq_diff_code "$fsha" "$head" || diff_rc=$?
+          if [ "$diff_rc" -eq 2 ]; then
+            collected="${collected}${collected:+$'\n'}checks (indeterminate deferred transfer)"
+            jq_out="$(_pg_jq_read_dh "$fpath" "$fsha")"
+            collected="${collected}${collected:+$'\n'}${jq_out}"
+          elif [ "$diff_rc" -eq 1 ]; then
+            jq_out="$(_pg_jq_read_dh "$fpath" "$fsha")"
+            collected="${collected}${collected:+$'\n'}${jq_out}"
+          fi
+        fi
+      done
+    fi
+    if [ -f "$lv" ]; then
+      if sz="$(wc -c < "$lv" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
+        jq_rc=0
+        jq_out="$(jq -r --arg head "$head" '
+          def plain: type == "string" and length > 0 and (explode | all(. >= 32 and . != 127));
+          if type != "object" then "NONE"
+          elif (.unverified != "deferred to the push gate") and (has("deferred") | not) then "NONE"
+          else
+            .head as $rh |
+            ((.tree_fingerprint | type == "string" and length > 0) and ((.tree_fingerprint | split(" ")[0]) == $head)) as $fp_match |
+            ((.schema_version | type == "number" and . == 1)
+              and ($rh | type == "string" and length > 0)
+              and (.tree_fingerprint | type == "string" and length > 0 and (split(" ")[0] == $rh))
+              and (.checks_run | type == "number" and . == 0)
+              and (.unverified == "deferred to the push gate")
+              and (.commands | type == "array" and length == 0)
+              and (.deferred | type == "array" and length > 0 and all(plain))
+              and (.tree_clean | type == "boolean")
+              and ((has("committed_code") | not) or (.committed_code | type == "boolean"))) as $shaped |
+            if ($rh == $head) or $fp_match or (($rh | type) != "string") or ($rh == "") then
+              if ($shaped | not) then "BIND\nchecks (malformed deferred record)"
+              elif (.tree_clean != true) and (.committed_code != true) then "NONE"
+              else "BIND\n" + (.deferred | join("\n"))
+              end
+            elif (.tree_clean == false) or (($shaped | not) and (.tree_clean != true)) then
+              (if .committed_code == true then "true" else "false" end) as $cc |
+              if ($shaped | not) then "TRANSFER\n" + $rh + "\n" + $cc + "\nchecks (malformed deferred record)"
+              else "TRANSFER\n" + $rh + "\n" + $cc + "\n" + (.deferred | join("\n"))
+              end
+            else "NONE"
+            end
+          end
+        ' "$lv" 2>/dev/null)" || jq_rc=$?
+        if [ "$jq_rc" -ne 0 ]; then
+          collected="${collected}${collected:+$'\n'}checks (unreadable deferred record)"
+        elif [[ "$jq_out" == $'BIND\n'* ]]; then
+          collected="${collected}${collected:+$'\n'}${jq_out#$'BIND\n'}"
+        elif [[ "$jq_out" == $'TRANSFER\n'* ]]; then
+          jq_out="${jq_out#$'TRANSFER\n'}"
+          rec_head="${jq_out%%$'\n'*}"
+          jq_out="${jq_out#*$'\n'}"
+          rec_committed="${jq_out%%$'\n'*}"
+          jq_out="${jq_out#*$'\n'}"
+          base_ref=""
+          local transfer_state="none"
+          if [ "$rec_head" = "unborn" ]; then
+            if base_ref="$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null 2>/dev/null)" && [ -n "$base_ref" ]; then
+              transfer_state="check"
+            else
+              transfer_state="error"
+            fi
+          else
+            local sha_ok=0
+            case "$rec_head" in
+              *[!0-9a-f]*|'') sha_ok=0 ;;
+              *) [ "${#rec_head}" -eq 40 ] || [ "${#rec_head}" -eq 64 ] && sha_ok=1 ;;
+            esac
+            if [ "$sha_ok" -eq 0 ]; then
+              transfer_state="malformed"
+            else
+              anc_rc=0
+              git -C "$PROJECT_DIR" merge-base --is-ancestor "$rec_head" "$head" 2>/dev/null || anc_rc=$?
+              if [ "$anc_rc" -eq 0 ]; then
+                base_ref="$rec_head"
+                transfer_state="check"
+              elif [ "$anc_rc" -eq 1 ]; then
+                transfer_state="none"
+              else
+                transfer_state="error"
+              fi
+            fi
+          fi
+          if [ "$transfer_state" = "error" ]; then
+            collected="${collected}${collected:+$'\n'}checks (indeterminate deferred transfer)"
+            collected="${collected}${collected:+$'\n'}${jq_out}"
+          elif [ "$transfer_state" = "malformed" ]; then
+            collected="${collected}${collected:+$'\n'}checks (malformed deferred record)"
+          elif [ "$transfer_state" = "check" ]; then
+            diff_rc=0
+            _pg_jq_diff_code "$base_ref" "$head" || diff_rc=$?
+            if [ "$diff_rc" -eq 2 ]; then
+              collected="${collected}${collected:+$'\n'}checks (indeterminate deferred transfer)"
+              collected="${collected}${collected:+$'\n'}${jq_out}"
+            elif [ "$diff_rc" -eq 0 ]; then
+              collected="${collected}${collected:+$'\n'}${jq_out}"
+            elif [ "$rec_committed" = "true" ] && [ "$rec_head" != "unborn" ]; then
+              if [ -n "$range_base" ]; then
+                base_rc=0
+                git -C "$PROJECT_DIR" merge-base --is-ancestor "$rec_head" "$range_base" 2>/dev/null || base_rc=$?
+                if [ "$base_rc" -eq 1 ]; then
+                  collected="${collected}${collected:+$'\n'}${jq_out}"
+                elif [ "$base_rc" -ne 0 ]; then
+                  collected="${collected}${collected:+$'\n'}checks (indeterminate deferred transfer)"
+                  collected="${collected}${collected:+$'\n'}${jq_out}"
+                fi
+              else
+                collected="${collected}${collected:+$'\n'}${jq_out}"
+              fi
+            fi
+          fi
+        elif [ "$jq_out" != "NONE" ]; then
+          collected="${collected}${collected:+$'\n'}checks (unreadable deferred record)"
+        fi
+      else
+        collected="${collected}${collected:+$'\n'}checks (unreadable deferred record)"
+      fi
+    fi
+    if [ -n "$collected" ]; then
+      printf '%s\n' "$collected" | awk 'NF && !seen[$0]++'
+      return 0
+    fi
+    return 1
   fi
   printf '%s\n' 'checks (unreadable deferred record)'
   return 0
 }
 
 pg_stop_deferral_guard() {
-  local head names name need_tests=0 need_typecheck=0 need_lint=0 tests_ok=0 unmet="" list="" scope="${tests_scope:-not run}"
+  local head names name need_tests=0 need_typecheck=0 need_lint=0 tests_ok=0 tc_ok=0 lint_ok=0 unmet="" list="" scope="${tests_scope:-not run}"
+  local need_tc_js=0 need_tc_python=0 need_tc_go=0
+  local need_lint_js=0 need_lint_python=0 need_lint_go=0 need_lint_rust=0
   pg_deferral_finding=""
   head="${docs_head:-$(git -C "$PROJECT_DIR" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)}"
-  names="$(pg_stop_deferred_names "$head")" || return 0
+  names="$(pg_stop_deferred_names "$head" "${docs_base:-}")" || return 0
   [ -n "$names" ] || return 0
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     list="${list:+$list, }$name"
     case "$name" in
-      'typecheck ('*) need_typecheck=1 ;; # covers tsc, mypy, go vet
-      'lint ('*|'cargo clippy') need_lint=1 ;;
-      'Go vet and golangci-lint') need_typecheck=1; need_lint=1 ;;
-      'Go vet and tests') need_typecheck=1; need_tests=1 ;;
+      'typecheck (tsc)'|'typecheck (tsgo)'|'typecheck (tsrs)') need_typecheck=1; need_tc_js=1 ;;
+      'typecheck (mypy)') need_typecheck=1; need_tc_python=1 ;;
+      'typecheck (go vet)') need_typecheck=1; need_tc_go=1 ;;
+      'typecheck ('*) need_typecheck=1 ;;
+      'lint (oxlint)'|'lint (biome)'|'lint (eslint)') need_lint=1; need_lint_js=1 ;;
+      'lint (ruff)') need_lint=1; need_lint_python=1 ;;
+      'lint (golangci-lint)') need_lint=1; need_lint_go=1 ;;
+      'lint ('*) need_lint=1 ;;
+      'cargo clippy') need_lint=1; need_lint_rust=1 ;;
+      'Go vet and golangci-lint') need_typecheck=1; need_tc_go=1; need_lint=1; need_lint_go=1 ;;
+      'Go vet and tests') need_typecheck=1; need_tc_go=1; need_tests=1 ;;
       *) need_tests=1 ;;
     esac
   done <<< "$names"
@@ -353,12 +788,31 @@ pg_stop_deferral_guard() {
     esac
   fi
   [ "$need_tests" -eq 0 ] || [ "$tests_ok" -eq 1 ] || unmet="tests"
-  if [ "$need_typecheck" -eq 1 ] && [ "$pg_typecheck_passed" -ne 1 ] &&
-     ! { [ -n "${static_checks_in_battery:-}" ] && [ "$tests_ok" -eq 1 ]; }; then
+  if [ "$pg_typecheck_passed" -eq 1 ] || { [ -n "${static_checks_in_battery:-}" ] && [ "$tests_ok" -eq 1 ]; }; then
+    tc_ok=1
+    if [ "${pg_typecheck_stage_supplied:-1}" -eq 0 ] && [ -z "${static_checks_in_battery:-}" ]; then
+      if { [ "$need_tc_js" -eq 1 ] && [ "${auto_typecheck_language:-}" != js ]; } ||
+         { [ "$need_tc_python" -eq 1 ] && [ "${auto_typecheck_language:-}" != python ]; } ||
+         { [ "$need_tc_go" -eq 1 ] && [ "${auto_typecheck_language:-}" != go ]; }; then
+        tc_ok=0
+      fi
+    fi
+  fi
+  if [ "$need_typecheck" -eq 1 ] && [ "$tc_ok" -ne 1 ]; then
     unmet="${unmet:+$unmet, }typecheck"
   fi
-  if [ "$need_lint" -eq 1 ] && [ "$pg_lint_passed" -ne 1 ] &&
-     ! { [ -n "${static_checks_in_battery:-}" ] && [ "$tests_ok" -eq 1 ]; }; then
+  if [ "$pg_lint_passed" -eq 1 ] || { [ -n "${static_checks_in_battery:-}" ] && [ "$tests_ok" -eq 1 ]; }; then
+    lint_ok=1
+    if [ "${pg_lint_stage_supplied:-1}" -eq 0 ] && [ -z "${static_checks_in_battery:-}" ]; then
+      if { [ "$need_lint_js" -eq 1 ] && [ "${auto_lint_language:-}" != js ]; } ||
+         { [ "$need_lint_python" -eq 1 ] && [ "${auto_lint_language:-}" != python ]; } ||
+         { [ "$need_lint_go" -eq 1 ] && [ "${auto_lint_language:-}" != go ]; } ||
+         { [ "$need_lint_rust" -eq 1 ] && [ "${auto_lint_language:-}" != rust ]; }; then
+        lint_ok=0
+      fi
+    fi
+  fi
+  if [ "$need_lint" -eq 1 ] && [ "$lint_ok" -ne 1 ]; then
     unmet="${unmet:+$unmet, }lint"
   fi
   [ -n "$unmet" ] || return 0
@@ -369,56 +823,101 @@ pg_stop_deferral_guard() {
 
 # Stop escape guard (B-ESC). A Stop let through on its second consecutive
 # block of the same file set writes an escaped record ("unverified" starting
-# "escaped", shape: core-rules/hooks/lib/deps-heavy.sh). Every push refuses a
-# head such a record speaks for (same head, tree_clean not false) before any
-# check runs; only a later Stop that verifies the head replaces the record.
+# "escaped", shape: core-rules/hooks/lib/deps-heavy.sh). Clean escapes persist
+# independently under <git-dir>/trellis-local/escaped-heads/<head>.json so later
+# dirty Stops and ordinary deferrals cannot erase the refusal. Every push
+# refuses a head such a record speaks for before any check runs; only a later
+# clean Stop that verifies that exact head clears it.
 # A symlinked, unreadable, oversized or unparseable record fails closed.
 # pg_stop_escaped_record <head> prints the reason; status 1 when none applies.
 pg_stop_escaped_record() {
-  local head="$1" gdir lv out rc=0 jq_rc=0 sz
+  local head="$1" gdir tl eh_dir eh lv out rc=0 jq_rc=0 sz
   [ -n "$head" ] || return 1
-  gdir="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
-  lv="$gdir/trellis-local/last-verified.json"
-  # A trellis-local that is a symlink or not a directory hides the record the
-  # Stop meant to write there: refuse rather than read it as absent.
-  if [ -L "$gdir/trellis-local" ] || { [ -e "$gdir/trellis-local" ] && [ ! -d "$gdir/trellis-local" ]; }; then
+  if ! gdir="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || [ -z "$gdir" ]; then
+    printf '%s\n' "escaped (unreadable git directory)"
+    return 0
+  fi
+  tl="$gdir/trellis-local"
+  eh_dir="$tl/escaped-heads"
+  eh="$eh_dir/$head.json"
+  lv="$tl/last-verified.json"
+  # A trellis-local or escaped-heads that is a symlink or not a directory hides
+  # the record Stop meant to write there: refuse rather than read it as absent.
+  if [ -L "$tl" ] || { [ -e "$tl" ] && [ ! -d "$tl" ]; }; then
     printf '%s\n' "escaped (unreadable trellis-local directory)"
+    return 0
+  fi
+  if [ -L "$eh_dir" ] || { [ -e "$eh_dir" ] && [ ! -d "$eh_dir" ]; }; then
+    printf '%s\n' "escaped (unreadable escaped-heads directory)"
+    return 0
+  fi
+  if [ -L "$eh" ] || { [ -e "$eh" ] && { [ ! -f "$eh" ] || [ ! -r "$eh" ]; }; }; then
+    printf '%s\n' "escaped (unreadable escaped-head record)"
     return 0
   fi
   if [ -L "$lv" ]; then
     printf '%s\n' "escaped (unreadable last-verified.json symlink)"
     return 0
   fi
-  [ -e "$lv" ] || return 1
-  if [ ! -f "$lv" ] || [ ! -r "$lv" ]; then
+  if [ -e "$lv" ] && { [ ! -f "$lv" ] || [ ! -r "$lv" ]; }; then
     printf '%s\n' "escaped (unreadable last-verified.json)"
     return 0
   fi
+  [ -e "$eh" ] || [ -e "$lv" ] || return 1
   if command -v python3 >/dev/null 2>&1; then
     out="$(python3 -I -B -c '
-import json, sys
-path, head = sys.argv[1], sys.argv[2]
-try:
-    with open(path, "rb") as handle:
-        raw = handle.read((1 << 20) + 1)
-    if len(raw) > (1 << 20):
-        print("escaped (oversized last-verified.json)")
+import json, os, sys
+eh_path, lv_path, head = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def load(path, label):
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read((1 << 20) + 1)
+        if len(raw) > (1 << 20):
+            return None, f"escaped (oversized {label})"
+        doc = json.loads(raw)
+    except Exception:
+        return None, f"escaped (unreadable {label})"
+    if not isinstance(doc, dict):
+        return None, f"escaped (unreadable {label})"
+    return doc, None
+
+def head_bound_escape_ok(doc):
+    if not isinstance(doc.get("tree_clean"), bool):
+        return False
+    if "committed_code" in doc and not isinstance(doc.get("committed_code"), bool):
+        return False
+    return doc.get("tree_clean") is True or doc.get("committed_code") is True
+
+if os.path.exists(eh_path):
+    doc, err = load(eh_path, "escaped-head record")
+    if err is not None:
+        print(err)
         sys.exit(0)
-    doc = json.loads(raw)
-except Exception:
-    print("escaped (unreadable last-verified.json)")
-    sys.exit(0)
-if not isinstance(doc, dict):
-    print("escaped (unreadable last-verified.json)")
-    sys.exit(0)
-if doc.get("head") != head or doc.get("tree_clean") is False:
-    sys.exit(3)
-unv = doc.get("unverified")
-if isinstance(unv, str) and unv.startswith("escaped"):
+    unv = doc.get("unverified")
+    if doc.get("head") != head or not head_bound_escape_ok(doc) or not (isinstance(unv, str) and unv.startswith("escaped")):
+        print("escaped (malformed escaped-head record)")
+        sys.exit(0)
     print(unv)
     sys.exit(0)
+
+if os.path.exists(lv_path):
+    doc, err = load(lv_path, "last-verified.json")
+    if err is not None:
+        print(err)
+        sys.exit(0)
+    if doc.get("head") == head:
+        unv = doc.get("unverified")
+        if isinstance(unv, str) and unv.startswith("escaped"):
+            cc = doc.get("committed_code")
+            if "committed_code" in doc and not isinstance(cc, bool):
+                print("escaped (malformed last-verified.json)")
+                sys.exit(0)
+            if doc.get("tree_clean") is not False or cc is True:
+                print(unv)
+                sys.exit(0)
 sys.exit(3)
-' "$lv" "$head" 2>/dev/null)" || rc=$?
+' "$eh" "$lv" "$head" 2>/dev/null)" || rc=$?
     if [ "$rc" -eq 3 ]; then
       return 1
     elif [ "$rc" -eq 0 ] && [ -n "$out" ]; then
@@ -426,21 +925,53 @@ sys.exit(3)
       return 0
     fi
   fi
-  if command -v jq >/dev/null 2>&1 && sz="$(wc -c < "$lv" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
-    out="$(jq -r --arg head "$head" '
-      if type != "object" then "ESC\nescaped (unreadable last-verified.json)"
-      elif .head != $head or .tree_clean == false then "NONE"
-      elif (.unverified | type == "string" and startswith("escaped")) then "ESC\n" + .unverified
-      else "NONE" end
-    ' "$lv" 2>/dev/null)" || jq_rc=$?
-    if [ "$jq_rc" -eq 0 ]; then
-      if [ "$out" = "NONE" ]; then
-        return 1
-      elif [[ "$out" == $'ESC\n'* ]]; then
-        printf '%s\n' "${out#$'ESC\n'}"
-        return 0
+  if command -v jq >/dev/null 2>&1; then
+    if [ -e "$eh" ]; then
+      if sz="$(wc -c < "$eh" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
+        jq_rc=0
+        out="$(jq -r --arg head "$head" '
+          if type != "object" then "ESC\nescaped (unreadable escaped-head record)"
+          elif .head != $head
+            or (.tree_clean | type != "boolean")
+            or (has("committed_code") and (.committed_code | type != "boolean"))
+            or ((.tree_clean != true) and (.committed_code != true))
+          then "ESC\nescaped (malformed escaped-head record)"
+          elif (.unverified | type == "string" and startswith("escaped")) then "ESC\n" + .unverified
+          else "ESC\nescaped (malformed escaped-head record)" end
+        ' "$eh" 2>/dev/null)" || jq_rc=$?
+        if [ "$jq_rc" -eq 0 ] && [[ "$out" == $'ESC\n'* ]]; then
+          printf '%s\n' "${out#$'ESC\n'}"
+          return 0
+        fi
       fi
+      printf '%s\n' "escaped (unreadable escaped-head record)"
+      return 0
     fi
+    if [ -e "$lv" ]; then
+      if sz="$(wc -c < "$lv" 2>/dev/null)" && [ "${sz//[[:space:]]/}" -le 1048576 ] 2>/dev/null; then
+        jq_rc=0
+        out="$(jq -r --arg head "$head" '
+          if type != "object" then "ESC\nescaped (unreadable last-verified.json)"
+          elif .head != $head then "NONE"
+          elif (.unverified | type == "string" and startswith("escaped")) then
+            if has("committed_code") and (.committed_code | type != "boolean") then "ESC\nescaped (malformed last-verified.json)"
+            elif (.tree_clean != false) or (.committed_code == true) then "ESC\n" + .unverified
+            else "NONE" end
+          else "NONE" end
+        ' "$lv" 2>/dev/null)" || jq_rc=$?
+        if [ "$jq_rc" -eq 0 ]; then
+          if [ "$out" = "NONE" ]; then
+            return 1
+          elif [[ "$out" == $'ESC\n'* ]]; then
+            printf '%s\n' "${out#$'ESC\n'}"
+            return 0
+          fi
+        fi
+      fi
+      printf '%s\n' "escaped (unreadable last-verified.json)"
+      return 0
+    fi
+    return 1
   fi
   printf '%s\n' "escaped (unreadable last-verified.json)"
   return 0
@@ -498,10 +1029,646 @@ pg_nested_js_test() {
   case "$status" in 0|1) return "$status" ;; *) return 2 ;; esac
 }
 
+# Segment-aware glob matcher for PROCESS_GATE_SUITE_EXCLUDE_PATHS (Bash 3.2 safe).
+pg_suite_path_glob_matches() {
+  local path="$1" pattern="$2" part="${1%%/*}" glob="${2%%/*}"
+  if [ "$glob" = '**' ]; then
+    [ "$pattern" != '**' ] || return 0
+    pg_suite_path_glob_matches "$path" "${pattern#*/}" && return 0
+    case "$path" in */*) pg_suite_path_glob_matches "${path#*/}" "$pattern" && return 0 ;; esac
+    return 1
+  fi
+  # shellcheck disable=SC2053 # $glob is deliberately an unquoted pattern
+  [[ "$part" == $glob ]] || return 1
+  case "$pattern" in
+    */*) case "$path" in */*) pg_suite_path_glob_matches "${path#*/}" "${pattern#*/}" ;; *) return 1 ;; esac ;;
+    *) [[ "$path" != */* ]] ;;
+  esac
+}
+
+# Workspace-only glob matcher with pnpm/npm dot:false semantics: a wildcard
+# segment (`*`, `?`, `**`) never matches a dot-prefixed directory unless the
+# pattern segment itself begins with `.`. Base-approved PROCESS_GATE_SUITE_EXCLUDE_PATHS
+# continues to use pg_suite_path_glob_matches unchanged.
+pg_suite_ws_glob_matches() {
+  local path="$1" pattern="$2" part="${1%%/*}" glob="${2%%/*}"
+  if [ "$glob" = '**' ]; then
+    if [ "$pattern" = '**' ]; then
+      case "/$path" in */.*) return 1 ;; esac
+      return 0
+    fi
+    pg_suite_ws_glob_matches "$path" "${pattern#*/}" && return 0
+    case "$part" in .*) return 1 ;; esac
+    case "$path" in */*) pg_suite_ws_glob_matches "${path#*/}" "$pattern" && return 0 ;; esac
+    return 1
+  fi
+  case "$part" in
+    .*) case "$glob" in .*) ;; *) return 1 ;; esac ;;
+  esac
+  # shellcheck disable=SC2053 # $glob is deliberately an unquoted pattern
+  [[ "$part" == $glob ]] || return 1
+  case "$pattern" in
+    */*) case "$path" in */*) pg_suite_ws_glob_matches "${path#*/}" "${pattern#*/}" ;; *) return 1 ;; esac ;;
+    *) [[ "$path" != */* ]] ;;
+  esac
+}
+# Check whether <dir> is an explicit first-party workspace member declared in
+# root package.json, pnpm-workspace.yaml, Cargo.toml or go.work.
+pg_suite_workspace_patterns=()
+pg_suite_workspace_uncertain=0
+pg_suite_workspace_nonjs_uncertain=0
+pg_suite_base_workspace_patterns=()
+pg_suite_base_workspace_uncertain=0
+pg_suite_base_workspace_nonjs_uncertain=0
+pg_suite_moved_paths=()
+pg_suite_workspace_loaded=0
+pg_suite_base_workspace_loaded=0
+
+pg_suite_workspace_helper() {
+  local skill_real
+  skill_real="$(unset CDPATH; cd -P -- "$SKILL_DIR" 2>/dev/null && pwd -P)" || return 1
+  if [ -f "$skill_real/../../../scripts/lib/suite_workspace.py" ]; then
+    printf '%s\n' "$skill_real/../../../scripts/lib/suite_workspace.py"
+    return 0
+  fi
+  return 1
+}
+
+pg_read_workspace_patterns() {
+  local mode="$1" target="$2" rev="${3:-}" helper="" out="" rc=0 line saw_meta=0
+  _pg_ws_out_patterns=()
+  _pg_ws_out_uncertain=0
+  _pg_ws_out_nonjs_uncertain=0
+  if helper="$(pg_suite_workspace_helper)" && command -v python3 >/dev/null 2>&1; then
+    if [ "$mode" = root ]; then
+      out="$(python3 -I -B "$helper" --tagged --root "$target" 2>/dev/null)" || rc=$?
+    else
+      out="$(python3 -I -B "$helper" --tagged --git-dir "$target" --rev "$rev" 2>/dev/null)" || rc=$?
+    fi
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      case "$line" in
+        $'meta\tuncertain:js') saw_meta=1; _pg_ws_out_uncertain=1 ;;
+        $'meta\tuncertain:other') saw_meta=1; _pg_ws_out_uncertain=1; _pg_ws_out_nonjs_uncertain=1 ;;
+        *) _pg_ws_out_patterns+=("$line") ;;
+      esac
+    done <<< "$out"
+    if [ "$rc" -ne 0 ] && [ "$saw_meta" -eq 0 ]; then
+      _pg_ws_out_uncertain=1
+      _pg_ws_out_nonjs_uncertain=1
+    fi
+    return 0
+  fi
+  if [ "$mode" = root ]; then
+    if [ -e "$target/pnpm-workspace.yaml" ] || [ -L "$target/pnpm-workspace.yaml" ]; then
+      _pg_ws_out_uncertain=1
+    fi
+    if [ -e "$target/Cargo.toml" ] || [ -L "$target/Cargo.toml" ] ||
+       [ -e "$target/go.work" ] || [ -L "$target/go.work" ]; then
+      _pg_ws_out_uncertain=1
+      _pg_ws_out_nonjs_uncertain=1
+    fi
+    if [ -e "$target/package.json" ] || [ -L "$target/package.json" ]; then
+      if [ -f "$target/package.json" ] && [ ! -L "$target/package.json" ] && command -v jq >/dev/null 2>&1 &&
+         out="$(jq -r '
+           def safe_list:
+             if any(contains("\n") or contains("\r") or contains("\u0000") or test("^\\s|\\s$")) then error("unsafe workspace entry")
+             else .[] end;
+           if type != "object" then error("not object")
+           elif .workspaces == null then empty
+           elif (.workspaces | type == "array") and (.workspaces | all(type == "string")) then (.workspaces | safe_list)
+           elif (.workspaces | type == "object") and ((.workspaces.packages == null) or ((.workspaces.packages | type == "array") and (.workspaces.packages | all(type == "string")))) then ((.workspaces.packages // []) | safe_list)
+           else error("unsupported workspaces")
+           end
+         ' "$target/package.json" 2>/dev/null)"; then
+        local bs='\' seen_neg=0 chk=""
+        while IFS= read -r line; do
+          [ -z "$line" ] || {
+            case "$line" in
+              '!!'*) _pg_ws_out_uncertain=1; continue ;;
+              '!'*) seen_neg=1; chk="${line#!}" ;;
+              *)
+                if [ "$seen_neg" -eq 1 ]; then
+                  _pg_ws_out_uncertain=1
+                  continue
+                fi
+                chk="$line"
+                ;;
+            esac
+            case "$chk" in
+              /*) _pg_ws_out_uncertain=1; continue ;;
+            esac
+            while [ "${chk%/}" != "$chk" ]; do chk="${chk%/}"; done
+            case "$chk" in
+              ''|'.'|*'/.'|'**'|*'/**'|*'!'*|*'?'*|*'{'*|*'}'*|*'('*|*')'*|*'['*|*']'*|*"$bs"*|*'"'*|*"'"*|*'|'*|*'`'*|*'$'*|*'//'*|*'/./'*|*'..'*)
+                _pg_ws_out_uncertain=1 ;;
+              *) _pg_ws_out_patterns+=("js	$line") ;;
+            esac
+          }
+        done <<< "$out"
+      else
+        _pg_ws_out_uncertain=1
+      fi
+    fi
+  else
+    _pg_ws_out_uncertain=1
+    local c_rc=0 g_rc=0
+    pg_base_entry "$target" "$rev" Cargo.toml || c_rc=$?
+    pg_base_entry "$target" "$rev" go.work || g_rc=$?
+    if [ "$c_rc" -ne 1 ] || [ "$g_rc" -ne 1 ]; then
+      _pg_ws_out_nonjs_uncertain=1
+    fi
+  fi
+  return 0
+}
+
+pg_load_suite_workspace_patterns() {
+  [ "$pg_suite_workspace_loaded" -eq 0 ] || return 0
+  pg_suite_workspace_loaded=1
+  local -a _pg_ws_out_patterns=()
+  local _pg_ws_out_uncertain=0 _pg_ws_out_nonjs_uncertain=0
+  pg_read_workspace_patterns root "$PROJECT_DIR"
+  pg_suite_workspace_patterns=(${_pg_ws_out_patterns[@]+"${_pg_ws_out_patterns[@]}"})
+  pg_suite_workspace_uncertain="$_pg_ws_out_uncertain"
+  pg_suite_workspace_nonjs_uncertain="$_pg_ws_out_nonjs_uncertain"
+}
+
+pg_load_suite_base_workspace_patterns() {
+  [ "$pg_suite_base_workspace_loaded" -eq 0 ] || return 0
+  pg_suite_base_workspace_loaded=1
+  pg_suite_base_workspace_patterns=()
+  pg_suite_base_workspace_uncertain=0
+  pg_suite_base_workspace_nonjs_uncertain=0
+  [ -n "$docs_base" ] || { pg_suite_base_workspace_uncertain=1; pg_suite_base_workspace_nonjs_uncertain=1; return 0; }
+  local -a _pg_ws_out_patterns=()
+  local _pg_ws_out_uncertain=0 _pg_ws_out_nonjs_uncertain=0
+  pg_read_workspace_patterns git "$PROJECT_DIR" "$docs_base"
+  pg_suite_base_workspace_patterns=(${_pg_ws_out_patterns[@]+"${_pg_ws_out_patterns[@]}"})
+  pg_suite_base_workspace_uncertain="$_pg_ws_out_uncertain"
+  pg_suite_base_workspace_nonjs_uncertain="$_pg_ws_out_nonjs_uncertain"
+}
+
+_pg_suite_dir_has_member_manifest() {
+  local mode="$1" dir="$2" kind="$3"
+  if [ "$mode" = base ]; then
+    if [ "$kind" = js ]; then
+      pg_base_entry "$PROJECT_DIR" "$docs_base" "$dir/package.json" && return 0
+      return 1
+    fi
+    pg_base_entry "$PROJECT_DIR" "$docs_base" "$dir/go.mod" && return 0
+    pg_base_entry "$PROJECT_DIR" "$docs_base" "$dir/Cargo.toml" && return 0
+    return 1
+  fi
+  if [ "$kind" = js ]; then
+    [ -f "$PROJECT_DIR/$dir/package.json" ] && return 0
+    return 1
+  fi
+  [ -f "$PROJECT_DIR/$dir/go.mod" ] || [ -f "$PROJECT_DIR/$dir/Cargo.toml" ]
+}
+
+_pg_suite_cargo_prefix_covers() {
+  local mode="$1" prefix="$2" path="$3" rev="${4:-$docs_base}" helper="" manifest=""
+  [ -n "$prefix" ] || return 1
+  if [ "$prefix" = "." ]; then
+    manifest="Cargo.toml"
+  else
+    manifest="$prefix/Cargo.toml"
+  fi
+  if [ "$mode" = base ]; then
+    pg_base_entry "$PROJECT_DIR" "$rev" "$manifest" || return 1
+    if helper="$(pg_suite_workspace_helper)" && command -v python3 >/dev/null 2>&1; then
+      python3 -I -B "$helper" --git-dir "$PROJECT_DIR" --rev "$rev" --cargo-prefix="$prefix" --cargo-vendor-path="$path" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+  fi
+  [ -f "$PROJECT_DIR/$manifest" ] || return 1
+  if helper="$(pg_suite_workspace_helper)" && command -v python3 >/dev/null 2>&1; then
+    python3 -I -B "$helper" --root "$PROJECT_DIR" --cargo-prefix="$prefix" --cargo-vendor-path="$path" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+_pg_suite_vendor_prefix_established() {
+  local mode="$1" prefix="$2" path="$3" rev="${4:-$docs_base}" rc=0
+  [ -n "$prefix" ] || return 1
+  if [ "$mode" = base ]; then
+    if pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/go.mod" &&
+       pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/vendor/modules.txt"; then
+      return 0
+    fi
+    if pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/composer.json"; then
+      if pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/vendor/autoload.php"; then
+        return 0
+      fi
+      rc=0
+      pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/vendor/composer" || rc=$?
+      [ "$rc" -ne 3 ] || return 0
+    fi
+    if pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/Gemfile"; then
+      rc=0
+      pg_base_entry "$PROJECT_DIR" "$rev" "$prefix/vendor/bundle" || rc=$?
+      [ "$rc" -ne 3 ] || return 0
+    fi
+    _pg_suite_cargo_prefix_covers base "$prefix" "$path" "$rev" && return 0
+    return 1
+  fi
+  if [ -f "$PROJECT_DIR/$prefix/go.mod" ] && [ -f "$PROJECT_DIR/$prefix/vendor/modules.txt" ]; then
+    return 0
+  fi
+  if [ -f "$PROJECT_DIR/$prefix/composer.json" ] && {
+    [ -f "$PROJECT_DIR/$prefix/vendor/autoload.php" ] || [ -d "$PROJECT_DIR/$prefix/vendor/composer" ];
+  }; then
+    return 0
+  fi
+  if [ -f "$PROJECT_DIR/$prefix/Gemfile" ] && [ -d "$PROJECT_DIR/$prefix/vendor/bundle" ]; then
+    return 0
+  fi
+  _pg_suite_cargo_prefix_covers head "$prefix" "$path" && return 0
+  return 1
+}
+
+_pg_suite_cargo_any_ancestor_covers() {
+  local mode="$1" anc="$2" path="$3" rev="${4:-$docs_base}"
+  while [ -n "$anc" ]; do
+    _pg_suite_cargo_prefix_covers "$mode" "$anc" "$path" "$rev" && return 0
+    case "$anc" in
+      */*) anc="${anc%/*}" ;;
+      *) break ;;
+    esac
+  done
+  _pg_suite_cargo_prefix_covers "$mode" "." "$path" "$rev" && return 0
+  return 1
+}
+
+_pg_suite_vendor_boundary_established() {
+  local mode="$1" vendor_dir="$2" path="$3" rev="${4:-$docs_base}"
+  local immediate="${vendor_dir%/vendor}"
+  _pg_suite_vendor_prefix_established "$mode" "$immediate" "$path" "$rev" && return 0
+  case "$immediate" in
+    */*) _pg_suite_cargo_any_ancestor_covers "$mode" "${immediate%/*}" "$path" "$rev" && return 0 ;;
+    *) _pg_suite_cargo_prefix_covers "$mode" "." "$path" "$rev" && return 0 ;;
+  esac
+  return 1
+}
+
+# Evaluates JS and non-JS workspace patterns independently for a single directory.
+# Sets _pg_ws_matched_js, _pg_ws_negated_js, _pg_ws_matched_other, _pg_ws_negated_other.
+_pg_suite_dir_matches_workspace_patterns() {
+  local dir="$1" is_nm="$2" raw_pat kind pat neg
+  _pg_ws_matched_js=0
+  _pg_ws_negated_js=0
+  _pg_ws_matched_other=0
+  _pg_ws_negated_other=0
+  shift 2
+  for raw_pat in "$@"; do
+    kind="other"
+    pat="$raw_pat"
+    case "$raw_pat" in
+      $'\t'*) pat="${raw_pat#$'\t'}" ;;
+      *$'\t'*) kind="${raw_pat%%$'\t'*}"; pat="${raw_pat#*$'\t'}" ;;
+    esac
+    neg=0
+    case "$pat" in
+      '!'*) neg=1; pat="${pat#!}" ;;
+    esac
+    while [ "${pat#./}" != "$pat" ]; do pat="${pat#./}"; done
+    while [ "${pat%/}" != "$pat" ]; do pat="${pat%/}"; done
+    [ -n "$pat" ] || continue
+    # pnpm and npm workspace discovery ignores **/node_modules/**; never let a JS
+    # workspace pattern promote tracked node_modules dependencies.
+    if [ "$is_nm" -eq 1 ] && [ "$kind" = js ]; then
+      continue
+    fi
+    if pg_suite_ws_glob_matches "$dir" "$pat"; then
+      if [ "$kind" = js ]; then
+        if [ "$neg" -eq 1 ]; then
+          _pg_ws_matched_js=0
+          _pg_ws_negated_js=1
+        else
+          _pg_ws_matched_js=1
+          _pg_ws_negated_js=0
+        fi
+      else
+        if [ "$neg" -eq 1 ]; then
+          _pg_ws_matched_other=0
+          _pg_ws_negated_other=1
+        else
+          _pg_ws_matched_other=1
+          _pg_ws_negated_other=0
+        fi
+      fi
+    fi
+  done
+}
+
+pg_suite_matches_workspace_patterns() {
+  local mode="$1" path="$2" dir seg is_nm=0 js_blocked=0 other_blocked=0
+  local _pg_ws_matched_js=0 _pg_ws_negated_js=0 _pg_ws_matched_other=0 _pg_ws_negated_other=0
+  shift 2
+  case "$path" in
+    */*) dir="${path%/*}" ;;
+    *) return 1 ;;
+  esac
+  case "$path" in
+    node_modules/*|*/node_modules/*) is_nm=1 ;;
+  esac
+  while :; do
+    _pg_suite_dir_matches_workspace_patterns "$dir" "$is_nm" "$@"
+    if [ "$js_blocked" -eq 0 ]; then
+      if [ "$_pg_ws_matched_js" -eq 1 ] && _pg_suite_dir_has_member_manifest "$mode" "$dir" js; then
+        return 0
+      fi
+      if [ "$_pg_ws_negated_js" -eq 1 ] && _pg_suite_dir_has_member_manifest "$mode" "$dir" js; then
+        js_blocked=1
+      fi
+    fi
+    if [ "$other_blocked" -eq 0 ]; then
+      if [ "$_pg_ws_matched_other" -eq 1 ] && _pg_suite_dir_has_member_manifest "$mode" "$dir" other; then
+        return 0
+      fi
+      if [ "$_pg_ws_negated_other" -eq 1 ] && _pg_suite_dir_has_member_manifest "$mode" "$dir" other; then
+        other_blocked=1
+      fi
+    fi
+    seg="${dir##*/}"
+    case "$seg" in
+      node_modules|third_party) return 1 ;;
+      vendor)
+        case "$dir" in
+          */vendor)
+            _pg_suite_vendor_boundary_established "$mode" "$dir" "$path" && return 1 ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+    case "$dir" in
+      */*) dir="${dir%/*}" ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+pg_suite_is_workspace_member() {
+  pg_suite_matches_workspace_patterns head "$1" \
+    ${pg_suite_workspace_patterns[@]+"${pg_suite_workspace_patterns[@]}"}
+}
+
+# Shared manifest and pytest configuration names (aligned with
+# scripts/lib/gate_verdict.py PYTEST_CONFIGS and RUNNER_CONFIGS).
+pg_is_manifest_or_pytest_config() {
+  case "${1##*/}" in
+    package.json|go.mod|go.work|Cargo.toml|pytest.ini|.pytest.ini|pyproject.toml|setup.cfg|tox.ini|conftest.py)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pg_suite_is_manifest_path() {
+  pg_is_manifest_or_pytest_config "$1" && return 0
+  case "${1##*/}" in
+    test_*.py|*_test.py) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pg_suite_has_vendor_segment() {
+  case "$1" in
+    vendor/*|*/vendor/*|third_party/*|*/third_party/*|node_modules/*|*/node_modules/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pg_suite_is_excluded_by_config() {
+  local path="$1" pat
+  for pat in ${PROCESS_GATE_SUITE_EXCLUDE_PATHS[@]+"${PROCESS_GATE_SUITE_EXCLUDE_PATHS[@]}"}; do
+    while [ "${pat#./}" != "$pat" ]; do pat="${pat#./}"; done
+    while [ "${pat%/}" != "$pat" ]; do pat="${pat%/}"; done
+    [ -n "$pat" ] || continue
+    case "$pat" in
+      *[*?\[]*)
+        pg_suite_path_glob_matches "$path" "$pat" && return 0
+        case "$pat" in
+          *'/**') ;;
+          *) pg_suite_path_glob_matches "$path" "$pat/**" && return 0 ;;
+        esac
+        ;;
+      *)
+        case "$path" in
+          "$pat"|"$pat"/*) return 0 ;;
+        esac
+        ;;
+    esac
+  done
+  return 1
+}
+
+pg_suite_is_established_nested_vendor_at_rev() {
+  local rev="$1" path="$2" rest="$2" prefix="" head_part=""
+  case "$path" in
+    */vendor/*)
+      _pg_suite_cargo_any_ancestor_covers base "${path%/vendor/*}" "$path" "$rev" && return 0
+      ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    if [ -n "$prefix" ]; then
+      case "$rest" in
+        vendor/*)
+          prefix="$prefix/vendor"
+          _pg_suite_vendor_prefix_established base "$prefix" "$path" "$rev" && return 0
+          rest="${rest#vendor/}"
+          continue
+          ;;
+      esac
+    fi
+    case "$rest" in
+      */vendor/*)
+        head_part="${rest%%/vendor/*}"
+        if [ -n "$prefix" ]; then
+          prefix="$prefix/vendor/$head_part"
+        else
+          prefix="$head_part"
+        fi
+        _pg_suite_vendor_prefix_established base "$prefix" "$path" "$rev" && return 0
+        rest="${rest#*/vendor/}"
+        ;;
+      *) break ;;
+    esac
+  done
+  return 1
+}
+
+# Classify a move/delete source path strictly against the base tree's
+# workspace declarations, dependency markers, and approved exclusions.
+# Returns 0 only when the source was demonstrably excluded at base; returns 1
+# for included or uncertain sources so they are preserved across moves.
+pg_suite_path_excluded_at_base() {
+  local path="$1"
+  pg_suite_is_excluded_by_config "$path" && return 0
+  pg_load_suite_base_workspace_patterns
+  pg_suite_matches_workspace_patterns base "$path" \
+    ${pg_suite_base_workspace_patterns[@]+"${pg_suite_base_workspace_patterns[@]}"} && return 1
+  case "$path" in
+    node_modules/*|*/node_modules/*)
+      [ "$pg_suite_base_workspace_nonjs_uncertain" -eq 1 ] && return 1
+      return 0 ;;
+    vendor/*|third_party/*|*/third_party/*)
+      [ "$pg_suite_base_workspace_uncertain" -eq 1 ] && return 1
+      return 0 ;;
+    */vendor/*)
+      [ "$pg_suite_base_workspace_uncertain" -eq 1 ] && return 1
+      pg_suite_is_established_nested_vendor_at_rev "$docs_base" "$path" && return 0
+      return 1
+      ;;
+  esac
+  return 1
+}
+
+pg_suite_move_names_match() {
+  local a="$1" b="$2"
+  [ "$a" = "$b" ] && return 0
+  # Pair default pytest forms (test_<stem>.py <-> <stem>_test.py) in either
+  # direction so filenames matching both forms (e.g. test_api_test.py) pair
+  # with both test_test_api.py and api_test_test.py.
+  case "$a" in
+    test_*.py)
+      [ "${b%_test.py}" != "$b" ] && [ "${a#test_}" = "${b%_test.py}.py" ] && return 0 ;;
+  esac
+  case "$b" in
+    test_*.py)
+      [ "${a%_test.py}" != "$a" ] && [ "${b#test_}" = "${a%_test.py}.py" ] && return 0 ;;
+  esac
+  return 1
+}
+
+# Detect first-party suites moved under vendor/, third_party/ or node_modules/
+# between docs_base and docs_head so a rename cannot silently hide a suite.
+pg_load_suite_moved_paths() {
+  pg_suite_moved_paths=()
+  [ -n "$docs_base" ] && [ -n "$docs_head" ] && [ "$docs_base" != "$docs_head" ] || return 0
+  local empty_tree
+  empty_tree="$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null 2>/dev/null || true)"
+  local st old_p new_p
+  local -a deleted_names=() added_vendor=()
+  while IFS= read -r -d '' st; do
+    case "$st" in
+      R*|C*)
+        IFS= read -r -d '' old_p || break
+        IFS= read -r -d '' new_p || break
+        if pg_suite_is_manifest_path "$new_p" && pg_suite_has_vendor_segment "$new_p"; then
+          if [ "$docs_base" = "$empty_tree" ] || ! pg_suite_path_excluded_at_base "$old_p"; then
+            pg_suite_moved_paths+=("$new_p")
+          fi
+        fi
+        ;;
+      D)
+        IFS= read -r -d '' old_p || break
+        if pg_suite_is_manifest_path "$old_p"; then
+          if [ "$docs_base" != "$empty_tree" ] && ! pg_suite_path_excluded_at_base "$old_p"; then
+            deleted_names+=("${old_p##*/}")
+          fi
+        fi
+        ;;
+      A)
+        IFS= read -r -d '' new_p || break
+        if pg_suite_is_manifest_path "$new_p" && pg_suite_has_vendor_segment "$new_p"; then
+          added_vendor+=("$new_p")
+        fi
+        ;;
+      *)
+        IFS= read -r -d '' _ || break
+        ;;
+    esac
+  done < <(git -C "$PROJECT_DIR" diff --name-status -M --find-renames -z "$docs_base" "$docs_head" -- 2>/dev/null)
+  local dname aname ap
+  for ap in ${added_vendor[@]+"${added_vendor[@]}"}; do
+    aname="${ap##*/}"
+    for dname in ${deleted_names[@]+"${deleted_names[@]}"}; do
+      if pg_suite_move_names_match "$dname" "$aname"; then
+        pg_suite_moved_paths+=("$ap")
+        break
+      fi
+    done
+  done
+}
+
+pg_suite_is_moved_first_party() {
+  local path="$1" mp
+  for mp in ${pg_suite_moved_paths[@]+"${pg_suite_moved_paths[@]}"}; do
+    [ "$path" != "$mp" ] || return 0
+  done
+  return 1
+}
+
+# An established nested <prefix>/vendor/ tree carries concrete dependency-manager
+# markers beside it; an unmarked nested domain directory like services/vendor/portal
+# is ambiguous and must stay in inventory unless classified in base config.
+pg_suite_is_established_nested_vendor() {
+  local path="$1" rest="$1" prefix="" head_part=""
+  case "$path" in
+    */vendor/*)
+      _pg_suite_cargo_any_ancestor_covers head "${path%/vendor/*}" "$path" && return 0
+      ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    if [ -n "$prefix" ]; then
+      case "$rest" in
+        vendor/*)
+          prefix="$prefix/vendor"
+          _pg_suite_vendor_prefix_established head "$prefix" "$path" && return 0
+          rest="${rest#vendor/}"
+          continue
+          ;;
+      esac
+    fi
+    case "$rest" in
+      */vendor/*)
+        head_part="${rest%%/vendor/*}"
+        if [ -n "$prefix" ]; then
+          prefix="$prefix/vendor/$head_part"
+        else
+          prefix="$head_part"
+        fi
+        _pg_suite_vendor_prefix_established head "$prefix" "$path" && return 0
+        rest="${rest#*/vendor/}"
+        ;;
+      *) break ;;
+    esac
+  done
+  return 1
+}
+
+# Exclude base-approved PROCESS_GATE_SUITE_EXCLUDE_PATHS and established vendored
+# dependency trees, while retaining moved first-party suites, explicit workspace
+# members, uncertain workspace manifests, and ambiguous nested */vendor/* domain directories.
+pg_suite_path_excluded() {
+  local path="$1"
+  pg_suite_is_excluded_by_config "$path" && return 0
+  pg_suite_is_moved_first_party "$path" && return 1
+  pg_suite_is_workspace_member "$path" && return 1
+  case "$path" in
+    node_modules/*|*/node_modules/*)
+      [ "$pg_suite_workspace_nonjs_uncertain" -eq 1 ] && return 1
+      return 0 ;;
+    vendor/*|third_party/*|*/third_party/*)
+      [ "$pg_suite_workspace_uncertain" -eq 1 ] && return 1
+      return 0 ;;
+    */vendor/*)
+      [ "$pg_suite_workspace_uncertain" -eq 1 ] && return 1
+      pg_suite_is_established_nested_vendor "$path" && return 0
+      return 1
+      ;;
+  esac
+  return 1
+}
+
 # Read the complete listing before interpreting it. A short-reading probe
 # under pipefail can report SIGPIPE from Git as though no suite were present.
 pg_inventory_suites() {
   local path dir config root_label status
+  pg_load_suite_workspace_patterns
+  pg_load_suite_moved_paths
   for config in pytest.ini .pytest.ini pyproject.toml setup.cfg tox.ini; do
     if pg_pytest_config "$config"; then root_pytest=1; fi
   done
@@ -513,13 +1680,50 @@ pg_inventory_suites() {
       ':(glob)**/pytest.ini' ':(glob)**/.pytest.ini' ':(glob)**/pyproject.toml' \
       ':(glob)**/setup.cfg' ':(glob)**/tox.ini' ':(glob)**/conftest.py' \
       ':(glob)**/test_*.py' ':(glob)**/*_test.py' \
-      ':(exclude,glob)**/node_modules/**/go.mod' ':(exclude,glob)**/node_modules/**/go.work' \
-      ':(exclude,glob)**/node_modules/**/package.json' \
       > "$pg_suite_inventory" 2>/dev/null; then
     auto_inventory_unavailable=1
     return 0
   fi
   while IFS= read -r -d '' path; do
+    pg_suite_is_excluded_by_config "$path" && continue
+    case "$path" in
+      conftest.py|test_*.py|*_test.py|*/conftest.py|*/test_*.py)
+        # Default test names can live in ordinary subdirectories below an
+        # explicit workspace member (e.g. vendor/portal/tests/test_app.py).
+        # Walk up to the nearest package/pytest boundary before applying the
+        # dependency default, without letting a parent rescue tests inside an
+        # intervening nested dependency subtree.
+        dir="$path"
+        local found_boundary=0 bfile="" rel_under=""
+        while [[ "$dir" = */* ]]; do
+          dir="${dir%/*}"
+          for bfile in pyproject.toml setup.cfg pytest.ini .pytest.ini tox.ini; do
+            if [ -f "./$dir/$bfile" ]; then
+              found_boundary=1
+              break 2
+            fi
+          done
+        done
+        if [ "$found_boundary" -eq 1 ]; then
+          pg_suite_is_excluded_by_config "$dir/$bfile" && continue
+          rel_under="${path#"$dir"/}"
+          case "$rel_under" in
+            node_modules/*|*/node_modules/*|vendor/*|*/vendor/*|third_party/*|*/third_party/*)
+              pg_suite_path_excluded "$path" && continue ;;
+            *)
+              if pg_suite_path_excluded "$path" && pg_suite_path_excluded "$dir/$bfile"; then
+                continue
+              fi ;;
+          esac
+          pg_add_nested_pytest_root "$dir"
+          continue
+        fi
+        pg_suite_path_excluded "$path" && continue
+        root_pytest=1
+        continue
+        ;;
+    esac
+    pg_suite_path_excluded "$path" && continue
     case "$path" in
       Cargo.lock) root_cargo_lock=1 ;;
       Cargo.toml) root_cargo=1 ;;
@@ -549,20 +1753,6 @@ pg_inventory_suites() {
       */pytest.ini|*/.pytest.ini|*/pyproject.toml|*/setup.cfg|*/tox.ini)
         if pg_pytest_config "./$path"; then pg_add_nested_pytest_root "${path%/*}"; fi
         ;;
-      conftest.py|test_*.py|*_test.py|*/conftest.py|*/test_*.py)
-        # Default test names can live in ordinary subdirectories. Treat them
-        # as an independent suite only below a package or pytest boundary.
-        dir="$path"
-        while [[ "$dir" = */* ]]; do
-          dir="${dir%/*}"
-          if [ -f "./$dir/pyproject.toml" ] || [ -f "./$dir/setup.cfg" ] ||
-            [ -f "./$dir/pytest.ini" ] || [ -f "./$dir/.pytest.ini" ] || [ -f "./$dir/tox.ini" ]; then
-            pg_add_nested_pytest_root "$dir"
-            continue 2
-          fi
-        done
-        root_pytest=1
-        ;;
     esac
   done < "$pg_suite_inventory"
 }
@@ -585,64 +1775,102 @@ for member in members:
 ' > "$pg_suite_inventory" 2>/dev/null
 }
 
+# Record whether all ordinary commands were unset before applying fast-push
+# overrides. Fast overrides apply per-stage first so self-contained fast
+# commands never depend on package-manager availability, while any remaining
+# unset stages still autodetect independently.
+pg_ordinary_unset=0
+if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE_TEST_CMD:-}" ]; then
+  pg_ordinary_unset=1
+fi
+
 if [ "$pg_fast_push" -eq 1 ]; then
+  # Under fast push (split=1), standalone typecheck and lint always run
+  # directly rather than relying on a full battery that may be narrowed or
+  # stopped at the push cap. Apply each fast override only to its own stage.
+  PROCESS_GATE_TEST_COVERS_STATIC=()
   [ -z "${PROCESS_GATE_FAST_TYPECHECK_CMD:-}" ] || PROCESS_GATE_TYPECHECK_CMD="$PROCESS_GATE_FAST_TYPECHECK_CMD"
   [ -z "${PROCESS_GATE_FAST_LINT_CMD:-}" ] || PROCESS_GATE_LINT_CMD="$PROCESS_GATE_FAST_LINT_CMD"
   if [ -n "${PROCESS_GATE_FAST_TEST_CMD:-}" ]; then
     PROCESS_GATE_TEST_CMD="$PROCESS_GATE_FAST_TEST_CMD"
     pg_fast_test_override=1
-    # A fast push test command is an explicit affected-only override, not the
-    # full battery covered by PROCESS_GATE_TEST_COVERS_STATIC.
-    PROCESS_GATE_TEST_COVERS_STATIC=()
   fi
 fi
 
-# Auto-detect package manager if not declared
-if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE_TEST_CMD:-}" ]; then
+pg_missing_pm=""
+pg_pm_missing_typecheck=0
+pg_pm_missing_lint=0
+pg_pm_missing_tests=0
+pg_typecheck_stage_supplied=1
+pg_lint_stage_supplied=1
+auto_typecheck_language=""
+auto_lint_language=""
+
+# Auto-detect only for stages not already supplied (skipping package-manager
+# detection completely when every stage is already configured).
+if [ "$pg_ordinary_unset" -eq 1 ] && {
+  [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ] ||
+  [ -z "${PROCESS_GATE_LINT_CMD:-}" ] ||
+  [ -z "${PROCESS_GATE_TEST_CMD:-}" ];
+}; then
+  pg_typecheck_stage_supplied=0
+  [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ] || pg_typecheck_stage_supplied=1
+  pg_lint_stage_supplied=0
+  [ -z "${PROCESS_GATE_LINT_CMD:-}" ] || pg_lint_stage_supplied=1
+  pg_test_stage_supplied=0
+  [ -z "${PROCESS_GATE_TEST_CMD:-}" ] || pg_test_stage_supplied=1
   root_pytest=0
   root_cargo=0
   root_cargo_lock=0
   nested_pytest_roots=()
   nested_cargo_manifests=()
-  pg_inventory_suites
+  if [ "$pg_test_stage_supplied" -eq 0 ]; then
+    pg_inventory_suites
+  else
+    [ ! -f Cargo.toml ] || root_cargo=1
+    [ ! -f Cargo.lock ] || root_cargo_lock=1
+  fi
   PM="$(pg_resolve_pm "$PROJECT_DIR")"
-  # Configured-but-missing PM → surface as WARN and skip the JS toolchain rather
-  # than hard-failing the gate (mirrors stop-verify / pre-push skip-on-absent-PM).
-  if [ -n "$PM" ] && [ -f "package.json" ] && ! command -v "$PM" >/dev/null 2>&1; then
-    # A head whose Stop deferred checks here cannot pass on a skipped run.
-    pg_stop_deferral_guard
-    if [ -n "$pg_deferral_finding" ]; then
-      pg_log fail "Tests & coverage"
+  pg_pm_available=0
+  if [ -n "$PM" ] && [ -f "package.json" ]; then
+    if command -v "$PM" >/dev/null 2>&1; then
+      pg_pm_available=1
     else
-      pg_log warn "Tests & coverage"
+      pg_missing_pm="$PM"
     fi
-    pg_finding "package manager '$PM' not on PATH — JS typecheck/lint/test skipped (install $PM, or set PROCESS_GATE_*_CMD in local.config.sh)"
-    [ -z "$pg_deferral_finding" ] || { pg_finding "$pg_deferral_finding"; exit 1; }
-    exit 2
   fi
   # `$PM run <script>` is the portable form across pnpm/npm/yarn/bun — bare
   # `npm typecheck`/`npm lint` are invalid (npm only aliases test/start/stop).
-  # Only build the command when package.json actually declares the script;
-  # otherwise leave the cmd EMPTY so run_check downgrades it to a WARN instead
-  # of running a missing npm script that exits nonzero and BLOCKS the gate.
-  if [ -n "$PM" ] && [ -f "package.json" ]; then
-    if pg_has_npm_script typecheck; then PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-$PM run typecheck}"; fi
-    if pg_has_npm_script lint;      then PROCESS_GATE_LINT_CMD="${PROCESS_GATE_LINT_CMD:-$PM run lint}"; fi
-    if pg_has_npm_script test; then
-      PROCESS_GATE_TEST_CMD="${PROCESS_GATE_TEST_CMD:-$PM run test}"
+  # Only build the command when package.json actually declares the script and
+  # the resolved package manager is on PATH; otherwise leave the cmd EMPTY so
+  # only stages that need the missing tool warn while runnable stages execute.
+  if [ "$pg_pm_available" -eq 1 ]; then
+    if pg_has_npm_script typecheck && [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ]; then
+      PROCESS_GATE_TYPECHECK_CMD="$PM run typecheck"
+      auto_typecheck_language=js
+    fi
+    if pg_has_npm_script lint && [ -z "${PROCESS_GATE_LINT_CMD:-}" ]; then
+      PROCESS_GATE_LINT_CMD="$PM run lint"
+      auto_lint_language=js
+    fi
+    if pg_has_npm_script test && [ -z "${PROCESS_GATE_TEST_CMD:-}" ]; then
+      PROCESS_GATE_TEST_CMD="$PM run test"
       auto_test_language=js
     fi
   fi
 
   # Fast local JS/TS binary fallback when package.json omits scripts.typecheck /
-  # scripts.lint and dependencies are installed locally in node_modules/.bin.
+  # scripts.lint (or PM is absent) and dependencies are installed in node_modules/.bin.
   if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ] && [ -f "tsconfig.json" ] && [ -d "node_modules" ]; then
     if [ -x "node_modules/.bin/tsrs" ]; then
       PROCESS_GATE_TYPECHECK_CMD="node_modules/.bin/tsrs --noEmit"
+      auto_typecheck_language=js
     elif [ -x "node_modules/.bin/tsgo" ]; then
       PROCESS_GATE_TYPECHECK_CMD="node_modules/.bin/tsgo --noEmit"
+      auto_typecheck_language=js
     elif [ -x "node_modules/.bin/tsc" ]; then
       PROCESS_GATE_TYPECHECK_CMD="node_modules/.bin/tsc --noEmit"
+      auto_typecheck_language=js
     fi
   fi
   if [ -z "${PROCESS_GATE_LINT_CMD:-}" ] && [ -d "node_modules" ]; then
@@ -651,12 +1879,29 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
       grep -q '"oxlint"' package.json 2>/dev/null;
     }; then
       PROCESS_GATE_LINT_CMD="node_modules/.bin/oxlint"
+      auto_lint_language=js
     elif [ -x "node_modules/.bin/biome" ] && { [ -f "biome.json" ] || [ -f "biome.jsonc" ]; }; then
       PROCESS_GATE_LINT_CMD="node_modules/.bin/biome check ."
+      auto_lint_language=js
     elif [ -x "node_modules/.bin/eslint" ] && {
       compgen -G ".eslintrc*" >/dev/null || compgen -G "eslint.config.*" >/dev/null;
     }; then
       PROCESS_GATE_LINT_CMD="node_modules/.bin/eslint . --quiet"
+      auto_lint_language=js
+    fi
+  fi
+
+  # Record per-stage missing-PM status only for stages still empty that
+  # declare the corresponding package.json script.
+  if [ -n "$pg_missing_pm" ]; then
+    if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ] && pg_has_npm_script typecheck; then
+      pg_pm_missing_typecheck=1
+    fi
+    if [ -z "${PROCESS_GATE_LINT_CMD:-}" ] && pg_has_npm_script lint; then
+      pg_pm_missing_lint=1
+    fi
+    if [ -z "${PROCESS_GATE_TEST_CMD:-}" ] && pg_has_npm_script test; then
+      pg_pm_missing_tests=1
     fi
   fi
 
@@ -679,16 +1924,22 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
     # A files list in mypy's config is its target set (Stop defers it here);
     # a positional . would replace that list, so it is passed only without one.
     if { grep -q '^\[tool\.mypy\]' pyproject.toml 2>/dev/null || [ -f "mypy.ini" ] || [ -f ".mypy.ini" ]; } && $PY_RUN mypy --version >/dev/null 2>&1; then
-      if pg_mypy_config_files; then
-        PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-$PY_RUN mypy}"
-      else
-        PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-$PY_RUN mypy .}"
+      if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ]; then
+        if pg_mypy_config_files; then
+          PROCESS_GATE_TYPECHECK_CMD="$PY_RUN mypy"
+        else
+          PROCESS_GATE_TYPECHECK_CMD="$PY_RUN mypy ."
+        fi
+        auto_typecheck_language=python
       fi
     fi
 
     # Default lint: ruff if configured and runnable.
     if { grep -q '^\[tool\.ruff\]' pyproject.toml 2>/dev/null || [ -f "ruff.toml" ]; } && $PY_RUN ruff --version >/dev/null 2>&1; then
-      PROCESS_GATE_LINT_CMD="${PROCESS_GATE_LINT_CMD:-$PY_RUN ruff check .}"
+      if [ -z "${PROCESS_GATE_LINT_CMD:-}" ]; then
+        PROCESS_GATE_LINT_CMD="$PY_RUN ruff check ."
+        auto_lint_language=python
+      fi
     fi
 
     # Default tests: pytest if Stop would defer it and it is runnable.
@@ -721,8 +1972,14 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
       # → BLOCK. A missing make target is "couldn't-run", which the bright line
       # maps to WARN: leave its cmd EMPTY so run_check downgrades it. A DECLARED
       # target whose recipe genuinely fails (`make test` exits 1) still hard-fails.
-      if grep -qE '^vet:'  Makefile 2>/dev/null; then PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-make vet}"; fi
-      if grep -qE '^lint:' Makefile 2>/dev/null; then PROCESS_GATE_LINT_CMD="${PROCESS_GATE_LINT_CMD:-make lint}"; fi
+      if grep -qE '^vet:'  Makefile 2>/dev/null && [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ]; then
+        PROCESS_GATE_TYPECHECK_CMD="make vet"
+        auto_typecheck_language=go
+      fi
+      if grep -qE '^lint:' Makefile 2>/dev/null && [ -z "${PROCESS_GATE_LINT_CMD:-}" ]; then
+        PROCESS_GATE_LINT_CMD="make lint"
+        auto_lint_language=go
+      fi
       if grep -qE '^test:' Makefile 2>/dev/null && [ -z "${PROCESS_GATE_TEST_CMD:-}" ]; then
         PROCESS_GATE_TEST_CMD="make test"
         auto_test_language=go
@@ -734,15 +1991,20 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
       # go.work") → would BLOCK. Leave typecheck/test UNDECLARED so they
       # downgrade to warn; do NOT build the broken root-level commands.
       # golangci-lint is still safe to declare (module-aware) when present.
-      if command -v golangci-lint >/dev/null 2>&1; then
-        PROCESS_GATE_LINT_CMD="${PROCESS_GATE_LINT_CMD:-golangci-lint run ./...}"
+      if command -v golangci-lint >/dev/null 2>&1 && [ -z "${PROCESS_GATE_LINT_CMD:-}" ]; then
+        PROCESS_GATE_LINT_CMD="golangci-lint run ./..."
+        auto_lint_language=go
       fi
     else
       # Single-module go.mod (no go.work, no Makefile targets): `go vet ./...`
       # and `go test ./...` are valid from the module root.
-      PROCESS_GATE_TYPECHECK_CMD="${PROCESS_GATE_TYPECHECK_CMD:-go vet ./...}"
-      if command -v golangci-lint >/dev/null 2>&1; then
-        PROCESS_GATE_LINT_CMD="${PROCESS_GATE_LINT_CMD:-golangci-lint run ./...}"
+      if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}" ]; then
+        PROCESS_GATE_TYPECHECK_CMD="go vet ./..."
+        auto_typecheck_language=go
+      fi
+      if command -v golangci-lint >/dev/null 2>&1 && [ -z "${PROCESS_GATE_LINT_CMD:-}" ]; then
+        PROCESS_GATE_LINT_CMD="golangci-lint run ./..."
+        auto_lint_language=go
       fi
       if [ -z "${PROCESS_GATE_TEST_CMD:-}" ]; then
         PROCESS_GATE_TEST_CMD="go test ./..."
@@ -762,46 +2024,51 @@ if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE
     if [ -z "${PROCESS_GATE_LINT_CMD:-}" ] && cargo clippy --version >/dev/null 2>&1; then
       PROCESS_GATE_LINT_CMD="cargo clippy --workspace --locked -- -D warnings"
       auto_cargo_clippy=1
+      auto_lint_language=rust
     fi
   fi
 
   # Autodetection chooses one command; it cannot prove that command dispatches
   # the other detected languages. Every suite Stop defers that this command
   # does not run is named, so the scope is partial or not run, never full.
-  # A base-declared command remains authoritative.
-  if [ -f package.json ] && pg_has_npm_script test; then
-    [ "$auto_test_language" = js ] || pg_add_missing_suite 'JavaScript (package.json test)'
-  fi
-  if [ "$root_pytest" -eq 1 ] && [ "$auto_test_language" != python ]; then
-    pg_add_missing_suite 'Python (pytest)'
-  fi
-  for pytest_root in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
-    printf -v pytest_root_label '%q' "$pytest_root"
-    pg_add_missing_suite "Python (pytest at $pytest_root_label)"
-  done
-  if [ -f go.mod ] || [ -f go.work ]; then
-    [ "$auto_test_language" = go ] || pg_add_missing_suite 'Go (go test)'
-  fi
-  if [ "$root_cargo" -eq 1 ] && [ "$auto_test_language" != rust ]; then
-    pg_add_missing_suite 'Rust (cargo test --workspace --locked)'
-  fi
-  cargo_members=()
-  if [ "$auto_test_language" = rust ] && [ "${nested_cargo_manifests[0]+present}" = present ] &&
-    pg_cargo_workspace_members; then
-    while IFS= read -r -d '' cargo_member; do
-      cargo_members+=("$cargo_member")
-    done < "$pg_suite_inventory"
-  fi
-  for cargo_manifest in ${nested_cargo_manifests[@]+"${nested_cargo_manifests[@]}"}; do
-    cargo_covered=0
-    for cargo_member in ${cargo_members[@]+"${cargo_members[@]}"}; do
-      if [ "$cargo_manifest" = "$cargo_member" ]; then cargo_covered=1; break; fi
-    done
-    if [ "$cargo_covered" -eq 0 ]; then
-      printf -v cargo_root_label '%q' "${cargo_manifest%/*}"
-      pg_add_missing_suite "Rust (cargo test --workspace --locked at $cargo_root_label)"
+  # A base-declared command (or supplied fast test override) remains authoritative.
+  if [ "$pg_test_stage_supplied" -eq 0 ]; then
+    if [ -f package.json ] && pg_has_npm_script test; then
+      if [ "$auto_test_language" != js ] && { [ "$pg_pm_missing_tests" -eq 0 ] || [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; }; then
+        pg_add_missing_suite 'JavaScript (package.json test)'
+      fi
     fi
-  done
+    if [ "$root_pytest" -eq 1 ] && [ "$auto_test_language" != python ]; then
+      pg_add_missing_suite 'Python (pytest)'
+    fi
+    for pytest_root in ${nested_pytest_roots[@]+"${nested_pytest_roots[@]}"}; do
+      printf -v pytest_root_label '%q' "$pytest_root"
+      pg_add_missing_suite "Python (pytest at $pytest_root_label)"
+    done
+    if [ -f go.mod ] || [ -f go.work ]; then
+      [ "$auto_test_language" = go ] || pg_add_missing_suite 'Go (go test)'
+    fi
+    if [ "$root_cargo" -eq 1 ] && [ "$auto_test_language" != rust ]; then
+      pg_add_missing_suite 'Rust (cargo test --workspace --locked)'
+    fi
+    cargo_members=()
+    if [ "$auto_test_language" = rust ] && [ "${nested_cargo_manifests[0]+present}" = present ] &&
+      pg_cargo_workspace_members; then
+      while IFS= read -r -d '' cargo_member; do
+        cargo_members+=("$cargo_member")
+      done < "$pg_suite_inventory"
+    fi
+    for cargo_manifest in ${nested_cargo_manifests[@]+"${nested_cargo_manifests[@]}"}; do
+      cargo_covered=0
+      for cargo_member in ${cargo_members[@]+"${cargo_members[@]}"}; do
+        if [ "$cargo_manifest" = "$cargo_member" ]; then cargo_covered=1; break; fi
+      done
+      if [ "$cargo_covered" -eq 0 ]; then
+        printf -v cargo_root_label '%q' "${cargo_manifest%/*}"
+        pg_add_missing_suite "Rust (cargo test --workspace --locked at $cargo_root_label)"
+      fi
+    done
+  fi
 fi
 
 # Docs-only Tests path (C08, Sol's FOLD-GATE rule). The test battery is
@@ -1224,27 +2491,275 @@ if pg_gate_config_only_eval; then
   [ "$worst" != pass ] || worst=warn
 fi
 
-# Optional selector is trusted BASE code, used only for explicit branch pushes.
+# Shared clean-tree and exact-head check for both PROCESS_GATE_TEST_MAP and
+# affected-test derivation: never narrow against a dirty checkout or a different HEAD.
+pg_selector_checkout_matches_head() {
+  local target_head="$1"
+  [ -n "$target_head" ] || return 1
+  if [ "$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || true)" != "$target_head" ]; then
+    printf 'process-gate: full tests — HEAD differs from pushed range head\n' >&2
+    return 1
+  fi
+  if ! git -C "$PROJECT_DIR" diff --quiet -- 2>/dev/null ||
+     ! git -C "$PROJECT_DIR" diff --cached --quiet HEAD -- 2>/dev/null; then
+    printf 'process-gate: full tests — tracked tree is dirty or unreadable\n' >&2
+    return 1
+  fi
+  return 0
+}
+
+# Runner configuration and manifest guard (aligned with
+# scripts/lib/gate_verdict.py REPORTER_CONFIGS/PYTEST_CONFIGS and
+# references/tests.md): any match forces the full test suite.
+pg_is_config_or_manifest_file() {
+  local base="${1##*/}"
+  pg_is_manifest_or_pytest_config "$base" && return 0
+  case "$base" in
+    *.config.*|*.conf.*|config.js|config.jsx|config.ts|config.tsx|config.mjs|config.cjs|\
+    vitest.workspace.*|vitest.projects.*|\
+    jest.setup.*|vitest.setup.*|setupTests.*|test-setup.*|test_setup.*|\
+    setup.py|manage.py|noxfile.py|fabfile.py|\
+    pnpm-workspace.yaml|tsconfig*.json|jsconfig*.json)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Optional selector is trusted BASE code, used only for explicit branch pushes
+# (or verified fast-push runs under PROCESS_GATE_SPLIT=1).
 # Its diagnostic header is not a receipt: the command reports through the
 # gate-range interface. An absent or undecidable map leaves the command full.
 diff_tests_count=0
 if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ] && [ -n "$_pg_tests_base" ] &&
-   [ "$pg_push_scope" = branch ] && [ -n "${PROCESS_GATE_TEST_MAP:-}" ]; then
-  if [ "$(git rev-parse HEAD)" != "$_pg_tests_head" ]; then
-    printf 'process-gate: full tests — HEAD differs from pushed range head\n' >&2
-  elif ! git diff --quiet -- || ! git diff --cached --quiet HEAD --; then
-    printf 'process-gate: full tests — tracked tree is dirty or unreadable\n' >&2
-  elif pg_base_path "$PROJECT_DIR" "$PG_CONFIG_BASE" "$PROCESS_GATE_TEST_MAP" &&
-     selection="$(git show "$PG_CONFIG_BASE:$PROCESS_GATE_TEST_MAP" | PROCESS_GATE_TEST_SELECTION="${PROCESS_GATE_TEST_SELECTION:-auto}" python3 -I - "$RANGE")"; then
-    while IFS= read -r test_file; do
-      printf -v test_arg '%q' "--test-file=$test_file"
-      PROCESS_GATE_TEST_CMD+=" $test_arg"
-      diff_tests_count=$((diff_tests_count + 1))
-    done <<< "${selection#*$'\n'}"
-  else
-    printf 'process-gate: full tests — selector unavailable or range not mapped\n' >&2
+   { [ "$pg_push_scope" = branch ] || [ "$pg_fast_push" -eq 1 ]; } && [ -n "${PROCESS_GATE_TEST_MAP:-}" ] &&
+   [ "$pg_fast_test_override" -eq 0 ]; then
+  if pg_selector_checkout_matches_head "$_pg_tests_head"; then
+    if pg_base_path "$PROJECT_DIR" "$PG_CONFIG_BASE" "$PROCESS_GATE_TEST_MAP" &&
+       selection="$(git show "$PG_CONFIG_BASE:$PROCESS_GATE_TEST_MAP" | PROCESS_GATE_TEST_SELECTION="${PROCESS_GATE_TEST_SELECTION:-auto}" python3 -I - "$RANGE")"; then
+      while IFS= read -r test_file; do
+        printf -v test_arg '%q' "--test-file=$test_file"
+        PROCESS_GATE_TEST_CMD+=" $test_arg"
+        diff_tests_count=$((diff_tests_count + 1))
+      done <<< "${selection#*$'\n'}"
+    else
+      printf 'process-gate: full tests — selector unavailable or range not mapped\n' >&2
+    fi
   fi
 fi
+
+# When fast push is active and neither PROCESS_GATE_FAST_TEST_CMD nor
+# PROCESS_GATE_TEST_MAP narrowed tests, conservatively derive affected tests
+# for standard autodetected runners (Go packages, Python pytest modules,
+# local Vitest/Jest suites). Any config/manifest change, dirty tree, mismatched
+# HEAD, uncertain inventory or unmapped file falls back to the full test command
+# under the push cap. Merge/checks never call this.
+pg_derive_fast_affected_tests() {
+  [ "$pg_fast_push" -eq 1 ] && [ "$pg_fast_test_override" -eq 0 ] && [ "$diff_tests_count" -eq 0 ] &&
+    [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ] &&
+    [ -n "$docs_base" ] && [ -n "$docs_head" ] && [ "$docs_base" != "$docs_head" ] &&
+    [ -n "$auto_test_language" ] && [ "$auto_inventory_unavailable" -eq 0 ] && [ -z "$auto_missing_suites" ] || return 1
+
+  pg_selector_checkout_matches_head "$docs_head" || return 1
+  pg_load_suite_workspace_patterns
+  pg_load_suite_moved_paths
+
+  local changed_raw f dir rel_dir base stem cand quoted matched has_tracked_test
+  local -a changed=() targets=() tracked_tests=() head_tree_files=()
+  changed_raw="$(git -C "$PROJECT_DIR" diff --name-only --no-renames "$docs_base" "$docs_head" -- 2>/dev/null)" || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    changed+=("$f")
+  done <<< "$changed_raw"
+  [ "${#changed[@]}" -gt 0 ] || return 1
+
+  # Any configuration or manifest edit forces the full suite under the push cap.
+  for f in "${changed[@]}"; do
+    pg_is_config_or_manifest_file "$f" && return 1
+  done
+
+  # Read tracked files strictly from the pushed commit ($docs_head), never from
+  # untracked worktree files or a different checkout HEAD.
+  while IFS= read -r -d '' cand; do
+    [ -n "$cand" ] && head_tree_files+=("$cand")
+  done < <(git -C "$PROJECT_DIR" ls-tree -r --name-only -z "$docs_head" 2>/dev/null)
+  [ "${#head_tree_files[@]}" -gt 0 ] || return 1
+
+  case "$auto_test_language" in
+    go)
+      [ "${PROCESS_GATE_TEST_CMD:-}" = "go test ./..." ] || return 1
+      for f in "${changed[@]}"; do
+        case "$f" in
+          *.go) ;;
+          *) return 1 ;;
+        esac
+        pg_suite_path_excluded "$f" && return 1
+        case "$f" in
+          */*) rel_dir="${f%/*}"; dir="./$rel_dir" ;;
+          *) rel_dir="."; dir="." ;;
+        esac
+        has_tracked_test=0
+        for cand in "${head_tree_files[@]}"; do
+          case "$cand" in
+            *_test.go)
+              if [ "$rel_dir" = "." ]; then
+                case "$cand" in */*) ;; *) has_tracked_test=1; break ;; esac
+              else
+                case "$cand" in
+                  "$rel_dir"/*)
+                    case "${cand#"$rel_dir"/}" in */*) ;; *) has_tracked_test=1; break ;; esac
+                    ;;
+                esac
+              fi
+              ;;
+          esac
+        done
+        [ "$has_tracked_test" -eq 1 ] || return 1
+        matched=0
+        for cand in ${targets[@]+"${targets[@]}"}; do
+          if [ "$cand" = "$dir" ]; then matched=1; break; fi
+        done
+        [ "$matched" -eq 1 ] || targets+=("$dir")
+      done
+      [ "${#targets[@]}" -gt 0 ] || return 1
+      PROCESS_GATE_TEST_CMD="go test"
+      for cand in "${targets[@]}"; do
+        printf -v quoted '%q' "$cand"
+        PROCESS_GATE_TEST_CMD+=" $quoted"
+      done
+      pg_fast_test_override=1
+      return 0
+      ;;
+    python)
+      case "${PROCESS_GATE_TEST_CMD:-}" in
+        *' pytest') ;;
+        *) return 1 ;;
+      esac
+      for cand in "${head_tree_files[@]}"; do
+        case "${cand##*/}" in
+          test_*.py|*_test.py)
+            pg_suite_path_excluded "$cand" && continue
+            tracked_tests+=("$cand")
+            ;;
+        esac
+      done
+      [ "${#tracked_tests[@]}" -gt 0 ] || return 1
+      for f in "${changed[@]}"; do
+        case "$f" in
+          conftest.py|*/conftest.py) return 1 ;;
+          *.py) ;;
+          *) return 1 ;;
+        esac
+        pg_suite_path_excluded "$f" && return 1
+        base="${f##*/}"
+        matched=0
+        case "$base" in
+          test_*.py|*_test.py)
+            for cand in "${tracked_tests[@]}"; do
+              if [ "$cand" = "$f" ]; then
+                targets+=("$f")
+                matched=1
+                break
+              fi
+            done
+            ;;
+          *)
+            stem="${base%.py}"
+            for cand in "${tracked_tests[@]}"; do
+              case "${cand##*/}" in
+                "test_${stem}.py"|"${stem}_test.py")
+                  targets+=("$cand")
+                  matched=1
+                  ;;
+              esac
+            done
+            ;;
+        esac
+        [ "$matched" -eq 1 ] || return 1
+      done
+      [ "${#targets[@]}" -gt 0 ] || return 1
+      local -a uniq_targets=()
+      while IFS= read -r cand; do
+        [ -n "$cand" ] && uniq_targets+=("$cand")
+      done < <(printf '%s\n' "${targets[@]}" | LC_ALL=C sort -u)
+      for cand in "${uniq_targets[@]}"; do
+        printf -v quoted '%q' "$cand"
+        PROCESS_GATE_TEST_CMD+=" $quoted"
+      done
+      pg_fast_test_override=1
+      return 0
+      ;;
+    js)
+      local js_runner="" test_script=""
+      if command -v jq >/dev/null 2>&1 && git -C "$PROJECT_DIR" cat-file -e "$docs_head:package.json" 2>/dev/null; then
+        test_script="$(git -C "$PROJECT_DIR" show "$docs_head:package.json" 2>/dev/null | jq -r '.scripts.test // empty' 2>/dev/null || true)"
+      fi
+      case "$test_script" in
+        vitest|'vitest run')
+          [ -x "node_modules/.bin/vitest" ] && js_runner="node_modules/.bin/vitest run"
+          ;;
+        jest)
+          [ -x "node_modules/.bin/jest" ] && js_runner="node_modules/.bin/jest"
+          ;;
+      esac
+      [ -n "$js_runner" ] || return 1
+      for cand in "${head_tree_files[@]}"; do
+        case "${cand##*/}" in
+          *.test.*|*.spec.*)
+            pg_suite_path_excluded "$cand" && continue
+            tracked_tests+=("$cand")
+            ;;
+        esac
+      done
+      [ "${#tracked_tests[@]}" -gt 0 ] || return 1
+      for f in "${changed[@]}"; do
+        case "$f" in
+          *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs) ;;
+          *) return 1 ;;
+        esac
+        pg_suite_path_excluded "$f" && return 1
+        base="${f##*/}"
+        matched=0
+        case "$base" in
+          *.test.*|*.spec.*)
+            for cand in "${tracked_tests[@]}"; do
+              if [ "$cand" = "$f" ]; then
+                targets+=("$f")
+                matched=1
+                break
+              fi
+            done
+            ;;
+          *)
+            stem="${base%.*}"
+            for cand in "${tracked_tests[@]}"; do
+              case "${cand##*/}" in
+                "${stem}.test."*|"${stem}.spec."*)
+                  targets+=("$cand")
+                  matched=1
+                  ;;
+              esac
+            done
+            ;;
+        esac
+        [ "$matched" -eq 1 ] || return 1
+      done
+      [ "${#targets[@]}" -gt 0 ] || return 1
+      local -a uniq_js=()
+      while IFS= read -r cand; do
+        [ -n "$cand" ] && uniq_js+=("$cand")
+      done < <(printf '%s\n' "${targets[@]}" | LC_ALL=C sort -u)
+      PROCESS_GATE_TEST_CMD="$js_runner"
+      for cand in "${uniq_js[@]}"; do
+        printf -v quoted '%q' "$cand"
+        PROCESS_GATE_TEST_CMD+=" $quoted"
+      done
+      pg_fast_test_override=1
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+pg_derive_fast_affected_tests || true
 
 # A passing verdict for the same committed tree, test command, runner,
 # toolchain and platform replaces the Tests run (references/tests.md). The
@@ -1254,6 +2769,20 @@ fi
 # gate.verdict_reuse=false misses and runs the command.
 pg_autodetect_complete=1
 if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ]; then
+  if [ -n "$pg_missing_pm" ]; then
+    if [ "$pg_pm_missing_typecheck" -eq 1 ] && [ -n "${PROCESS_GATE_TYPECHECK_CMD:-}" ]; then
+      findings+=("typecheck: package manager '$pg_missing_pm' not on PATH — skipped JavaScript (package.json typecheck) (install $pg_missing_pm, or set PROCESS_GATE_TYPECHECK_CMD in local.config.sh)")
+      if [ "$worst" = pass ]; then worst=warn; fi
+    fi
+    if [ "$pg_pm_missing_lint" -eq 1 ] && [ -n "${PROCESS_GATE_LINT_CMD:-}" ]; then
+      findings+=("lint: package manager '$pg_missing_pm' not on PATH — skipped JavaScript (package.json lint) (install $pg_missing_pm, or set PROCESS_GATE_LINT_CMD in local.config.sh)")
+      if [ "$worst" = pass ]; then worst=warn; fi
+    fi
+    if [ "$pg_pm_missing_tests" -eq 1 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
+      findings+=("tests: package manager '$pg_missing_pm' not on PATH — skipped JavaScript (package.json test) (install $pg_missing_pm, or set PROCESS_GATE_TEST_CMD in local.config.sh)")
+      if [ "$worst" = pass ]; then worst=warn; fi
+    fi
+  fi
   if [ "$auto_inventory_unavailable" -eq 1 ]; then
     pg_autodetect_complete=0
     findings+=("tests: tracked suite inventory unavailable; autodetection could not determine project-wide coverage")
@@ -1653,6 +3182,7 @@ pg_check_limit() {
 pg_exec_check_cmd() {
   local label="$1" cmd="$2" limit="$3" receipt_path="${4:-}"
   local out="" rc=0 unbounded=0 out_file="" t0=$SECONDS
+  local heavy_marker_file="" heavy_nonce="" heavy_marker_out="" heavy_unexecuted=0
   local -a command_env=()
   if [ -n "$receipt_path" ]; then
     command_env=(env "PG_TESTS_BASE=$_pg_tests_base" "PG_TESTS_HEAD=$_pg_tests_head"
@@ -1665,12 +3195,24 @@ pg_exec_check_cmd() {
     command_env+=("PATH=$pg_toolchain_path:$PATH")
   fi
   out_file="$(umask 077; mktemp "${TMPDIR:-/tmp}/pg-exec-out.XXXXXXXX" 2>/dev/null || mktemp -t pg-exec-out)" || out_file=""
+  if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
+    heavy_marker_file="$(umask 077; mktemp "${TMPDIR:-/tmp}/pg-heavy-marker.XXXXXXXX" 2>/dev/null || mktemp -t pg-heavy-marker)" || heavy_marker_file=""
+    heavy_nonce="$$-$SECONDS-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || printf '%s' "${RANDOM:-0}")"
+  fi
   set +e
   if [ -n "$out_file" ]; then
     if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
-      "$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
-        --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" >"$out_file" 2>&1
-      rc=$?
+      if [ -n "$heavy_marker_file" ]; then
+        "$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
+          --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c \
+          '__pg_cmd="$1"; __pg_nonce="$2"; __pg_marker="$3"; __pg_rc=0; bash -c "$__pg_cmd" || __pg_rc=$?; printf "%s %s\n" "$__pg_nonce" "$__pg_rc" > "$__pg_marker"; exit "$__pg_rc"' \
+          _ "$cmd" "$heavy_nonce" "$heavy_marker_file" >"$out_file" 2>&1
+        rc=$?
+      else
+        "$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
+          --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" >"$out_file" 2>&1
+        rc=$?
+      fi
     elif [ -n "$PG_TIMEOUT_RUNNER" ]; then
       run_with_timeout "$limit" ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" >"$out_file" 2>&1
       rc=$?
@@ -1686,8 +3228,15 @@ pg_exec_check_cmd() {
     rm -f "$out_file"
   else
     if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
-      out="$("$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
-        --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
+      if [ -n "$heavy_marker_file" ]; then
+        out="$("$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
+          --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c \
+          '__pg_cmd="$1"; __pg_nonce="$2"; __pg_marker="$3"; __pg_rc=0; bash -c "$__pg_cmd" || __pg_rc=$?; printf "%s %s\n" "$__pg_nonce" "$__pg_rc" > "$__pg_marker"; exit "$__pg_rc"' \
+          _ "$cmd" "$heavy_nonce" "$heavy_marker_file" 2>&1)"; rc=$?
+      else
+        out="$("$PG_HEAVY_LAUNCHER" heavy ${PG_HEAVY_PROTOCOL:+"--require-gate-protocol=$PG_HEAVY_PROTOCOL"} \
+          --lane process-gate --timeout "$limit" -- ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
+      fi
     elif [ -n "$PG_TIMEOUT_RUNNER" ]; then
       out="$(run_with_timeout "$limit" ${command_env[@]+"${command_env[@]}"} bash -c "$cmd" 2>&1)"; rc=$?
     else
@@ -1695,16 +3244,31 @@ pg_exec_check_cmd() {
       unbounded=1
     fi
   fi
+  if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ] && [ -n "$heavy_marker_file" ]; then
+    [ ! -s "$heavy_marker_file" ] || heavy_marker_out="$(< "$heavy_marker_file")"
+    rm -f "$heavy_marker_file"
+    if [ "$rc" -eq 0 ] && [ "$heavy_marker_out" != "$heavy_nonce 0" ]; then
+      heavy_unexecuted=1
+      rc=1
+    fi
+  fi
   set -e
   _pg_exec_out="$out"
   _pg_exec_rc="$rc"
   _pg_exec_unbounded="$unbounded"
   _pg_exec_elapsed=$((SECONDS - t0))
+  _pg_exec_heavy_unexecuted="$heavy_unexecuted"
 }
 
 pg_finalize_check_result() {
-  local label="$1" cmd="$2" limit="$3" rc="$4" unbounded="$5" out="$6" elapsed="${7:-0}"
+  local label="$1" cmd="$2" limit="$3" rc="$4" unbounded="$5" out="$6" elapsed="${7:-0}" heavy_unexecuted="${8:-0}"
   local receipt receipt_failed=0 line
+  if [ "$heavy_unexecuted" -eq 1 ]; then
+    findings+=("tests: heavy launcher exited 0 without executing the test command")
+    tests_scope='not run'
+    worst=fail
+    return 0
+  fi
   if [ "$unbounded" -eq 1 ] && [ "$pg_unbounded_warned" = no ]; then
     pg_unbounded_warned=yes
     findings+=("checks ran UNBOUNDED: no timeout, gtimeout or perl on PATH — a hung command will not be killed")
@@ -1850,6 +3414,23 @@ pg_finalize_tracked() {
   fi
 }
 
+pg_skip_empty_stage() {
+  local label="$1" missing=0 var_hint=""
+  case "$label" in
+    typecheck) missing="$pg_pm_missing_typecheck"; var_hint="PROCESS_GATE_TYPECHECK_CMD" ;;
+    lint)      missing="$pg_pm_missing_lint";      var_hint="PROCESS_GATE_LINT_CMD" ;;
+    tests)     missing="$pg_pm_missing_tests";     var_hint="PROCESS_GATE_TEST_CMD" ;;
+  esac
+  if [ "$missing" -eq 1 ] && [ -n "$pg_missing_pm" ]; then
+    findings+=("$label: package manager '$pg_missing_pm' not on PATH — skipped (install $pg_missing_pm, or set $var_hint in local.config.sh)")
+  else
+    findings+=("$label: not declared/detected — skipped")
+  fi
+  if [ "$worst" = "pass" ]; then
+    worst="warn"
+  fi
+}
+
 run_check() {
   local label="$1" cmd="$2" limit
   limit="$(pg_check_limit "$label")"
@@ -1858,10 +3439,7 @@ run_check() {
   # fail. An empty cmd means the check was never declared or auto-detected, so
   # it must not BLOCK — every label downgrades to warn (was: typecheck→fail).
   if [ -z "$cmd" ]; then
-    findings+=("$label: not declared/detected — skipped")
-    if [ "$worst" = "pass" ]; then
-      worst="warn"
-    fi
+    pg_skip_empty_stage "$label"
     return 0
   fi
   # A reuse-tracked command never gets the range interface: its verdict is
@@ -1880,7 +3458,7 @@ run_check() {
     fi
   fi
   pg_exec_check_cmd "$label" "$cmd" "$limit" "${pg_tests_receipt_file:-}"
-  pg_finalize_tracked "$label" "$cmd" "$limit" "$_pg_exec_rc" "$_pg_exec_unbounded" "$_pg_exec_out" "$_pg_exec_elapsed"
+  pg_finalize_tracked "$label" "$cmd" "$limit" "$_pg_exec_rc" "$_pg_exec_unbounded" "$_pg_exec_out" "$_pg_exec_elapsed" "${_pg_exec_heavy_unexecuted:-0}"
 }
 
 pg_spawn_check_stage() {
@@ -1891,19 +3469,17 @@ pg_spawn_check_stage() {
     printf '%s\n' "$_pg_exec_elapsed" > "$pg_check_scratch/$label.elapsed"
     printf '%s\n' "$_pg_exec_rc" > "$pg_check_scratch/$label.rc"
     printf '%s\n' "$_pg_exec_unbounded" > "$pg_check_scratch/$label.unbounded"
+    printf '%s\n' "${_pg_exec_heavy_unexecuted:-0}" > "$pg_check_scratch/$label.heavy_unexecuted"
     printf '%s.' "$_pg_exec_out" > "$pg_check_scratch/$label.out"
   ) &
   pg_check_pids+=("$!")
 }
 
 pg_collect_check_stage() {
-  local label="$1" cmd="$2" limit rc=1 unbounded=0 elapsed=0 raw=""
+  local label="$1" cmd="$2" limit rc=1 unbounded=0 elapsed=0 heavy_unexecuted=0 raw=""
   limit="$(pg_check_limit "$label")"
   if [ -z "$cmd" ]; then
-    findings+=("$label: not declared/detected — skipped")
-    if [ "$worst" = "pass" ]; then
-      worst="warn"
-    fi
+    pg_skip_empty_stage "$label"
     return 0
   fi
   if [ ! -s "$pg_check_scratch/$label.rc" ] || [ ! -s "$pg_check_scratch/$label.out" ]; then
@@ -1913,10 +3489,11 @@ pg_collect_check_stage() {
   fi
   [ ! -s "$pg_check_scratch/$label.limit" ] || IFS= read -r limit < "$pg_check_scratch/$label.limit"
   [ ! -s "$pg_check_scratch/$label.elapsed" ] || IFS= read -r elapsed < "$pg_check_scratch/$label.elapsed"
+  [ ! -s "$pg_check_scratch/$label.heavy_unexecuted" ] || IFS= read -r heavy_unexecuted < "$pg_check_scratch/$label.heavy_unexecuted"
   IFS= read -r rc < "$pg_check_scratch/$label.rc"
   IFS= read -r unbounded < "$pg_check_scratch/$label.unbounded"
   raw="$(< "$pg_check_scratch/$label.out")"
-  pg_finalize_tracked "$label" "$cmd" "$limit" "$rc" "${unbounded:-0}" "${raw%.}" "${elapsed:-0}"
+  pg_finalize_tracked "$label" "$cmd" "$limit" "$rc" "${unbounded:-0}" "${raw%.}" "${elapsed:-0}" "${heavy_unexecuted:-0}"
 }
 
 # Deduplicate only an exact base-declared tuple after test selection. A docs

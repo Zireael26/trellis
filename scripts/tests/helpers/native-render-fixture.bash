@@ -17,6 +17,7 @@ native_render_fixture_source() {
     *) skip 'no shipped native asset for this host' ;;
   esac
   cp "$repo/core-rules/templates/claude-settings.local.json" "$repo/core-rules/templates/codex-hooks.local.json" \
+    "$repo/core-rules/templates/agy-hooks.local.json" \
     "$source/core-rules/templates/" || return 1
   mkdir -p "$source/core-rules/native" || return 1
   cp "$manifest" "$repo/core-rules/native/hook-adapter.sh" "$source/core-rules/native/" || return 1
@@ -44,7 +45,14 @@ doc = json.load(open(path))
 def native(hook):
     return '/bin/native/' in json.dumps(hook)
 if mutation == 'timeout':
-    hook = next(h for blocks in doc['hooks'].values() for b in blocks for h in b['hooks'] if native(h))
+    if 'hooks' in doc:
+        hook = next(h for blocks in doc['hooks'].values() for b in blocks for h in b['hooks'] if native(h))
+    else:
+        hook = next(
+            h for items in doc['trellis'].values() for item in items
+            for h in (item['hooks'] if isinstance(item, dict) and 'hooks' in item else [item])
+            if native(h)
+        )
     hook['timeout'] += 1
 elif mutation == 'replace':
     old, new = sys.argv[5:7]

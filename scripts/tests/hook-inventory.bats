@@ -113,7 +113,7 @@ EOF
     done
   done
   for dispatcher in core-rules/hooks/session-start.sh core-rules/codex/hooks/session-start.sh; do
-    grep -qxF '  startup|resume) __ss_hooks="session-context.sh" ;;' "$ROOT/$dispatcher"
+    grep -qxF '  startup|resume|fork) __ss_hooks="session-context.sh" ;;' "$ROOT/$dispatcher"
     grep -qxF '  compact) __ss_hooks="post-compact-context.sh" ;;' "$ROOT/$dispatcher"
   done
 }

@@ -7,11 +7,11 @@ Authoritative source: `engineering-process.md` §6 (Git workflow) and §7 (Defin
 - Pattern: `<type>/<kebab-slug>`. Type ∈ `codex`, `feature`, `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `perf`, `build`, `ci`, `revert`.
 - Examples: `codex/agent-parity`, `feature/portable-multi-fleet-setup`, `feat/avatar-rotation-gesture`, `fix/wardrobe-zoom-reset`, `chore/upgrade-next-15`.
 - `feature` is present because the `spec`, `plan`, and `tasks` skills mandate `feature/<slug>`. A branch that followed the canonical pipeline must not fail the gate for doing so.
-- Anything else: **warn** (rename if the branch is short-lived).
+- Anything else: **notice** (exit 0, non-blocking; rename if the branch is short-lived).
 
 ## Commit messages
 
-- Conventional Commits, imperative mood. Enforced at commit time by the Tier-3 `commit-msg` hook (the header shape and the 72-character limit, commitlint or not), and this gate also checks the PR commit range.
+- Conventional Commits, imperative mood. The Tier-3 `commit-msg` hook enforces header shape and no AI attribution (hard fail) and emits a stderr warning (exit 0) when a header exceeds 72 characters; this gate also checks the PR commit range.
 - Subject: `<type>(<scope>): <subject>` — ≤ 72 characters, no trailing period.
 - Body: optional. Blank line between subject and body. Use the body for *why*, not *what* (the diff is the *what*).
 - Footers: `BREAKING CHANGE:`, `Refs: #123`, and `Co-authored-by:` for a human co-author only.
@@ -21,7 +21,7 @@ Authoritative source: `engineering-process.md` §6 (Git workflow) and §7 (Defin
 No commit message, PR title or PR body carries AI attribution: a `Co-authored-by:` naming an AI or a bot (Claude, Anthropic, Codex, OpenAI, Gemini, Google AI, Copilot, Cursor, Muse, Meta AI, any `[bot]`, any `@anthropic.com` or `@openai.com` address), a `Claude-Session:` or other agent session line, a "Generated with/by" or "written by" line naming an AI or an agent, or a robot-emoji footer. Each form counts only where it opens a line (after any bullet, emoji or punctuation), so prose that names the rule passes, and a human `Co-authored-by:` passes. Lines are normalised before matching: NFKC (so fullwidth letters count), zero-width and other format characters dropped, Unicode dashes folded, inline HTML tags such as `<sub>` and Markdown wrappers (`**`, backticks, quotes, brackets) removed, whitespace collapsed, case folded. Vendor words may come between "generated with" and the name ("Generated with GitHub Copilot"), and versioned or compound names count (`Claude3.5`, `GPT4`, `ClaudeCode`, `CursorBot`). Without python3 a sed pass handles the ASCII part only.
 
 - `commit-msg` rejects it at commit time. Comment lines are checked too, because `git commit -m` keeps them; only Git's own verbose scissors block (the scissors line followed by "Do not modify or remove the line above.") ends the message.
-- `check-pr.sh` fails it in the PR title or body at merge. At push it warns, on an explicit `--pr-title` and on the range's commit messages, so an unpublished commit can still be reworded; merge does not re-read commits, because reviewed history is never rewritten.
+- `check-pr.sh` fails AI attribution in the PR title or body at merge, and in push mode on an explicit `--pr-title` or any commit message in the range (`run-all.sh` never downgrades `ai-attribution:` findings in push mode); merge does not re-read commits, because reviewed history is never rewritten.
 
 Allowed types: `feat`, `fix`, `refactor`, `chore`, `docs`, `style`, `test`, `perf`, `build`, `ci`, `revert`.
 
@@ -29,13 +29,13 @@ Scopes are optional. If the project declares a scope allowlist (e.g., monorepo p
 
 In a reviewed range, a `Merge ` subject is accepted only on a commit with at least two parents; a standard `Revert "…"` is accepted only with a `This reverts commit <sha>.` body naming an existing commit. Autosquash and `Applying ` subjects must not land in a reviewed range. The local commit-message hooks separately allow verified active Git merges, reverts and `git am`, and autosquash subjects whose target exists on the branch; the text alone is not an exemption.
 
-Violations: **fail** (except commit subjects over 72 characters that otherwise conform to Conventional Commits, which **warn** at push and merge; the `commit-msg` hook already refused them at commit time unless the commit came from elsewhere).
+Violations: **fail** (except commit subjects over 72 characters that otherwise conform to Conventional Commits, which emit **notice**, exit 0, and never block merge).
 
 ## PR title
 
-- Conventional Commits format (`<type>(<scope>): <subject>`), ≤ 72 characters.
+- Conventional Commits format (`<type>(<scope>): <subject>`), ≤ 72 characters preferred.
 - Checked when `--pr-title=<title>` is passed to `check-pr.sh`, and in merge mode on the open PR whose head is the gated range head when `origin` is a GitHub remote. Push mode (`--mode=push` or `PG_MODE=push`) makes no `gh` call.
-- Violations (including titles > 72 characters): **fail**.
+- Missing, multiline, or non-conventional PR titles and AI attribution: **fail**. Conventional titles over 72 characters: **notice** (exit 0, non-blocking).
 
 ## Reading the PR at merge
 
@@ -58,7 +58,7 @@ Optional sections (when applicable):
 - **ADRs / design docs** — sections touched, or "none".
 - **Breaking changes** — what callers must change.
 
-`check-pr.sh` checks Testing, Risk and How to revert at merge: a heading at any level whose text is the section name (case-insensitive, a trailing colon allowed). A section runs to the next heading of the same or a higher level. Missing required section: **fail**. Empty required section (nothing but blank lines and HTML comments): **warn**. A PR opened before its project adopted 1.7.0 needs its body edited; no commit is needed.
+`check-pr.sh` checks Testing, Risk and How to revert at merge: a heading at any level whose text is the section name (case-insensitive, a trailing colon allowed). A section runs to the next heading of the same or a higher level. Missing or empty required sections (nothing but blank lines and HTML comments): **notice** (exit 0, surfaced in `## Findings` for the reviewer; never blocks merge).
 
 ## Review requirements
 

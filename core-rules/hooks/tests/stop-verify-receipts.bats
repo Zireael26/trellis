@@ -103,7 +103,7 @@ LV() { printf '%s/.git/trellis-local/last-verified.json' "$PROJECT_DIR"; }
 
 # A repeated block on the same file set escapes (B-ESC, fail-counter.bats).
 # Tests that block more than once on one set clear the counters in between.
-reset_fail_counters() { rm -f "$PROJECT_DIR"/.claude/.fail-counter "$PROJECT_DIR"/.codex/.fail-counter "$PROJECT_DIR"/.agents/.fail-counter; }
+reset_fail_counters() { rm -f "$PROJECT_DIR"/.claude/.fail-counter "$PROJECT_DIR"/.codex/.fail-counter "$PROJECT_DIR"/.pi/.fail-counter "$PROJECT_DIR"/.agents/.fail-counter; }
 
 # write_record <head> [verified|unverified] — a last-verified.json for the
 # tree as it is now, its HEAD replaced by <head> ("" keeps HEAD). Stop
@@ -561,7 +561,7 @@ assert_deferred_record() {
   # Promote the deferred record into a verified one for this tree. A deferral
   # must neither match it nor leave it in place.
   local tmp="$BATS_TEST_TMPDIR/lv.json"
-  jq '.checks_run = 1 | .commands = ["npm test"] | del(.unverified, .deferred, .tree_clean)' "$(LV)" > "$tmp"
+  jq '.checks_run = 1 | .commands = ["npm test"] | del(.unverified, .deferred, .tree_clean, .committed_code)' "$(LV)" > "$tmp"
   cat "$tmp" > "$(LV)"
   run_harness claude '{"session_id":"s-lv"}'
   assert_no_block
@@ -577,14 +577,14 @@ assert_deferred_record() {
   assert_no_block
   local tmp="$BATS_TEST_TMPDIR/lv.json" field
   for field in '.unverified = "deferred to the push gate"' '.deferred = ["package test script"] | del(.unverified)'; do
+    reset_fail_counters
     jq "$field | .checks_run = 1 | .commands = [\"npm test\"]" "$(LV)" > "$tmp"
     cat "$tmp" > "$(LV)"
     run_harness claude '{"session_id":"s-forged"}'
-    assert_no_block
-    # Either the record is read as the unverified decision it states, or it is
-    # replaced by a new unverified one: never a verified match.
-    [[ "$output" == *"receipt recorded as unverified"* || "$output" == *"recorded this tree as unverified"* ]] \
-      || { echo "matched an unverified record ($field): $output"; return 1; }
+    # R1 H4: forged/malformed records fail full-shape validation and block on a
+    # no-checks repo rather than being reused or matching as verified.
+    printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null \
+      || { echo "forged record was not rejected ($field): status=$status output=$output"; return 1; }
   done
 }
 

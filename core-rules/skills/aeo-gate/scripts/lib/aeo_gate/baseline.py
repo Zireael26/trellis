@@ -20,8 +20,16 @@ from .models import (
     Status,
     canonical_json,
 )
-from .normalize import normalize
-from .probe import USER_AGENTS, ProbeObservation, fetch, write_probe
+from .normalize import normalize, normalize_delivery_probes
+from .probe import (
+    USER_AGENTS,
+    ProbeObservation,
+    fetch,
+    probe_alias,
+    probe_markdown_negotiation,
+    probe_search_endpoint,
+    write_probe,
+)
 from .render import write_outputs
 from .scanner import SCANNER_PACKAGE, load_scanner_fixture, run_scanner
 from .triage import run_triage
@@ -45,6 +53,8 @@ def run_baseline(
     triage_model: str = "llama3.2",
     triage_response_file: Path | None = None,
     triage_timeout: float = 120,
+    aliases: tuple[str, ...] = (),
+    check_agent_readiness: bool = False,
 ) -> Baseline:
     checkout = checkout.resolve()
     run_dir = normalize_output_dir(run_dir, label="run directory")
@@ -82,11 +92,29 @@ def run_baseline(
         )
     )
 
-    primary_probe = next(item for item in probes if item.agent == "gptbot")
-    if primary_probe.truncated:
+    primary_probe = next(
+        (
+            item
+            for item in probes
+            if item.agent == "neutral" and 200 <= item.status < 400
+        ),
+        next(item for item in probes if item.agent == "gptbot"),
+    )
+    primary_html_evidence = f"raw/probe-{primary_probe.agent}.html"
+    if not (run_dir / primary_html_evidence).exists():
+        primary_html_evidence = "raw/probe-gptbot.html"
+    truncated_primary = next(
+        (
+            item
+            for item in probes
+            if item.agent in {"neutral", "gptbot"} and item.truncated
+        ),
+        None,
+    )
+    if truncated_primary is not None:
         mapping = MappingResult(
             Status.INDETERMINATE,
-            "mapping cannot use a truncated GPTBot response",
+            f"mapping cannot use a truncated {truncated_primary.agent} response",
             project=project,
             domain=url,
             checkout=checkout.name,
@@ -164,9 +192,56 @@ def run_baseline(
         document=document,
         scanner_payload=scanner_payload,
         probes=probes,
-        html_evidence="raw/probe-gptbot.html",
+        html_evidence=primary_html_evidence,
         scanner_evidence="raw/geo-optimizer.stdout",
+        raw_html=live_html,
     )
+    if (aliases or check_agent_readiness) and html_file is None:
+        alias_results = [
+            probe_alias(
+                alias_url=alias
+                if alias.startswith(("http://", "https://"))
+                else f"https://{alias}/",
+                expected_prefix=url.rstrip("/") + "/",
+                timeout=timeout,
+            )
+            for alias in aliases
+        ]
+        neg_result = (
+            probe_markdown_negotiation(url, timeout=timeout)
+            if check_agent_readiness
+            else None
+        )
+        search_result = (
+            probe_search_endpoint(url, timeout=timeout)
+            if check_agent_readiness
+            else None
+        )
+        delivery_payload = {
+            "aliases": [asdict(item) for item in alias_results],
+            "negotiation": asdict(neg_result) if neg_result else None,
+            "search": asdict(search_result) if search_result else None,
+        }
+        atomic_write(
+            run_dir / "raw" / "delivery-probes.json",
+            canonical_json(delivery_payload),
+        )
+        delivery_findings = normalize_delivery_probes(
+            url=url,
+            alias_probes=alias_results,
+            negotiation=neg_result,
+            search=search_result,
+            raw_evidence="raw/delivery-probes.json",
+        )
+        findings.extend(delivery_findings)
+        stages.append(
+            StageResult(
+                "delivery-and-agent-readiness",
+                Status.PASS,
+                f"checked {len(alias_results)} alias(es), agent_readiness={check_agent_readiness}",
+                ("raw/delivery-probes.json",),
+            )
+        )
     stages.append(
         StageResult(
             "normalization",
@@ -174,7 +249,7 @@ def run_baseline(
             "; ".join(normalization_errors)
             if normalization_errors
             else "deterministic normalization completed",
-            ("raw/probe-gptbot.html",),
+            (primary_html_evidence,),
         )
     )
     if enable_triage:
@@ -279,7 +354,7 @@ def _collect_probes(
             write_probe(
                 run_dir,
                 observation,
-                primary if agent == "gptbot" else None,
+                primary if agent in {"neutral", "gptbot"} else None,
             )
             observations.append(observation)
     else:
@@ -288,10 +363,12 @@ def _collect_probes(
             write_probe(
                 run_dir,
                 observation,
-                body if agent == "gptbot" else None,
+                body if agent in {"neutral", "gptbot"} else None,
             )
             observations.append(observation)
-            if agent == "gptbot":
+            if agent == "neutral" and 200 <= observation.status < 400 and body:
+                primary = body
+            elif agent == "gptbot" and not primary:
                 primary = body
     return observations, primary.decode("utf-8", errors="replace")
 

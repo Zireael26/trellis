@@ -351,39 +351,18 @@ printf 'async-formatted-%s\n' "${FMT_MODE:-unknown}" >"$2"
 EOF
   chmod +x "$PROJECT/node_modules/.bin/prettier"
 
-  # 1. Rendered direct=true exec-form async registration formats in background.
-  direct_render="$(bash -c 'source "$1"; attachment_claude_on_failure_supported() { return 0; }; attachment_contextual_template_render "$2" "$3" "$4" "$5"' \
-    _ "$REPO_ROOT/scripts/lib/attachment.sh" "$source" "core-rules/templates/claude-settings.local.json" "$context" "$PROJECT")"
-  async_hook="$(printf '%s' "$direct_render" | jq -c '.hooks.PostToolUse[] | select(.matcher == "Write|Edit|MultiEdit") | .hooks[0]')"
-  printf '%s' "$async_hook" | jq -e '.async == true and .command == "/usr/bin/env" and (.args | type == "array")' >/dev/null
-  cmd="$(printf '%s' "$async_hook" | jq -r '.command')"
-  args=()
-  while IFS= read -r line; do
-    args+=("${line//\$\{CLAUDE_PROJECT_DIR\}/$PROJECT}")
-  done < <(printf '%s' "$async_hook" | jq -r '.args[]')
+  # 1.8.0 routes Claude post-edit-verify through the native PostToolUse batch
+  # behind the live opt-in pre-filter, so toggling format_on_save requires no
+  # re-render: both direct and shell forms keep the single native PostToolUse
+  # batch entry (no separate Write|Edit|MultiEdit async hook block).
+  for form in direct shell; do
+    bash -c 'source "$1"; f="$6"; attachment_claude_on_failure_supported() { [ "$f" = direct ]; }; attachment_contextual_template_render "$2" "$3" "$4" "$5"' \
+      _ "$REPO_ROOT/scripts/lib/attachment.sh" "$source" "core-rules/templates/claude-settings.local.json" "$context" "$PROJECT" "$form" |
+      jq -e '(.hooks.PostToolUse | length) == 1 and ([.hooks.PostToolUse[] | select(.matcher == "Write|Edit|MultiEdit")] | length) == 0' >/dev/null
+  done
 
   printf 'unformatted\n' >"$PROJECT/src/a.ts"
-  (
-    printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"src/a.ts"}}' |
-      FMT_MODE=direct CLAUDE_PROJECT_DIR="$PROJECT" "$cmd" "${args[@]}" >/dev/null 2>&1
-  ) &
-  bg_pid=$!
-  wait "$bg_pid"
+  FMT_MODE=direct run_claude
+  [ "$status" -eq 0 ]
   [ "$(cat "$PROJECT/src/a.ts")" = "async-formatted-direct" ]
-
-  # 2. Rendered direct=false downgraded shell-form async registration formats in background.
-  shell_render="$(bash -c 'source "$1"; attachment_claude_on_failure_supported() { return 1; }; attachment_contextual_template_render "$2" "$3" "$4" "$5"' \
-    _ "$REPO_ROOT/scripts/lib/attachment.sh" "$source" "core-rules/templates/claude-settings.local.json" "$context" "$PROJECT")"
-  async_hook="$(printf '%s' "$shell_render" | jq -c '.hooks.PostToolUse[] | select(.matcher == "Write|Edit|MultiEdit") | .hooks[0]')"
-  printf '%s' "$async_hook" | jq -e '.async == true and (has("args") | not) and (.command | type == "string")' >/dev/null
-  shell_cmd="$(printf '%s' "$async_hook" | jq -r '.command')"
-
-  printf 'unformatted\n' >"$PROJECT/src/a.ts"
-  (
-    printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"src/a.ts"}}' |
-      FMT_MODE=shell CLAUDE_PROJECT_DIR="$PROJECT" /bin/sh -c "$shell_cmd" >/dev/null 2>&1
-  ) &
-  bg_pid=$!
-  wait "$bg_pid"
-  [ "$(cat "$PROJECT/src/a.ts")" = "async-formatted-shell" ]
 }

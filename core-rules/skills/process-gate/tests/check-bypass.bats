@@ -8,7 +8,7 @@
 #
 # Exit codes follow pg_exit_code: 0=pass, 1=fail, 2=warn.
 #   §3a (core.hooksPath disabled) -> fail (exit 1)
-#   §3b (commit.gpgsign=false)    -> warn (exit 2)
+#   §3b (commit.gpgsign=false)    -> no finding (exit 0; removed)
 
 setup() {
   # Owner records and replacements must preserve attach's private-file contract.
@@ -95,14 +95,14 @@ commit_body_and_check() {
   [[ "$output" != *"actively set to disable hooks"* ]] || false
 }
 
-# --- §3b: commit.gpgsign actively disabled ---
+# --- §3b: commit.gpgsign=false warning removed -----------------------------
 
-@test "§3b: commit.gpgsign=false -> warn with finding (exit 2)" {
+@test "§3b: commit.gpgsign=false -> no finding (exit 0)" {
   git -C "$PROJECT_DIR" config commit.gpgsign false
   run_check
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"commit.gpgsign"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"actively disabled via persistent config"* ]] || false
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"commit.gpgsign"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"actively disabled via persistent config"* ]] || false
 }
 
 @test "§3b: commit.gpgsign=true -> no finding (exit 0)" {
@@ -177,7 +177,8 @@ write_attachment_owner() {
   mkdir -p "$(dirname "$OWNER_PATH")"
   jq -n --arg root "$root" --arg checkout "$checkout_id" --arg worktree "$worktree_id" \
     --arg payload "$payload" --args '
-    {schema_version:1,status:"committed",worktree_root:$root,
+    (if ($ARGS.positional | index("antigravity")) != null then {schema_version:2,harnesses:$ARGS.positional} else {schema_version:1} end) +
+    {status:"committed",worktree_root:$root,
      checkout_id:$checkout,worktree_id:$worktree,pre_existing:[],
      artifacts:([{path:".trellis/runtime",kind:"symlink",target:$payload}] +
        [$ARGS.positional[] |
@@ -186,6 +187,9 @@ write_attachment_owner() {
            {kind:"symlink",path:".pi/hooks/dispatch.sh",target:"../../.trellis/runtime/core-rules/pi/hooks/dispatch.sh"}
          elif . == "claude" then {kind:"file",path:".claude/settings.local.json"}
          elif . == "codex" then {kind:"file",path:".codex/hooks.json"}
+         elif . == "antigravity" then
+           {kind:"file",path:".agents/hooks.json"},
+           {kind:"symlink",path:".agents/AGENTS.md",target:"../.trellis/runtime/core-rules/AGENTS.md"}
          else error("unsupported fixture harness") end])}
   ' "$@" > "$OWNER_PATH"
   record_hook_expectations
@@ -220,9 +224,10 @@ for path in paths:
     else:
         matches[0]["sha256"] = digest
     settings = json.loads(content)
+    root_key = "trellis" if path == ".agents/hooks.json" else "hooks"
     owner["renders"].append({"path":path, "merge":"explicit-json", "after_sha256":digest,
         "after_base64":base64.b64encode(content).decode(),
-        "owned_keys":[{"path":["hooks", event], "value":groups} for event, groups in settings.get("hooks", {}).items()]})
+        "owned_keys":[{"path":[root_key, event], "value":groups} for event, groups in settings.get(root_key, {}).items()]})
 with open(owner_path, "w") as destination:
     json.dump(owner, destination)
 ' "$OWNER_PATH" "$PROJECT_DIR"
@@ -1664,4 +1669,176 @@ PY
   run_check
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"sibling"* && "$output" == *"invalid"* ]] || false
+}
+
+@test "G4: antigravity hooks.json without effective mandatory guards fails check-bypass" {
+  local payload="$BATS_TEST_TMPDIR/fixture-payload" target_arch adapter_sha adapter_size comp_sha comp_path
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) target_arch="aarch64-apple-darwin" ;;
+    Linux:x86_64) target_arch="x86_64-unknown-linux-musl" ;;
+    Linux:aarch64) target_arch="aarch64-unknown-linux-musl" ;;
+    *) skip "unsupported test architecture" ;;
+  esac
+  mkdir -p "$PROJECT_DIR/.agents" "$payload/core-rules/native" "$payload/core-rules/templates"
+  printf '# rules\n' > "$payload/core-rules/AGENTS.md"
+  cp "$BATS_TEST_DIRNAME/../../../native/hook-adapter.sh" "$payload/core-rules/native/hook-adapter.sh"
+  cp "$BATS_TEST_DIRNAME/../../../templates/agy-hooks.local.json" "$payload/core-rules/templates/agy-hooks.local.json"
+  comp_sha="$(printf 'a%.0s' {1..64})"
+  adapter_sha="$(shasum -a 256 "$payload/core-rules/native/hook-adapter.sh" | awk '{print $1}')"
+  adapter_size="$(wc -c < "$payload/core-rules/native/hook-adapter.sh" | tr -d ' ')"
+  jq -n --arg ver "1.7.4" --arg arch "$target_arch" --arg sha "$comp_sha" --argjson size 2048 \
+    --arg asha "$adapter_sha" --argjson asize "$adapter_size" '{
+      schema_version: 1,
+      version: $ver,
+      adapter: {path: "core-rules/native/hook-adapter.sh", sha256: $asha, size: $asize},
+      assets: {($arch): {sha256: $sha, size: $size}}
+    }' > "$payload/core-rules/native/artifacts.json"
+  ln -s "../.trellis/runtime/core-rules/AGENTS.md" "$PROJECT_DIR/.agents/AGENTS.md"
+  # 1. Inert no-op fallback hooks (like old code-11 render) must NOT count as enforcement.
+  jq -n '{trellis:{
+    SessionStart:[{type:"command",command:"/bin/sh -c '\''printf \"%s\\n\" \"{}\"'\''",timeout:30}],
+    PreInvocation:[{type:"command",command:"/bin/sh -c '\''printf \"%s\\n\" \"{}\"'\''",timeout:30}],
+    PreToolUse:[{matcher:"run_command",hooks:[{type:"command",command:"/bin/sh -c '\''printf \"%s\\n\" \"{}\"'\''",timeout:30}]}],
+    PostToolUse:[{matcher:"run_command",hooks:[{type:"command",command:"/bin/sh -c '\''printf \"%s\\n\" \"{}\"'\''",timeout:130}]}],
+    Stop:[{type:"command",command:"/bin/sh -c '\''printf \"%s\\n\" \"{}\"'\''",timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  write_attachment_owner antigravity
+  run_check
+  [ "$status" -eq 1 ] || { echo "inert antigravity hooks passed check-bypass: $output"; return 1; }
+
+  # 2. Missing mandatory Stop guard (only SessionStart present) must also fail.
+  jq -n '{trellis:{
+    SessionStart:[{type:"command",command:"/bin/sh -c \"trellis-hooks event antigravity SessionStart\"",timeout:30}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  record_hook_expectations
+  run_check
+  [ "$status" -eq 1 ] || { echo "antigravity hooks missing mandatory PreToolUse/Stop passed: $output"; return 1; }
+
+  # 3. Effective canonical native PreToolUse + Stop commands pass.
+  local canon_root
+  canon_root="$(cd "$PROJECT_DIR" && pwd -P)"
+  comp_path="$TRELLIS_HOME/bin/native/1.7.4/$target_arch/$comp_sha/trellis-hooks"
+  _g4_agy_cmd() {
+    python3 -I - "$payload/core-rules/native/hook-adapter.sh" "$HOME" "$TRELLIS_HOME" "$comp_path" "$1" "$canon_root" <<'PY'
+import sys
+adapter = "\n".join(l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+q = lambda v: "'" + v.replace("'", "'\\''") + "'"
+u, h, comp, event, root = sys.argv[2:]
+print(f"HOME={q(u)} TRELLIS_HOME={q(h)} {q('/bin/sh')} -c {q(adapter)} trellis-hooks {q(comp)} {q('antigravity')} {q(event)} {q(root)}")
+PY
+  }
+  local c_ss c_pi c_pre c_post c_stop
+  c_ss="$(_g4_agy_cmd SessionStart)"
+  c_pi="$(_g4_agy_cmd PreInvocation)"
+  c_pre="$(_g4_agy_cmd PreToolUse)"
+  c_post="$(_g4_agy_cmd PostToolUse)"
+  c_stop="$(_g4_agy_cmd Stop)"
+  jq -n --arg ss "$c_ss" --arg pi "$c_pi" --arg pre "$c_pre" --arg post "$c_post" --arg stop "$c_stop" '{trellis:{
+    SessionStart:[{type:"command",command:$ss,timeout:30}],
+    PreInvocation:[{type:"command",command:$pi,timeout:30}],
+    PreToolUse:[{matcher:"run_command|edit_file|write_file|multi_edit",hooks:[{type:"command",command:$pre,timeout:30}]}],
+    PostToolUse:[{matcher:"run_command|edit_file|write_file|multi_edit|read_file|view_file",hooks:[{type:"command",command:$post,timeout:130}]}],
+    Stop:[{type:"command",command:$stop,timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  record_hook_expectations
+  run_check
+  [ "$status" -eq 0 ] || { echo "valid antigravity hooks failed check-bypass: $output"; return 1; }
+}
+
+@test "I2: antigravity check-bypass rejects echo trellis-hooks, dead matcher, and non-canonical companion invocations" {
+  local payload="$BATS_TEST_TMPDIR/fixture-payload" target_arch adapter_sha adapter_size comp_sha comp_size comp_path
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) target_arch="aarch64-apple-darwin" ;;
+    Linux:x86_64) target_arch="x86_64-unknown-linux-musl" ;;
+    Linux:aarch64) target_arch="aarch64-unknown-linux-musl" ;;
+    *) skip "unsupported test architecture" ;;
+  esac
+  mkdir -p "$PROJECT_DIR/.agents" "$payload/core-rules/native" "$payload/core-rules/templates"
+  printf '# rules\n' > "$payload/core-rules/AGENTS.md"
+  cp "$BATS_TEST_DIRNAME/../../../native/hook-adapter.sh" "$payload/core-rules/native/hook-adapter.sh"
+  cp "$BATS_TEST_DIRNAME/../../../templates/agy-hooks.local.json" "$payload/core-rules/templates/agy-hooks.local.json"
+  comp_sha="$(printf '0%.0s' {1..64})"
+  comp_size=1234
+  adapter_sha="$(shasum -a 256 "$payload/core-rules/native/hook-adapter.sh" | awk '{print $1}')"
+  adapter_size="$(wc -c < "$payload/core-rules/native/hook-adapter.sh" | tr -d ' ')"
+  jq -n --arg ver "1.7.4" --arg arch "$target_arch" --arg sha "$comp_sha" --argjson size "$comp_size" \
+    --arg asha "$adapter_sha" --argjson asize "$adapter_size" '{
+      schema_version: 1,
+      version: $ver,
+      adapter: {path: "core-rules/native/hook-adapter.sh", sha256: $asha, size: $asize},
+      assets: {($arch): {sha256: $sha, size: $size}}
+    }' > "$payload/core-rules/native/artifacts.json"
+  ln -s "../.trellis/runtime/core-rules/AGENTS.md" "$PROJECT_DIR/.agents/AGENTS.md"
+
+  local agy_cmd_pre agy_cmd_stop agy_cmd_wrong_event agy_cmd_wrong_harness agy_cmd_wrong_root canon_root
+  canon_root="$(cd "$PROJECT_DIR" && pwd -P)"
+  comp_path="$TRELLIS_HOME/bin/native/1.7.4/$target_arch/$comp_sha/trellis-hooks"
+  _mk_agy_cmd() {
+    python3 -I - "$payload/core-rules/native/hook-adapter.sh" "$HOME" "$TRELLIS_HOME" "$comp_path" "$1" "$2" "$3" <<'PY'
+import sys
+adapter = "\n".join(l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+q = lambda v: "'" + v.replace("'", "'\\''") + "'"
+u, h, comp, harness, event, root = sys.argv[2:]
+print(f"HOME={q(u)} TRELLIS_HOME={q(h)} {q('/bin/sh')} -c {q(adapter)} trellis-hooks {q(comp)} {q(harness)} {q(event)} {q(root)}")
+PY
+  }
+  agy_cmd_pre="$(_mk_agy_cmd antigravity PreToolUse "$canon_root")"
+  agy_cmd_stop="$(_mk_agy_cmd antigravity Stop "$canon_root")"
+  agy_cmd_wrong_event="$(_mk_agy_cmd antigravity SessionStart "$canon_root")"
+  agy_cmd_wrong_harness="$(_mk_agy_cmd codex PreToolUse "$canon_root")"
+  agy_cmd_wrong_root="$(_mk_agy_cmd antigravity PreToolUse /tmp/wrong-root)"
+
+  # 1. Reviewer reproduction: `echo trellis-hooks` for both events with a PreToolUse matcher that never fires.
+  jq -n '{trellis:{
+    PreToolUse:[{matcher:"never_fires_tool",hooks:[{type:"command",command:"echo trellis-hooks",timeout:30}]}],
+    Stop:[{type:"command",command:"echo trellis-hooks",timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  write_attachment_owner antigravity
+  run_check
+  [ "$status" -eq 1 ] || { echo "echo trellis-hooks with dead matcher passed check-bypass: $output"; return 1; }
+
+  # 2. Canonical commands but PreToolUse matcher misses mandatory tools (e.g. only run_command).
+  jq -n --arg pre "$agy_cmd_pre" --arg stop "$agy_cmd_stop" '{trellis:{
+    PreToolUse:[{matcher:"run_command",hooks:[{type:"command",command:$pre,timeout:30}]}],
+    Stop:[{type:"command",command:$stop,timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  record_hook_expectations
+  run_check
+  [ "$status" -eq 1 ] || { echo "incomplete PreToolUse matcher passed check-bypass: $output"; return 1; }
+
+  # 3. Wrong event / harness / project root in PreToolUse command must fail even when recorded in owner state.
+  for bad_cmd in "$agy_cmd_wrong_event" "$agy_cmd_wrong_harness" "$agy_cmd_wrong_root"; do
+    jq -n --arg pre "$bad_cmd" --arg stop "$agy_cmd_stop" '{trellis:{
+      PreToolUse:[{matcher:"run_command|edit_file|write_file|multi_edit",hooks:[{type:"command",command:$pre,timeout:30}]}],
+      Stop:[{type:"command",command:$stop,timeout:310}]
+    }}' > "$PROJECT_DIR/.agents/hooks.json"
+    record_hook_expectations
+    run_check
+    [ "$status" -eq 1 ] || { echo "mismatched canonical command passed check-bypass: $output"; return 1; }
+  done
+
+  # 4. Canonical render for PreToolUse (covering all mandatory tools) + Stop passes.
+  jq -n --arg pre "$agy_cmd_pre" --arg stop "$agy_cmd_stop" '{trellis:{
+    PreToolUse:[{matcher:"run_command|edit_file|write_file|multi_edit",hooks:[{type:"command",command:$pre,timeout:30}]}],
+    Stop:[{type:"command",command:$stop,timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  record_hook_expectations
+  run_check
+  [ "$status" -eq 0 ] || { echo "canonical antigravity render failed check-bypass: $output"; return 1; }
+
+  # 5. File-only owner record (sha256 without renders[]) also enforces effective canonical check.
+  jq '.renders = []' "$OWNER_PATH" > "$OWNER_PATH.tmp" && mv "$OWNER_PATH.tmp" "$OWNER_PATH"
+  chmod 600 "$OWNER_PATH"
+  run_check
+  [ "$status" -eq 0 ] || { echo "canonical file-only antigravity record failed check-bypass: $output"; return 1; }
+
+  jq -n '{trellis:{
+    PreToolUse:[{matcher:"never_fires_tool",hooks:[{type:"command",command:"echo trellis-hooks",timeout:30}]}],
+    Stop:[{type:"command",command:"echo trellis-hooks",timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  record_hook_expectations
+  jq '.renders = []' "$OWNER_PATH" > "$OWNER_PATH.tmp" && mv "$OWNER_PATH.tmp" "$OWNER_PATH"
+  chmod 600 "$OWNER_PATH"
+  run_check
+  [ "$status" -eq 1 ] || { echo "ineffective file-only antigravity record passed check-bypass: $output"; return 1; }
 }

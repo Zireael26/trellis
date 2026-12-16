@@ -10,6 +10,8 @@
     "Matching is locale-independent: the bash guards run in the C locale on bytes, and a JavaScript engine must not use Unicode-aware matching (no u or v flag), so a decision is the same on every host. A non-ASCII character such as é, U+00A0 or U+2003 is never a letter, digit or space; a command split only by U+00A0 is not split, as bash and zsh do not split it either.",
     "`exempt` applies only for the listed engines and only to its own rule, before its patterns run. This exemption guards against accidental secret reads by agents; a deliberate same-user bypass, such as writing a script file and running it, is out of scope, as it is for every pattern guard. If any line matches a `refuse_if_line_matches` pattern, nothing is exempt. Otherwise each line is cut into simple commands at every `boundaries` character, and each simple command into blank-separated words. A simple command is exempt when its words, exactly as written, start with one of the `allowed_commands` word sequences, optionally after one `command_prefixes` word. Nothing is exempt unless every simple command on every line that has a word is exempt, nor if an exempt simple command has a word that starts with a `refuse_short_flags` flag, a word starting with - whose text after its first = holds a match of `identifier` after a character in `identifier_boundary` (or at its start), or such a match at the start of or inside the word right after a word starting with -- that has no =. Otherwise, in each simple command, every non-overlapping match of `identifier` that follows a character in `identifier_boundary` (or the start of the simple command) is replaced, left to right, by `replacement`. Everything else is kept as it was. The replacement must not match any of the rule's own `match` patterns, so exempting can only stop a rule from firing; an engine may therefore skip the exemption when the patterns do not all match the raw text.",
     "`input`: \"unquoted\" makes a rule read the command with every ' and \" character deleted (how bash reads a simple command, see gh-write-not-simple), then each %HH (two hex digits) made the character of that code when it is 1 to 127 and nothing otherwise, then split at every / with the empty and . pieces after the first dropped and joined with /; such a rule has no exemption and its first `match` pattern starts with (^|[^A-Za-z0-9_.-])[Gg][Hh], so an engine may give it an empty text when the command holds no g or G. `loose` lists patterns that must all match, besides `match` and `unless`, the loose text of the command, built in four steps. 1: split at every backslash; each piece after the first loses a leading newline, or else a leading x and 1-2 hex digits, u and 1-4, U and 1-8, or 1-3 octal digits, which become the character of that code when it is 1 to 127 and nothing otherwise; join the pieces; then decode each %HH as `input` \"unquoted\" does. 2: split at every {; each piece after the first whose previous piece ends in $ loses a leading # or !, then a run of letters, digits and _, then one of :- := :+ :? - = + ?; join the pieces. 3: delete every ', \", $ and }. 4: make each run of spaces, tabs and newlines one space, with none at either end. The loose text is one line, so the patterns read it whole. `or_multiline`: true lets the `match` patterns count as matched when the command has two or more non-empty lines. A rule with `loose` or `or_multiline` reads the raw text, without `input`, `ignore_case` or an exemption.",
+    "With `read_only_compound`: true, an exemption stays an explicit allowlist of read-only commands (never a denylist): every simple command must match `allowed_commands` or the exact `hc --help` / `hc <subcommand> --help` form (2 or 3 words, no path or extra arguments). Quoted separators are ignored only on simple lines without substitutions or escaped quotes, and a literal filename suffix following a checked substitution stays data. Line refusals and any unlisted or refused segment cancel the entire exemption.",
+    "The gh-* rules alone read a command view that skips literal here-document data before all raw, loose and unquoted matches, except when any command invokes a shell or meta-executor (sh, bash, zsh, dash, ksh, ash, csh, tcsh, fish, mksh, pdksh, posh, eval, source, ., alias, function, trap) or xargs/parallel with a here-document, which falls back to the raw command. Match quoted delimiters exactly in redirect order (strip leading tabs for <<-), keeping a command boundary at the terminator. Leave expansions and ambiguous headers visible. Require a possible command position, including wrappers, leading redirections and constructed words; wrapper flags never suppress later executable words. A write marker alone cannot identify gh. Treat a dollar immediately before a closing single or double quote as literal data. Preserve opening dollar quotes and command substitutions.",
     "Engines: `claude` is the Claude Code guard; `codex` is the Codex guard, which pi runs.",
     "Patterns use the common subset of POSIX ERE and JavaScript RegExp that scripts/gen-guard-rules.py enforces: no `.`, no backslash classes or backreferences, no POSIX [:classes:], no lookaround or lazy quantifiers, no backslash or leading ] inside brackets. Spell whitespace as [ \\t\\n\\v\\f\\r]."
   ],
@@ -228,7 +230,7 @@
           "claude",
           "codex"
         ],
-        "why": "The rule is an allowlist: a command that names the Trellis home, its state directory or a path under state is denied unless every simple command on every line is one of `allowed_commands`, which only read files or print. Nothing is exempt when a line has an output redirection other than N>/dev/null or N>&M, when an identifier is given to a flag, or when any other command (a writer, an archiver, a patch or editor tool, git, rename, chown, a script interpreter, xargs, a command substitution) appears anywhere in the text. less (-o writes a log file), file (-C writes a compiled .mgc into the working directory) and python3 (reading only cannot be decided from the text) are left out on purpose. The digits 0 to 9 are listed because the & boundary cuts a descriptor duplication such as 2>&1 into a segment that starts with the target descriptor; a redirection to a file is refused by the line pattern instead.",
+        "why": "Explicit allowlist of read-only commands: every simple command naming or accompanying the Trellis home or state must be in allowed_commands or exact hc --help / hc <subcommand> --help with no extra arguments. Any unlisted command, unsafe Git or rg option (including quoted, clustered or abbreviated flags and uncertain shell syntax), or output redirection other than N>/dev/null or N>&M cancels the entire exemption.",
         "allowed_commands": [
           "cat",
           "head",
@@ -241,9 +243,24 @@
           "shasum",
           "test",
           "grep",
+          "rg",
+          "git ls-tree",
+          "git grep",
+          "git show",
+          "git log",
+          "git cat-file -p",
+          "git config --get",
+          "hc ls",
           "cd",
           "echo",
           "printf",
+          "pwd",
+          "uname",
+          "whoami",
+          "basename",
+          "dirname",
+          "true",
+          "false",
           "0",
           "1",
           "2",
@@ -256,7 +273,9 @@
           "9"
         ],
         "command_prefixes": [],
+        "read_only_compound": true,
         "refuse_if_line_matches": [
+          "(^|[ \t;&|()'\"])--(ou[a-z-]*|ext[a-z-]*|textc[a-z-]*|op[a-z-]*|pre(-glob)?|hostname-bin)([= \t;&|()'\"]|$)|(^|[ \t;&|(])git[ \t]+grep[ \t]([^\n]*[ \t])?-[a-zA-Z0-9]*[Oo]",
           "(^|[^0-9])>|[0-9]>>?[|]?[ \t]*([^&/ \t>|]|&[^0-9-]|/([^d]|d([^e]|e([^v]|v([^/]|/([^n]|n([^u]|u([^l]|l([^l]|l[^ \t\n;&|)])))))))))"
         ],
         "refuse_short_flags": [],
@@ -269,7 +288,7 @@
     {
       "id": "gh-write-not-simple",
       "effect": "deny",
-      "reason": "Blocked a gh write (merge, comment, review, edit, close, reopen, ready, a gh api field, input or method flag, GraphQL, or xargs) that is not one plain command — write it on one line with no backslash, $, backquote, comment, here-document, glob or brace, or ; & | ( ) < >, and quote values only with whole '...' or \"...\" pairs, so the merge and owner-approval rules can read it.",
+      "reason": "Blocked a gh write (merge, comment, review, edit, close, reopen, ready, a gh api field, input or method flag, GraphQL, or xargs) that is not one plain command — write it on one line with no backslash, $ (except immediately before a closing quote), backquote, comment, here-document, glob or brace, or ; & | ( ) < >, and quote values only with whole '...' or \"...\" pairs, so the merge and owner-approval rules can read it.",
       "match": [
         "\\\\|[$`]|^([^'\";&|()<>#{}*?]|'[^']*'|\"[^\"]*\")*([;&|()<>#{}*?]|\\[)|^([^'\"]|'[^']*'|\"[^\"]*\")*('[^']*|\"[^\"]*)$"
       ],
@@ -323,6 +342,7 @@
         "[$]'([^']|\\\\')*(\\\\(x|u|U|c|[0-7])|$)|[$]\\\\$"
       ],
       "loose": [
+        "(^|[^A-Za-z0-9_.-])([Gg][Hh]|[Gg][?*]+|[?*]+[Hh]|[?*][?*]+|\\*)([^A-Za-z0-9_.-]|$)|\\[|,|\\.\\.",
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)|(((^|[^A-Za-z0-9_])([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Aa][Pp][Ii])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Pp][Ii])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Xx][Aa][Rr][Gg][Ss])([^A-Za-z0-9_]|$)|(((^|[^A-Za-z0-9_])([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Gg][Hh]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Gg][Ii][Tt]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Ee][Dd][Ii][Tt][Oo][Rr]|[Vv][Ii][Ss][Uu][Aa][Ll]|[Gg][Hh]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Dd][Ii][Rr]|[Xx][Dd][Gg]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Hh][Oo][Mm][Ee]|[Gg][Hh]_[Hh][Oo][Ss][Tt]|[Gg][Hh]_[Rr][Ee][Pp][Oo])=)|(^|[^A-Za-z0-9_-])(-[A-Za-z0-9]*[FfXx]|--[Ff][Ii][Ee][Ll][Dd]|--[Rr][Aa][Ww]-[Ff][Ii][Ee][Ll][Dd]|--[Ii][Nn][Pp][Uu][Tt]|--[Mm][Ee][Tt][Hh][Oo][Dd]|--[Bb][Oo][Dd][Yy]-[Ff][Ii][Ll][Ee]|--[Ee][Dd][Ii][Tt][Oo][Rr]))"
       ]
     },
@@ -334,6 +354,7 @@
         "^([^'\"{*?]|'[^']*'|\"[^\"]*\")*([{*?]|\\[)"
       ],
       "loose": [
+        "(^|[^A-Za-z0-9_.-])([Gg][Hh]|[Gg][?*]+|[?*]+[Hh]|[?*][?*]+|\\*)([^A-Za-z0-9_.-]|$)|\\[|,|\\.\\.",
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([^A-Za-z0-9_.-]|$)|(((^|[^A-Za-z0-9_])([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Mm][Ee][Rr][Gg][Ee]|[Cc][Oo][Mm][Mm][Ee][Nn][Tt]|[Rr][Ee][Vv][Ii][Ee][Ww]|[Ee][Dd][Ii][Tt]|[Cc][Ll][Oo][Ss][Ee]|[Rr][Ee][Oo][Pp][Ee][Nn]|[Rr][Ee][Aa][Dd][Yy])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Pp][Rr]|[Ii][Ss][Ss][Uu][Ee])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Aa][Pp][Ii])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Gg][Rr][Aa][Pp][Hh][Qq][Ll]|[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Pp][Ii])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Xx][Aa][Rr][Gg][Ss])([^A-Za-z0-9_]|$)|(((^|[^A-Za-z0-9_])([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Aa][Ll][Ii][Aa][Ss])([^A-Za-z0-9_]|$))|((^|[^A-Za-z0-9_])([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Ss][Ee][Tt])([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([Ss][Ee][Tt])([^A-Za-z0-9_][^\n]*)?[^A-Za-z0-9_]([Cc][Oo][Nn][Ff][Ii][Gg])([^A-Za-z0-9_]|$))|(^|[^A-Za-z0-9_])([Gg][Hh]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Gg][Ii][Tt]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Ee][Dd][Ii][Tt][Oo][Rr]|[Vv][Ii][Ss][Uu][Aa][Ll]|[Gg][Hh]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Dd][Ii][Rr]|[Xx][Dd][Gg]_[Cc][Oo][Nn][Ff][Ii][Gg]_[Hh][Oo][Mm][Ee]|[Gg][Hh]_[Hh][Oo][Ss][Tt]|[Gg][Hh]_[Rr][Ee][Pp][Oo])=)|(^|[^A-Za-z0-9_-])(-[A-Za-z0-9]*[FfXx]|--[Ff][Ii][Ee][Ll][Dd]|--[Rr][Aa][Ww]-[Ff][Ii][Ee][Ll][Dd]|--[Ii][Nn][Pp][Uu][Tt]|--[Mm][Ee][Tt][Hh][Oo][Dd]|--[Bb][Oo][Dd][Yy]-[Ff][Ii][Ll][Ee]|--[Ee][Dd][Ii][Tt][Oo][Rr]))"
       ]
     },
@@ -392,7 +413,7 @@
       "id": "gh-comment-opaque-body",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a gh pr or gh issue comment, review or edit whose text comes from a file, a variable or a command substitution — it cannot be checked for owner approval lines; pass the text inline with --body, and leave out backquotes and $ (even inside single quotes).",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit whose text comes from a file, a variable or a command substitution — it cannot be checked for owner approval lines; pass the text inline with --body, and leave out backquotes and $ unless the $ immediately precedes a closing quote.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(pr|issue)([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(comment|review|edit)([ \t\n\u000b\f\r]|[;&|)]|$)",
         "((^|[ \t\n\u000b\f\r])(--body-file|-[A-Za-z]*F)|[$]|`)"
@@ -414,7 +435,7 @@
       "id": "gh-api-comment-opaque",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a gh api comment or review write whose body comes from a file, --input, a variable or a command substitution — it cannot be checked for owner approval lines; pass the body inline with -f and leave out backquotes and $.",
+      "reason": "Blocked a gh api comment or review write whose body comes from a file, --input, a variable or a command substitution — it cannot be checked for owner approval lines; pass the body inline with -f and leave out backquotes and $ unless the $ immediately precedes a closing quote.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
         "(issues/[^/ \t]+/comments|issues/comments|pulls/[^/ \t]+/(reviews|comments)|pulls/comments)",

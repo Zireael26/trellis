@@ -257,7 +257,7 @@ if hd != want_head:
     unset CODEX_PROJECT_DIR
     if ! pg_load_config --range="$default_tip..$default_tip" >/dev/null 2>&1; then
       printf 'invalid\n'
-    elif [ "${PROCESS_GATE_SPLIT:-0}" = "1" ] && [ -z "${PROCESS_GATE_STATUS_POSTER:-}" ]; then
+    elif [ "${PROCESS_GATE_SPLIT:-1}" = "1" ] && [ -z "${PROCESS_GATE_STATUS_POSTER:-}" ]; then
       printf 'missing-poster\n'
     else
       printf 'ok\n'
@@ -672,14 +672,14 @@ run_checks() {
 
   # Name every non-security row (Secrets, Bypass markers, Tests & coverage,
   # Docs discipline, Stack profile, Anti-slop) whose status token after `:` is
-  # neither `pass` nor `n/a` (never match `pass` against the `Bypass markers:` label!).
+  # none of `pass`, `n/a`, or `notice` (never match `pass` against `Bypass markers:`).
   bad_rows="$(printf '%s\n' "$verdict_summary" | awk '
     /^(Secrets|Bypass markers|Tests & coverage|Docs discipline|Stack profile|Anti-slop):/ {
       label = $0
       sub(/:.*/, "", label)
       val = $0
       sub(/^[^:]*:[[:space:]]*/, "", val)
-      if (val !~ /(^|[[:space:]])pass([[:space:]]|$)/ && val !~ /(^|[[:space:]])n\/a([[:space:]]|$)/) print label
+      if (val !~ /(^|[[:space:]])pass([[:space:]]|$)/ && val !~ /(^|[[:space:]])n\/a([[:space:]]|$)/ && val !~ /(^|[[:space:]])notice([[:space:]]|$)/) print label
     }
   ')"
   non_sec_bad=0

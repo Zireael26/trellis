@@ -95,7 +95,7 @@ def ta_action($tool_name):
   if $tool_name == "apply_patch" then
     # Replace directives with unsafe control characters before they become
     # targets; NUL bytes never survived the old shell transport either.
-    ta_r((.command // "") | select(type == "string") | split("\n") | map(
+    ta_r((.command // .input // .patch // "") | select(type == "string") | split("\n") | map(
       if test("^\\*\\*\\* (Add File|Delete File|Update File|Move to): ") and
          (sub("^\\*\\*\\* (Add File|Delete File|Update File|Move to): "; "") |
           test("[\u0000-\u001f\u007f]"))
@@ -107,17 +107,45 @@ def ta_action($tool_name):
     # update; reread-guard exempts the target after confirming it is absent.
     ta_one("file_mutation"; "update"; ta_r(ta_path))
   elif $tool_name == "MultiEdit" or $tool_name == "multi_edit" then
-    {family: "file_mutation", diagnostics: [], targets: (
-      (.file_path // .filePath // .path // .Path // null) as $outer
-      | [
-          (if ($outer | type) == "string" and ($outer | length) > 0 and
-              ($outer | test("[\u0000-\u001f\u007f]") | not)
-           then $outer else empty end),
-          ((.edits // [])[] | (.file_path // .filePath // .path // .Path // empty)
-            | select(type == "string" and length > 0 and
-                     (test("[\u0000-\u001f\u007f]") | not)))
-        ] | unique | map({operation: "update", path: .}))}
-    | ta_complete_if_any
+    def ta_has_path_key:
+      (type == "object") and (has("file_path") or has("filePath") or has("path") or has("Path"));
+    def ta_valid_path:
+      (type == "string") and (length > 0) and (test("[\u0000-\u001f\u007f]") | not);
+    (.file_path // .filePath // .path // .Path // null) as $outer
+    | (ta_has_path_key) as $outer_has_key
+    | ($outer | ta_valid_path) as $outer_valid
+    | ($outer_has_key and ($outer_valid | not) and (($outer | type) != "string" or ($outer | length) > 0)) as $outer_malformed
+    | ($outer_has_key and ($outer_valid | not)) as $outer_incomplete
+    | (if (.edits == null) or (.edits == false) then {items: [], bad: false}
+       elif ((.edits | type) == "array") or ((.edits | type) == "object") then {items: [.edits[]], bad: false}
+       else {items: [], bad: true} end) as $edits_info
+    | $edits_info.items as $edits
+    | ([
+        (if $outer_valid then $outer else empty end),
+        ($edits[] | select(type == "object") | (.file_path // .filePath // .path // .Path // empty)
+          | select(ta_valid_path))
+      ] | unique | map({operation: "update", path: .})) as $targets
+    | ($outer_malformed or $edits_info.bad or ($edits | any(
+        (type != "object") or
+        (ta_has_path_key and ((.file_path // .filePath // .path // .Path // null) as $ep
+          | ($ep | ta_valid_path | not) and (($ep | type) != "string" or ($ep | length) > 0)))))) as $malformed
+    | ($malformed or $outer_incomplete or ($edits | any(
+        (type != "object")
+        or (if ta_has_path_key then
+              ((.file_path // .filePath // .path // .Path // null) | ta_valid_path | not)
+            else
+              ($outer_valid | not)
+            end)))) as $incomplete
+    | {
+        family: "file_mutation",
+        diagnostics: (
+          if $malformed then ["MultiEdit contains a malformed edit entry or invalid path type"]
+          elif $incomplete then ["some edits in MultiEdit omit or carry an invalid file path"]
+          else [] end
+        ),
+        targets: $targets,
+        coverage: (if ($targets | length) == 0 then "none" elif $incomplete then "partial" else "complete" end)
+      }
   elif $tool_name == "Read" or $tool_name == "read_file" or $tool_name == "view_file" then
     ta_one("file_read"; "read"; ta_r(ta_path))
   elif $tool_name == "Bash" or $tool_name == "exec_command" or $tool_name == "run_command" then
@@ -142,32 +170,68 @@ def ta_result($phase; $response; $tool_name; $markers; $flags):
   if $phase != "post_action" then null
   else
     ($response
-     | if ta_holds(type == "object" and ((.is_error? == true) or (.isError? == true) or
-                   ((.error? // "") != "") or ((.tool_use_error? // "") != "")))
+     | if ta_holds(type == "object" and (
+                    (.is_error? == true) or (.isError? == true) or
+                    (.success? == false) or (.ok? == false) or (.succeeded? == false) or
+                    ((.error? // "") != "") or ((.tool_use_error? // "") != "") or
+                    ((.status? | type) == "string" and (.status | test("^(error|failed|failure|denied|rejected|cancelled|canceled|aborted|timeout)$"; "i"))) or
+                    ((.type? | type) == "string" and (.type | test("^(error|failed|failure)$"; "i"))) or
+                    ((.exit_code? | type) == "number" and .exit_code != 0) or
+                    ((.exitCode? | type) == "number" and .exitCode != 0)))
        then ["failed", true]
-       elif ta_holds(type == "object" and ((.success? == true) or (.is_error? == false) or (.isError? == false)))
+       elif ta_holds(type == "object" and (
+                    ((has("success") and .success != true)
+                     or (has("ok") and .ok != true)
+                     or (has("succeeded") and .succeeded != true)
+                     or (has("is_error") and .is_error != false)
+                     or (has("isError") and .isError != false)
+                     or (has("status") and ((.status | type) != "string" or (.status | test("^(ok|success|succeeded|completed)$"; "i") | not)))
+                     or (has("exit_code") and .exit_code != 0)
+                     or (has("exitCode") and .exitCode != 0)) | not)
+                    and ((.success? == true) or (.ok? == true) or (.succeeded? == true)
+                         or (.is_error? == false) or (.isError? == false)
+                         or ((.status? | type) == "string" and (.status | test("^(ok|success|succeeded|completed)$"; "i")))
+                         or ((.exit_code? | type) == "number" and .exit_code == 0)
+                         or ((.exitCode? | type) == "number" and .exitCode == 0)))
        then ["succeeded", false]
        elif ta_holds(type == "string" and (startswith("Success. Updated the following files:")))
        then ["succeeded", false]
        elif ta_holds(type == "string" and ((startswith("Error")) or (startswith("No files were modified."))))
        then ["failed", true]
-       elif $tool_name != "Read" and ta_holds(type == "string" and test($markers; $flags))
+       elif ($tool_name != "Read" and $tool_name != "read_file" and $tool_name != "view_file") and ta_holds(type == "string" and test($markers; $flags))
        then ["failed", true]
        else ["unknown", null] end) as [$status, $is_error]
     | {status: $status, is_error: $is_error, output: $response}
   end;
 
+def ta_envelope_failed:
+  ta_holds(
+    type == "object" and (
+      (.is_error? == true) or (.isError? == true) or
+      (.success? == false) or (.ok? == false) or (.succeeded? == false) or
+      ((.error? // "") != "") or ((.tool_use_error? // "") != "") or
+      ((.status? | type) == "string" and (.status | test("^(error|failed|failure|denied|rejected|cancelled|canceled|aborted|timeout)$"; "i"))) or
+      ((.type? | type) == "string" and (.type | test("^(error|failed|failure)$"; "i"))) or
+      ((.exit_code? | type) == "number" and .exit_code != 0) or
+      ((.exitCode? | type) == "number" and .exitCode != 0)
+    )
+  );
+
 def ta_normalize($harness; $phase; $markers; $flags):
   ta_r(.tool_name // .toolName // .toolCall.name // "") as $tool_name
   | (.tool_input // .input // .toolCall.args // {}) as $tool_input
   | ($tool_input | ta_action($tool_name)) as $action
+  | (.tool_response // .result // (if (.error? // "") != "" then {error: .error, is_error: true} else null end)) as $resp
+  | ta_envelope_failed as $env_failed
   | {schema_version: 1, harness: $harness, phase: $phase,
      native_event: ta_r(.hook_event_name // .hookEventName // .type // ""),
      cwd: ta_r(.cwd // ""), session_id: (.session_id // .conversationId // null), turn_id: (.turn_id // null),
      action: {id: (.tool_use_id // .toolCallId // .toolCall.id // null), tool_name: $tool_name, family: $action.family,
        target_coverage: $action.coverage, targets: $action.targets, input: $tool_input,
        diagnostics: $action.diagnostics},
-     result: ta_result($phase; (.tool_response // .result // (if (.error? // "") != "" then {error: .error, is_error: true} else null end)); $tool_name; $markers; $flags)};
+     result: (if $phase != "post_action" then null
+              elif $env_failed then {status: "failed", is_error: true, output: $resp}
+              else ta_result($phase; $resp; $tool_name; $markers; $flags) end)};
 
 def ta_one_object:
   if length == 1 and (.[0] | type == "object") then .[0] else error("not exactly one object") end;
