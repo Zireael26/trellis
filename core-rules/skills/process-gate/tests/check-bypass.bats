@@ -1842,3 +1842,68 @@ PY
   run_check
   [ "$status" -eq 1 ] || { echo "ineffective file-only antigravity record passed check-bypass: $output"; return 1; }
 }
+
+@test "1.8.1: antigravity check-bypass passes under managed pre-push HOME isolation while rejecting tampered HOME" {
+  local payload="$BATS_TEST_TMPDIR/fixture-payload" target_arch adapter_sha adapter_size comp_sha comp_size comp_path
+  local real_home="$BATS_TEST_TMPDIR/real-user-home" gate_home="$BATS_TEST_TMPDIR/gate-home"
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) target_arch="aarch64-apple-darwin" ;;
+    Linux:x86_64) target_arch="x86_64-unknown-linux-musl" ;;
+    Linux:aarch64) target_arch="aarch64-unknown-linux-musl" ;;
+    *) skip "unsupported test architecture" ;;
+  esac
+  mkdir -p "$real_home" "$gate_home" "$PROJECT_DIR/.agents" "$payload/core-rules/native" "$payload/core-rules/templates"
+  printf '# rules\n' > "$payload/core-rules/AGENTS.md"
+  cp "$BATS_TEST_DIRNAME/../../../native/hook-adapter.sh" "$payload/core-rules/native/hook-adapter.sh"
+  cp "$BATS_TEST_DIRNAME/../../../templates/agy-hooks.local.json" "$payload/core-rules/templates/agy-hooks.local.json"
+  comp_sha="$(printf 'a%.0s' {1..64})"
+  comp_size=2345
+  adapter_sha="$(shasum -a 256 "$payload/core-rules/native/hook-adapter.sh" | awk '{print $1}')"
+  adapter_size="$(wc -c < "$payload/core-rules/native/hook-adapter.sh" | tr -d ' ')"
+  jq -n --arg ver "1.8.1" --arg arch "$target_arch" --arg sha "$comp_sha" --argjson size "$comp_size" \
+    --arg asha "$adapter_sha" --argjson asize "$adapter_size" '{
+      schema_version: 1,
+      version: $ver,
+      adapter: {path: "core-rules/native/hook-adapter.sh", sha256: $asha, size: $asize},
+      assets: {($arch): {sha256: $sha, size: $size}}
+    }' > "$payload/core-rules/native/artifacts.json"
+  ln -s "../.trellis/runtime/core-rules/AGENTS.md" "$PROJECT_DIR/.agents/AGENTS.md"
+
+  local canon_root agy_cmd_pre agy_cmd_stop agy_cmd_bad_home
+  canon_root="$(cd "$PROJECT_DIR" && pwd -P)"
+  comp_path="$TRELLIS_HOME/bin/native/1.8.1/$target_arch/$comp_sha/trellis-hooks"
+  _mk_agy_cmd_home() {
+    python3 -I - "$payload/core-rules/native/hook-adapter.sh" "$1" "$TRELLIS_HOME" "$comp_path" "$2" "$3" "$canon_root" <<'PY'
+import sys
+adapter = "\n".join(l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+q = lambda v: "'" + v.replace("'", "'\\''") + "'"
+u, h, comp, harness, event, root = sys.argv[2:]
+print(f"HOME={q(u)} TRELLIS_HOME={q(h)} {q('/bin/sh')} -c {q(adapter)} trellis-hooks {q(comp)} {q(harness)} {q(event)} {q(root)}")
+PY
+  }
+  agy_cmd_pre="$(_mk_agy_cmd_home "$real_home" antigravity PreToolUse)"
+  agy_cmd_stop="$(_mk_agy_cmd_home "$real_home" antigravity Stop)"
+  agy_cmd_bad_home="$(_mk_agy_cmd_home "$gate_home" antigravity PreToolUse)"
+
+  jq -n --arg pre "$agy_cmd_pre" --arg stop "$agy_cmd_stop" '{trellis:{
+    PreToolUse:[{matcher:"run_command|edit_file|write_file|multi_edit",hooks:[{type:"command",command:$pre,timeout:30}]}],
+    Stop:[{type:"command",command:$stop,timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  write_attachment_owner antigravity
+  jq --arg th "$TRELLIS_HOME" --arg uh "$real_home" '.render_context = {trellis_home:$th, user_home:$uh}' "$OWNER_PATH" > "$OWNER_PATH.tmp" \
+    && mv "$OWNER_PATH.tmp" "$OWNER_PATH" && chmod 600 "$OWNER_PATH"
+  record_hook_expectations
+
+  # Managed pre-push isolates HOME to $gate_home while TRELLIS_HOME stays real.
+  run env HOME="$gate_home" TRELLIS_HOME="$TRELLIS_HOME" "$BASH_BIN" -c 'cd "$1" && "$3" "$2"' _ "$PROJECT_DIR" "$SCRIPT" "$BASH_BIN"
+  [ "$status" -eq 0 ] || { echo "antigravity check-bypass failed under gate-home HOME isolation: $output"; return 1; }
+
+  # Tampering .agents/hooks.json to substitute gate_home for render_context.user_home must fail.
+  jq -n --arg pre "$agy_cmd_bad_home" --arg stop "$agy_cmd_stop" '{trellis:{
+    PreToolUse:[{matcher:"run_command|edit_file|write_file|multi_edit",hooks:[{type:"command",command:$pre,timeout:30}]}],
+    Stop:[{type:"command",command:$stop,timeout:310}]
+  }}' > "$PROJECT_DIR/.agents/hooks.json"
+  record_hook_expectations
+  run env HOME="$gate_home" TRELLIS_HOME="$TRELLIS_HOME" "$BASH_BIN" -c 'cd "$1" && "$3" "$2"' _ "$PROJECT_DIR" "$SCRIPT" "$BASH_BIN"
+  [ "$status" -eq 1 ] || { echo "tampered HOME in antigravity hooks passed check-bypass: $output"; return 1; }
+}

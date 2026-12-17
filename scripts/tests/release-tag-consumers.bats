@@ -34,6 +34,7 @@ CONSUMER_PATTERNS=(
 # changing, adding or removing one fails until the entry is re-reviewed. The
 # failure prints every hit under the entry and the digest it now has.
 CONSUMER_ALLOWLIST='scripts/trace-release-metadata.py|1|23f572761adf933a|audit parser: conservatively recognizes tag-reference file probes in captured logs; no tag discovery or release selection
+scripts/lib/attachment.sh|2|a074d507d1ac6c0c|managed pre-push: bounded ls-remote --symref <remote> HEAD skips tag pushes and resolves default branch tip immediately before gate execution; never lists tags
 scripts/lib/release-store.sh|2|b842673ff8b25bae|installer: fetches refs/tags/<tag>:refs/tags/<tag> into a fresh repository, full history, no branch, not shallow
 scripts/trellis-launcher.sh|2|056f774f16eb9aa8|launcher bootstrap install: the same explicit tag refspec as the store
 scripts/sync-to-template.sh|2|85c7d99542690d3c|mirror: fetches the installed tag by explicit refspec and main beside it (R3.6)
@@ -42,8 +43,8 @@ scripts/lib/push-test-map.py|1|c29d4f80f37d2d3d|push test selection: ancestor ch
 scripts/lib/worktree-migrate-classify.sh|1|8e5d9e2d3e948a28|migrate classify: merged-PR check between a head and a remote branch tip, no tag discovery
 scripts/lib/worktree-migrate-preserve.sh|1|91755fab79e70b04|migrate preserve: reads one refs/heads ref to confirm the preserve push landed, never lists tags
 scripts/lib/disk-janitor-dehydrate.sh|1|5138504fa7e2308e|dehydrate: merged-PR check between a worktree head and its PR head commit, no tag discovery
-core-rules/githooks/pre-push|4|2cc110527a78aaf2|gate dispatch: verifies only the explicitly pushed release tag before reuse; existing per-ref ranges and containment remain; never discovers a release
-core-rules/husky/pre-push|4|658cea39ec0609f9|husky twin: verifies only the explicitly pushed release tag before reuse; existing per-ref ranges and containment remain; never discovers a release
+core-rules/githooks/pre-push|4|94439f2193482620|gate dispatch: verifies only the explicitly pushed release tag before reuse; existing per-ref ranges and containment remain; never discovers a release
+core-rules/husky/pre-push|4|f897c683114042cd|husky twin: verifies only the explicitly pushed release tag before reuse; existing per-ref ranges and containment remain; never discovers a release
 scripts/lib/tag_push_reuse.py|1|4b7a5022032454fa|T31: validates the explicit pushed tag namespace; no latest-tag discovery or ancestry-based release choice
 scripts/tests/test_tag_push_reuse.py|2|bf6d6c6fae0f6146|T31 fixtures: one valid explicit release tag and one VERSION-mismatched tag
 scripts/tests/test_full_trace.py|2|6dd620a2450f57ea|T32 fixtures: captured fd and relative tag-path operands; no tag discovery or release choice
@@ -55,8 +56,8 @@ core-rules/hooks/lib/deps-heavy.sh|1|896189ac90e3fceb|N-TB Stop: is-ancestor bet
 core-rules/codex/hooks/lib/deps-heavy.sh|1|37c5ec62be693d7e|Codex twin of the N-TB Stop range: is-ancestor between the record HEAD and HEAD now; no tag involved
 core-rules/hooks/ui-verify.sh|1|d47c4121a27633e3|ui-verify: is-ancestor between the last-verified record HEAD and HEAD now for committed UI paths; no tag involved
 core-rules/codex/hooks/ui-verify.sh|1|dee092747a45a41c|Codex twin of ui-verify: the same record-HEAD ancestry check; no tag involved
-core-rules/skills/process-gate/scripts/lib/default-branch.sh|4|0932da79aa207e00|W15 default-branch helper: ls-remote --symref origin HEAD names the default branch and tip; never lists tags
-core-rules/skills/process-gate/scripts/run-all.sh|3|8a12f06fb0a7e8c9|gate: ls-remote --symref <remote> HEAD reads the default branch, plus help and comment prose; never lists tags
+core-rules/skills/process-gate/scripts/lib/default-branch.sh|4|88fada556039b5f8|W15 default-branch helper: ls-remote --symref origin HEAD names the default branch and tip; never lists tags
+core-rules/skills/process-gate/scripts/run-all.sh|3|38847927b1074cb0|gate: ls-remote --symref <remote> HEAD reads the default branch, plus help and comment prose; never lists tags
 scripts/merge-check-watch.sh|1|2d509146d203baad|merge watcher: is-ancestor between the default tip and a PR head to mark it behind; no tag involved
 scripts/merge-check.sh|2|4af3d9ad7701608c|merge check: is-ancestor between the default tip and the requested head, and its receipt label; no tag involved
 scripts/merge-queue.sh|2|81892579e0bb54a4|merge queue: ls-remote of one refs/heads/<default> ref to re-read the tip; never lists tags
@@ -69,6 +70,7 @@ scripts/verify-conductor-spec-inventory.mjs|2|b24ec11275dc1812|is-ancestor betwe
 scripts/tests/helpers/git-fence/git|4|37ec6942f05001b9|test fence: parses --depth and ls-remote as argv shapes, fetches nothing
 scripts/tests/helpers/payload-fixture.bash|3|638b0793f379ead0|fixture: pushes fixture tags by explicit refspec; checks refs/tags/v1.3.6 exists before git show
 scripts/tests/helpers/historical-releases.bash|1|e545ee0acc6ff758|historical fixture key: resolves only the five explicitly listed old version tags; never discovers a latest release
+scripts/tests/managed-dispatcher-env.bats|1|bb07787e55da89f9|fixture: simulated tag-only push ref line proves pre-push skips remote HEAD snapshot on tag pushes
 scripts/tests/pre-push-range.bats|13|75b38c4bfd66c324|fixtures: simulated tag ref updates exercise per-tag ranges, branch containment, fail-closed underivable ranges and the unsupported-ref refusal in both carriers; the W15 fast-push case name mentions the live ls-remote match
 scripts/tests/pre-push-diff-base.bats|3|2d82a0e5e490f878|fixtures: simulated tag ref updates prove a tag-only push gates each tag range and a branch+tag push gates the branch, never the tag
 scripts/tests/sync-to-template-dry-run.bats|2|8fbb38a541f590d7|fixture: pushes a fixture tag by explicit refspec

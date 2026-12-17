@@ -5981,7 +5981,7 @@ attach_orphan_shared_state_exact() {
   . "$SCRIPT_DIR/lib/health-checks.sh" || return "$TRELLIS_EX_UNAVAILABLE"
   for candidate in "$home/state/attachments/$checkout/"*.json; do
     [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
-    jq -e --arg checkout "$checkout" --arg common "$common" --argjson record "$record" '
+    trellis_jq -e --arg checkout "$checkout" --arg common "$common" --argjson record "$record" '
       .status == "committed" and .checkout_id == $checkout and .worktree_id != $record.worktree_id
       and .fleet == $record.fleet and .project_id == $record.project_id
       and .exclude.git_common_dir == $common and .exclude.managed_by_attachment == true

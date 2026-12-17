@@ -2933,7 +2933,8 @@ reserved = {"PATH", "HOME", "TMP", "TMPDIR", "TEMP", "BASH_ENV", "ENV", "SHELLOP
             "JDK_JAVA_OPTIONS", "PWD", "OLDPWD", "SHLVL", "_", "LANG", "LANGUAGE", "TZ",
             "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "NODE_EXTRA_CA_CERTS", "NODE_ICU_DATA", "NODE_V8_COVERAGE",
             "RANDOM", "SRANDOM", "SECONDS", "LINENO", "OPTIND", "OPTARG", "PPID", "UID", "EUID",
-            "GROUPS", "DIRSTACK", "FUNCNAME", "PIPESTATUS", "SHELL", "PS1", "PS2", "PS3", "PS4"}
+            "GROUPS", "DIRSTACK", "FUNCNAME", "PIPESTATUS", "SHELL", "PS1", "PS2", "PS3", "PS4",
+            "GCM_INTERACTIVE"}
 prefixes = ("XDG_", "TMP", "TEMP", "GIT_", "TRELLIS_", "PROCESS_GATE_",
             "SECURITY_GATE_", "PYTHON", "BASH", "LD_", "DYLD_", "CALLER_", "LC_",
             "DOCKER_", "COREPACK_", "PERL", "RUBY", "GEM_", "GH_")
@@ -3001,6 +3002,16 @@ trellis_valid_docker_context_endpoint() {
 # An explicit DOCKER_HOST, including an empty one, always wins.
 caller_docker_host_set=${DOCKER_HOST+x}
 caller_docker_host=${DOCKER_HOST-}
+caller_remote_auth_env=()
+for _trellis_auth_name in SSH_AUTH_SOCK GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN GIT_SSH_COMMAND; do
+  _trellis_auth_decl="$(declare -p "$_trellis_auth_name" 2>/dev/null || true)"
+  _trellis_auth_decl="${_trellis_auth_decl#declare -}"
+  _trellis_auth_decl="${_trellis_auth_decl%% *}"
+  case "$_trellis_auth_decl" in
+    *x*) caller_remote_auth_env+=("$_trellis_auth_name=${!_trellis_auth_name}") ;;
+  esac
+done
+unset _trellis_auth_name _trellis_auth_decl
 if [ "$caller_docker_host_set" != x ] && [ "${DOCKER_CONTEXT+x}" = x ]; then
   if caller_docker_host=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}' </dev/null 2>/dev/null) && [ -n "$caller_docker_host" ] && trellis_valid_docker_context_endpoint "$caller_docker_host"; then
     caller_docker_host_set=x
@@ -3036,6 +3047,8 @@ exec /usr/bin/env -i \
   LC_ALL=C \
   GIT_CONFIG_NOSYSTEM=1 \
   GIT_CONFIG_GLOBAL=/dev/null \
+  GIT_TERMINAL_PROMPT=0 \
+  GCM_INTERACTIVE=never \
   TRELLIS_ALLOW_MAIN_PUSH="${TRELLIS_ALLOW_MAIN_PUSH-}" \
   SECURITY_GATE_SKIP="${SECURITY_GATE_SKIP-}" \
   /bin/bash --noprofile --norc -c '
@@ -3058,13 +3071,24 @@ while [ "$caller_gate_env_count" -gt 0 ]; do
   shift
   caller_gate_env_count=$((caller_gate_env_count - 1))
 done
+[ "$#" -ge 1 ] || exit 1
+caller_remote_auth_count=$1
+case "$caller_remote_auth_count" in ""|*[!0-9]*) exit 1 ;; esac
+shift 1
+caller_remote_auth_env=()
+while [ "$caller_remote_auth_count" -gt 0 ]; do
+  [ "$#" -gt 0 ] || exit 1
+  caller_remote_auth_env+=("$1")
+  shift
+  caller_remote_auth_count=$((caller_remote_auth_count - 1))
+done
 /usr/bin/grep -qx "# trellis-managed-dispatcher-body" "$dispatcher" || exit 1
 body="$(/usr/bin/awk "seen { print } /^# trellis-managed-dispatcher-body\$/ { seen=1 }" "$dispatcher")" || exit 1
 [ -n "$body" ] || exit 1
 TRELLIS_MANAGED_DISPATCHER="$dispatcher"
 export TRELLIS_MANAGED_DISPATCHER
 eval "$body"
-' trellis-managed-dispatcher "$0" "$caller_path" "$caller_home" "$caller_tmpdir" "$caller_docker_host_set" "$caller_docker_host" "$caller_xdg_config_set" "$caller_xdg_config" "${#caller_gate_env[@]}" "${caller_gate_env[@]}" "$@"
+' trellis-managed-dispatcher "$0" "$caller_path" "$caller_home" "$caller_tmpdir" "$caller_docker_host_set" "$caller_docker_host" "$caller_xdg_config_set" "$caller_xdg_config" "${#caller_gate_env[@]}" ${caller_gate_env[@]+"${caller_gate_env[@]}"} "${#caller_remote_auth_env[@]}" ${caller_remote_auth_env[@]+"${caller_remote_auth_env[@]}"} "$@"
 # trellis-managed-dispatcher-body
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -3072,9 +3096,11 @@ HOME=/dev/null
 LC_ALL=C
 GIT_CONFIG_NOSYSTEM=1
 GIT_CONFIG_GLOBAL=/dev/null
-export PATH HOME LC_ALL GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+GIT_TERMINAL_PROMPT=0
+GCM_INTERACTIVE=never
+export PATH HOME LC_ALL GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT GCM_INTERACTIVE
 export TRELLIS_ALLOW_MAIN_PUSH SECURITY_GATE_SKIP
-readonly PATH HOME GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+readonly PATH HOME GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT GCM_INTERACTIVE
 # TMPDIR/TMP/TEMP are deliberately absent until the private command scratch
 # below exists: the outer env -i drops the caller's, and nothing here may
 # allocate a temporary — no here-document, no here-string, no mktemp — before
@@ -4075,6 +4101,8 @@ trellis_run_control_payload() {
     LC_ALL=C \
     GIT_CONFIG_NOSYSTEM=1 \
     GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0 \
+    GCM_INTERACTIVE=never \
     XDG_CONFIG_HOME="$gate_xdg_config" \
     XDG_CACHE_HOME="$gate_xdg_cache" \
     COREPACK_HOME="$gate_xdg_cache/node/corepack" \
@@ -4141,10 +4169,137 @@ trellis_run_gate_payload() {
   for gate_env_entry in ${caller_gate_env[@]+"${caller_gate_env[@]}"}; do
     gate_env+=("$gate_env_entry")
   done
+  gate_env+=(
+    'GIT_TERMINAL_PROMPT=0'
+    'GCM_INTERACTIVE=never'
+  )
   if [ "${caller_docker_host_set:-}" = x ]; then
     gate_env+=("DOCKER_HOST=$caller_docker_host")
   fi
+  if [ -n "${caller_remote_head_remote:-}" ] && [ -n "${caller_remote_head_branch:-}" ] && [ -n "${caller_remote_head_sha:-}" ]; then
+    gate_env+=(
+      "TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE=$caller_remote_head_remote"
+      "TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH=$caller_remote_head_branch"
+      "TRELLIS_PREPUSH_REMOTE_HEAD_SHA=$caller_remote_head_sha"
+    )
+  fi
   /usr/bin/env -i "${gate_env[@]}" /bin/bash --noprofile --norc "$executable" "$@"
+}
+
+# Run a subprocess in its own process group with a hard wall-clock deadline,
+# terminating and reaping the entire group on timeout or cancellation.
+trellis_run_bounded() {
+  local secs="$1"
+  shift
+  case "$secs" in ''|*[!0-9]*) secs=15 ;; esac
+  secs=$((10#$secs))
+  if [ "$secs" -lt 1 ] || [ "$secs" -gt 15 ]; then secs=15; fi
+  if [ -x /usr/bin/perl ]; then
+    /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -e '
+      use POSIX ();
+      my $secs = shift @ARGV;
+      my $pid = fork();
+      exit 125 if !defined $pid;
+      if ($pid == 0) { POSIX::setsid(); exec @ARGV or POSIX::_exit(127); }
+      my $cleanup = sub {
+        my ($sig) = @_;
+        kill("TERM", -$pid);
+        select(undef, undef, undef, 0.5);
+        kill("KILL", -$pid);
+        waitpid($pid, 0);
+        exit($sig eq "ALRM" ? 142 : ($sig eq "HUP" ? 129 : ($sig eq "INT" ? 130 : 143)));
+      };
+      $SIG{ALRM} = sub { $cleanup->("ALRM") };
+      $SIG{TERM} = sub { $cleanup->("TERM") };
+      $SIG{INT}  = sub { $cleanup->("INT") };
+      $SIG{HUP}  = sub { $cleanup->("HUP") };
+      alarm $secs;
+      waitpid($pid, 0);
+      my $st = $?;
+      exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+    ' "$secs" "$@"
+  elif command -v timeout >/dev/null 2>&1; then
+    timeout -k 5 "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout -k 5 "$secs" "$@"
+  else
+    return 125
+  fi
+}
+
+# Resolve and verify the remote default branch HEAD immediately before gate
+# execution (after any chained prior hook), using the caller's transport auth
+# only for this bounded read/fetch. Never exports auth to the gate payload.
+trellis_resolve_prepush_remote_head() {
+  local root="$1" refs_file="$2" remote_name="${3:-}" remote_url_arg="${4:-}" timeout_secs="${5:-15}"
+  local local_ref local_sha remote_ref remote_sha has_branch=0 has_tag=0
+  local fetch_url="" push_url="" sym="" local_branch="" has_non_default_branch=0
+  local ls_out="" parsed="" live_branch="" live_tip="" auth_entry
+  local -a remote_env=()
+  caller_remote_head_remote=""
+  caller_remote_head_branch=""
+  caller_remote_head_sha=""
+  [ -n "$remote_name" ] && [ -x /usr/bin/git ] && [ -f "$refs_file" ] || return 0
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_ref" ] || continue
+    case "$local_sha" in
+      *[!0]*) ;;
+      *) continue ;;
+    esac
+    case "$remote_ref" in
+      refs/tags/*) has_tag=1 ;;
+      refs/heads/*) has_branch=1 ;;
+    esac
+  done < "$refs_file"
+  [ "$has_branch" = 1 ] && [ "$has_tag" = 0 ] || return 0
+  remote_env=(
+    "PATH=$caller_path"
+    "HOME=$caller_home"
+    "TMPDIR=$TMPDIR"
+    "TMP=$TMPDIR"
+    "TEMP=$TMPDIR"
+    'LC_ALL=C'
+    'GIT_TERMINAL_PROMPT=0'
+    'GCM_INTERACTIVE=never'
+  )
+  if [ "${caller_xdg_config_set:-}" = x ]; then
+    remote_env+=("XDG_CONFIG_HOME=$caller_xdg_config")
+  fi
+  for auth_entry in ${caller_remote_auth_env[@]+"${caller_remote_auth_env[@]}"}; do
+    remote_env+=("$auth_entry")
+  done
+  fetch_url="$(/usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" remote get-url -- "$remote_name" </dev/null 2>/dev/null || true)"
+  push_url="$(/usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" remote get-url --push -- "$remote_name" </dev/null 2>/dev/null || true)"
+  [ -n "$fetch_url" ] && [ "$fetch_url" = "$push_url" ] || return 0
+  if [ -n "$remote_url_arg" ] && [ "$remote_url_arg" != "$fetch_url" ]; then
+    return 0
+  fi
+  sym="$(/usr/bin/git -c core.fsmonitor=false -C "$root" symbolic-ref -q "refs/remotes/$remote_name/HEAD" </dev/null 2>/dev/null || true)"
+  [ -n "$sym" ] || return 0
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git -c core.fsmonitor=false -C "$root" rev-parse -q --verify "${sym}^0" </dev/null >/dev/null 2>&1 || return 0
+  local_branch="${sym#"refs/remotes/$remote_name/"}"
+  [ -n "$local_branch" ] && [ "$local_branch" != "$sym" ] || return 0
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_ref" ] || continue
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+    case "$remote_ref" in
+      refs/heads/main|refs/heads/master|"refs/heads/$local_branch") return 0 ;;
+      refs/heads/*) has_non_default_branch=1 ;;
+    esac
+  done < "$refs_file"
+  [ "$has_non_default_branch" = 1 ] || return 0
+  ls_out="$(trellis_run_bounded "$timeout_secs" /usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" ls-remote --symref -- "$remote_name" HEAD </dev/null 2>/dev/null)" || return 0
+  parsed="$(printf '%s\n' "$ls_out" | /usr/bin/awk -F '\t' '$2 == "HEAD" { if ($1 ~ /^ref: refs\/heads\//) { b = substr($1, 17) } else if ((length($1) == 40 || length($1) == 64) && $1 ~ /^[0-9a-fA-F]+$/) { s = $1 } } END { if (b != "" && s != "") printf "%s\t%s\n", b, s }')"
+  live_branch="${parsed%%$'\t'*}"
+  live_tip="${parsed#*$'\t'}"
+  [ -n "$parsed" ] && [ "$live_branch" = "$local_branch" ] && [ "$live_tip" != "$parsed" ] || return 0
+  if ! GIT_NO_LAZY_FETCH=1 /usr/bin/git -c core.fsmonitor=false -C "$root" cat-file -e "${live_tip}^{commit}" </dev/null 2>/dev/null; then
+    trellis_run_bounded "$timeout_secs" /usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" fetch --no-tags -q -- "$remote_name" "refs/heads/$live_branch" </dev/null >/dev/null 2>&1 || return 0
+    GIT_NO_LAZY_FETCH=1 /usr/bin/git -c core.fsmonitor=false -C "$root" cat-file -e "${live_tip}^{commit}" </dev/null 2>/dev/null || return 0
+  fi
+  caller_remote_head_remote="$remote_name"
+  caller_remote_head_branch="$live_branch"
+  caller_remote_head_sha="$live_tip"
 }
 EOF
   printf '%s\n' "$predicate"
@@ -5156,6 +5311,7 @@ if [ "$attach_status" -eq 0 ] && [ "$carrier_status" -eq 0 ]; then
   fi
 fi
 if [ "$attach_status" -eq 0 ] && [ "$carrier_status" -eq 0 ]; then
+  trellis_resolve_prepush_remote_head "$project_root" "$refs_file" "${1:-}" "${2:-}"
   trellis_run_gate_payload "$carrier" "$@" < "$refs_file"
   carrier_status=$?
 else

@@ -409,8 +409,10 @@ if isinstance(render_ctx, dict):
     if rc_user is not None:
         if not safe_abs(rc_user):
             fail()
-        if env_home and os.path.realpath(rc_user) != os.path.realpath(env_home):
-            fail()
+        # rc_user comes from the authenticated private owner record under
+        # TRELLIS_HOME (already pinned via rc_home == env_trellis_home above).
+        # Managed pre-push intentionally isolates HOME to $TMPDIR/gate-home,
+        # so env_home is not expected to match the recorded user_home.
         user = rc_user
 
 if not safe_abs(home, reject_eq=True) or not safe_abs(user) or not safe_abs(root):

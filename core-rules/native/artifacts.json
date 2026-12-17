@@ -9,7 +9,7 @@
       "format": "mach-o",
       "minimum_os": "13.0",
       "path": "aarch64-apple-darwin/trellis-hooks",
-      "sha256": "f2452b12adf8b29a3cd592ddce8bcfde4a7fbfe9f1861039d2df21539a34cc3f",
+      "sha256": "e226dbdc10730c7841008841be1a4dff5fdb1c8912153f060873daa310b744ea",
       "signature": "adhoc",
       "size": 3346336
     },
@@ -17,14 +17,14 @@
       "format": "elf-static",
       "minimum_os": null,
       "path": "x86_64-unknown-linux-musl/trellis-hooks",
-      "sha256": "0ea470735223bac43aab5e79a5b3ee9733d311b8fa7fd2e6c2e0fcb20dbdc773",
+      "sha256": "8afa524bce7fc966813aaad183366927c2c6d9a7b4a874b40c54385995c47c4f",
       "signature": "none",
       "size": 4113792
     }
   },
-  "generation": "cd12c5cb042697abe0a74f8eeaf3ba254f6f59d70bf89e9ebaf5d45316ce1051",
+  "generation": "e9b92026121f8395028fc87d2fe10ce433664b6cb74efdc543fafd2bd4838406",
   "inputs": {
-    "core-rules/VERSION": "3eb1ef94b5890ca727158b106142685c8733b0ace5bcb4cf3f0ac14f9f0643f4",
+    "core-rules/VERSION": "25cec9739d3218e48acc5d8c3d4333e1d624121c5b7ab3bcddc71d0fa0134b83",
     "core-rules/codex/hooks/hookspath-guard.sh": "9123d74037c029ec5393eb539122aed739f916862f65636b2048084beb2784c0",
     "core-rules/codex/hooks/lib/deps-heavy.sh": "f46614b87e8397b4de342b97f9dd1d6418c594cb4c343afcf2273e7940401297",
     "core-rules/codex/hooks/lib/deps.sh": "a3468ea13f648f1584f2e40980c1f69bcc3d243a05548e30d76e392c337da6c1",
@@ -47,7 +47,7 @@
     "core-rules/hooks/lib/slop-patterns.sh": "f3b3004dcd8730944a71939b879dfdc0cc0ef09c1e0e94e0141ced5fc6e8141d",
     "core-rules/hooks/lib/task-context.sh": "8d8717e48e4cb905ee4d205867fbdab4719be1d0d22de4a547ee9804103c8846",
     "core-rules/hooks/lib/task-state.py": "5be45a38f0188ec79f10dd2f1df00fd16c6bf9504534fb18945228f171365756",
-    "core-rules/hooks/lib/ui-verify-core.sh": "16c124c9622c0474bd80951ad96cea26bbf4cc221f2527d615d9204605fbbfe5",
+    "core-rules/hooks/lib/ui-verify-core.sh": "bef452f0b845df85c0940e12ce8fb62dc7ec13de709374ebadca12fdf9d2e123",
     "core-rules/hooks/lib/verification-bash.py": "04e2178bf931586735ab2e188d1927fe34cb68c82630daace0db247ac7ccee0e",
     "core-rules/hooks/lib/verification-receipt.sh": "b24a9cb90ff5d5ba0cb2e5cb3e8efbc16b7d2db491bd22086ddf976d619e6d2f",
     "core-rules/hooks/post-edit-verify.sh": "36e8165d0bc1867c08f5e569fa7fa74409ad5ceedf9b56395b2b34c01f348e8c",
@@ -124,12 +124,12 @@
   },
   "install_path": "bin/native/{version}/{target}/{sha256}/trellis-hooks",
   "schema_version": 1,
-  "source_commit": "f6a5dbc0f3255bb968bd4d513bec2b6eddf60077",
+  "source_commit": "8dfd6381396319b5ce3b3a04272eb2c39a1abe08",
   "toolchain": {
     "cargo_lock_sha256": "8b2fe25a7d3d583796c4c6650bff0d61ed0d3575ab1ae40287dcf17c154f9290",
     "channel": "1.97.1",
     "rust_toolchain_sha256": "3003a09987459e5921dcddde94f8ea929b2d5e66efbbc30160e9d78de7ff010a",
     "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
   },
-  "version": "1.8.0"
+  "version": "1.8.1"
 }

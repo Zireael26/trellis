@@ -135,7 +135,7 @@ POLICY=$policy" ]
     'TMPDIR' 'XDG_CONFIG_HOME' 'BASH_ENV' 'SHELLOPTS' 'IFS' 'CDPATH' 'GIT_DIR' \
     'TRELLIS_HOME' 'PROCESS_GATE_TEST_CMD' 'SECURITY_GATE_SKIP' 'NODE_OPTIONS' \
     'PYTHONPATH' 'LD_PRELOAD' 'caller_home' 'PWD' 'SHLVL' '_' 'LC_ALL' 'LANG' \
-    'DOCKER_CONFIG' 'COREPACK_HOME' 'PERL5LIB' 'NODE_PATH' 'RANDOM'; do
+    'DOCKER_CONFIG' 'COREPACK_HOME' 'PERL5LIB' 'NODE_PATH' 'RANDOM' 'GCM_INTERACTIVE'; do
     seed_protected_manifest "{\"schema_version\":1,\"project_id\":\"fixture\",\"gate\":{\"env_passthrough\":[\"$bad_name\"]}}"
     manifest="$PROJECT/.trellis.json"
     if local_registry_manifest_project_id "$manifest" >/dev/null 2>&1; then

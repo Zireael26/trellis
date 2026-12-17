@@ -6,6 +6,16 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-17
+
+1.8.1 is a targeted patch release fixing two `pre-push` regressions introduced in 1.8.0 on `antigravity`-attached checkouts and private HTTPS/SSH remotes, plus Linux large-record handling during orphan-owner discard. Projects on 1.8.0 hand off to 1.8.1 automatically without session restarts.
+
+### Fixed
+
+- **Managed `pre-push` `Bypass markers` false failure on `antigravity`-attached checkouts (`core-rules/skills/process-gate/scripts/check-bypass.sh`).** `bypass_agy_hooks_effective` now trusts the owner-recorded `render_context.user_home` (inside the already-authenticated private `$TRELLIS_HOME` attachment record whose `trellis_home` matches `$TRELLIS_HOME`) instead of requiring it to equal the isolated gate `HOME` (`$TMPDIR/gate-home`), unblocking `git push` on every `antigravity`-attached repository while continuing to reject tampered `.agents/hooks.json` entries.
+- **Private HTTPS/SSH `pre-push` credential prompt hang and fast-push remote verification (`scripts/lib/attachment.sh`, `core-rules/githooks/pre-push`, `core-rules/husky/pre-push`, `core-rules/skills/process-gate/scripts/run-all.sh`, `core-rules/skills/process-gate/scripts/lib/default-branch.sh`).** Managed `pre-push` now enforces `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` (reserved against `gate.env_passthrough` overrides), resolves the remote default branch tip after any chained prior hook using a hard-bounded (`<= 15 s`, `POSIX::setsid` process-group cleanup on timeout or `TERM`/`INT`/`HUP`) authenticated lookup that skips tag/delete/protected pushes and requires fetch URL, push URL, and hook `$2` equivalence, and disables implicit promisor lazy fetches (`GIT_NO_LAZY_FETCH=1`) on local `pre-push` object checks while failing closed if a present policy blob is unreadable locally.
+- **Linux `E2BIG` on orphan-owner discard (`scripts/attach-project.sh`).** Switched `attach_orphan_shared_state_exact` from bare `jq --argjson record` to `trellis_jq` so large owner records spill safely above Linux's `MAX_ARG_STRLEN`.
+
 ## [1.8.0] - 2026-12-16
 
 1.8.0 makes `process-gate` leaner by separating non-blocking notices from hard merge blocks, turning the fast-push/merge gate split on by default, and moving ADR checks to the reviewer; adds security-gate bootstrap scans for repositories without a first baseline; makes `ui-verify` static HTML capture opt-in and sandboxed; adds verified native companion handoff across releases with post-adopt reload and trust diagnostics; speeds up large-range secret scanning; and closes guard, Stop deferral, and cross-harness parity gaps across Claude Code, Codex, Pi, and Antigravity. Projects on 1.7.0 to 1.7.3 keep working when a machine moves to 1.8.0.

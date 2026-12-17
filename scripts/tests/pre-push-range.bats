@@ -560,3 +560,222 @@ EOF
   [ "$status" -eq 0 ] || { echo "check-secrets rc=$status; $output"; false; }
   [[ "$output" == *"pass Secrets"* ]] || { echo "$output"; false; }
 }
+
+@test "1.8.1: unmanaged pre-push drops forged TRELLIS_PREPUSH_REMOTE_HEAD_* while run-all accepts matching pre-verified tip" {
+  local bare="$BATS_TEST_TMPDIR/bare-181.git"
+  local full_mark="$BATS_TEST_TMPDIR/f181" fast_mark="$BATS_TEST_TMPDIR/s181"
+  git init -q --bare -b main "$bare"
+  git -C "$REPO" remote add origin "$bare"
+  git -C "$REPO" branch -M main
+
+  local pg="$REPO/.claude/skills/process-gate"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/run-all.sh" "$pg/scripts/run-all.sh"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/check-tests.sh" "$pg/scripts/check-tests.sh"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/lib/common.sh" "$pg/scripts/lib/common.sh"
+  cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/lib/docs-policy.py" "$pg/scripts/lib/docs-policy.py"
+  for stub in check-pr.sh check-secrets.sh check-bypass.sh check-docs.sh check-security-diff.sh check-analyze.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$pg/scripts/$stub"
+    chmod +x "$pg/scripts/$stub"
+  done
+  printf '#!/usr/bin/env bash\necho "info Anti-slop: n/a"\nexit 0\n' > "$pg/scripts/check-slop.sh"
+  chmod +x "$pg/scripts/check-slop.sh"
+
+  mkdir -p "$REPO/.claude/skills/process-gate-local"
+  cat > "$REPO/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_SPLIT=1
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD=:
+PROCESS_GATE_LINT_CMD=:
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+PROCESS_GATE_FAST_TEST_CMD="touch '$fast_mark'"
+EOF
+  printf '/.claude/skills/process-gate/\n' > "$REPO/.git/info/exclude"
+  git -C "$REPO" add .claude/skills/process-gate-local
+  git -C "$REPO" commit -qm "chore: split config"
+  local main_tip feat_tip
+  main_tip="$(git -C "$REPO" rev-parse HEAD)"
+  git -C "$REPO" push -q origin main
+  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  git -C "$REPO" checkout -q -b feat/p0-check
+  feat_tip="$(snap feat1)"
+
+  # Make bare unreachable so live remote check fails, proving pre-verified tip vs unmanaged forge.
+  git -C "$REPO" remote set-url origin "$BATS_TEST_TMPDIR/missing-remote.git"
+
+  # 1. Unmanaged direct pre-push MUST unset caller-forged TRELLIS_PREPUSH_REMOTE_HEAD_* -> falls back to full.
+  check_unmanaged_forged() {
+    rm -f "$full_mark" "$fast_mark"
+    printf '%s\n' "refs/heads/feat/p0-check $feat_tip refs/heads/feat/p0-check $ZERO" > "$BATS_TEST_TMPDIR/refs-181"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+      TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE=origin TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH=main TRELLIS_PREPUSH_REMOTE_HEAD_SHA="$main_tip" \
+      sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$BATS_TEST_TMPDIR/missing-remote.git" "$BATS_TEST_TMPDIR/refs-181"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+  }
+  for_each_hook check_unmanaged_forged
+
+  # 2. Direct run-all with dispatcher-supplied matching TRELLIS_PREPUSH_REMOTE_HEAD_* activates fast push even when isolated from remote auth.
+  rm -f "$full_mark" "$fast_mark"
+  run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PG_FAST_PUSH_ELIGIBLE_REMOTE=origin PG_PUSH_POLICY_REMOTE=origin PG_PUSH_TEST_SCOPE=branch \
+    TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE=origin TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH=main TRELLIS_PREPUSH_REMOTE_HEAD_SHA="$main_tip" \
+    PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+    bash -c 'cd "$1" && bash -p "$2" --mode=push --range="$3..$4"' _ "$REPO" "$pg/scripts/run-all.sh" "$main_tip" "$feat_tip"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$fast_mark" ] && [ ! -f "$full_mark" ]
+
+  # 3. Distinct remote.origin.pushurl disables fast push in both unmanaged pre-push and run-all.
+  git -C "$REPO" remote set-url origin "$bare"
+  git -C "$REPO" remote set-url --push origin "$BATS_TEST_TMPDIR/other-push-target.git"
+  check_split_pushurl() {
+    rm -f "$full_mark" "$fast_mark"
+    printf '%s\n' "refs/heads/feat/p0-check $feat_tip refs/heads/feat/p0-check $ZERO" > "$BATS_TEST_TMPDIR/refs-181"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+      sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$BATS_TEST_TMPDIR/other-push-target.git" "$BATS_TEST_TMPDIR/refs-181"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+  }
+  for_each_hook check_split_pushurl
+
+  rm -f "$full_mark" "$fast_mark"
+  run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PG_FAST_PUSH_ELIGIBLE_REMOTE=origin PG_PUSH_POLICY_REMOTE=origin PG_PUSH_TEST_SCOPE=branch \
+    TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE=origin TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH=main TRELLIS_PREPUSH_REMOTE_HEAD_SHA="$main_tip" \
+    PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+    bash -c 'cd "$1" && bash -p "$2" --mode=push --range="$3..$4"' _ "$REPO" "$pg/scripts/run-all.sh" "$main_tip" "$feat_tip"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+
+  # 4. Stalled remote transport hits hard timeout (1s), kills child group, and falls back cleanly to full push.
+  git -C "$REPO" remote set-url --push origin "$bare"
+  local stall_token="trellis-stall-181-$$"
+  local stall_ssh="$BATS_TEST_TMPDIR/stall-ssh.sh"
+  cat > "$stall_ssh" <<EOF
+#!/usr/bin/env bash
+exec -a "$stall_token" sleep 30
+EOF
+  chmod 755 "$stall_ssh"
+  git -C "$REPO" remote set-url origin "ssh://example.invalid/repo.git"
+  git -C "$REPO" remote set-url --push origin "ssh://example.invalid/repo.git"
+  rm -f "$full_mark" "$fast_mark"
+  local t0 t1
+  t0="$(date +%s)"
+  run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PG_FAST_PUSH_ELIGIBLE_REMOTE=origin PG_PUSH_POLICY_REMOTE=origin PG_PUSH_TEST_SCOPE=branch \
+    PG_REMOTE_HEAD_TIMEOUT=1 GIT_SSH_COMMAND="$stall_ssh" \
+    PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
+    bash -c 'cd "$1" && bash -p "$2" --mode=push --range="$3..$4"' _ "$REPO" "$pg/scripts/run-all.sh" "$main_tip" "$feat_tip"
+  t1="$(date +%s)"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ $((t1 - t0)) -lt 10 ] || { echo "stalled transport was not bounded: elapsed=$((t1 - t0))s"; false; }
+  [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+  ! pgrep -f "$stall_token" >/dev/null 2>&1 || { pkill -9 -f "$stall_token" 2>/dev/null || true; false; }
+
+  # 5. B1/B2/B3 unit checks on pg_run_bounded: 00 cannot disable timeout, TERM kills detached child group,
+  #    and partial-clone cat-file uses GIT_NO_LAZY_FETCH=1 so missing objects do not trigger unbounded lazy fetch.
+  local cancel_token="trellis-cancel-181-$$"
+  run bash -c '
+    eval "$(awk "/^pg_run_bounded\(\)/,/^}$/" "$1")"
+    pg_run_bounded 00 sh -c "echo ok"
+    rc=$?
+    [ "$rc" -eq 0 ] || exit 11
+    pg_run_bounded 15 bash -c "exec -a \"$2\" sleep 30" &
+    wpid=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -f "$2" >/dev/null 2>&1 && break
+      sleep 0.1
+    done
+    pkill -TERM -P "$wpid" 2>/dev/null || kill -TERM "$wpid" 2>/dev/null || true
+    rc=0
+    wait "$wpid" || rc=$?
+    [ "$rc" -eq 143 ] || exit 12
+    ! pgrep -f "$2" >/dev/null 2>&1
+  ' _ "$pg/scripts/run-all.sh" "$cancel_token"
+  [ "$status" -eq 0 ] || { pkill -9 -f "$cancel_token" 2>/dev/null || true; echo "pg_run_bounded TERM cleanup failed: $output"; false; }
+
+  # Partial-clone check: exercise real production pg_verify_fast_eligible_remote and pre-push ref_range
+  # WITHOUT caller GIT_NO_LAZY_FETCH set; a promisor remote with a missing tracking commit and stalling
+  # SSH transport must fail fast (< 3s) without triggering an implicit lazy fetch.
+  local promisor_wt="$BATS_TEST_TMPDIR/promisor-wt"
+  local slow_promisor_ssh="$BATS_TEST_TMPDIR/slow-promisor-ssh.sh"
+  cat > "$slow_promisor_ssh" <<'EOF'
+#!/usr/bin/env bash
+sleep 5
+exit 1
+EOF
+  chmod 755 "$slow_promisor_ssh"
+  git -C "$bare" config uploadpack.allowFilter true
+  git clone -q --filter=blob:none "file://$bare" "$promisor_wt"
+  git -C "$promisor_wt" remote set-url origin "ssh://example.invalid/repo.git"
+  git -C "$promisor_wt" remote set-url --push origin "ssh://example.invalid/repo.git"
+  # Point refs/remotes/origin/main to an absent commit SHA directly so rev-parse ^0 / cat-file -e would lazy-fetch.
+  printf '1111111111111111111111111111111111111111\n' > "$promisor_wt/.git/refs/remotes/origin/main"
+  git -C "$promisor_wt" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  t0="$(date +%s)"
+  run env -u GIT_NO_LAZY_FETCH GIT_SSH_COMMAND="$slow_promisor_ssh" PG_REMOTE_HEAD_TIMEOUT=1 bash -c '
+    _pg_prepush_rh_remote="" _pg_prepush_rh_branch="" _pg_prepush_rh_sha=""
+    eval "$(awk "/^pg_run_bounded\(\)/,/^}$/" "$1")"
+    eval "$(awk "/^pg_verify_fast_eligible_remote\(\)/,/^}$/" "$1")"
+    pg_verify_fast_eligible_remote "$2" origin
+  ' _ "$pg/scripts/run-all.sh" "$promisor_wt"
+  t1="$(date +%s)"
+  [ "$status" -ne 0 ]
+  [ $((t1 - t0)) -lt 3 ] || { echo "pg_verify_fast_eligible_remote triggered implicit lazy fetch: $((t1 - t0))s"; false; }
+
+  t0="$(date +%s)"
+  run env -u GIT_NO_LAZY_FETCH GIT_SSH_COMMAND="$slow_promisor_ssh" sh -c '
+    cd "$2"
+    REMOTE_NAME=origin
+    eval "$(awk "/^ref_range\(\)/,/^}$/" "$1")"
+    out="$(ref_range refs/heads/feat/x HEAD 1111111111111111111111111111111111111111 branch)"
+    [ -z "$out" ]
+  ' _ "$REPO_ROOT/core-rules/githooks/pre-push" "$promisor_wt"
+  t1="$(date +%s)"
+  [ "$status" -eq 0 ]
+  [ $((t1 - t0)) -lt 3 ] || { echo "pre-push ref_range triggered implicit lazy fetch: $((t1 - t0))s"; false; }
+
+  # New-branch push with a valid local default branch and a missing recorded trellisBase must not lazy-fetch.
+  printf '%s\n' "$main_tip" > "$promisor_wt/.git/refs/remotes/origin/main"
+  git -C "$promisor_wt" checkout -q -b feat/promisor-new
+  git -C "$promisor_wt" config branch.feat/promisor-new.trellisParent gone-parent
+  git -C "$promisor_wt" config branch.feat/promisor-new.trellisBase 1111111111111111111111111111111111111111
+  t0="$(date +%s)"
+  run env -u GIT_NO_LAZY_FETCH GIT_SSH_COMMAND="$slow_promisor_ssh" sh -c '
+    cd "$2"
+    REMOTE_NAME=origin
+    DIFFBASE="$3"
+    eval "$(awk "/^default_branch_ref\(\)/,/^}$/; /^resolve_ref\(\)/,/^}$/; /^ref_range\(\)/,/^}$/" "$1")"
+    out="$(ref_range refs/heads/feat/promisor-new HEAD 0000000000000000000000000000000000000000 branch)"
+    [ -n "$out" ]
+  ' _ "$REPO_ROOT/core-rules/githooks/pre-push" "$promisor_wt" "$REPO_ROOT/core-rules/skills/process-gate/scripts/lib/diff-base.sh"
+  t1="$(date +%s)"
+  [ "$status" -eq 0 ]
+  [ $((t1 - t0)) -lt 3 ] || { echo "pre-push new-branch resolve_ref triggered implicit lazy fetch: $((t1 - t0))s"; false; }
+
+  # Promised .trellis.json blob on remote default branch: ref_policy MUST fail closed (non-zero)
+  # without lazy-fetching so protected template.branch cannot be downgraded to an unprotected push.
+  local pol_bare="$BATS_TEST_TMPDIR/pol-bare.git" pol_src="$BATS_TEST_TMPDIR/pol-src" pol_pc="$BATS_TEST_TMPDIR/pol-pc"
+  git init -q --bare -b main "$pol_bare"
+  git init -q -b main "$pol_src"
+  git -C "$pol_src" remote add origin "$pol_bare"
+  printf '{"template":{"branch":"release"}}\n' > "$pol_src/.trellis.json"
+  git -C "$pol_src" add .trellis.json
+  git -C "$pol_src" -c user.name=T -c user.email=t@e.com commit -qm "chore: base policy"
+  git -C "$pol_src" push -q origin main
+  git -C "$pol_src" checkout -q -b feat/pol
+  printf 'x\n' > "$pol_src/x.txt"
+  git -C "$pol_src" add x.txt
+  git -C "$pol_src" -c user.name=T -c user.email=t@e.com commit -qm "feat: x"
+  git -C "$pol_src" push -q origin feat/pol
+  git -C "$pol_bare" config uploadpack.allowFilter true
+  git clone -q --no-checkout --filter=blob:none "file://$pol_bare" "$pol_pc"
+  git -C "$pol_pc" remote set-url origin "ssh://example.invalid/repo.git"
+  git -C "$pol_pc" remote set-url --push origin "ssh://example.invalid/repo.git"
+  t0="$(date +%s)"
+  run env -u GIT_NO_LAZY_FETCH GIT_SSH_COMMAND="$slow_promisor_ssh" sh -c '
+    cd "$2"
+    eval "$(awk "/^ref_policy\(\)/,/^}$/" "$1")"
+    ref_policy refs/remotes/origin/main
+  ' _ "$REPO_ROOT/core-rules/githooks/pre-push" "$pol_pc"
+  t1="$(date +%s)"
+  [ "$status" -ne 0 ] || { echo "ref_policy silently downgraded missing promised policy blob: $output"; false; }
+  [ $((t1 - t0)) -lt 3 ] || { echo "ref_policy triggered implicit lazy fetch: $((t1 - t0))s"; false; }
+}

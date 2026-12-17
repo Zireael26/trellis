@@ -51,7 +51,11 @@ unset BASH_ENV ENV
 unset PG_TESTS_BASE PG_TESTS_HEAD PG_TESTS_RECEIPT_FILE
 _pg_fast_eligible_remote="${PG_FAST_PUSH_ELIGIBLE_REMOTE:-}"
 _pg_policy_remote="${PG_PUSH_POLICY_REMOTE:-}"
+_pg_prepush_rh_remote="${TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE:-}"
+_pg_prepush_rh_branch="${TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH:-}"
+_pg_prepush_rh_sha="${TRELLIS_PREPUSH_REMOTE_HEAD_SHA:-}"
 unset PG_FAST_PUSH_ELIGIBLE_REMOTE PG_PUSH_POLICY_REMOTE
+unset TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH TRELLIS_PREPUSH_REMOTE_HEAD_SHA
 
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/common.sh
@@ -262,17 +266,73 @@ pg_blocked_verdict() {
 # mismatch fails closed (returns 1) so the fast push profile cannot activate.
 # Also require the live default commit SHA itself to be present locally
 # (fetching if absent) rather than substituting a stale cached tracking tip.
+# Run a command in its own process group with a hard wall-clock deadline so a
+# stalled remote transport or credential helper cannot hang pre-push.
+pg_run_bounded() {
+  local secs="$1"
+  shift
+  case "$secs" in ''|*[!0-9]*) secs=15 ;; esac
+  secs=$((10#$secs))
+  if [ "$secs" -lt 1 ] || [ "$secs" -gt 15 ]; then secs=15; fi
+  if [ -x /usr/bin/perl ]; then
+    /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -e '
+      use POSIX ();
+      my $secs = shift @ARGV;
+      my $pid = fork();
+      exit 125 if !defined $pid;
+      if ($pid == 0) { POSIX::setsid(); exec @ARGV or POSIX::_exit(127); }
+      my $cleanup = sub {
+        my ($sig) = @_;
+        kill("TERM", -$pid);
+        select(undef, undef, undef, 0.5);
+        kill("KILL", -$pid);
+        waitpid($pid, 0);
+        exit($sig eq "ALRM" ? 142 : ($sig eq "HUP" ? 129 : ($sig eq "INT" ? 130 : 143)));
+      };
+      $SIG{ALRM} = sub { $cleanup->("ALRM") };
+      $SIG{TERM} = sub { $cleanup->("TERM") };
+      $SIG{INT}  = sub { $cleanup->("INT") };
+      $SIG{HUP}  = sub { $cleanup->("HUP") };
+      alarm $secs;
+      waitpid($pid, 0);
+      my $st = $?;
+      exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+    ' "$secs" "$@"
+  elif command -v timeout >/dev/null 2>&1; then
+    timeout -k 5 "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout -k 5 "$secs" "$@"
+  else
+    return 125
+  fi
+}
+
 PG_VERIFY_DEFAULT_COMMIT=""
 pg_verify_fast_eligible_remote() {
-  local dir="$1" remote="$2" local_sym="" local_branch="" ls_out="" live_branch="" live_tip="" line=""
+  local dir="$1" remote="$2" fetch_url="" push_url="" local_sym="" local_branch="" ls_out="" live_branch="" live_tip="" line=""
+  local net_timeout="${PG_REMOTE_HEAD_TIMEOUT:-15}"
   PG_VERIFY_DEFAULT_COMMIT=""
   [ -n "$remote" ] || return 1
-  git -C "$dir" remote get-url "$remote" >/dev/null 2>&1 || return 1
+  fetch_url="$(git -C "$dir" remote get-url -- "$remote" 2>/dev/null)" || return 1
+  push_url="$(git -C "$dir" remote get-url --push -- "$remote" 2>/dev/null)" || return 1
+  [ -n "$fetch_url" ] && [ "$fetch_url" = "$push_url" ] || return 1
   local_sym="$(git -C "$dir" symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)" || return 1
-  git -C "$dir" rev-parse -q --verify "${local_sym}^0" >/dev/null 2>&1 || return 1
+  env GIT_NO_LAZY_FETCH=1 git -C "$dir" rev-parse -q --verify "${local_sym}^0" >/dev/null 2>&1 || return 1
   local_branch="${local_sym#"refs/remotes/$remote/"}"
   [ -n "$local_branch" ] && [ "$local_branch" != "$local_sym" ] || return 1
-  ls_out="$(git -C "$dir" ls-remote --symref "$remote" HEAD 2>/dev/null)" || return 1
+  if [ -n "$_pg_prepush_rh_remote" ] && [ "$_pg_prepush_rh_remote" = "$remote" ] && [ "$_pg_prepush_rh_branch" = "$local_branch" ]; then
+    case "$_pg_prepush_rh_sha" in
+      ''|*[!0-9a-fA-F]*) ;;
+      *)
+        if { [ "${#_pg_prepush_rh_sha}" -eq 40 ] || [ "${#_pg_prepush_rh_sha}" -eq 64 ]; } &&
+           env GIT_NO_LAZY_FETCH=1 git -C "$dir" cat-file -e "${_pg_prepush_rh_sha}^{commit}" 2>/dev/null; then
+          PG_VERIFY_DEFAULT_COMMIT="$_pg_prepush_rh_sha"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  ls_out="$(pg_run_bounded "$net_timeout" env GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -C "$dir" ls-remote --symref -- "$remote" HEAD </dev/null 2>/dev/null)" || return 1
   while IFS= read -r line; do
     case "$line" in
       'ref: refs/heads/'*$'\tHEAD')
@@ -289,9 +349,9 @@ pg_verify_fast_eligible_remote() {
     ''|*[!0-9a-fA-F]*) return 1 ;;
   esac
   [ "${#live_tip}" -eq 40 ] || [ "${#live_tip}" -eq 64 ] || return 1
-  if ! git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null; then
-    git -C "$dir" fetch --no-tags -q "$remote" "refs/heads/$live_branch" >/dev/null 2>&1 || true
-    git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null || return 1
+  if ! env GIT_NO_LAZY_FETCH=1 git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null; then
+    pg_run_bounded "$net_timeout" env GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -C "$dir" fetch --no-tags -q -- "$remote" "refs/heads/$live_branch" </dev/null >/dev/null 2>&1 || true
+    env GIT_NO_LAZY_FETCH=1 git -C "$dir" cat-file -e "${live_tip}^{commit}" 2>/dev/null || return 1
   fi
   PG_VERIFY_DEFAULT_COMMIT="$live_tip"
   [ -n "$PG_VERIFY_DEFAULT_COMMIT" ]
@@ -318,7 +378,7 @@ if [ "$PG_MODE" = push ] && [ "${#_pg_tag_args[@]}" -eq 0 ] && [ "$PG_TARGET_MAI
     _pg_cached_sym="$(git -C "$PROJECT_DIR" symbolic-ref -q "refs/remotes/$_pg_pr_remote/HEAD" 2>/dev/null || true)"
     for _pg_cand_ref in "$_pg_cached_sym" "refs/remotes/$_pg_pr_remote/main" "refs/remotes/$_pg_pr_remote/master"; do
       [ -n "$_pg_cand_ref" ] || continue
-      if PG_POLICY_REV="$(git -C "$PROJECT_DIR" rev-parse --verify -q "${_pg_cand_ref}^{commit}" 2>/dev/null)"; then
+      if PG_POLICY_REV="$(env GIT_NO_LAZY_FETCH=1 git -C "$PROJECT_DIR" rev-parse --verify -q "${_pg_cand_ref}^{commit}" 2>/dev/null)"; then
         break
       fi
     done

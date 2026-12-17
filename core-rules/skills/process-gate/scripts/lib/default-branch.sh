@@ -64,7 +64,7 @@ pg_resolve_default_branch() {
     return 1
   fi
 
-  if ! ls_out="$(pg_default_branch_run_bounded "$net_timeout" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null)" || [ -z "$ls_out" ]; then
+  if ! ls_out="$(pg_default_branch_run_bounded "$net_timeout" env GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -C "$dir" ls-remote --symref origin HEAD </dev/null 2>/dev/null)" || [ -z "$ls_out" ]; then
     printf 'default-branch: git ls-remote --symref origin HEAD failed\n' >&2
     return 1
   fi
@@ -100,12 +100,12 @@ pg_resolve_default_branch() {
   # Ensure the remote-tracking ref exists locally before `remote set-head -a`
   # so a renamed default branch updates `refs/remotes/origin/HEAD` cleanly.
   if ! git -C "$dir" rev-parse -q --verify "refs/remotes/origin/$sym_branch^0" >/dev/null 2>&1; then
-    pg_default_branch_run_bounded "$net_timeout" git -C "$dir" fetch --no-tags -q origin "+refs/heads/$sym_branch:refs/remotes/origin/$sym_branch" >/dev/null 2>&1 || {
+    pg_default_branch_run_bounded "$net_timeout" env GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -C "$dir" fetch --no-tags -q origin "+refs/heads/$sym_branch:refs/remotes/origin/$sym_branch" </dev/null >/dev/null 2>&1 || {
       printf 'default-branch: failed to fetch origin/%s\n' "$sym_branch" >&2
       return 1
     }
   fi
-  if ! pg_default_branch_run_bounded "$net_timeout" git -C "$dir" remote set-head origin -a >/dev/null 2>&1; then
+  if ! pg_default_branch_run_bounded "$net_timeout" env GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -C "$dir" remote set-head origin -a </dev/null >/dev/null 2>&1; then
     printf 'default-branch: git remote set-head origin -a failed\n' >&2
     return 1
   fi

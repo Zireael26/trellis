@@ -132,6 +132,7 @@ BRANCH_UNDERIVABLE=""
 UNDERIVABLE_WHY="its remote tip is not local; fetch first"
 UNSUPPORTED_REF=""
 REMOTE_NAME="${1:-origin}"
+REMOTE_URL_ARG="${2:-}"
 GATE_REF=""
 GATE_HEAD=""
 RECEIPT=""
@@ -142,12 +143,12 @@ EMPTY_TREE=""
 # Echo the remote's default-branch ref, or nothing when it cannot be resolved.
 default_branch_ref() {
   if head_ref=$(git symbolic-ref -q "refs/remotes/$REMOTE_NAME/HEAD" 2>/dev/null) &&
-     git rev-parse -q --verify "$head_ref^0" >/dev/null 2>&1; then
+     env GIT_NO_LAZY_FETCH=1 git rev-parse -q --verify "$head_ref^0" >/dev/null 2>&1; then
     printf '%s' "$head_ref"
     return
   fi
   for candidate in main master; do
-    if git rev-parse -q --verify "refs/remotes/$REMOTE_NAME/$candidate^0" >/dev/null 2>&1; then
+    if env GIT_NO_LAZY_FETCH=1 git rev-parse -q --verify "refs/remotes/$REMOTE_NAME/$candidate^0" >/dev/null 2>&1; then
       printf '%s' "refs/remotes/$REMOTE_NAME/$candidate"
       return
     fi
@@ -156,13 +157,29 @@ default_branch_ref() {
 
 # Read project policy from commit $1's tree, then the immutable runtime.
 # A missing project field falls through just as it does in the resolver.
+# Fail closed (return 1) if commit $1's tree or a present policy blob is
+# unreadable locally (e.g. a promised blob in a partial clone), so branch
+# protection can never be silently downgraded to an unprotected push.
 ref_policy() {
   command -v jq >/dev/null 2>&1 || return 0
+  env GIT_NO_LAZY_FETCH=1 git rev-parse -q --verify "$1^{tree}" >/dev/null 2>&1 || {
+    echo "[pre-push] cannot read tree for $1 locally to verify branch policy — blocking (fail-closed)." >&2
+    return 1
+  }
   for policy_file in .trellis.json .trellis.config.json; do
-    if policy_branch=$(git show "$1:$policy_file" 2>/dev/null | jq -r '.template.branch // empty' 2>/dev/null); then
+    policy_entry=$(env GIT_NO_LAZY_FETCH=1 git ls-tree "$1" -- "$policy_file" 2>/dev/null) || {
+      echo "[pre-push] cannot inspect $policy_file in $1 locally — blocking (fail-closed)." >&2
+      return 1
+    }
+    [ -n "$policy_entry" ] || continue
+    policy_raw=$(env GIT_NO_LAZY_FETCH=1 git show "$1:$policy_file" 2>/dev/null) || {
+      echo "[pre-push] cannot read $policy_file from $1 locally (promised object missing) — blocking (fail-closed)." >&2
+      return 1
+    }
+    if policy_branch=$(printf '%s\n' "$policy_raw" | jq -r '.template.branch // empty' 2>/dev/null); then
       if [ -n "$policy_branch" ]; then
         printf '%s' "$policy_branch"
-        return
+        return 0
       fi
     fi
   done
@@ -175,7 +192,7 @@ ref_policy() {
 # from the pushed tree or the session worktree: a pushed policy could otherwise
 # pick a first push's base and narrow its range (BGSEC-6).
 resolve_ref() {
-  bash -p "$DIFFBASE" resolve "$@"
+  env GIT_NO_LAZY_FETCH=1 bash -p "$DIFFBASE" resolve "$@"
 }
 
 # Echo the range this ref adds, or nothing when it cannot be derived safely.
@@ -186,7 +203,7 @@ ref_range() {
   ref_remote="$3"
   case "$ref_remote" in
     *[!0]*)
-      if git cat-file -e "$ref_remote^{commit}" 2>/dev/null; then
+      if env GIT_NO_LAZY_FETCH=1 git cat-file -e "$ref_remote^{commit}" 2>/dev/null; then
         printf '%s' "$ref_remote..$ref_local"
       fi
       ;;
@@ -194,7 +211,7 @@ ref_range() {
       if [ "$4" = tag ]; then
         # R31: a new tag's range is derived exactly as 1.3.11 R4 does.
         base_ref=$(default_branch_ref)
-        if [ -n "$base_ref" ] && base=$(git merge-base "$base_ref" "$ref_local^0" 2>/dev/null); then
+        if [ -n "$base_ref" ] && base=$(env GIT_NO_LAZY_FETCH=1 git merge-base "$base_ref" "$ref_local^0" 2>/dev/null); then
           printf '%s' "$base..$ref_local"
         fi
       elif [ -z "$(default_branch_ref)" ]; then
@@ -208,13 +225,13 @@ ref_range() {
         # R31 over T9: a base the push remote lacks, from any resolver source,
         # would carry its commits ungated, so gate the remote-default range.
         # A default-source base is marked with a leading ':' (never in a ref).
-        if [ -z "$(git for-each-ref --count=1 --contains "${resolved%%..*}" "refs/remotes/$REMOTE_NAME/" 2>/dev/null)" ]; then
+        if [ -z "$(env GIT_NO_LAZY_FETCH=1 git for-each-ref --count=1 --contains "${resolved%%..*}" "refs/remotes/$REMOTE_NAME/" 2>/dev/null)" ]; then
           ref_unpushed=" $ref_parent"
           [ "$ref_source" != default ] || ref_unpushed=" :$ref_parent"
-          resolved=$(git merge-base "$(default_branch_ref)" "$ref_local" 2>/dev/null)..$ref_local || resolved=""
+          resolved=$(env GIT_NO_LAZY_FETCH=1 git merge-base "$(default_branch_ref)" "$ref_local" 2>/dev/null)..$ref_local || resolved=""
         fi
         # R35: the resolver's no-merge-base fallback is a tree diff; refuse it.
-        if mb=$(git merge-base "${resolved%%..*}" "$ref_local" 2>/dev/null) &&
+        if mb=$(env GIT_NO_LAZY_FETCH=1 git merge-base "${resolved%%..*}" "$ref_local" 2>/dev/null) &&
            [ "$mb" = "${resolved%%..*}" ]; then
           printf '%s%s' "$resolved" "$ref_unpushed"
         fi
@@ -227,8 +244,8 @@ ref_range() {
 # (tag under its tip, branch base under the tag base) adds no new commits. Peel
 # annotated tags; a failed check keeps the separate tag gate.
 tag_reachable() {
-  tag_commit=$(git rev-parse -q --verify "$1^{commit}" 2>/dev/null) || return 1
-  git merge-base --is-ancestor "$tag_commit" "$2" 2>/dev/null
+  tag_commit=$(env GIT_NO_LAZY_FETCH=1 git rev-parse -q --verify "$1^{commit}" 2>/dev/null) || return 1
+  env GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$tag_commit" "$2" 2>/dev/null
 }
 
 # Reuse is eligible only after the release payload identity check. Tests repeats
@@ -251,18 +268,25 @@ classify_refs() {
 BASE_POLICY=""
 DEFAULT_BRANCH=""
 SYMREF_BRANCH=""
-if git remote get-url "$REMOTE_NAME" >/dev/null 2>&1 &&
+REMOTE_FETCH_URL=""
+REMOTE_PUSH_URL=""
+if REMOTE_FETCH_URL=$(git remote get-url -- "$REMOTE_NAME" 2>/dev/null) &&
    sym_head=$(git symbolic-ref -q "refs/remotes/$REMOTE_NAME/HEAD" 2>/dev/null) &&
-   git rev-parse -q --verify "$sym_head^0" >/dev/null 2>&1; then
+   env GIT_NO_LAZY_FETCH=1 git rev-parse -q --verify "$sym_head^0" >/dev/null 2>&1; then
   SYMREF_BRANCH=${sym_head#"refs/remotes/$REMOTE_NAME/"}
+  REMOTE_PUSH_URL=$(git remote get-url --push -- "$REMOTE_NAME" 2>/dev/null || printf '')
 fi
 base_policy_ref=$(default_branch_ref)
 if [ -n "$base_policy_ref" ]; then
   DEFAULT_BRANCH=${base_policy_ref#"refs/remotes/$REMOTE_NAME/"}
-  BASE_POLICY=$(ref_policy "$base_policy_ref")
+  BASE_POLICY=$(ref_policy "$base_policy_ref") || exit 1
 fi
 FAST_ELIGIBLE_OK=0
-[ -z "$SYMREF_BRANCH" ] || FAST_ELIGIBLE_OK=1
+if [ -n "$SYMREF_BRANCH" ] && [ -n "$REMOTE_FETCH_URL" ] && [ "$REMOTE_FETCH_URL" = "$REMOTE_PUSH_URL" ]; then
+  if [ -z "$REMOTE_URL_ARG" ] || [ "$REMOTE_URL_ARG" = "$REMOTE_FETCH_URL" ]; then
+    FAST_ELIGIBLE_OK=1
+  fi
+fi
 EMPTY_TREE=$(git hash-object -t tree /dev/null 2>/dev/null || printf '4b825dc642cb6eb9a060e54bf8d69288fbee4904')
 while read -r local_ref local_sha remote_ref remote_sha; do
   REFS_SEEN=1
@@ -280,7 +304,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "[pre-push] diff-base resolver missing; restore the process-gate skill." >&2
     exit 1
   fi
-  ref_policy_branch=$(ref_policy "$local_sha")
+  ref_policy_branch=$(ref_policy "$local_sha") || exit 1
   ref_derived=$(ref_range "$local_ref" "$local_sha" "$remote_sha" "$ref_kind")
   ref_unpushed=""
   case "$ref_derived" in
@@ -625,6 +649,9 @@ fi
 # scope from the caller; only an observed branch-only push may use the selector.
 # Merge mode keeps its existing docs-only policy unless tags require full tests.
 unset PG_PUSH_TEST_SCOPE PG_FAST_PUSH_ELIGIBLE_REMOTE PG_PUSH_POLICY_REMOTE
+if [ -z "$MANAGED_PAYLOAD" ]; then
+  unset TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH TRELLIS_PREPUSH_REMOTE_HEAD_SHA
+fi
 if [ -n "$TAG_RANGES" ]; then
   PG_PUSH_TEST_SCOPE=full
 elif [ "$MODE" = push ] && [ "$BRANCH_SEEN" = 1 ]; then

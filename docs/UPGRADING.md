@@ -24,6 +24,10 @@ this document is the reference it cites.
 
 Do not equate a passing `trellis doctor` with live hook execution: `doctor` verifies installation and surfaces reload/trust status, while live loading and event delivery stay `unknown` until the first event in a reloaded/new session runs against the attached release.
 
+## `1.8.0` → `1.8.1` (pre-push `antigravity` `Bypass markers` and private-remote fixes)
+
+`1.8.1` fixes two `1.8.0` `pre-push` regressions affecting `antigravity`-attached checkouts (`check-bypass.sh` `HOME` vs `$TMPDIR/gate-home`) and private HTTPS/SSH remotes (non-interactive remote default-branch verification with bounded timeout and `GIT_NO_LAZY_FETCH=1`), plus Linux `trellis_jq` spilling on orphan-owner discard. Install, verify, configure, and adopt as usual with `TARGET_RELEASE=1.8.1`. Sessions already running the `1.8.0` native companion hand off to `1.8.1` automatically without restarting.
+
 ## `1.7.3` → `1.8.0` (lean process-gate, split on by default, bootstrap baselines, opt-in static ui-verify, companion handoff)
 
 `1.8.0` combines the post-1.7.3 harness, guard, and security-gate updates with the lean `process-gate` redesign. Install, verify, and configure it as in the [1.6.2 → 1.7.0](#162--170-one-file-spec-two-list-autonomy-review-tiers-opt-in-gate-split) block with `TARGET_RELEASE=1.8.0`, then adopt projects one at a time or by fleet. Projects on `1.7.0` to `1.7.3` keep working after `trellis configure --release 1.8.0`, so no machine-wide batch is required. Keep `1.7.3` installed until `trellis doctor` passes and reloaded sessions have run at least one hook event.

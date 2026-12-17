@@ -1576,3 +1576,116 @@ OLD
   printf '%s\n' "$output" | grep -F "launcher_command_scratch_create_program() {" >/dev/null
   printf '%s\n' "$output" | grep -F "launcher_command_scratch_remove_program() {" >/dev/null
 }
+
+@test "1.8.1: managed pre-push exports non-interactive git flags, pre-resolves remote HEAD, preserves stdin, and drops forged env" {
+  local bare="$ROOT/remote-head-bare.git" main_tip stdin_line
+  SCRATCH_CARRIER_BODY='
+printf "GTP=%s\n" "${GIT_TERMINAL_PROMPT-__UNSET__}" > "'"$ROOT"'/rh-env.txt"
+printf "GCM=%s\n" "${GCM_INTERACTIVE-__UNSET__}" >> "'"$ROOT"'/rh-env.txt"
+printf "RH_REMOTE=%s\n" "${TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE-__UNSET__}" >> "'"$ROOT"'/rh-env.txt"
+printf "RH_BRANCH=%s\n" "${TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH-__UNSET__}" >> "'"$ROOT"'/rh-env.txt"
+printf "RH_SHA=%s\n" "${TRELLIS_PREPUSH_REMOTE_HEAD_SHA-__UNSET__}" >> "'"$ROOT"'/rh-env.txt"
+cat > "'"$ROOT"'/rh-stdin.txt"
+exit 0
+' prepare_scratch_fixture
+
+  git init -q --bare -b main "$bare"
+  git -C "$SCRATCH_PROJECT" remote add origin "$bare"
+  git -C "$SCRATCH_PROJECT" -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm init
+  git -C "$SCRATCH_PROJECT" branch -M main
+  git -C "$SCRATCH_PROJECT" push -q origin main
+  git -C "$SCRATCH_PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  main_tip="$(git -C "$SCRATCH_PROJECT" rev-parse HEAD)"
+
+  stdin_line="refs/heads/feat/x $main_tip refs/heads/feat/x 0000000000000000000000000000000000000000"
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | env TRELLIS_PREPUSH_REMOTE_HEAD_SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "$stdin_line"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  grep -Fx 'GTP=0' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx 'GCM=never' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx 'RH_REMOTE=origin' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx 'RH_BRANCH=main' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx "RH_SHA=$main_tip" "$ROOT/rh-env.txt" >/dev/null
+  [ "$(cat "$ROOT/rh-stdin.txt")" = "$stdin_line" ]
+
+  # Without a valid local origin/HEAD, a caller-forged TRELLIS_PREPUSH_REMOTE_HEAD_* must never reach the gate.
+  git -C "$SCRATCH_PROJECT" symbolic-ref --delete refs/remotes/origin/HEAD
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | env TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE=origin TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH=main TRELLIS_PREPUSH_REMOTE_HEAD_SHA="$5" "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "$stdin_line" "$main_tip"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  grep -Fx 'GTP=0' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx 'RH_REMOTE=__UNSET__' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx 'RH_BRANCH=__UNSET__' "$ROOT/rh-env.txt" >/dev/null
+  grep -Fx 'RH_SHA=__UNSET__' "$ROOT/rh-env.txt" >/dev/null
+
+  # Restore origin/HEAD and verify: (a) distinct pushurl / mismatched $2 disables snapshot,
+  # (b) concurrent default-branch advance during the chained prior hook yields the NEW tip,
+  # (c) tag-only push skips remote HEAD snapshot.
+  git -C "$SCRATCH_PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  git -C "$SCRATCH_PROJECT" remote set-url --push origin "$ROOT/other-push.git"
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$ROOT/other-push.git" "$stdin_line"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  grep -Fx 'RH_SHA=__UNSET__' "$ROOT/rh-env.txt" >/dev/null
+
+  git -C "$SCRATCH_PROJECT" remote set-url --push origin "$bare"
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$ROOT/mismatched-arg2.git" "$stdin_line"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  grep -Fx 'RH_SHA=__UNSET__' "$ROOT/rh-env.txt" >/dev/null
+
+  # Tag-only push skips snapshot cleanly.
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "refs/tags/v9.9.9 $main_tip refs/tags/v9.9.9 0000000000000000000000000000000000000000"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  grep -Fx 'RH_SHA=__UNSET__' "$ROOT/rh-env.txt" >/dev/null
+
+  # Concurrent default-tip advance inside the chained prior hook: snapshot must see the NEW tip.
+  local peer="$ROOT/peer-clone"
+  git clone -q "$bare" "$peer"
+  cat > "$ROOT/advance-prior-hook" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+git -C "$peer" -c user.name=Peer -c user.email=peer@example.com commit --allow-empty -qm "chore: concurrent main advance" >/dev/null
+git -C "$peer" push -q origin main
+EOF
+  chmod 755 "$ROOT/advance-prior-hook"
+  cp "$ROOT/advance-prior-hook" "$ROOT/scratch-prior-hooks/pre-push"
+  chmod 755 "$ROOT/scratch-prior-hooks/pre-push"
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "$stdin_line"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  local new_main_tip
+  new_main_tip="$(git -C "$peer" rev-parse HEAD)"
+  [ "$new_main_tip" != "$main_tip" ]
+  grep -Fx "RH_SHA=$new_main_tip" "$ROOT/rh-env.txt" >/dev/null
+
+  # Managed trellis_run_bounded: 1s timeout + TERM cancellation both terminate detached child group quickly.
+  local disp_stall="trellis-disp-stall-181-$$" disp_cancel="trellis-disp-cancel-181-$$"
+  local t0 t1
+  t0="$(date +%s)"
+  run /bin/bash -c '
+    eval "$(awk "/^trellis_run_bounded\(\)/,/^}$/" "$1")"
+    trellis_run_bounded 1 /bin/bash -c "exec -a \"$2\" sleep 30"
+  ' _ "$SCRATCH_PRE_DISPATCHER" "$disp_stall"
+  t1="$(date +%s)"
+  [ "$status" -eq 142 ] || { echo "expected 142 from timeout, got $status: $output"; false; }
+  [ $((t1 - t0)) -lt 10 ] || { echo "managed timeout took $((t1 - t0))s"; false; }
+  ! pgrep -f "$disp_stall" >/dev/null 2>&1 || { pkill -9 -f "$disp_stall" 2>/dev/null || true; false; }
+
+  run /bin/bash -c '
+    eval "$(awk "/^trellis_run_bounded\(\)/,/^}$/" "$1")"
+    trellis_run_bounded 00 /bin/bash -c "exec -a \"$2\" sleep 30" &
+    wpid=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -f "$2" >/dev/null 2>&1 && break
+      sleep 0.1
+    done
+    pkill -TERM -P "$wpid" 2>/dev/null || kill -TERM "$wpid" 2>/dev/null || true
+    rc=0
+    wait "$wpid" || rc=$?
+    [ "$rc" -eq 143 ] || exit 12
+    ! pgrep -f "$2" >/dev/null 2>&1
+  ' _ "$SCRATCH_PRE_DISPATCHER" "$disp_cancel"
+  [ "$status" -eq 0 ] || { pkill -9 -f "$disp_cancel" 2>/dev/null || true; echo "managed TERM cleanup failed: $output"; false; }
+}
