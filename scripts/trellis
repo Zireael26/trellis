@@ -51,6 +51,7 @@ Existing commands:
   worktree      Create/repair/launch a worktree with Trellis inheritance seeded
   usage         Query repository-local usage federation (query, refresh, backfill, doctor, strip, watch, report)
   reread        Write a short-lived, logged reread-guard override (reread override --session ID --reason WHY)
+  hill-climb    Record, measure, validate and resume optimization campaigns
   heavy         Run a test command in one of the machine's heavy (or --light) slots (--check, --status)
   bench         Measure Trellis hook, lifecycle and gate latency in a sandbox (--suite hooks|lifecycle|gate, --n N)
   merge         Merge a PR the Trellis way: queue it for the laptop merge queue, or run the full gate (--wait, --status)
@@ -245,6 +246,7 @@ case "$cmd" in
                 printf '%s\n' 'trellis usage: Python 3.12 or newer is required' >&2
                 exit 2
                 ;;
+  hill-climb)   shift; exec "$SCRIPT_DIR/hill-climb.sh" "$@" ;;
   heavy)        shift; exec "$SCRIPT_DIR/heavy.sh" "$@" ;;
   reread)       shift; exec "$SCRIPT_DIR/reread-override.sh" "$@" ;;
   bench)

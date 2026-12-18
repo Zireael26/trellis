@@ -304,7 +304,6 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "[pre-push] diff-base resolver missing; restore the process-gate skill." >&2
     exit 1
   fi
-  ref_policy_branch=$(ref_policy "$local_sha") || exit 1
   ref_derived=$(ref_range "$local_ref" "$local_sha" "$remote_sha" "$ref_kind")
   ref_unpushed=""
   case "$ref_derived" in
@@ -319,7 +318,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   esac
   ref_class="$remote_ref"
   case "$remote_ref" in
-    refs/heads/main|refs/heads/master|"refs/heads/$DEFAULT_BRANCH"|"refs/heads/$BASE_POLICY"|"refs/heads/$ref_policy_branch") ref_class=protected ;;
+    refs/heads/main|refs/heads/master|"refs/heads/$DEFAULT_BRANCH"|"refs/heads/$BASE_POLICY") ref_class=protected ;;
+    *)
+      ref_policy_branch=$(ref_policy "$local_sha") || exit 1
+      if [ -n "$ref_policy_branch" ] && [ "$remote_ref" = "refs/heads/$ref_policy_branch" ]; then
+        ref_class=protected
+      fi
+      ;;
   esac
   case "$ref_class" in
     protected)

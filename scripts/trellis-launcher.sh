@@ -26,6 +26,10 @@ esac
 # `trellis heavy` wraps an arbitrary workload that must see the caller's whole
 # environment. Carry it as data, never as shell text: the launcher only relays
 # the blob, and the heavy supervisor decodes it for the wrapped command alone.
+launcher_hc_caller_env=
+if [ "${1-}" = hill-climb ] && [ "${2-}" = measure ]; then
+  launcher_hc_caller_env="v1:$(/usr/bin/env -0 | /usr/bin/base64)"
+fi
 launcher_heavy_caller_env=
 if [ "${1-}" = heavy ]; then
   launcher_heavy_caller_env="v1:$(/usr/bin/env -0 | /usr/bin/base64)"
@@ -36,6 +40,7 @@ exec /usr/bin/env -i \
   "HOME=${HOME-}" "TRELLIS_HOME=${TRELLIS_HOME-}" \
   "SSH_AUTH_SOCK=$launcher_ssh_auth_sock" \
   "TRELLIS_ATTACH_CALLER_PATH=$launcher_attach_caller_path" \
+  "TRELLIS_HILL_CLIMB_CALLER_ENV=$launcher_hc_caller_env" \
   "TRELLIS_HEAVY_CALLER_ENV=$launcher_heavy_caller_env" \
   "PATH=/usr/bin:/bin:/usr/sbin:/sbin" \
   /bin/bash --noprofile --norc -c '
@@ -94,6 +99,8 @@ launcher_native_companion_path() {
 launcher_attach_caller_path=${TRELLIS_ATTACH_CALLER_PATH:-${PATH-}}
 # Relayed only to the heavy route, and only as an opaque value.
 launcher_heavy_caller_env=${TRELLIS_HEAVY_CALLER_ENV-}
+launcher_hc_caller_env=${TRELLIS_HILL_CLIMB_CALLER_ENV-}
+unset TRELLIS_HILL_CLIMB_CALLER_ENV
 unset BASH_ENV ENV CDPATH TRELLIS_ATTACH_CALLER_PATH TRELLIS_HEAVY_CALLER_ENV
 PATH='/usr/bin:/bin:/usr/sbin:/sbin'
 export PATH
@@ -4420,6 +4427,7 @@ Existing commands:
   worktree      Create/repair/launch a worktree with Trellis inheritance seeded
   usage         Query repository-local usage federation (query, refresh, backfill, doctor, strip, watch, report)
   reread        Write a short-lived, logged reread-guard override (reread override --session ID --reason WHY)
+  hill-climb    Record, measure, validate and resume optimization campaigns
   heavy         Run a test command in one of the machine's heavy (or --light) slots (--check, --status)
   bench         Measure Trellis hook, lifecycle and gate latency in a sandbox (--suite hooks|lifecycle|gate, --n N)
   merge         Merge a PR the Trellis way: queue it for the laptop merge queue, or run the full gate (--wait, --status)
@@ -5021,6 +5029,10 @@ launcher_native_run_if_available() {
   shift
   case "${1:-}" in
     ''|help|-h|--help|--version) return 10 ;;
+    hill-climb)
+      # Only the shell verifier implements the measurement environment relay.
+      if [ "${2-}" = measure ]; then return 10; fi
+      ;;
     heavy)
       if [ "$#" -eq 2 ]; then
         case "$2" in --check|--status) return 10 ;; esac
@@ -5213,6 +5225,8 @@ launcher_main() {
   fi
   if [ "${1:-}" = heavy ]; then
     attach_environment+=("TRELLIS_HEAVY_CALLER_ENV=$launcher_heavy_caller_env")
+  elif [ "${1-}" = hill-climb ] && [ "${2-}" = measure ]; then
+    attach_environment+=("TRELLIS_HILL_CLIMB_CALLER_ENV=$launcher_hc_caller_env")
   fi
   if [ "${1:-}" = release ] || [ "${1:-}" = upgrade ]; then
     set -o pipefail
@@ -5231,8 +5245,8 @@ launcher_main() {
     else
       launcher_preseal_installed_release "$releases" "$version" "$@" || true
     fi
-  elif [ "${1:-}" = heavy ]; then
-    # A heavy run can last an hour, and a trapped signal is deferred while Bash
+  elif [ "${1:-}" = heavy ] || { [ "${1-}" = hill-climb ] && [ "${2-}" = measure ]; }; then
+    # Both supervisors own a process group. A heavy run can last an hour, and a trapped signal is deferred while Bash
     # waits on a foreground child. Run it in the background (keeping stdin) and
     # forward HUP, INT and TERM, so the supervisor tears its workload down now
     # rather than after the workload finishes on its own.

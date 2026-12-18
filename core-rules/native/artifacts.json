@@ -9,7 +9,7 @@
       "format": "mach-o",
       "minimum_os": "13.0",
       "path": "aarch64-apple-darwin/trellis-hooks",
-      "sha256": "e226dbdc10730c7841008841be1a4dff5fdb1c8912153f060873daa310b744ea",
+      "sha256": "9867215b3073767a6528c8bf3d9552e2e969127bdffbe55997112563f15a00f8",
       "signature": "adhoc",
       "size": 3346336
     },
@@ -17,14 +17,14 @@
       "format": "elf-static",
       "minimum_os": null,
       "path": "x86_64-unknown-linux-musl/trellis-hooks",
-      "sha256": "8afa524bce7fc966813aaad183366927c2c6d9a7b4a874b40c54385995c47c4f",
+      "sha256": "cce45f3811936a543a88d0f93d8969a5fd65edbcc9301eadb53047b0d2beb42e",
       "signature": "none",
       "size": 4113792
     }
   },
-  "generation": "e9b92026121f8395028fc87d2fe10ce433664b6cb74efdc543fafd2bd4838406",
+  "generation": "0653e41fe8bcb244f557bc84c232446f19dceec070a59b68081a961c80aacafe",
   "inputs": {
-    "core-rules/VERSION": "25cec9739d3218e48acc5d8c3d4333e1d624121c5b7ab3bcddc71d0fa0134b83",
+    "core-rules/VERSION": "30f4611383aa30a15753789f40effde81332f2f8714e6d3b2940bf0fc4592377",
     "core-rules/codex/hooks/hookspath-guard.sh": "9123d74037c029ec5393eb539122aed739f916862f65636b2048084beb2784c0",
     "core-rules/codex/hooks/lib/deps-heavy.sh": "f46614b87e8397b4de342b97f9dd1d6418c594cb4c343afcf2273e7940401297",
     "core-rules/codex/hooks/lib/deps.sh": "a3468ea13f648f1584f2e40980c1f69bcc3d243a05548e30d76e392c337da6c1",
@@ -119,17 +119,17 @@
     "scripts/lib/trellis-python.sh": "97c41959b4731310b64e432cc9e61ab02894b80581f534516204c5e6e9985aac",
     "scripts/lib/trellis.registry.schema.json": "62f9332b5d80382de9c1186d1c402af7b2db0686c82e7600b244ee499a054788",
     "scripts/tests/pr-gate-shiftleft-base.bats": "6a50e876b230b795bcb15dc2085035d60bdeed12fcb311c71888fd8ac425b4ba",
-    "scripts/trellis": "13213f1469d2e84e5516bc2b1dae09519e46ef0c5fbaf097393539ec6635ecdc",
-    "scripts/trellis-launcher.sh": "89c926c5b558b0ee607eaa4e7f565387457b84b5735cb61d7c4dcff15ebc2559"
+    "scripts/trellis": "ecc6da803a96f3d244510712d8acf68d9194e06da9838e81f858414822e8b6f0",
+    "scripts/trellis-launcher.sh": "072d2e223ac88e334dd62066748cab8bf23847e6c0b476d733a55e4852f2a7bd"
   },
   "install_path": "bin/native/{version}/{target}/{sha256}/trellis-hooks",
   "schema_version": 1,
-  "source_commit": "8dfd6381396319b5ce3b3a04272eb2c39a1abe08",
+  "source_commit": "2c01b1818473c372174ae0b06a9e7508c7bb26f6",
   "toolchain": {
     "cargo_lock_sha256": "8b2fe25a7d3d583796c4c6650bff0d61ed0d3575ab1ae40287dcf17c154f9290",
     "channel": "1.97.1",
     "rust_toolchain_sha256": "3003a09987459e5921dcddde94f8ea929b2d5e66efbbc30160e9d78de7ff010a",
     "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
   },
-  "version": "1.8.1"
+  "version": "1.9.0"
 }

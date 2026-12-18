@@ -24,6 +24,10 @@ this document is the reference it cites.
 
 Do not equate a passing `trellis doctor` with live hook execution: `doctor` verifies installation and surfaces reload/trust status, while live loading and event delivery stay `unknown` until the first event in a reloaded/new session runs against the attached release.
 
+## `1.8.1` → `1.9.0` (native `trellis hill-climb` CLI, skill, and `hillclimb-wave` recipe)
+
+`1.9.0` adds the native `trellis hill-climb` CLI (`scripts/hill-climb.sh` + Python 3.9+ stdlib modules), scoped `trellis hill-climb measure` caller-environment and signal forwarding in `trellis-launcher.sh`, the portable `hill-climb` skill (`core-rules/skills/hill-climb/`), opt-in PR validator (`core-rules/skills/hill-climb/scripts/validate-pr.sh`), and the `hillclimb-wave` `orchestrate` recipe. Install, verify, configure (updating the launcher template so `trellis hill-climb measure` forwards caller toolchains), and adopt as usual with `TARGET_RELEASE=1.9.0`. Sessions on `1.8.0` or `1.8.1` hand off to `1.9.0` automatically without restarting.
+
 ## `1.8.0` → `1.8.1` (pre-push `antigravity` `Bypass markers` and private-remote fixes)
 
 `1.8.1` fixes two `1.8.0` `pre-push` regressions affecting `antigravity`-attached checkouts (`check-bypass.sh` `HOME` vs `$TMPDIR/gate-home`) and private HTTPS/SSH remotes (non-interactive remote default-branch verification with bounded timeout and `GIT_NO_LAZY_FETCH=1`), plus Linux `trellis_jq` spilling on orphan-owner discard. Install, verify, configure, and adopt as usual with `TARGET_RELEASE=1.8.1`. Sessions already running the `1.8.0` native companion hand off to `1.8.1` automatically without restarting.

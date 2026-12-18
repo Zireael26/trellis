@@ -195,6 +195,7 @@ bats scripts/tests/health-checks-hardening.bats	1
 bats scripts/tests/heavy-slot-gate.bats	334
 bats scripts/tests/heavy-supervisor-legacy.bats	1
 bats scripts/tests/herdr-task-routing.bats	20
+bats scripts/tests/hill-climb.bats	10
 bats scripts/tests/historical-releases.bats	46
 bats scripts/tests/home-lock-ownerless.bats	6
 bats scripts/tests/hook-default-predecessor.bats	394

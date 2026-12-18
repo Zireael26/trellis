@@ -6,6 +6,15 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-17
+
+1.9.0 adds native hill-climbing experimentation and institutional memory to Trellis (`trellis hill-climb`, portable `hill-climb` skill, opt-in `process-gate` validator, and `hillclimb-wave` `orchestrate` recipe), adding 0 bytes to `core-rules/AGENTS.md`. Projects on 1.8.0 or 1.8.1 hand off to 1.9.0 automatically without session restarts.
+
+### Added
+
+- **Native `trellis hill-climb` CLI (`scripts/hill-climb.sh`, `scripts/lib/hill_climb/*.py`, `scripts/trellis`, `scripts/trellis-launcher.sh`).** Python 3.9+ stdlib-only subcommand (`digest`, `history`, `init`, `protocol`, `record`, `close`, `status`, `validate`, `holdout reserve|status`, `measure --exclusive`, `admit-disk`, `transfer export|list`) storing append-only campaign records under `docs/hill-climb/campaigns/<id>/` (or an explicit `--store` outside `.trellis/`). Enforces frozen `protocol.json` SHA-256 lineages with archived `protocols/*.json` immutability, exact Decimal `keep` delta and `max(minimum_effect, mde)` checks, consecutive campaign-wide `no_progress_iterations` and all-event cost ceilings, cross-worktree and cross-clone irreversible holdout reservations, cooperative `TMPDIR`-independent exclusive benchmark locks with privacy-safe `env_snapshot`, atomic disk-space admission against `max(20 GiB, 5%)`, bounded UTF-8 prior-run digests, and allowlist-scrubbed pull-based transfer recipe cards. `trellis-launcher.sh` forwards caller environment and `HUP`/`INT`/`TERM` signals strictly for `trellis hill-climb measure` without relaxing `env -i` on any other route.
+- **Portable `hill-climb` skill, lazy references, opt-in PR validator, and `orchestrate` wave recipe (`core-rules/skills/hill-climb/`, `core-rules/skills/orchestrate/recipes/hillclimb-wave.wf.js`, `MANIFEST.md`, `core-rules/payload-exclude.txt`).** Encodes the 5-stage lifecycle (Digest → Read-Only Audit + Approval Gate → `HC-0` + Wave Climbs → Review → Integrate → Single-Touch Holdout → Close & Pull Transfer), 5 audit buckets, provenance tags (`[M]`/`[P]`/`[C]`/`[H]`), typed ceilings with `reopen_if`, and Trellis Campaign 1 dogfood guardrails in a compact `SKILL.md` (4.7 KB) with 4 lazy references (`audit.md`, `experiment.md`, `evidence.md`, `transfer.md`). Ships an opt-in `PROCESS_GATE_STACK_VALIDATORS` wrapper (`scripts/validate-pr.sh`) and a parametric `hillclimb-wave` recipe with topological `HC-0`/`requires`/`invalidates` ordering, post-`HC-0` SHA pilot binding, durable evidence handoff before teardown, and absolute external `--store` enforcement.
+
 ## [1.8.1] - 2026-12-17
 
 1.8.1 is a targeted patch release fixing two `pre-push` regressions introduced in 1.8.0 on `antigravity`-attached checkouts and private HTTPS/SSH remotes, plus Linux large-record handling during orphan-owner discard. Projects on 1.8.0 hand off to 1.8.1 automatically without session restarts.
