@@ -246,7 +246,7 @@ assert_undecided() {
     rm -f "$ROLE_STATE"
     run_session "$hook"
     assert_undecided "$hook"
-    [[ "${lines[0]}" == "Model roster (updated 2026-12-14): $roster — read before choosing a model for delegated work." ]] || {
+    [[ "${lines[0]}" == "Model roster (updated 2026-12-18): $roster — read before choosing a model for delegated work." ]] || {
       echo "$hook missing/wrong roster pointer line[0]: ${lines[0]} (full output: $output)"
       false
     }

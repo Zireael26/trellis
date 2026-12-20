@@ -24,6 +24,21 @@ this document is the reference it cites.
 
 Do not equate a passing `trellis doctor` with live hook execution: `doctor` verifies installation and surfaces reload/trust status, while live loading and event delivery stay `unknown` until the first event in a reloaded/new session runs against the attached release.
 
+## Preparing for 1.10.0
+
+Keep existing releases installed. Verify both native targets before publication.
+For each eligible checkout, use the install, verify, configure and project
+adoption steps below after release approval. Rehearse adoption and rollback
+in isolation. Record the prior pin per checkout. Test a healthy Stop and a
+required refusal, then reload and check each client as described above.
+
+Compare the machine inventory to `core-rules/references/model-roster.md`
+before enabling routes. Hold any unsupported or unconfirmed seat. A successful
+standalone `agy` call does not confirm Pi. Check the actual downstream model for
+image work. Preserve existing receipts and restore the prior machine settings
+separately on rollback. Re-adopt the previous project release using the newer
+CLI before switching the CLI back.
+
 ## `1.8.1` → `1.9.0` (native `trellis hill-climb` CLI, skill, and `hillclimb-wave` recipe)
 
 `1.9.0` adds the native `trellis hill-climb` CLI (`scripts/hill-climb.sh` + Python 3.9+ stdlib modules), scoped `trellis hill-climb measure` caller-environment and signal forwarding in `trellis-launcher.sh`, the portable `hill-climb` skill (`core-rules/skills/hill-climb/`), opt-in PR validator (`core-rules/skills/hill-climb/scripts/validate-pr.sh`), and the `hillclimb-wave` `orchestrate` recipe. Install, verify, configure (updating the launcher template so `trellis hill-climb measure` forwards caller toolchains), and adopt as usual with `TARGET_RELEASE=1.9.0`. Sessions on `1.8.0` or `1.8.1` hand off to `1.9.0` automatically without restarting.
@@ -175,7 +190,7 @@ Before or immediately after adopting `1.6.2`:
 
 Set `TARGET_RELEASE=1.6.1`, [install and verify](#1-install-the-exact-release) the annotated `v1.6.1` release, and [configure the launcher from the verified payload](#reinstalling-the-launcher). [Adopt only the intended projects](#4-adopt-explicitly), run `trellis doctor`, and restart open harness sessions. Keep `1.6.0` until those checks pass.
 
-Stop no longer runs test suites: it names each deferred suite and the push gate runs it, so a slow suite can no longer time the Stop hook out. Stop also no longer reads `dod-receipt` or `follow-ups` markers from the transcript; the receipt is what the hook records. The process-gate overflow disk floor defaults to the larger of 20 GiB and 5% of the volume; override it per machine with `process_gate_overflow_disk_floor_gib` and `process_gate_overflow_disk_floor_pct` in `$TRELLIS_HOME/config.json` (see `core-rules/references/shared-resources.md`). Preview a registry cleanup with `trellis registry deregister --dry-run` before removing rows, and retire the owner record of a worktree removed while attached with `trellis recover --discard-orphan-owner`, which `trellis doctor` names after each such warning.
+Stop no longer runs test suites: it names each deferred suite and the push gate runs it, so a slow suite can no longer time the Stop hook out. Stop also no longer reads `dod-receipt` or `follow-ups` markers from the transcript; the receipt is what the hook records. The process-gate overflow disk floor defaults to the larger of 20 GiB and 5% of the volume; override it per machine with `process_gate_overflow_disk_floor_gib` and `process_gate_overflow_disk_floor_pct` in `$TRELLIS_HOME/config.json` (see `docs/shared-resources.md`). Preview a registry cleanup with `trellis registry deregister --dry-run` before removing rows, and retire the owner record of a worktree removed while attached with `trellis recover --discard-orphan-owner`, which `trellis doctor` names after each such warning.
 
 Before or immediately after adopting `1.6.1`:
 

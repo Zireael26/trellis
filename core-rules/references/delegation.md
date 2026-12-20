@@ -14,7 +14,7 @@ node, or holding a live teammate.
 Trellis supports four native execution surfaces for herdr/foreman and apex workflows:
 
 - **claude code** — Claude-family agents; native subagents and worktrees for same-family helpers, plus live web search and computer use.
-- **pi** — cross-family foreman and worker harness, including the official `google-ai-ultra` roster route (`gemini-4-neon`, `gemini-4-carbon` capped at `medium`, `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, with its own quota lane), Muse Ember (`meta/muse-ember-1.1:max` through `2026-12-15`), prepaid OpenCode Go seats, and Haiku overflow. `resolve-roles.py` allows `google-ai-ultra` on `pi` while continuing to refuse `antigravity`, `google-gemini-cli`, and other `google-*` OAuth routes (`retired-pi-route`).
+- **pi** — verified provider routes only. Use `google-ai-ultra` for `gemini-4-neon`, approved `gemini-4-carbon` overflow at `medium`, or verified `gemini-helium`. Astra uses `openai-codex`. The separate `meta/muse-ember-1.1:max` lane requires authorized paid capacity.
 - **agy** — standalone CLI route dispatched directly by the apex, outside roster discovery and quota routing.
 - **codex** — Codex CLI harness surface (hooks, native `Harness::Codex`, and templates).
 
@@ -31,9 +31,9 @@ in that skill, not a copied model table here.
 | task shape | bounded purpose |
 |---|---|
 | `scan` | Read-only discovery and source inventory |
-| `mechanical-coding` | Implementation against a pre-existing oracle |
+| `mechanical-coding` | Small implementation with a known test |
 | `bounded-review` | Independent first-pass review of a known scope |
-| `deep-work` | Sustained investigation or implementation with substantial context |
+| `deep-work` | Ordinary builds or sustained investigation |
 | `hard-work` | Difficult implementation or weak-oracle problem solving |
 | `security-review` | Adversarial security verdict |
 | `merge-review` | Final merge-readiness verdict |
@@ -61,31 +61,22 @@ unavailable result and fails closed. There is no generic model fallback or
 in-dispatch model substitution, and a failed selected lane is not an automatic
 rerun.
 
-Use the resolver's concise classification/acceptance command before dispatch:
-
-```text
-resolve-roles.py --classify SHAPE [--operator-agent AGENT]
-                 [--producer-agent AGENT] [--actual-model MODEL]
-                 [--usage-file PATH] [--json]
-```
-
-Classification records the requested/chosen agent, task shape, capability,
-provider/model, effort, family, producer-family check, quota source/trail, and
-fallback status. After the unit runs, accept it only against observed runtime
-route metadata: the receipt must expose the selected provider/model, effort,
-family, trail, fallback status, and observed-route acceptance. A worker label or
-requested name is not runtime evidence; a missing or mismatched observed route
-rejects the unit.
+Use the pre-dispatch and acceptance procedure in
+`core-rules/skills/herdr-foreman/SKILL.md`. A requested name or a model string
+alone cannot establish a completed response. Keep unavailable independent
+reviews open.
 
 ## Orchestrating multi-stage work
 
-- If your harness exposes a tool that spawns and coordinates subagents, prefer
-  orchestrating through it: **decompose → fan-out → adversarially verify →
-  synthesize**. If it does not, run the same stages yourself — the
-  decompose / verify / synthesize discipline holds regardless of harness.
-- Keep planning and synthesis on the orchestrator. It coordinates review and
-  acceptance; classified review units themselves route through the classifier and
-  return for the orchestrator's gate.
+Pass the effective goal, scope, latest amendment, evidence expected, and
+stop condition once. Point to the existing task and files. Share only
+relevant authorized context. A follow-up to continue inherits the original
+limits. An explanation request alone changes no policy. Keep the original
+voice where examples, taste or tradeoffs carry meaning.
+
+Use one coordinator when workers have independent scopes. Let the host manage
+its own team when supported. Keep dependent or shared-context work together.
+The orchestrator remains responsible for integration and acceptance.
 
 ## Which paradigm for parallel work
 
@@ -107,30 +98,11 @@ Untyped stages carry no declared family and so cannot be classified as
 mismatches at all; they are counted as inherited. Run the review after a fan-out;
 do not read hook silence as a pass.
 
-## What a delegated agent costs, and what actually reduces it
+## Context cost
 
-Measured 2026-08-03 on the Claude lane, one session, identical trivial prompts.
-
-A subagent's prompt is dominated by its tool schemas: ~16K tokens for a three-tool
-agent against ~95K for one inheriting the full set. Do not decompose that spread
-further — the per-agent instruction body varies too and is mixed into it.
-
-**Prefix caching makes trimming that a dead lever.** The second agent of a type reads
-~85–95% of its prefix from cache; three agents launched in one message showed the
-first writing the prefix and the other two hitting at 95%, so concurrent spawns do not
-stampede. A marginal fan-out agent costs ~13% of the first — ten agents cost ~2.2x one
-agent, not 10x. **Never restrict an agent's `tools:` frontmatter to save tokens**:
-caching already removes most of what that targets, a static allowlist makes an
-implementer fail when it needs a tool it was not given, and any such list would still
-have to retain `Agent`, since nested advisor consultation runs through it.
-
-**The real driver is agent-type diversity, not tool count.** Two agent types with
-*identical* tool sets still share no cache — the per-agent instruction body sits ahead
-of the schemas in the prefix — so every distinct type pays the full scaffold once per
-session. So **fan out N same-shape units on one agent type**. Routing already selects
-on unit shape, so same-shape units should land on one lane anyway; mix lanes when the
-units genuinely differ, not for variety. This is a scheduling preference with no
-correctness cost: it changes which agent runs a unit, never what that agent can do.
+Repeated similar tasks may reuse a cached prefix. Measure delivered context,
+cache use, retries and cost per accepted result on the current host. Give
+each worker only the tools and access its task needs.
 
 ## Fewer, longer-lived agents
 
@@ -148,9 +120,8 @@ agents re-reading context another agent already holds.
 - **Reuse does not suspend teardown.** Keep an agent warm only while more work
   for it is queued this turn; once none is, `TaskStop` it (or `hc kill` then
   `hc rm`) as § Flat Agent lifecycle requires.
-- **Route each agent by the Claude-family routing rule.** Opus high, Opus medium
-  for judgement fan-out, Haiku xhigh for mechanical units at or under 100K
-  context (`core-rules/references/model-routing.md`).
+- **For Claude-family assignments** apply the owner limits in
+  `core-rules/references/model-roster.md`.
 
 ## Routing to an executor node
 
@@ -173,13 +144,16 @@ agents re-reading context another agent already holds.
   (frozen spec, known repro, mechanical change) routes to an available executor
   node from any turn. Tiny edits, spec-writing-as-the-work, session-tool needs,
   and bright-line ops still stay on the orchestrator.
-- Trellis ships no custom executor-agent definitions. Deliberate direct Codex CLI
-  dispatch (`codex exec --json ...` from the orchestrator, which holds Bash) is
-  one supported executor route, not the only one; the classifier or explicit
-  operator selection determines the actual model and host. Generic Codex CLI
-  harness support is independent of any plugin. Inside a Workflow engine (no shell), dispatch a general-purpose
-  agent to run the executor mechanics rather than an agent-type alias for a
-  removed custom agent.
+- Trellis ships no custom executor-agent definitions. Cross-family CLI dispatch
+  via `hc run` must launch interactive TUI harnesses across all 5 CLIs (`pi`,
+  `codex`, `claude`, `opencode`, `agy`; see `core-rules/references/herdr-foreman.md`),
+  never print/batch subcommands inside `hc run`. Keep default sandbox and
+  permission protections unless unattended permission-skipping flags are
+  explicitly authorized (expanded flags, never shell aliases, in `hc run -- argv`).
+  Direct one-shot hook/eval helpers outside `hc run` (such as `code-reviewer.sh`)
+  remain allowed. Generic CLI harness support is independent of any plugin. Inside
+  a Workflow engine (no shell), dispatch a general-purpose agent to run the
+  executor mechanics rather than an agent-type alias for a removed custom agent.
 - Executor output always passes the orchestrator's review gate and observed-route
   acceptance.
 

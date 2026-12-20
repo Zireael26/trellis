@@ -7,7 +7,7 @@
     "Rules run in order. A rule fires when every `match` pattern matches (each may match a different line) and no `unless` pattern matches any line.",
     "A firing `warn` rule prints its message to stderr and evaluation continues. The first firing `deny` rule ends evaluation with its reason.",
     "`ignore_case` folds ASCII letters only. Bytes and characters outside ASCII are never letters, digits or space.",
-    "Matching is locale-independent: the bash guards run in the C locale on bytes, and a JavaScript engine must not use Unicode-aware matching (no u or v flag), so a decision is the same on every host. A non-ASCII character such as é, U+00A0 or U+2003 is never a letter, digit or space; a command split only by U+00A0 is not split, as bash and zsh do not split it either.",
+    "Matching is locale-independent: the bash guards run in the C locale on bytes, and a JavaScript engine must not use Unicode-aware matching (no u or v flag), so a decision is the same on every host. A non-ASCII character such as \u00e9, U+00A0 or U+2003 is never a letter, digit or space; a command split only by U+00A0 is not split, as bash and zsh do not split it either.",
     "`exempt` applies only for the listed engines and only to its own rule, before its patterns run. This exemption guards against accidental secret reads by agents; a deliberate same-user bypass, such as writing a script file and running it, is out of scope, as it is for every pattern guard. If any line matches a `refuse_if_line_matches` pattern, nothing is exempt. Otherwise each line is cut into simple commands at every `boundaries` character, and each simple command into blank-separated words. A simple command is exempt when its words, exactly as written, start with one of the `allowed_commands` word sequences, optionally after one `command_prefixes` word. Nothing is exempt unless every simple command on every line that has a word is exempt, nor if an exempt simple command has a word that starts with a `refuse_short_flags` flag, a word starting with - whose text after its first = holds a match of `identifier` after a character in `identifier_boundary` (or at its start), or such a match at the start of or inside the word right after a word starting with -- that has no =. Otherwise, in each simple command, every non-overlapping match of `identifier` that follows a character in `identifier_boundary` (or the start of the simple command) is replaced, left to right, by `replacement`. Everything else is kept as it was. The replacement must not match any of the rule's own `match` patterns, so exempting can only stop a rule from firing; an engine may therefore skip the exemption when the patterns do not all match the raw text.",
     "`input`: \"unquoted\" makes a rule read the command with every ' and \" character deleted (how bash reads a simple command, see gh-write-not-simple), then each %HH (two hex digits) made the character of that code when it is 1 to 127 and nothing otherwise, then split at every / with the empty and . pieces after the first dropped and joined with /; such a rule has no exemption and its first `match` pattern starts with (^|[^A-Za-z0-9_.-])[Gg][Hh], so an engine may give it an empty text when the command holds no g or G. `loose` lists patterns that must all match, besides `match` and `unless`, the loose text of the command, built in four steps. 1: split at every backslash; each piece after the first loses a leading newline, or else a leading x and 1-2 hex digits, u and 1-4, U and 1-8, or 1-3 octal digits, which become the character of that code when it is 1 to 127 and nothing otherwise; join the pieces; then decode each %HH as `input` \"unquoted\" does. 2: split at every {; each piece after the first whose previous piece ends in $ loses a leading # or !, then a run of letters, digits and _, then one of :- := :+ :? - = + ?; join the pieces. 3: delete every ', \", $ and }. 4: make each run of spaces, tabs and newlines one space, with none at either end. The loose text is one line, so the patterns read it whole. `or_multiline`: true lets the `match` patterns count as matched when the command has two or more non-empty lines. A rule with `loose` or `or_multiline` reads the raw text, without `input`, `ignore_case` or an exemption.",
     "With `read_only_compound`: true, an exemption stays an explicit allowlist of read-only commands (never a denylist): every simple command must match `allowed_commands` or the exact `hc --help` / `hc <subcommand> --help` form (2 or 3 words, no path or extra arguments). Quoted separators are ignored only on simple lines without substitutions or escaped quotes, and a literal filename suffix following a checked substitution stays data. Line refusals and any unlisted or refused segment cancel the entire exemption.",
@@ -19,7 +19,7 @@
     {
       "id": "rm-outside-cwd",
       "effect": "deny",
-      "reason": "Blocked destructive rm targeting absolute path, ~, $HOME, or .. — run manually if intentional.",
+      "reason": "Blocked destructive rm targeting absolute path, ~, $HOME, or .. \u2014 run manually if intentional.",
       "match": [
         "(^|[^A-Za-z0-9_])rm[ \t\n\u000b\f\r]+([^;&|<>]*[ \t\n\u000b\f\r])?['\"]?\\\\*((/|~|\\$HOME|\\$\\{HOME[}])[^ \t\n\u000b\f\r]*|(\\./)*\\.\\.(/[^ \t\n\u000b\f\r]*)?)([ \t\n\u000b\f\r]|$)"
       ]
@@ -27,7 +27,7 @@
     {
       "id": "git-force-push",
       "effect": "deny",
-      "reason": "Blocked force push — run manually if intentional.",
+      "reason": "Blocked force push \u2014 run manually if intentional.",
       "match": [
         "git[ \t\n\u000b\f\r]+(-C[ \t\n\u000b\f\r]+[^ \t\n\u000b\f\r]+[ \t\n\u000b\f\r]+)*push([ \t\n\u000b\f\r]+[^ \t\n\u000b\f\r;&|]+)*[ \t\n\u000b\f\r]+(--force(-with-lease)?(=[^ \t\n\u000b\f\r]+)?|-[a-zA-Z]*f[a-zA-Z]*|\\+[^ \t\n\u000b\f\r]+)([ \t\n\u000b\f\r]|$)"
       ]
@@ -35,7 +35,7 @@
     {
       "id": "git-reset-hard",
       "effect": "deny",
-      "reason": "Blocked git reset --hard without a target or on HEAD/HEAD~N/origin/* — run manually if intentional.",
+      "reason": "Blocked git reset --hard without a target or on HEAD/HEAD~N/origin/* \u2014 run manually if intentional.",
       "match": [
         "git[ \t\n\u000b\f\r]+reset[ \t\n\u000b\f\r]+--hard([ \t\n\u000b\f\r]+(HEAD(~[0-9]+)?|origin/[^ \t\n\u000b\f\r;&|]+)([ \t\n\u000b\f\r;&|]|$)|[ \t\n\u000b\f\r]*([;&|]|$))"
       ]
@@ -43,7 +43,7 @@
     {
       "id": "codex-sandboxless-max-effort",
       "effect": "deny",
-      "reason": "Blocked max/ultra effort on the sandboxless codex hatch — forbidden compound (docs/codex-routing.md §3); run at xhigh or restore the sandbox.",
+      "reason": "Blocked max/ultra effort on the sandboxless codex hatch \u2014 forbidden compound (docs/codex-routing.md \u00a73); run at xhigh or restore the sandbox.",
       "match": [
         "codex[ \t\n\u000b\f\r]([^|;&]*)?(--dangerously-bypass-approvals-and-sandbox|(-s|--sandbox)[ \t\n\u000b\f\r]*=?[ \t\n\u000b\f\r]*danger-full-access|sandbox_mode[ \t\n\u000b\f\r]*=[ \t\n\u000b\f\r]*danger-full-access)",
         "model_reasoning_effort[\"'= \t\n\u000b\f\r]*(max|ultra)"
@@ -52,7 +52,7 @@
     {
       "id": "sql-drop",
       "effect": "deny",
-      "reason": "Blocked destructive SQL DROP (TABLE/DATABASE) — run manually if intentional.",
+      "reason": "Blocked destructive SQL DROP (TABLE/DATABASE) \u2014 run manually if intentional.",
       "ignore_case": true,
       "match": [
         "DROP[ \t\n\u000b\f\r]+(TABLE|DATABASE)"
@@ -61,7 +61,7 @@
     {
       "id": "sql-truncate",
       "effect": "deny",
-      "reason": "Blocked destructive SQL TRUNCATE in a client invocation — run manually if intentional.",
+      "reason": "Blocked destructive SQL TRUNCATE in a client invocation \u2014 run manually if intentional.",
       "ignore_case": true,
       "match": [
         "((psql|mysql|sqlite3|duckdb|clickhouse)[ \t\n\u000b\f\r][^;&|]*(-c|--command|-e|--execute|--query|<<)|[^|][|][ \t\n\u000b\f\r]*([^ \t\n\u000b\f\r|;&]*/)?(psql|mysql|sqlite3|duckdb|clickhouse)([ \t\n\u000b\f\r]|$))",
@@ -71,7 +71,7 @@
     {
       "id": "sql-delete-without-where",
       "effect": "deny",
-      "reason": "Blocked DELETE FROM without WHERE — unbounded delete, run manually if intentional.",
+      "reason": "Blocked DELETE FROM without WHERE \u2014 unbounded delete, run manually if intentional.",
       "ignore_case": true,
       "match": [
         "DELETE[ \t\n\u000b\f\r]+FROM[ \t\n\u000b\f\r]+[\"`]?[a-zA-Z_][a-zA-Z0-9_.\"`]*"
@@ -94,7 +94,7 @@
     {
       "id": "exfil-pipe",
       "effect": "deny",
-      "reason": "Blocked piping sensitive file (.env or /secrets/) into network tool — prompt-injection exfil vector.",
+      "reason": "Blocked piping sensitive file (.env or /secrets/) into network tool \u2014 prompt-injection exfil vector.",
       "match": [
         "(cat|less|head|tail|more|source|grep|sed|awk|bat)[ \t\n\u000b\f\r]+([^|]*\\.env([^A-Za-z0-9/]|$)|(([^|]*[ /\"'`<@=])?secrets/([^ \t\n\u000b\f\r|;&]|$)))[^\n]*[|][ \t\n\u000b\f\r]*(curl|wget|nc|netcat|ncat|xargs|ssh|scp|rsync|base64|openssl|sh|bash)([ \t\n\u000b\f\r]|$)"
       ]
@@ -102,7 +102,7 @@
     {
       "id": "exfil-upload",
       "effect": "deny",
-      "reason": "Blocked curl/wget uploading sensitive file (.env or /secrets/) as body — prompt-injection exfil vector.",
+      "reason": "Blocked curl/wget uploading sensitive file (.env or /secrets/) as body \u2014 prompt-injection exfil vector.",
       "match": [
         "(curl|wget)[ \t\n\u000b\f\r][^;&|]*(--data|--data-raw|--data-binary|--data-urlencode|--data-ascii|--form|-[A-Za-z]*F([ \t\n\u000b\f\r=/]|@|$)|-[A-Za-z]*d([ \t\n\u000b\f\r=/]|@|$)|--post-file|--upload-file|-[A-Za-z]*T([ \t\n\u000b\f\r=/]|@|$))[ \t\n\u000b\f\r=]*@?([^ \t\n\u000b\f\r]*\\.env([^A-Za-z0-9/]|$)|(([^ \t\n\u000b\f\r]*[ /\"'`<@=])?secrets/([^ \t\n\u000b\f\r|;&]|$)))"
       ]
@@ -110,7 +110,7 @@
     {
       "id": "exfil-command-substitution",
       "effect": "deny",
-      "reason": "Blocked curl/wget with command-substituted sensitive file in body — prompt-injection exfil vector.",
+      "reason": "Blocked curl/wget with command-substituted sensitive file in body \u2014 prompt-injection exfil vector.",
       "match": [
         "(curl|wget)[ \t\n\u000b\f\r][^;&|]*([$]\\(|`)[ \t\n\u000b\f\r]*(cat|less|head|tail|more|grep|sed|awk|bat)[ \t\n\u000b\f\r]+[^)`]*((([^)`]*[ /\"'`<@=])?secrets/([^ \t\n\u000b\f\r|;&]|$))|\\.env)"
       ]
@@ -118,7 +118,7 @@
     {
       "id": "secrets-read",
       "effect": "deny",
-      "reason": "Blocked read under **/secrets/** — credentials must not be exposed to the agent.",
+      "reason": "Blocked read under **/secrets/** \u2014 credentials must not be exposed to the agent.",
       "match": [
         "(^|[ \t\n\u000b\f\r|;&(`])([^ \t\n\u000b\f\r|;&(`]*/)?(cat|less|head|tail|more|source|\\.|grep|sed|awk|bat)[ \t\n\u000b\f\r]+(([^|;&]*[ /\"'`<@=])?secrets/([^ \t\n\u000b\f\r|;&]|$))"
       ],
@@ -160,7 +160,7 @@
       "id": "reread-override-direct-write",
       "effect": "deny",
       "ignore_case": true,
-      "reason": "Blocked direct write to a reread override record — only `trellis reread override --session <id> --reason <why>` writes these, with a logged breadcrumb.",
+      "reason": "Blocked direct write to a reread override record \u2014 only `trellis reread override --session <id> --reason <why>` writes these, with a logged breadcrumb.",
       "match": [
         "state/reread-overrides",
         "(^|[^0-9])>|[0-9]>>?[|]?[ \t]*([^&/ \t>|]|&[^0-9-]|/([^d]|d([^e]|e([^v]|v([^/]|/([^n]|n([^u]|u([^l]|l([^l]|l[^ \t\n;&|)])))))))))|(^|[ \t\n\u000b\f\r|;&(`])(tee|cp|mv|ln|install|touch|dd|rsync|mkdir|chmod|truncate|perl|python[0-9]*|ruby|node|osascript)([ \t\n\u000b\f\r]|$)|sed[^|;&]*[ \t\n\u000b\f\r]-i"
@@ -170,7 +170,7 @@
       "id": "gate-verdict-direct-write",
       "effect": "deny",
       "ignore_case": true,
-      "reason": "Blocked a command that names the process-gate verdict store — only read-only tools (cat, head, tail, ls, stat, wc, jq, sha256sum, shasum, test, grep, cd, echo, printf) may name it; only the gate writes or removes verdicts, their execution logs and the reuse kill switch, and an operator changes them outside the agent.",
+      "reason": "Blocked a command that names the process-gate verdict store \u2014 only read-only tools (cat, head, tail, ls, stat, wc, jq, sha256sum, shasum, test, grep, cd, echo, printf) may name it; only the gate writes or removes verdicts, their execution logs and the reuse kill switch, and an operator changes them outside the agent.",
       "match": [
         "(^|[^A-Za-z0-9_.-])gate-verdicts([^A-Za-z0-9_.-]|$)"
       ],
@@ -221,7 +221,7 @@
       "id": "gate-verdict-ancestor-write",
       "effect": "deny",
       "ignore_case": true,
-      "reason": "Blocked a command that names the Trellis home, its state directory or a path under it, which holds the process-gate verdict store — only read-only tools may name them; an operator moves, removes or replaces them outside the agent.",
+      "reason": "Blocked a command that names the Trellis home, its state directory or a path under it, which holds the process-gate verdict store \u2014 only read-only tools may name them; an operator moves, removes or replaces them outside the agent.",
       "match": [
         "(((^|[ \t\"'=/])\\.trellis|\\$\\{?TRELLIS_HOME[}]?)(/+\\.)*/*([\"' \t\n\u000b\f\r;&|)<>]|$)|((^|[ \t\"'=/])\\.trellis|\\$\\{?TRELLIS_HOME[}]?)(/+\\.)*/+state(/|[\"' \t\n\u000b\f\r;&|)<>]|$)|((^|[ \t\"'=/])\\.trellis|\\$\\{?TRELLIS_HOME[}]?)/([^ \t\n\u000b\f\r;&|\"'<>]*/)?\\.\\.([/\"' \t\n\u000b\f\r;&|)<>]|$)|(^|[ \t;&|(])cd[ \t]+[\"']?[^ \t;&|\"']*((^|[ \t\"'=/])\\.trellis|\\$\\{?TRELLIS_HOME[}]?)[^ \t;&|\"']*[\"']?[ \t]*(&&|;)[^\n]*[ \t\"'=](\\./)*(\\.\\./)*(state|\\.\\.)(/|[\"' \t\n\u000b\f\r;&|)<>]|$))"
       ],
@@ -288,7 +288,7 @@
     {
       "id": "gh-write-not-simple",
       "effect": "deny",
-      "reason": "Blocked a gh write (merge, comment, review, edit, close, reopen, ready, a gh api field, input or method flag, GraphQL, or xargs) that is not one plain command — write it on one line with no backslash, $ (except immediately before a closing quote), backquote, comment, here-document, glob or brace, or ; & | ( ) < >, and quote values only with whole '...' or \"...\" pairs, so the merge and owner-approval rules can read it.",
+      "reason": "Blocked a gh write (merge, comment, review, edit, close, reopen, ready, a gh api field, input or method flag, GraphQL, or xargs) that is not one plain command \u2014 write it on one line with no backslash, $ (except immediately before a closing quote), backquote, comment, here-document, glob or brace, or ; & | ( ) < >, and quote values only with whole '...' or \"...\" pairs, so the merge and owner-approval rules can read it.",
       "match": [
         "\\\\|[$`]|^([^'\";&|()<>#{}*?]|'[^']*'|\"[^\"]*\")*([;&|()<>#{}*?]|\\[)|^([^'\"]|'[^']*'|\"[^\"]*\")*('[^']*|\"[^\"]*)$"
       ],
@@ -301,7 +301,7 @@
     {
       "id": "gh-write-config",
       "effect": "deny",
-      "reason": "Blocked gh alias set, import or delete, gh config set, or a GH_EDITOR, GIT_EDITOR, EDITOR, VISUAL, GH_CONFIG_DIR, XDG_CONFIG_HOME, GH_HOST or GH_REPO assignment beside gh — each can turn a plain-looking gh command into a merge or an owner approval; change gh settings by hand.",
+      "reason": "Blocked gh alias set, import or delete, gh config set, or a GH_EDITOR, GIT_EDITOR, EDITOR, VISUAL, GH_CONFIG_DIR, XDG_CONFIG_HOME, GH_HOST or GH_REPO assignment beside gh \u2014 each can turn a plain-looking gh command into a merge or an owner approval; change gh settings by hand.",
       "match": [
         "[^ \t\n\u000b\f\r]"
       ],
@@ -313,7 +313,7 @@
     {
       "id": "gh-editor-body",
       "effect": "deny",
-      "reason": "Blocked a gh pr or gh issue comment, review or edit that takes its text from an editor (--editor or -e) — the text cannot be checked for owner approval lines; pass it inline with --body.",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit that takes its text from an editor (--editor or -e) \u2014 the text cannot be checked for owner approval lines; pass it inline with --body.",
       "match": [
         "[^ \t\n\u000b\f\r]"
       ],
@@ -326,7 +326,7 @@
     {
       "id": "gh-unknown-command",
       "effect": "deny",
-      "reason": "Blocked gh with a first word that is not a gh command — it may be an alias or an extension, which can merge or post approvals; use the gh command itself.",
+      "reason": "Blocked gh with a first word that is not a gh command \u2014 it may be an alias or an extension, which can merge or post approvals; use the gh command itself.",
       "match": [
         "[^ \t\n\u000b\f\r]"
       ],
@@ -337,7 +337,7 @@
     {
       "id": "gh-escaped-word",
       "effect": "deny",
-      "reason": "Blocked a gh command or write next to a $'...' string with a character escape (\\x, \\u, \\U, \\c or octal), which can spell gh or its subcommand — spell the command plainly.",
+      "reason": "Blocked a gh command or write next to a $'...' string with a character escape (\\x, \\u, \\U, \\c or octal), which can spell gh or its subcommand \u2014 spell the command plainly.",
       "match": [
         "[$]'([^']|\\\\')*(\\\\(x|u|U|c|[0-7])|$)|[$]\\\\$"
       ],
@@ -349,7 +349,7 @@
     {
       "id": "gh-brace-word",
       "effect": "deny",
-      "reason": "Blocked a gh command or write with an unquoted { * ? or [ — brace expansion and globs can spell gh, a subcommand or a flag the guard cannot read; write the words out, or quote them.",
+      "reason": "Blocked a gh command or write with an unquoted { * ? or [ \u2014 brace expansion and globs can spell gh, a subcommand or a flag the guard cannot read; write the words out, or quote them.",
       "match": [
         "^([^'\"{*?]|'[^']*'|\"[^\"]*\")*([{*?]|\\[)"
       ],
@@ -362,7 +362,7 @@
       "id": "gh-pr-merge",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked gh pr merge — agents merge only through `trellis merge <pr>`, which queues the PR for the laptop merge queue or runs the full gate (Spec 087 W15).",
+      "reason": "Blocked gh pr merge \u2014 agents merge only through `trellis merge <pr>`, which queues the PR for the laptop merge queue or runs the full gate (Spec 087 W15).",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+pr([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+merge([ \t\n\u000b\f\r]|[;&|)]|$)"
       ]
@@ -371,7 +371,7 @@
       "id": "gh-api-merge-endpoint",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked gh api on a pull-request merge, branch merge, git ref, commit status or check-run endpoint, whatever the method — agents merge only through `trellis merge <pr>`, and only the laptop merge check posts statuses; read a PR's state with gh pr view and statuses with commits/<sha>/statuses (Spec 087 W15).",
+      "reason": "Blocked gh api on a pull-request merge, branch merge, git ref, commit status or check-run endpoint, whatever the method \u2014 agents merge only through `trellis merge <pr>`, and only the laptop merge check posts statuses; read a PR's state with gh pr view and statuses with commits/<sha>/statuses (Spec 087 W15).",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
         "(pulls/[^/ \t]+/merge([^A-Za-z0-9_-]|$)|/merges([^A-Za-z0-9_-]|$)|/merge-upstream([^A-Za-z0-9_-]|$)|git/refs|statuses/|check-runs)"
@@ -381,7 +381,7 @@
       "id": "gh-api-graphql-mutation",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a GraphQL mutation through gh api — mutations can merge, move refs, post statuses or write comments; agents merge only through `trellis merge <pr>` and comment with gh pr comment (Spec 087 W15).",
+      "reason": "Blocked a GraphQL mutation through gh api \u2014 mutations can merge, move refs, post statuses or write comments; agents merge only through `trellis merge <pr>` and comment with gh pr comment (Spec 087 W15).",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
         "[ \t/]graphql([^A-Za-z0-9_]|$)",
@@ -392,7 +392,7 @@
       "id": "gh-api-graphql-opaque",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a GraphQL call whose query comes from a file, --input, a variable or a command substitution — its mutations cannot be checked; pass the query inline.",
+      "reason": "Blocked a GraphQL call whose query comes from a file, --input, a variable or a command substitution \u2014 its mutations cannot be checked; pass the query inline.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
         "[ \t/]graphql([^A-Za-z0-9_]|$)",
@@ -403,7 +403,7 @@
       "id": "gh-pr-owner-approval",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a gh pr or gh issue comment, review or edit carrying an owner approval — only the owner writes gate-config-approved: or owner-approved: lines.",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit carrying an owner approval \u2014 only the owner writes gate-config-approved: or owner-approved: lines.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(pr|issue)([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(comment|review|edit)([ \t\n\u000b\f\r]|[;&|)]|$)",
         "(gate-config-approved:|owner-approved:)"
@@ -413,7 +413,7 @@
       "id": "gh-comment-opaque-body",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a gh pr or gh issue comment, review or edit whose text comes from a file, a variable or a command substitution — it cannot be checked for owner approval lines; pass the text inline with --body, and leave out backquotes and $ unless the $ immediately precedes a closing quote.",
+      "reason": "Blocked a gh pr or gh issue comment, review or edit whose text comes from a file, a variable or a command substitution \u2014 it cannot be checked for owner approval lines; pass the text inline with --body, and leave out backquotes and $ unless the $ immediately precedes a closing quote.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(pr|issue)([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+(comment|review|edit)([ \t\n\u000b\f\r]|[;&|)]|$)",
         "((^|[ \t\n\u000b\f\r])(--body-file|-[A-Za-z]*F)|[$]|`)"
@@ -423,7 +423,7 @@
       "id": "gh-api-owner-approval",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a gh api comment or review write carrying an owner approval — only the owner writes gate-config-approved: or owner-approved: lines.",
+      "reason": "Blocked a gh api comment or review write carrying an owner approval \u2014 only the owner writes gate-config-approved: or owner-approved: lines.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
         "(issues/[^/ \t]+/comments|issues/comments|pulls/[^/ \t]+/(reviews|comments)|pulls/comments)",
@@ -435,7 +435,7 @@
       "id": "gh-api-comment-opaque",
       "effect": "deny",
       "input": "unquoted",
-      "reason": "Blocked a gh api comment or review write whose body comes from a file, --input, a variable or a command substitution — it cannot be checked for owner approval lines; pass the body inline with -f and leave out backquotes and $ unless the $ immediately precedes a closing quote.",
+      "reason": "Blocked a gh api comment or review write whose body comes from a file, --input, a variable or a command substitution \u2014 it cannot be checked for owner approval lines; pass the body inline with -f and leave out backquotes and $ unless the $ immediately precedes a closing quote.",
       "match": [
         "(^|[^A-Za-z0-9_.-])[Gg][Hh]([ \t\n\u000b\f\r]+-[^ \t\n\u000b\f\r]*([ \t\n\u000b\f\r]+[^- \t\n\u000b\f\r][^ \t\n\u000b\f\r]*)?)*[ \t\n\u000b\f\r]+api([^A-Za-z0-9_-]|$)",
         "(issues/[^/ \t]+/comments|issues/comments|pulls/[^/ \t]+/(reviews|comments)|pulls/comments)",
@@ -446,7 +446,7 @@
     {
       "id": "git-clean-force",
       "effect": "deny",
-      "reason": "Blocked git clean with force — it deletes untracked files, including another session's in a shared worktree. Run manually if intentional; dry runs (git clean -n) stay allowed.",
+      "reason": "Blocked git clean with force \u2014 it deletes untracked files, including another session's in a shared worktree. Run manually if intentional; dry runs (git clean -n) stay allowed.",
       "match": [
         "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(clean)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?(--f(o(r(c(e)?)?)?)?|-[a-zA-Z]*f[a-zA-Z]*)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
       ]
@@ -454,7 +454,7 @@
     {
       "id": "git-checkout-dot",
       "effect": "deny",
-      "reason": "Blocked git checkout of the whole tree (., ./, :/ or :(top)) — it discards every uncommitted change, including another session's in a shared worktree. Run manually if intentional.",
+      "reason": "Blocked git checkout of the whole tree (., ./, :/ or :(top)) \u2014 it discards every uncommitted change, including another session's in a shared worktree. Run manually if intentional.",
       "match": [
         "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(checkout)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
       ]
@@ -462,7 +462,7 @@
     {
       "id": "git-restore-worktree-dot",
       "effect": "deny",
-      "reason": "Blocked git restore --worktree or --source of the whole tree (., ./, :/ or :(top)), before or after the path — it discards every uncommitted change, including another session's in a shared worktree, even beside --staged. Run manually if intentional.",
+      "reason": "Blocked git restore --worktree or --source of the whole tree (., ./, :/ or :(top)), before or after the path \u2014 it discards every uncommitted change, including another session's in a shared worktree, even beside --staged. Run manually if intentional.",
       "match": [
         "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(restore)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+([\"']?(--w(o(r(k(t(r(e(e)?)?)?)?)?)?)?|--so(u(r(c(e)?)?)?)?(=([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|-[a-zA-Z]*[Ws][a-zA-Z]*)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)|[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?(--w(o(r(k(t(r(e(e)?)?)?)?)?)?)?|--so(u(r(c(e)?)?)?)?(=([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|-[a-zA-Z]*[Ws][a-zA-Z]*)[\"']?)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
       ]
@@ -470,7 +470,7 @@
     {
       "id": "git-restore-dot",
       "effect": "deny",
-      "reason": "Blocked git restore of the whole worktree (., ./, :/ or :(top)) — without --staged it discards every uncommitted change, including another session's in a shared worktree. git restore --staged . stays allowed; run manually if intentional.",
+      "reason": "Blocked git restore of the whole worktree (., ./, :/ or :(top)) \u2014 without --staged it discards every uncommitted change, including another session's in a shared worktree. git restore --staged . stays allowed; run manually if intentional.",
       "match": [
         "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(restore)[\"']?([ \t\n\u000b\f\r]+([^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"[^-\"\n][^\"\n]*\"(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|'[^-'\n][^'\n]*'(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"\"|''|-|-[a-zA-RT-Z]+|--|--[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--s|--s[^t\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--st[^a\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--sta[^g\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stag[^e\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stage[^d\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--staged[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"-\"|'-'|\"-[a-zA-RT-Z]+\"|'-[a-zA-RT-Z]+'|\"--\"|\"--[^s\"\n][^\"\n]*\"|\"--s\"|\"--s[^t\"\n][^\"\n]*\"|\"--st[^a\"\n][^\"\n]*\"|\"--sta[^g\"\n][^\"\n]*\"|\"--stag[^e\"\n][^\"\n]*\"|\"--stage[^d\"\n][^\"\n]*\"|\"--staged[^\"\n][^\"\n]*\"|'--'|'--[^s'\n][^'\n]*'|'--s'|'--s[^t'\n][^'\n]*'|'--st[^a'\n][^'\n]*'|'--sta[^g'\n][^'\n]*'|'--stag[^e'\n][^'\n]*'|'--stage[^d'\n][^'\n]*'|'--staged[^'\n][^'\n]*'))*[ \t\n\u000b\f\r]+[\"']?([.](/+[.])*/*|:/+|:[(]top[)]/*)[\"']?([ \t\n\u000b\f\r]+([^-\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"[^-\"\n][^\"\n]*\"(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|'[^-'\n][^'\n]*'(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"\"|''|-|-[a-zA-RT-Z]+|--|--[^s\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--s|--s[^t\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--st[^a\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--sta[^g\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stag[^e\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--stage[^d\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|--staged[^\"' \t\n\u000b\f\r;&|](([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?|\"-\"|'-'|\"-[a-zA-RT-Z]+\"|'-[a-zA-RT-Z]+'|\"--\"|\"--[^s\"\n][^\"\n]*\"|\"--s\"|\"--s[^t\"\n][^\"\n]*\"|\"--st[^a\"\n][^\"\n]*\"|\"--sta[^g\"\n][^\"\n]*\"|\"--stag[^e\"\n][^\"\n]*\"|\"--stage[^d\"\n][^\"\n]*\"|\"--staged[^\"\n][^\"\n]*\"|'--'|'--[^s'\n][^'\n]*'|'--s'|'--s[^t'\n][^'\n]*'|'--st[^a'\n][^'\n]*'|'--sta[^g'\n][^'\n]*'|'--stag[^e'\n][^'\n]*'|'--stage[^d'\n][^'\n]*'|'--staged[^'\n][^'\n]*'))*[ \t\n\u000b\f\r]*([;&|)`}]|$)"
       ]
@@ -478,7 +478,7 @@
     {
       "id": "git-commit-amend",
       "effect": "deny",
-      "reason": "Blocked git commit --amend — it rewrites a commit another checkout or reviewer may already hold. Make a new commit; run manually if intentional.",
+      "reason": "Blocked git commit --amend \u2014 it rewrites a commit another checkout or reviewer may already hold. Make a new commit; run manually if intentional.",
       "match": [
         "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(commit)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?--am(e(n(d)?)?)?[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
       ]
@@ -486,7 +486,7 @@
     {
       "id": "git-hook-bypass",
       "effect": "deny",
-      "reason": "Blocked a Git hook bypass (--no-verify, -n on git commit, or -c core.hooksPath= on a hook-running command) — hooks are the gate; fix what they report instead.",
+      "reason": "Blocked a Git hook bypass (--no-verify, -n on git commit, or -c core.hooksPath= on a hook-running command) \u2014 hooks are the gate; fix what they report instead.",
       "match": [
         "((^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(commit[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?(--no-veri(f(y)?)?|-[apsveqoiz]*n[apsveqoiz]*([mFCct]([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')*)?)|(push|merge|rebase|am|pull|cherry-pick|revert)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*[ \t\n\u000b\f\r]+[\"']?--no-ver(i(f(y)?)?)?)[\"']?([ \t\n\u000b\f\r;&|)`}]|$))|((^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(-c|--config-env)[\"']?([ \t\n\u000b\f\r]+|=)[\"']?[cC][oO][rR][eE][.][hH][oO][oO][kK][sS][pP][aA][tT][hH]=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(commit|push|merge|rebase|am|pull|cherry-pick|revert)[\"']?([ \t\n\u000b\f\r;&|)`}]|$))"
       ]
@@ -505,6 +505,14 @@
       "message": "block-destructive: git stash with untracked files moves them out of the worktree. In a shared or live worktree that takes another session's new files; prefer a commit on your own branch.",
       "match": [
         "(^|[ \t\n\u000b\f\r;&|(`{])([^ \t\n\u000b\f\r;&|(`{]*/)?[\"']?git[\"']?([ \t\n\u000b\f\r]+([\"']?(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)[\"']?[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+|[\"']?--[a-z][a-z-]*=(([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)?[\"']?|[\"']?(-[a-zA-Z]+|--[a-z][a-z-]*)[\"']?))*[ \t\n\u000b\f\r]+[\"']?(stash)[\"']?(([ \t\n\u000b\f\r]+[\"']?(push|save)[\"']?([ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*)|([ \t\n\u000b\f\r]+[\"']?-([^\"' \t\n\u000b\f\r;&|]|\"[^\"\n]*\"|'[^'\n]*')+)*)[ \t\n\u000b\f\r]+[\"']?(--include-untracked|--all|-[a-zA-Z]*[ua][a-zA-Z]*)[\"']?([ \t\n\u000b\f\r;&|)`}]|$)"
+      ]
+    },
+    {
+      "id": "hc-run-noninteractive-agent",
+      "effect": "deny",
+      "reason": "Blocked non-interactive agent print/batch mode inside hc run \u2014 launch interactive TUI harnesses (pi, codex, claude, opencode, agy) so workers stay watchable and steerable in Herdr (core-rules/references/herdr-foreman.md). Keep default sandbox/permission protections unless explicitly authorized. Direct one-shot hooks/evals outside hc run remain allowed.",
+      "match": [
+        "^(([^\"'#\n]|[^\"'# \t\n\u000b\f\r;&|(`{]#+|\"([ \t\u000b\f\r!#$%&'()*+,./0-9:;<=>?@A-Z^_`a-z{|}~-]|\\[|\\\\[^\n])*\"#*|'[^'\n]*'#*)*[;&|(`{])?[ \t\n\u000b\f\r]*(([A-Za-z_][A-Za-z0-9_]*=(([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))?|(env|command|nohup|time|\"(env|command|nohup|time)\"|'(env|command|nohup|time)'))[ \t\n\u000b\f\r]+)*([^ \t\n\u000b\f\r;&|(`{\"'=]*/)?(hc|\"(hc)\"|'(hc)')[ \t\n\u000b\f\r]+(run|\"(run)\"|'(run)')([ \t\n\u000b\f\r]+((--name|--cwd|--on|--label|--parent|--timeout|\"(--name|--cwd|--on|--label|--parent|--timeout)\"|'(--name|--cwd|--on|--label|--parent|--timeout)')[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|)`}#]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(--json|--no-parent|--no-notify|--outlive-parent|--rm|--keep|--bg|-h|--help|\"(--json|--no-parent|--no-notify|--outlive-parent|--rm|--keep|--bg|-h|--help)\"|'(--json|--no-parent|--no-notify|--outlive-parent|--rm|--keep|--bg|-h|--help)')|--[a-z][a-z-]*=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|\"--[a-z][a-z-]*=[^\"\n]*\"|'--[a-z][a-z-]*=[^'\n]*'))*([ \t\n\u000b\f\r]+(--|\"(--)\"|'(--)'))?([ \t\n\u000b\f\r]+(([^ \t\n\u000b\f\r;&|(`{\"'=]*/)?(env|\"(env)\"|'(env)')([ \t\n\u000b\f\r]+((-u|-C|--unset|--chdir|\"(-u|-C|--unset|--chdir)\"|'(-u|-C|--unset|--chdir)')[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|)`}#]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(-[uC])([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(-i|-0|--ignore-environment|--null|--|\"(-i|-0|--ignore-environment|--null|--)\"|'(-i|-0|--ignore-environment|--null|--)')|--[a-z][a-z-]*=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|[A-Za-z_][A-Za-z0-9_]*=(([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))?|\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*\"|'[A-Za-z_][A-Za-z0-9_]*=[^'\n]*'))*|(command|nohup|time|\"(command|nohup|time)\"|'(command|nohup|time)')))*[ \t\n\u000b\f\r]+([^ \t\n\u000b\f\r;&|(`{\"'=]*/)?((pi|\"(pi)\"|'(pi)')([ \t\n\u000b\f\r]+((\"\"|\"-\"|\"[^-\"\n][^\"\n]*\"|\"-[^-\"\n][^\"\n]*\"|\"--[^\"\n]+\"|''|'-'|'[^-'\n][^'\n]*'|'-[^-'\n][^'\n]*'|'--[^'\n]+')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|--[^=\"' \t\n\u000b\f\r;&|)`}]+(=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))?|-[^- \t\n\u000b\f\r;&|)`}][^\"' \t\n\u000b\f\r;&|)`}]*((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|[^-\"'# \t\n\u000b\f\r;&|)`}][^\"' \t\n\u000b\f\r;&|)`}]*((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))*[ \t\n\u000b\f\r]+((-p|--print|\"(-p|--print)\"|'(-p|--print)')|(--mode|\"(--mode)\"|'(--mode)')[ \t\n\u000b\f\r]+(json|rpc|\"(json|rpc)\"|'(json|rpc)')|--mode=(json|rpc|\"(json|rpc)\"|'(json|rpc)')|\"--mode=(json|rpc)\"|'--mode=(json|rpc)')([ \t\n\u000b\f\r;&|)`}=]|$)|(codex|\"(codex)\"|'(codex)')([ \t\n\u000b\f\r]+((-c|--config|--enable|--disable|--remote|--remote-auth-token-env|--env|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-C|--cd|--add-dir|-a|--ask-for-approval|\"(-c|--config|--enable|--disable|--remote|--remote-auth-token-env|--env|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-C|--cd|--add-dir|-a|--ask-for-approval)\"|'(-c|--config|--enable|--disable|--remote|--remote-auth-token-env|--env|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-C|--cd|--add-dir|-a|--ask-for-approval)')[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|)`}#]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(-[cimpsCa])([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|--[a-zA-Z0-9][a-zA-Z0-9_-]*=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(--strict-config|--cloud|--oss|--approve-for-me|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--worktree|--search|--no-alt-screen|--no-daemon|--full-auto|--yolo|\"(--strict-config|--cloud|--oss|--approve-for-me|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--worktree|--search|--no-alt-screen|--no-daemon|--full-auto|--yolo)\"|'(--strict-config|--cloud|--oss|--approve-for-me|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--worktree|--search|--no-alt-screen|--no-daemon|--full-auto|--yolo)')))*[ \t\n\u000b\f\r]+(exec|e|review|\"(exec|e|review)\"|'(exec|e|review)')([ \t\n\u000b\f\r;&|)`}]|$)|(claude|\"(claude)\"|'(claude)')([ \t\n\u000b\f\r]+((\"\"|\"-\"|\"[^-\"\n][^\"\n]*\"|\"-[^-\"\n][^\"\n]*\"|\"--[^\"\n]+\"|''|'-'|'[^-'\n][^'\n]*'|'-[^-'\n][^'\n]*'|'--[^'\n]+')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|--[^=\"' \t\n\u000b\f\r;&|)`}]+(=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))?|-[^- \t\n\u000b\f\r;&|)`}][^\"' \t\n\u000b\f\r;&|)`}]*((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|[^-\"'# \t\n\u000b\f\r;&|)`}][^\"' \t\n\u000b\f\r;&|)`}]*((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))*[ \t\n\u000b\f\r]+(-p|--print|\"(-p|--print)\"|'(-p|--print)')([ \t\n\u000b\f\r;&|)`}=]|$)|(opencode|\"(opencode)\"|'(opencode)')([ \t\n\u000b\f\r]+((-s|--session|-p|--prompt|--server|--log-level|--completions|-m|--model|--agent|--port|--hostname|\"(-s|--session|-p|--prompt|--server|--log-level|--completions|-m|--model|--agent|--port|--hostname)\"|'(-s|--session|-p|--prompt|--server|--log-level|--completions|-m|--model|--agent|--port|--hostname)')[ \t\n\u000b\f\r]+([^\"' \t\n\u000b\f\r;&|)`}#]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(-[spm])([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|--[a-zA-Z0-9][a-zA-Z0-9_-]*=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*)|(--standalone|--auto|-c|--continue|--print-logs|--wizard|\"(--standalone|--auto|-c|--continue|--print-logs|--wizard)\"|'(--standalone|--auto|-c|--continue|--print-logs|--wizard)')))*[ \t\n\u000b\f\r]+(run|serve|web|\"(run|serve|web)\"|'(run|serve|web)')([ \t\n\u000b\f\r;&|)`}]|$)|(agy|\"(agy)\"|'(agy)')([ \t\n\u000b\f\r]+((\"\"|\"-\"|\"[^-\"\n][^\"\n]*\"|\"-[^-\"\n][^\"\n]*\"|\"--[^\"\n]+\"|''|'-'|'[^-'\n][^'\n]*'|'-[^-'\n][^'\n]*'|'--[^'\n]+')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|--[^=\"' \t\n\u000b\f\r;&|)`}]+(=([^\"' \t\n\u000b\f\r;&|)`}]+((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|(\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))?|-[^- \t\n\u000b\f\r;&|)`}][^\"' \t\n\u000b\f\r;&|)`}]*((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*|[^-\"'# \t\n\u000b\f\r;&|)`}][^\"' \t\n\u000b\f\r;&|)`}]*((\"[^\"\n]*\"|'[^'\n]*')([^\"' \t\n\u000b\f\r;&|)`}]+)?)*))*[ \t\n\u000b\f\r]+(-p|--print|--prompt|--hub|\"(-p|--print|--prompt|--hub)\"|'(-p|--print|--prompt|--hub)')([ \t\n\u000b\f\r;&|)`}=]|$))"
       ]
     }
   ]

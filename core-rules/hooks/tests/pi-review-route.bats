@@ -47,7 +47,29 @@ cat >/dev/null
   printf '\t%s' "\$@"
   printf '\n'
 } >> "$out"
-printf '{"findings":[]}\n'
+if [[ " \$* " != *" --mode json "* ]]; then
+  printf '{"status":"error","findings":[]}\n'
+  exit 0
+fi
+while [ "\$1" != "--model" ]; do shift || exit 1; done
+export PI_TEST_MODEL="\$2"
+EOF
+  cat >>"$dir/pi" <<'EOF'
+python3 -IB - <<'PY'
+import json, os
+who, model = os.environ["PI_TEST_MODEL"].split("/")
+model, effort = model.split(":")
+mode = os.getenv("PI_TEST_FAILURE")
+msg = {"role":"assistant","provider":who, "model":model, "thinkingLevel":effort, "stopReason":"stop",
+       "content":[{"type":"text","text":json.dumps({"findings":[]})}]}
+if mode in ("provider","model","thinkingLevel","providerThinkingLevel","stopReason"):
+    msg[mode] = "error"
+if mode == "blank": msg["content"] = []
+if mode == "status": msg["content"][0]["text"] = json.dumps({"status":"error","findings":[]})
+for row in [{"type":"session"}, {"type":"turn_end", "message":msg},
+            {"type":"agent_end", "willRetry":False}, {"type":"agent_settled","aborted":mode=="aborted"}]:
+    print(json.dumps(row))
+PY
 EOF
   chmod +x "$dir/pi"
   printf '%s' "$dir"
@@ -145,6 +167,7 @@ os.environ["TRELLIS_RESOLUTION_NONCE"] = nonce
 usage = {
     "reports": [
         {"provider": "anthropic", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
+        {"provider": "openai-codex", "limits": [{"id": "shared", "amount": {"remainingFraction": 0.9}}]},
         {"provider": "google-ai-ultra", "limits": [
             {"id": "shared", "amount": {"remainingFraction": 0.9}},
             {"id": "carbon", "scope": {"modelId": "gemini-4-carbon"}, "status": "exhausted"},
@@ -291,6 +314,8 @@ PY
 
   [ "$status" -eq 0 ]
   assert_valid_findings
+  [[ "$output" == '{"status":"completed","findings":[]}' ]] || false
+  [[ "$MODEL" = openai-codex/gpt-6.3-astra:high ]] || false
   grep -q RAN_PI "$MARKER"
   grep -qF "$MODEL" "$MARKER"
   grep -q -- '--no-session' "$MARKER"
@@ -306,6 +331,26 @@ PY
   rm -rf "$FAKE_HOME" "$STUB_DIR" "$CLAUDE_DIR"
   rm -f "$MARKER"
   teardown_tombstone
+}
+
+@test "pi-review: exit zero with a failed verdict or changed provider, model or effort degrades" {
+  local fake_home="$BATS_TEST_TMPDIR/home" marker="$BATS_TEST_TMPDIR/pi-ran" pi_dir mode
+  make_deciding_reviewer_state "$fake_home" >/dev/null
+  pi_dir="$(make_pi_stub "$marker")"
+  for mode in status stopReason aborted blank provider model thinkingLevel providerThinkingLevel; do
+    : >"$marker"
+    run env -u CODE_REVIEWER_CMD HOME="$fake_home" TRELLIS_HOME="$fake_home/.trellis" \
+      HC_SCOPE=fixture-scope HC_TERMINAL_ID=fixture-terminal PATH="$pi_dir:$PATH" \
+      PI_TEST_FAILURE="$mode" bash "$LIB" <<<"$REVIEW_INPUT"
+    grep -q RAN_PI "$marker"
+    [[ "${lines[${#lines[@]}-1]}" == '{"status":"degraded","findings":[]}' ]] || { echo "$mode $output"; false; }
+  done
+  rm -rf "$pi_dir"
+}
+
+@test "review: a reported failure cannot be normalized into completed findings" {
+  run bash -c 'source "$1"; normalize_findings "$2"' bash "$LIB" '{"status":"error","findings":[]}'
+  [ "$status" -ne 0 ]
 }
 
 assert_review_stays_outside_hc() {
@@ -566,6 +611,18 @@ PY
 @test "code-reviewer validator enforces the SC7 independence fixture set" {
   FAKE_HOME="$(mktemp -d "$BATS_TMPDIR/fakehome.XXXXXX")"
   POLICY="$(make_active_release_policy "$FAKE_HOME")"
+  # The historical SC7 counterexamples require additional families and a
+  # same-family fallback. Limit their extra seats to this private test policy.
+  python3 -IB - "$POLICY" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+policy = json.loads(path.read_bytes())
+for role, agents in (("implementer", ["ember", "haiku"]),
+                     ("reviewer", ["ultra-neon-medium"]),
+                     ("refuter", ["deepseek", "muse", "muse-2"])):
+    policy["roles"][role]["chain"].extend({"agent": a, "min_remaining": 0} for a in agents)
+path.write_text(json.dumps(policy))
+PY
   SC7_DIR="$FAKE_HOME/sc7"
   STATE="$FAKE_HOME/.trellis/state/roles-resolved.json"
   mkdir -p "$(dirname "$STATE")"

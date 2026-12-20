@@ -1161,8 +1161,14 @@ wait_ready() {
   done
 }
 
+# A signal fixture waits for eight fake shards that never exit on their
+# own. Ambient load can cap admission at one and deadlock that barrier.
+# Set load only for these simulated runners. The real gate and the
+# high-load admission test use their own inputs.
 start_wrapper() {
-  TRELLIS_LOCAL_GATE_DEADLINE=60 FAKE_MODE=signal python3 "$WRAPPER" > "$SANDBOX/background.out" 2>&1 &
+  printf '0\n' > "$SANDBOX/signal-load"
+  TRELLIS_LOAD_GUARD_TEST_LOADAVG="$SANDBOX/signal-load" \
+    TRELLIS_LOCAL_GATE_DEADLINE=60 FAKE_MODE=signal python3 "$WRAPPER" > "$SANDBOX/background.out" 2>&1 &
   SIGNAL_WRAPPER_PID=$!
   wait_ready "$SIGNAL_WRAPPER_PID" || { cat "$SANDBOX/background.out"; false; }
 }
@@ -1770,7 +1776,9 @@ PY
   for role in supervisor coordinator; do
     : > "$FAKE_INVOCATIONS"; : > "$FAKE_CHILD_PIDS"; : > "$SANDBOX/planner"
     rm -f "$SANDBOX/runner.pid"
-    FAKE_MODE=signal bash -c 'python3 "$1" & echo "$!" > "$2"; wait' \
+    printf '0\n' > "$SANDBOX/signal-load"
+    TRELLIS_LOAD_GUARD_TEST_LOADAVG="$SANDBOX/signal-load" \
+      FAKE_MODE=signal bash -c 'python3 "$1" & echo "$!" > "$2"; wait' \
       "$role" "$WRAPPER" "$SANDBOX/runner.pid" > "$SANDBOX/outer.out" 2>&1 &
     OUTER_PID=$!
     wait_ready "$OUTER_PID" || {

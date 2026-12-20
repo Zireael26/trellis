@@ -419,20 +419,30 @@ install_test_git_fence() {
     return 1
   fi
 
-  # Canonical paths make aliases of either checked-in helper ineligible as a
-  # delegate and freeze symlink targets before launchers are written.
-  real_python="$("$real_python" -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$real_python")" || return 1
-  real_git="$("$real_python" -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$real_git")" || return 1
-  real_mktemp="$("$real_python" -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$real_mktemp")" || return 1
-  static_git="$("$real_python" -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$static_git")" || return 1
-  static_mktemp="$("$real_python" -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$static_mktemp")" || return 1
-  # A pyenv-style python3 is a bash script: ~0.2 s per exec (every fenced Git
-  # call pays it several times over) and dead on a PATH without bash, which
-  # stripped-PATH hook tests construct. Pin the true binary behind the shim.
-  real_python_exe="$("$real_python" -I -c 'import sys; print(sys.executable)' 2>/dev/null)" || real_python_exe=""
-  if [ -n "$real_python_exe" ]; then
-    real_python_exe="$("$real_python" -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$real_python_exe" 2>/dev/null)" || real_python_exe=""
-  fi
+  # Freeze all delegates and helper aliases together, including the true
+  # interpreter behind a shim. Capture status before parsing (Bash 3.2).
+  local resolved path
+  local -a paths=()
+  resolved="$("$real_python" -I -c '
+import os, sys
+for path in [*sys.argv[1:], sys.executable]:
+    if not path or "\n" in path:
+        sys.exit("run-tests: invalid fence path")
+    canonical = os.path.realpath(path)
+    if "\n" in canonical:
+        sys.exit("run-tests: newline in resolved fence path")
+    print(canonical)
+' "$real_python" "$real_git" "$real_mktemp" "$static_git" "$static_mktemp")" || return 1
+  while IFS= read -r path; do
+    case "$path" in /*) paths+=( "$path" ) ;; *) return 1 ;; esac
+  done <<< "$resolved"
+  [ "${#paths[@]}" -eq 6 ] || return 1
+  real_python="${paths[0]}"
+  real_git="${paths[1]}"
+  real_mktemp="${paths[2]}"
+  static_git="${paths[3]}"
+  static_mktemp="${paths[4]}"
+  real_python_exe="${paths[5]}"
   if [ -n "$real_python_exe" ] && [ -f "$real_python_exe" ] && [ -x "$real_python_exe" ]; then
     real_python="$real_python_exe"
   fi
@@ -659,6 +669,7 @@ build_stage_plan() {
         }
         {
           ordinal = FNR
+          is_cargo[ordinal] = ($0 ~ /^cargo /)
           if ($0 in table_weight) {
             weight_text[ordinal] = table_weight[$0]
             weight_value[ordinal] = table_weight[$0] + 0
@@ -689,17 +700,24 @@ build_stage_plan() {
           for (shard = 1; shard <= shard_count; shard++) {
             total[shard] = 0
           }
-          for (position = 1; position <= stage_count; position++) {
-            ordinal = order[position]
-            selected_shard = 1
-            for (candidate = 2; candidate <= shard_count; candidate++) {
-              # Strictly lower preserves the lower-numbered shard on ties.
-              if (total[candidate] < total[selected_shard]) {
-                selected_shard = candidate
+          # Share at most two cold Cargo builds, then backfill all shards
+          # from those loads. Both passes preserve the sorted LPT order.
+          cargo_shards = (shard_count < 2 ? shard_count : 2)
+          for (cargo_pass = 1; cargo_pass >= 0; cargo_pass--) {
+            limit = (cargo_pass ? cargo_shards : shard_count)
+            for (position = 1; position <= stage_count; position++) {
+              ordinal = order[position]
+              if (is_cargo[ordinal] != cargo_pass) continue
+              selected_shard = 1
+              for (candidate = 2; candidate <= limit; candidate++) {
+                # Strictly lower preserves the lower-numbered shard on ties.
+                if (total[candidate] < total[selected_shard]) {
+                  selected_shard = candidate
+                }
               }
+              assigned[ordinal] = selected_shard
+              total[selected_shard] += weight_value[ordinal]
             }
-            assigned[ordinal] = selected_shard
-            total[selected_shard] += weight_value[ordinal]
           }
 
           # Emit stage rows in registration order, not assignment order.
@@ -821,6 +839,10 @@ else
 fi
 
 if [ "$QUICK" -eq 0 ] && [ "$NATIVE_CARGO_ONLY" -eq 0 ]; then
+  run_core_hook_bats_jobs() (
+    unset HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_SOCKET
+    bats_jobs_file "$1"
+  )
   # HC_* must not reach the hook suites: code-reviewer.sh takes the rung-2a
   # (`pi`) branch inside an hc terminal, so every rung-2b assertion fails against
   # the operator's live roles-resolved.json when the gate is launched from the
@@ -831,8 +853,12 @@ if [ "$QUICK" -eq 0 ] && [ "$NATIVE_CARGO_ONLY" -eq 0 ]; then
   while IFS= read -r suite; do
     [ -n "$suite" ] || continue
     suite_selected "$suite" || continue
-    stage "bats $suite" env -u HC_SCOPE -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET \
-      bats "$suite"
+    if [ "$suite" = core-rules/hooks/tests/stop-verify-reuse.bats ]; then
+      stage "bats $suite" run_core_hook_bats_jobs "$suite"
+    else
+      stage "bats $suite" env -u HC_SCOPE -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET \
+        bats "$suite"
+    fi
   done <<< "$core_hook_suites"
 fi
 
@@ -905,9 +931,10 @@ if [ "$QUICK" -eq 0 ] && [ "$NATIVE_CARGO_ONLY" -eq 0 ]; then
     [ "$suite" = "posix-bootstrap-prologue" ] && continue
     suite_selected "scripts/tests/$suite.bats" || continue
     case "$suite" in
-      sync-hooks-settings-part*|doctor-part*|detach-project-part*|pi-attachment|release-store-part*|setup-runbooks|attach-project|disk-janitor-apply)
-        # These suites allocate all mutable fixtures per test. Keep the outer
-        # four-shard bound; Bats uses two internal semaphore slots per file.
+      sync-hooks-settings-part*|doctor-part*|detach-project-part*|pi-attachment|release-store-part*|setup-runbooks|attach-project|disk-janitor-apply|attach-fastpath|detach-native|owner-verify-batch|user-surface|post-checkout-fastpath-state|qualification-check|release-remove|show-config-batch|doctor-fix-part*|attach-postjob)
+        # Mutable fixtures are private to a test or leased at a fixed path.
+        # Keep the outer four-shard bound; Bats uses two internal semaphore
+        # slots per file.
         # Disabling cross-file parallelism avoids a GNU parallel dependency.
         # bats_jobs_file reruns a file serially after the bats-core wait race (scripts/lib/bats-jobs.sh).
         stage "bats scripts/tests/$suite.bats" bats_jobs_file "scripts/tests/$suite.bats"

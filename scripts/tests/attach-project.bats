@@ -3,6 +3,7 @@
 REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 ATTACH="$REPO_ROOT/scripts/attach-project.sh"
 FIXTURES="$REPO_ROOT/scripts/tests/fixtures/local-fleets"
+load helpers/release-fixture
 
 sha256_file() {
   local output
@@ -390,25 +391,52 @@ make_separate_gitdir_project() {
   PROJECT_COMMON="$(canonical_dir "$PROJECT_COMMON")"
 }
 
-setup() {
-  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/attach-project.XXXXXX")"
-  SANDBOX="$(canonical_dir "$SANDBOX")"
+fixture_environment() {
   export HOME="$SANDBOX/fixture user home"
   export TRELLIS_HOME="$SANDBOX/home"
-  mkdir -p "$HOME" "$TRELLIS_HOME"
-  export HOME="$(canonical_dir "$HOME")"
-  export TRELLIS_HOME="$(canonical_dir "$TRELLIS_HOME")"
-  # No detached post-attach job may outlive a test: its release verify scratch
-  # races the scratch assertions and teardown. attach-postjob.bats covers it.
   export TRELLIS_ATTACH_POSTJOB=off
+}
+
+setup_file() (
+  SANDBOX="$(canonical_dir "$BATS_FILE_TMPDIR")/proto"
+  fixture_environment
+  mkdir -p "$HOME" "$TRELLIS_HOME"
   bootstrap_release_admin
   make_release 1.2.3
   make_project
+  # The remote changes on relocation and the stamps bind the original inodes.
+  fixture_clone_remove_partial "$TRELLIS_HOME/releases/.exec"
+  rm -rf "$TRELLIS_HOME/state/release-stamps" "$TRELLIS_HOME/state/exec-stamps"
+)
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  fixture_clone_remove_partial "$BATS_FILE_TMPDIR/proto"
+}
+
+setup() {
+  SANDBOX=""
+  local base bootstrap config
+  base="$(canonical_dir "$BATS_TEST_TMPDIR")" || return 1
+  SANDBOX="$base/machine"
+  fixture_clone "$BATS_FILE_TMPDIR/proto" "$SANDBOX" || return 1
+  export HOME="$SANDBOX/fixture user home"
+  export TRELLIS_HOME="$SANDBOX/home"
+  export TRELLIS_ATTACH_POSTJOB=off
+  bootstrap="$SANDBOX/bootstrap release source home"
+  config="$TRELLIS_HOME/config.json"
+  jq --arg source "$bootstrap" --arg root "$SANDBOX" \
+    '.source_root = $source | .fleets.personal.discovery_roots = [$root]' "$config" > "$config.next"
+  mv "$config.next" "$config"
+  chmod 600 "$config"
+  release_fixture_rewrite_release_remote "$TRELLIS_HOME/releases/0.0.0" "$bootstrap"
+  release_fixture_rewrite_release_remote "$TRELLIS_HOME/releases/1.2.3" "$SANDBOX/release-source"
+  PROJECT="$SANDBOX/project with spaces"
 }
 
 teardown() {
-  chmod -R u+w "$SANDBOX" 2>/dev/null || true
-  rm -rf "$SANDBOX"
+  [ -n "${SANDBOX:-}" ] || return 0
+  fixture_clone_remove_partial "$SANDBOX"
 }
 
 run_attach() {

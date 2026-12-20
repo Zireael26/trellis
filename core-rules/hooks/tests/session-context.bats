@@ -378,3 +378,39 @@ write_session_status() {
   hookspath_ctx "$HOOK"
   [[ "$ctx" == *'Trellis attachment checks are stale'*'`trellis doctor --fix`'* ]] || { echo "stale: $ctx"; false; }
 }
+
+@test "startup and resume keep the latest decision ahead of long history on both hosts" {
+  local log hook ctx i
+  log="$(ctx_log_path "$PROJECT_DIR")"
+  mkdir -p "${log%/*}"
+  printf '%1500s' '' | tr ' ' x > "$log"
+  for i in $(seq 1 12); do
+    printf -- '- 2026-12-18T10:00:%02dZ [scope] prior decision %02d %150s\n' "$i" "$i" ''
+  done > "$PROJECT_DIR/decisions-log.md"
+  printf -- '- 2026-12-18T11:00:00Z [scope] Local test only. Release withheld.\n' >> "$PROJECT_DIR/decisions-log.md"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    for source in startup resume; do
+      ctx="$(extract_ctx "$(printf '{"source":"%s"}' "$source" | bash "$hook")")"
+      [[ "$ctx" == *'Local test only. Release withheld.'* ]] || { echo "$ctx"; return 1; }
+      [[ "$ctx" == *'task-context v1:'* ]] || return 1
+      [[ "$ctx" != *'Last 5 commits:'* ]] || return 1
+      [[ "$ctx" == *'Branch:'* ]] || return 1
+    done
+  done
+}
+
+@test "an oversize decision stays whole on disk instead of becoming a partial instruction" {
+  printf -- '- 2026-12-18T00:00:00Z [scope] Permit release %04000d only after approval.\n' 0 > "$PROJECT_DIR/decisions-log.md"
+  local ctx
+  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
+  [[ "$ctx" != *"Permit release"* && "$ctx" == *"Read decisions-log.md"* ]] || return 1
+  [[ "$ctx" == *"task-context v1:"* ]] || return 1
+}
+
+@test "a symlink cannot supply decision text outside the project" {
+  printf -- '- 2026-12-18T00:00:00Z [scope] External decision.\n' > "$BATS_TEST_TMPDIR/external"
+  ln -s "$BATS_TEST_TMPDIR/external" "$PROJECT_DIR/decisions-log.md"
+  local ctx
+  ctx="$(extract_ctx "$(run_hook "$CODEX_HOOK")")"
+  [[ "$ctx" != *"External decision"* && "$ctx" == *"task-context v1:"* ]] || return 1
+}

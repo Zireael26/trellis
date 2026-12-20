@@ -5,13 +5,23 @@
 
 load helpers
 load t28-submodule-fixture
+load ../../../scripts/tests/helpers/fixture-clone
+
+setup_file() (
+  export HOME="$BATS_FILE_TMPDIR/home" TRELLIS_HOME="$BATS_FILE_TMPDIR/trellis-home"
+  mkdir -p "$HOME"
+  setup_project_dir "$BATS_FILE_TMPDIR"
+  mv "$PROJECT_DIR" "$BATS_FILE_TMPDIR/proto"
+)
 
 setup() {
+  PROJECT_DIR=""
   # Never read or write the operator's ~/.trellis or HOME.
   export HOME="$BATS_TEST_TMPDIR/home"
   export TRELLIS_HOME="$BATS_TEST_TMPDIR/trellis-home"
   mkdir -p "$HOME"
-  setup_project_dir "$BATS_TEST_TMPDIR"
+  PROJECT_DIR="$BATS_TEST_TMPDIR/project"
+  fixture_clone "$BATS_FILE_TMPDIR/proto" "$PROJECT_DIR"
   PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd -P)"
   export CLAUDE_PROJECT_DIR="$PROJECT_DIR"
   export TRELLIS_ROOT="$(cd "$HOOKS_DIR/../.." && pwd -P)"

@@ -4,8 +4,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("weights", Path(__file__).resolve().parents[1] / "refresh-stage-weights.py")
 WEIGHTS = importlib.util.module_from_spec(SPEC)
@@ -81,6 +84,37 @@ class WeightTests(unittest.TestCase):
                 self.baseline.write_bytes(content)
                 with self.assertRaises(ValueError):
                     self.refresh()
+
+    def run_cli(self, *extra):
+        argv = ["refresh-stage-weights.py", "--weights", str(self.table),
+                "--baseline", str(self.baseline), "--state-dir", str(self.state), *extra]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            return WEIGHTS.main()
+
+    def test_live_inventory_adds_measured_and_default_stages_and_prunes_retired(self):
+        self.table.write_text("stage\tseconds\nb\t7\nretired\t9\n")
+        self.keep(1, 13)
+        with mock.patch.object(subprocess, "check_output", return_value="new stage\nb\na\n") as listing:
+            self.assertEqual(self.run_cli(), 0)
+        listing.assert_called_once_with(
+            ["bash", "scripts/run-tests.sh", "--scope=local", "--native-stages=always", "--list"],
+            cwd=WEIGHTS.ROOT, encoding="utf-8")
+        self.assertEqual(self.table.read_text(), "stage\tseconds\na\t56\nb\t7\nnew stage\t30\n")
+
+    def test_failed_or_invalid_inventory_leaves_weights_untouched(self):
+        before = self.table.read_bytes()
+        with mock.patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "bash")):
+            self.assertEqual(self.run_cli(), 1)
+        self.assertEqual(self.table.read_bytes(), before)
+        path = self.root / "inventory"
+        for content in ("", "a\n\nb\n", "a\na\n", "a\t1\n"):
+            with self.subTest(content=content):
+                path.write_text(content)
+                self.assertEqual(self.run_cli("--inventory", str(path)), 1)
+                self.assertEqual(self.table.read_bytes(), before)
+        path.write_text("b\n")
+        self.assertEqual(self.run_cli("--inventory", str(path)), 0)
+        self.assertEqual(self.table.read_text(), "stage\tseconds\nb\t7\n")
 
 
 if __name__ == "__main__":

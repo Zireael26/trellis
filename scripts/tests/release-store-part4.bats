@@ -2,14 +2,28 @@
 # Bulk selection and registry availability.
 # Verbatim tests from release-store-original.txt (a2a8746e4).
 load release-store-common
+load helpers/release-fixture
+
+setup_file() {
+  # Bootstrap 0.0.0 once per file; every case gets its own physical copy.
+  RELEASE_STORE_PROTOTYPE="$(cd "$BATS_FILE_TMPDIR" && pwd -P)/release-store-prototype"
+  export RELEASE_STORE_PROTOTYPE
+  release_store_prototype_build "$RELEASE_STORE_PROTOTYPE"
+}
+
+teardown_file() {
+  [ -d "${RELEASE_STORE_PROTOTYPE:-}" ] || return 0
+  find "$RELEASE_STORE_PROTOTYPE" -type d -exec chmod u+w {} + 2>/dev/null || true
+  rm -rf "$RELEASE_STORE_PROTOTYPE"
+}
 
 setup() {
-  # Match the original per-case bootstrap; only part1 needs historical releases.
+  # Match the original per-case machine; only part1 needs historical releases.
   export TRELLIS_ATTACH_POSTJOB=off
   GROUP_PLAN_CASE_LOCK_HELD=false
   SANDBOX="$(mktemp -d)"
   SANDBOX="$(cd "$SANDBOX" && pwd -P)"
-  initialize_release_store_machine || return 1
+  initialize_release_store_machine_from_prototype "$RELEASE_STORE_PROTOTYPE" || return 1
   RELEASE_PROCESS_PID_A=""
   RELEASE_PROCESS_PID_B=""
   RELEASE_PROCESS_STATUS=""

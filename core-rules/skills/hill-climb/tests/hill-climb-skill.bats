@@ -98,17 +98,46 @@ run_validator() {
   [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
-@test "core-rules/AGENTS.md is untouched by the hill-climb skill" {
-  agents="$REPO_ROOT/core-rules/AGENTS.md"
-  [ -f "$agents" ]
-  run grep -ci 'hill-climb' "$agents"
-  [ "$output" = 0 ]
+# SC-6 keeps the skill out of always-on instructions. Once the skill has
+# shipped, an unrelated reduction is legitimate. The governance suite checks
+# the root size ledger separately. Reject growth and same-size substitutions.
+check_parent_root() {
+  local root="$1" previous="$2" result
+  [ -s "$root" ] || return 1
+  if grep -Eiq 'hill[ _-]*climb|(^|[^[:alnum:]])HC-[0-9]+' "$root"; then
+    return 1
+  else
+    result=$?
+    [ "$result" -eq 1 ] || return 1
+  fi
+  [ -n "$previous" ] || return 0
+  cmp -s "$previous" "$root" || [ "$(wc -c < "$root")" -lt "$(wc -c < "$previous")" ]
+}
+
+@test "hill-climb stays out of the parent root and adds zero bytes" {
+  local agents="$REPO_ROOT/core-rules/AGENTS.md" previous="" base
   if git -C "$REPO_ROOT" rev-parse --verify --quiet origin/main >/dev/null; then
     base="$(git -C "$REPO_ROOT" merge-base HEAD origin/main)"
-    run git -C "$REPO_ROOT" diff --stat "$base" -- core-rules/AGENTS.md
-    [ "$status" -eq 0 ]
-    [ -z "$output" ] || { echo "$output"; false; }
+    previous="$SANDBOX/prior-root"
+    git -C "$REPO_ROOT" show "$base:core-rules/AGENTS.md" > "$previous"
+    if ! git -C "$REPO_ROOT" cat-file -e "$base:core-rules/skills/hill-climb/SKILL.md"; then
+      cmp "$previous" "$agents"
+    fi
   fi
+  check_parent_root "$agents" "$previous"
+}
+
+@test "hill-climb root guard distinguishes unrelated pruning from skill instructions and growth" {
+  local old="$SANDBOX/original" new="$SANDBOX/candidate" bad
+  printf '%s\n' 'A long unrelated reporting reminder.' >"$old"
+  check_parent_root "$old" "$old"
+  printf '%s\n' 'Report the outcome.' >"$new"
+  check_parent_root "$new" "$old"
+  for bad in 'Run hill-climb.' 'Hill climbing' 'Start HC-0.' 'A long unrelated reporting reminder!' 'A longer unrelated reporting reminder.'; do
+    printf '%s\n' "$bad" >"$new"
+    run check_parent_root "$new" "$old"
+    [ "$status" -ne 0 ]
+  done
 }
 
 # --- validate-pr.sh ---------------------------------------------------------

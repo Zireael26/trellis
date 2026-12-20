@@ -10,16 +10,18 @@ group_plan_build_release_repo() {
   local version="$1" repo="$2" ref="v$1" file
   [ "$version" != 1.3.10 ] || ref=HEAD
   mkdir -p "$repo" || return 1
-  git -C "$REPO_ROOT" archive "$ref" core-rules scripts | tar -x -C "$repo" || return 1
-  # Prune heavy test/eval/native subtrees that group-plan attachment/adoption
-  # never touches, cutting 5-tag archive + verify hashing from ~70m to seconds.
-  rm -rf "${repo:?}/core-rules/evals" "${repo:?}/core-rules/native" \
-    "${repo:?}/core-rules/usage-federation" "${repo:?}/scripts/tests" \
-    "${repo:?}/scripts/qualification" "${repo:?}/core-rules/hooks/tests" \
-    "${repo:?}/core-rules/codex/hooks/tests" "${repo:?}/core-rules/pi/tests" \
-    "${repo:?}/core-rules/pi/extensions/tests" "${repo:?}/core-rules/pi/patches/tests" \
-    "${repo:?}/core-rules/pi/web-search/tests" || return 1
-  rm -rf "$repo"/core-rules/skills/*/tests 2>/dev/null || true
+  # Leave out heavy test/eval/native subtrees that group-plan attachment and
+  # adoption never touch, cutting 5-tag archive + verify hashing from ~70m to
+  # seconds. Excluding them from the archive yields the same tree as
+  # extracting and pruning them, without writing them first.
+  git -C "$REPO_ROOT" archive "$ref" -- core-rules scripts \
+    ':(exclude)core-rules/evals' ':(exclude)core-rules/native' \
+    ':(exclude)core-rules/usage-federation' ':(exclude)scripts/tests' \
+    ':(exclude)scripts/qualification' ':(exclude)core-rules/hooks/tests' \
+    ':(exclude)core-rules/codex/hooks/tests' ':(exclude)core-rules/pi/tests' \
+    ':(exclude)core-rules/pi/extensions/tests' ':(exclude)core-rules/pi/patches/tests' \
+    ':(exclude)core-rules/pi/web-search/tests' ':(exclude,glob)core-rules/skills/*/tests/**' |
+    tar -x -C "$repo" || return 1
   if [ "$version" = 1.3.10 ]; then
     for file in release.sh attach-project.sh seed-inheritance-symlinks.sh; do
       cp "$REPO_ROOT/scripts/$file" "$repo/scripts/$file" || return 1

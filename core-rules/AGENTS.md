@@ -7,6 +7,7 @@ The active user's request defines the task and overrides conflicting workflow gu
 ## Context
 
 - Provider selections are authoritative: an empty or error-shaped delegated result is a non-result, never a clean finding — confirm the transcript or receipt, surface the lane failure, never silently substitute a provider.
+- Launch `hc run` child agents interactively across all 5 harnesses (`pi`, `codex`, `claude`, `opencode`, `agy`) with expanded flags (shell aliases do not expand in `hc run -- argv`), never in print/batch mode (`pi -p`, `codex exec`, `claude -p`, `opencode run`, `agy -p`). Spec: `core-rules/references/herdr-foreman.md`.
 - Never stop, narrow scope, wrap up early, or propose a new session over context limits.
 
 ## Edit safety
@@ -16,7 +17,7 @@ The active user's request defines the task and overrides conflicting workflow gu
 
 ## Definition of done
 
-- Match verification to the changed behavior and complete required gates (`stop-verify` records `.git/trellis-local/last-verified.json` keyed on worktree tree, toolchain, and planned checks; verify by executing or diffing the artifact, never self-report). Reuse passing evidence for an unchanged artifact; broaden or repeat checks only after changes, failures, or unresolved concerns. Reversible prose edits need inspection, not tests that merely assert their wording.
+- Match verification to changed behavior and complete required gates (`stop-verify` records `.git/trellis-local/last-verified.json` keyed on tree, toolchain, and checks; verify by executing or diffing, never self-report). Reuse passing evidence for unchanged artifacts; repeat only after changes, failures, or open concerns. Reversible prose edits need inspection, not wording tests.
 - After three failed rounds on the same check, stop and report (**three-round cap**, `core-rules/loop-safety.md`).
 
 ## Credentials
@@ -25,12 +26,9 @@ A token shared by several projects has ONE canonical source, exported from your 
 
 ## Communication
 
-Default: human-attention-first — judge a reply by what its reader takes away. Open with the conclusion; keep every point the reader needs, compress each, add nothing more. Precision floors: numbers, thresholds, versions, and scoped conditions stated exactly — no widened scope, no dropped figure, no one-sided report of a contested fact. Warnings stay attached to what they qualify, cut last. Deliverables ship bare, no framing prose; an explicit depth request lifts brevity for that reply. Full doctrine: `core-rules/references/communication.md`.
+Lead with the outcome. Preserve exact figures, qualifications, material risks and contested evidence. Give the requested deliverable directly. Match depth to the request. Details in `core-rules/references/communication.md`.
 
-- When the user says "yes," "do it," or "push," execute — don't repeat the plan. While the operator watches, be terse: TodoWrite carries in-flight state, the diff the result — don't narrate what they show.
-- Keep going: continue until blocked on input only the operator can provide or until a hard-to-undo action; end runs with **Blocked on me** / **Changed** / **Found**.
-- An unattended run's final message (overnight, cron, background, any long stretch since the operator last spoke) is their first look at everything: a re-grounding, not a continuation — outcome first, complete sentences, terms spelled out, no shorthand or invented labels. Include `## Decisions made` when decisions were taken on the owner's behalf.
-- Flag real problems up front, never buried under "here's what I did."
+Act within authorization and continue until done, blocked or a decision needs the owner. Flag material problems first. Keep updates brief. Report what the checks established, what remains unverified and any blocker. For unattended work, make the final answer self-contained and include `## Decisions made` for non-routine choices made on the owner’s behalf.
 
 ## Autonomy
 
@@ -44,10 +42,10 @@ Every Trellis loop — operator cron jobs, `orchestrate` fan-outs, `/loop` and `
 
 ## Feature primers
 
-Where an attached project carries `<project-root>/.claude/primers/INDEX.md`, primers are live and read on demand (no longer injected at session start). **When the task names a feature, directory, or subsystem, check `INDEX.md` and read any matching primer before exploring code**. On any drift flag other than FRESH or WARM (from `/primer-check`), say so before relying on it and offer `/primer-refresh`. Authoring, staleness, storage, commands: `core-rules/primers.md`.
+Where an attached project carries `<project-root>/.claude/primers/INDEX.md`, check `INDEX.md` and read any matching primer on demand before exploring a named feature, directory, or subsystem. On any drift flag other than FRESH or WARM (from `/primer-check`), note it and offer `/primer-refresh`. Detail: `core-rules/primers.md`.
 
 <!-- END PRIMER SECTION -->
 
 ## On demand
 
-Everything else in the parent rules (planning, code quality, context management, more edit safety, definition of done including live teammates and `TaskStop`, UI and built-runtime verification, debugging, self-correction, advisor, hooks, skills, commands, project-local policy and records, documentation, control plane, inheritance) is in `core-rules/references/root-detail.md`; read the section that matches the task. In an attached repo it resolves under `.trellis/runtime/core-rules/references/root-detail.md`. Rules enter and leave this file only as `core-rules/references/rule-governance.md` sets out. This root's target: **≤6,500 bytes and ≤200 lines**.
+All other parent rules (planning, code quality, context, edit safety, DoD, teammates, UI/runtime verification, debugging, self-correction, advisor, hooks, skills, commands, records, docs, control plane, inheritance) live in `core-rules/references/root-detail.md` (`.trellis/runtime/core-rules/references/root-detail.md` in attached repos); read the section that matches the task. Changes follow `core-rules/references/rule-governance.md`. Target: **≤6,500 bytes and ≤200 lines**.

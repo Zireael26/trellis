@@ -354,9 +354,86 @@ mirror_lint_grep() {
   return 0
 }
 
+# Scan names and contents once for the whole fleet. Keep private tokens off
+# the command line and use bytes throughout (the old grep ran under LC_ALL=C).
+mirror_lint_identities() {
+  python3 -B -I - "$1" "$2" 3<<<"$3" <<'PY'
+import os
+import re
+import sys
+from itertools import chain
+
+root, snapshots = map(os.fsencode, sys.argv[1:])
+with os.fdopen(3, 'rb') as source:
+    tokens = [line.rstrip(b'\n') for line in source if line != b'\n']
+# Underscores separate identifiers. Match each token independently so that
+# overlapping names and multiple tokens in one file retain all diagnostics.
+boundary = rb'[^a-z0-9]'
+patterns = {t: re.compile(boundary + re.escape(t) + boundary) for t in tokens}
+overlap = max(map(len, tokens)) + 1
+contents = {t: [] for t in tokens}
+names = {t: [] for t in tokens}
+
+def collect(chunks, rel, hits):
+    # Supply boundaries only at actual endpoints. Keep a possible unfinished
+    # token and its preceding byte across reads, even for newline-free blobs.
+    tail = b'\n'
+    found = set()
+    for chunk in chain(chunks, (b'\n',)):
+        data = tail + chunk.lower()
+        for token, pattern in patterns.items():
+            if token not in found and token in data and pattern.search(data):
+                hits[token].append(rel)
+                found.add(token)
+        tail = data[-overlap:]
+
+def walk(directory, prefix=b'', parent=None):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                rel = prefix + os.fsencode(entry.name)
+                if rel == b'.git':
+                    continue
+                yield fd, entry, rel
+                if entry.is_dir(follow_symlinks=False):
+                    yield from walk(entry.name, rel + b'/', fd)
+    finally:
+        os.close(fd)
+
+def scan_file(fd, entry, rel, hits):
+    child = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+    with os.fdopen(child, 'rb') as stream:
+        collect(iter(lambda: stream.read(256 * 1024), b''), rel, hits)
+
+# Only mirror_prepare_native_scan creates these verified printable snapshots.
+# Keep their findings after ordinary files, just like mirror_lint_grep.
+projected = {t: [] for t in tokens}
+verified = set()
+if snapshots:
+    for fd, entry, rel in walk(snapshots, b'core-rules/native/'):
+        if entry.is_file(follow_symlinks=False):
+            scan_file(fd, entry, rel, projected)
+            verified.add(rel)
+
+exempt = {b'scripts/lib/mirror-lint.sh', b'scripts/tests/mirror-lint.bats'}
+for fd, entry, rel in walk(root):
+    collect((rel,), rel, names)
+    if rel not in exempt and rel not in verified and entry.is_file(follow_symlinks=False):
+        scan_file(fd, entry, rel, contents)
+
+failed = False
+for token in tokens:
+    for rel in chain(contents[token], projected[token], names[token]):
+        sys.stdout.buffer.write(rel + b': local fleet project identifier must not publish\n')
+        failed = True
+sys.exit(int(failed))
+PY
+}
+
 lint_mirror() {
   local mirror_dir="${1:-}" mirror_pat rc=0 f rel hit path username scan_dir='' scan_file
-  local identity_tokens identity_token identity_ere identity_pattern address
+  local identity_tokens address
   [ "$#" -eq 1 ] || { printf 'mirror-lint: usage: lint_mirror MIRROR_DIR\n' >&2; return 2; }
   [ -d "$mirror_dir" ] && [ ! -L "$mirror_dir" ] || {
     printf 'mirror-lint: not an ordinary directory: %s\n' "$mirror_dir" >&2
@@ -631,34 +708,8 @@ $mirror_allowed_tokens"
   if ! identity_tokens="$(mirror_fleet_identity_tokens)" || [ -z "$identity_tokens" ]; then
     printf 'mirror-lint: fleet identity source unreadable — refusing to certify a mirror it cannot check\n'
     rc=1
-  else
-    while IFS= read -r identity_token; do
-      [ -n "$identity_token" ] || continue
-      # Treat underscore as an identifier separator but keep alphanumeric word
-      # boundaries, so HELIOS_HOME is caught without flagging heliospheric.
-      identity_ere="$(printf '%s' "$identity_token" | /usr/bin/env LC_ALL=C sed 's/[][\\.^$*+?{}()|]/\\&/g')"
-      identity_pattern="(^|[^[:alnum:]])${identity_ere}([^[:alnum:]]|$)"
-      while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        rel="${f#"$mirror_dir"/}"
-        case "$rel" in
-          scripts/lib/mirror-lint.sh|scripts/tests/mirror-lint.bats) ;;
-          *) printf '%s: local fleet project identifier must not publish\n' "$rel"; rc=1 ;;
-        esac
-      done < <(export LC_ALL=C && mirror_lint_grep "$mirror_dir" "$scan_dir" -aliE "$identity_pattern")
-      # Filenames, directory names and symlink names are published too. Never
-      # follow links; NUL delimiters keep unusual path bytes in one record.
-      while IFS= read -r -d '' f; do
-        [ "$f" != "$mirror_dir" ] || continue
-        rel="${f#"$mirror_dir"/}"
-        if printf '%s\n' "$rel" | /usr/bin/env LC_ALL=C grep -qiE -- "$identity_pattern"; then
-          printf '%s: local fleet project identifier must not publish\n' "$rel"
-          rc=1
-        fi
-      done < <(find -P "$mirror_dir" -path "$mirror_pat/.git" -prune -o -print0 2>/dev/null)
-    done <<IDENTITY_TOKENS
-$identity_tokens
-IDENTITY_TOKENS
+  elif ! mirror_lint_identities "$mirror_dir" "$scan_dir" "$identity_tokens"; then
+    rc=1
   fi
 
   # Routable IPv4 literals are operator infrastructure — origin hosts, VPS

@@ -357,8 +357,8 @@ for path in sorted(home.rglob("*")):
         if rel == "~/.pi/agent/settings.json" and isinstance(parsed_json, dict):
             if parsed_json.get("defaultProvider") != "google-ai-ultra":
                 failures.append("~/.pi/agent/settings.json: defaultProvider must be google-ai-ultra")
-            if parsed_json.get("defaultModel") != "gemini-4-carbon":
-                failures.append("~/.pi/agent/settings.json: defaultModel must be gemini-4-carbon")
+            if parsed_json.get("defaultModel") != "gemini-4-neon":
+                failures.append("~/.pi/agent/settings.json: defaultModel must be gemini-4-neon")
             pkgs = parsed_json.get("packages")
             if pkgs != ["npm:@tintinweb/pi-subagents"]:
                 failures.append(f"~/.pi/agent/settings.json: unexpected packages {pkgs!r}")
@@ -366,13 +366,15 @@ for path in sorted(home.rglob("*")):
             if not isinstance(levels, dict) or not levels:
                 failures.append("~/.pi/agent/settings.json: modelThinkingLevels must be a non-empty object")
             else:
+                if levels.get("google-ai-ultra/gemini-4-neon") != "high":
+                    failures.append("~/.pi/agent/settings.json: gemini-4-neon thinking level must be high")
                 if levels.get("google-ai-ultra/gemini-4-carbon") != "medium":
                     failures.append("~/.pi/agent/settings.json: gemini-4-carbon thinking level must be medium")
                 if levels.get("meta/muse-ember-1.1") != "max":
                     failures.append("~/.pi/agent/settings.json: muse-ember-1.1 thinking level must be max")
                 bad_keys = [
                     k for k in levels
-                    if any(tok in k.casefold() for tok in ("openai", "codex", "gpt", "sol", "terra", "astra", "antigravity"))
+                    if any(tok in k.casefold() for tok in ("openai", "codex", "gpt", "sol", "terra", "astra", "antigravity", "hydrogen", "muse-spark", "deepseek"))
                 ]
                 if bad_keys:
                     failures.append(f"~/.pi/agent/settings.json: retired routes in modelThinkingLevels: {bad_keys}")

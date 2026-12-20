@@ -177,18 +177,21 @@ attach_postjob_journal_pending() {
 # stays PENDING and the background job retries with backoff (1+2+4+8+16 s).
 # TRELLIS_ATTACH_POSTJOB=off skips the spawn entirely (the suite runner sets it).
 trellis_attach_postjob_spawn() {
-  local home="$1" root="$2" identity checkout worktree owner log release payload postjob
+  local home="$1" root="$2" identity="${3:-}" checkout worktree owner log release attachment_id owner_root payload postjob
   _ATTACH_POSTJOB_SPAWNED=""
   [ "${TRELLIS_ATTACH_POSTJOB:-}" != off ] || return 0
-  if identity="$(local_registry_identity_for_root "$root" 2>/dev/null)" &&
-     checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" &&
-     worktree="$(printf '%s\n' "$identity" | jq -r '.worktree_id')" &&
+  if { [ -n "$identity" ] || identity="$(local_registry_identity_for_root "$root" 2>/dev/null)"; } &&
+     { IFS= read -r -d '' checkout && IFS= read -r -d '' worktree; } < <(
+       printf '%s\n' "$identity" | jq -j '.checkout_id, "\u0000", .worktree_id, "\u0000"' 2>/dev/null
+     ) &&
      owner="$(_attachment_ownership_path "$home" "$checkout" "$worktree")" && [ -f "$owner" ] &&
-     release="$(jq -r '.release' "$owner" 2>/dev/null)" &&
+     { IFS= read -r -d '' release && IFS= read -r -d '' attachment_id && IFS= read -r -d '' owner_root; } < <(
+       jq -j '.release, "\u0000", .attachment_id, "\u0000", .worktree_root, "\u0000"' "$owner" 2>/dev/null
+     ) &&
      payload="$(TRELLIS_HOME="$home" release_store_locate "$release" 2>/dev/null)" &&
      postjob="$payload/payload/scripts/lib/attach-postjob.sh" && [ -f "$postjob" ] && [ ! -L "$postjob" ] &&
-     attach_status_write "$home" "$checkout" "$worktree" pending "$(jq -r '.attachment_id' "$owner")" \
-       "$(_attachment_hash "$owner")" '[]' null "$release" "$(jq -r '.worktree_root' "$owner")"; then
+     attach_status_write "$home" "$checkout" "$worktree" pending "$attachment_id" \
+       "$(_attachment_hash "$owner")" '[]' null "$release" "$owner_root"; then
     log="$home/state/attachment-status/$checkout/$worktree.log"
     if perl -MPOSIX -e '
       my $log = shift @ARGV;
@@ -530,7 +533,8 @@ _attach_postjob_job_lock() {
   local lock="$1" pid birth recorded attempt=0
   _attachment_capture_current_pid "${lock%/*}" || return 1
   pid="$_ATTACHMENT_PROCESS_PID"
-  birth="$(_attachment_process_birth "$pid")" || return 1
+  _attachment_capture_self_birth "$pid" || return 1
+  birth="$_ATTACHMENT_CAPTURED_BIRTH"
   while [ "$attempt" -lt 2 ]; do
     attempt=$((attempt + 1))
     if mkdir -m 700 "$lock" 2>/dev/null; then
@@ -560,10 +564,10 @@ attach_postjob_run() {
   local home="$1" root="$2" sync="$3" rc attempt=0 dir
   _APJ_HOME="$home"
   _APJ_IDENTITY="$(local_registry_identity_for_root "$root")" || return "$TRELLIS_EX_STATE"
-  _APJ_ROOT="$(printf '%s\n' "$_APJ_IDENTITY" | jq -r '.root')"
-  _APJ_CHECKOUT="$(printf '%s\n' "$_APJ_IDENTITY" | jq -r '.checkout_id')"
-  _APJ_WORKTREE="$(printf '%s\n' "$_APJ_IDENTITY" | jq -r '.worktree_id')"
-  _APJ_COMMON="$(printf '%s\n' "$_APJ_IDENTITY" | jq -r '.git_common_dir')"
+  { IFS= read -r -d '' _APJ_ROOT && IFS= read -r -d '' _APJ_CHECKOUT &&
+    IFS= read -r -d '' _APJ_WORKTREE && IFS= read -r -d '' _APJ_COMMON; } < <(
+    printf '%s\n' "$_APJ_IDENTITY" | jq -j '.root, "\u0000", .checkout_id, "\u0000", .worktree_id, "\u0000", .git_common_dir, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
   _APJ_OWNER="$(_attachment_ownership_path "$home" "$_APJ_CHECKOUT" "$_APJ_WORKTREE")"
   if [ ! -f "$_APJ_OWNER" ] || [ -L "$_APJ_OWNER" ]; then
     _attach_postjob_log "no attachment owner for $_APJ_ROOT; nothing to check"

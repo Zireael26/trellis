@@ -22,7 +22,10 @@ for path in sorted(agent_dir.rglob("*")):
 for name, details in json.loads(roles_file.read_text())["agents"].items():
     model = details["model"]
     assert "-free" not in model, (name, model)
-    assert not model.startswith(("openai", "codex")) and "gpt-" not in model, (name, model)
+    if name.startswith("astra-63-"):
+        assert model == "openai-codex/gpt-6.3-astra:" + name.removeprefix("astra-63-")
+    else:
+        assert not model.startswith(("openai", "codex")) and "gpt-" not in model, (name, model)
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
@@ -39,7 +42,7 @@ roles = json.loads(roles_path.read_text())["agents"]
 assert roles["ultra-neon-high"]["model"] == "google-ai-ultra/gemini-4-neon:high", roles["ultra-neon-high"]
 assert roles["ultra-neon-medium"]["model"] == "google-ai-ultra/gemini-4-neon:medium", roles["ultra-neon-medium"]
 assert roles["ultra-carbon-medium"]["model"] == "google-ai-ultra/gemini-4-carbon:medium", roles["ultra-carbon-medium"]
-assert roles["ultra-hydrogen-low"]["model"] == "google-ai-ultra/gemini-4-hydrogen:low", roles["ultra-hydrogen-low"]
+assert roles["ultra-helium-low"]["model"] == "google-ai-ultra/gemini-helium:low", roles["ultra-helium-low"]
 assert roles["ultra-flash-lite"]["model"] == "google-ai-ultra/gemini-3.5-flash-lite:medium", roles["ultra-flash-lite"]
 assert roles["ember"]["model"] == "meta/muse-ember-1.1:max", roles["ember"]
 assert roles["ember"]["effort"] == "max", roles["ember"]

@@ -62,12 +62,41 @@ JSON
 
 # detach_journal_setup_file: build once per file; every case restores the
 # pristine attached tree at the same absolute path, since records hold paths.
+#
+# A file whose cases Bats runs in parallel sets DETACH_JOURNAL_SLOTS (at most
+# the file's job count) before calling this. Each slot is its own fixed
+# pathname with its own pristine tree built there, leased by one case at a time
+# (detach_journal_setup), and released by detach_journal_release in teardown.
+# Slot 1 is the single-slot layout: $BATS_FILE_TMPDIR/{sandbox,pristine}.
 detach_journal_setup_file() {
-  local base
+  local base slot pids='' pid status=0
   base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
-  mkdir -p "$base/sandbox" || return 1
-  detach_journal_build "$base/sandbox" || return 1
-  cp -Rp "$base/sandbox" "$base/pristine"
+  for slot in $(detach_journal_slots); do
+    (
+      root="$(detach_journal_slot_root "$base" "$slot")"
+      mkdir -p "$root/sandbox" || exit 1
+      detach_journal_build "$root/sandbox" || exit 1
+      fixture_clone "$root/sandbox" "$root/pristine"
+    ) &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || status=1
+  done
+  return "$status"
+}
+
+detach_journal_slots() {
+  local count="${DETACH_JOURNAL_SLOTS:-1}" slot=1
+  case "$count" in ''|*[!0-9]*|0) count=1 ;; esac
+  while [ "$slot" -le "$count" ]; do
+    printf '%s\n' "$slot"
+    slot=$((slot + 1))
+  done
+}
+
+detach_journal_slot_root() {
+  if [ "$2" -eq 1 ]; then printf '%s\n' "$1"; else printf '%s/slot-%s\n' "$1" "$2"; fi
 }
 
 # The release store is read-only by design; make the file's tree removable.
@@ -75,13 +104,58 @@ detach_journal_teardown_file() {
   chmod -R u+w "$BATS_FILE_TMPDIR" 2>/dev/null || true
 }
 
-detach_journal_setup() {
+# Lease a slot for this case (once: a case may restore the pristine tree again
+# mid-test, and then keeps its slot). mkdir is the atomic claim; the holder is
+# this case's process, and only detach_journal_release gives the slot back.
+detach_journal_slot_lease() {
+  local base="$1" slot waited=0 holder=""
+  if [ -n "${DETACH_JOURNAL_SLOT:-}" ] &&
+    [ "${DETACH_JOURNAL_SLOT_OWNER:-}" = "$$" ] &&
+    [ -f "$base/slot-$DETACH_JOURNAL_SLOT.lease/holder" ]; then
+    IFS= read -r holder < "$base/slot-$DETACH_JOURNAL_SLOT.lease/holder" 2>/dev/null || holder=""
+    [ "$holder" = "$$" ] && return 0
+  fi
+  DETACH_JOURNAL_SLOT=''
+  DETACH_JOURNAL_SLOT_OWNER=''
+  while :; do
+    for slot in $(detach_journal_slots); do
+      if mkdir "$base/slot-$slot.lease" 2>/dev/null; then
+        printf '%s\n' "$$" > "$base/slot-$slot.lease/holder"
+        DETACH_JOURNAL_SLOT="$slot"
+        DETACH_JOURNAL_SLOT_OWNER="$$"
+        return 0
+      fi
+    done
+    # Bats runs at most DETACH_JOURNAL_SLOTS cases of the file at once, so a
+    # held slot frees within one case; a lease that never frees is a leak.
+    [ "$waited" -lt 6000 ] || { printf 'detach-journal: no free fixture slot under %s\n' "$base" >&2; return 1; }
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+}
+
+detach_journal_release() {
   local base
+  [ -n "${DETACH_JOURNAL_SLOT:-}" ] && [ "${DETACH_JOURNAL_SLOT_OWNER:-}" = "$$" ] || return 0
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  rm -rf "$base/slot-$DETACH_JOURNAL_SLOT.lease"
+  DETACH_JOURNAL_SLOT=''
+  DETACH_JOURNAL_SLOT_OWNER=''
+}
+
+detach_journal_setup() {
+  local base root
   base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")"
-  SANDBOX="$base/sandbox"
-  chmod -R u+w "$SANDBOX" 2>/dev/null
+  if [ "${DETACH_JOURNAL_SLOTS:-1}" -gt 1 ] 2>/dev/null; then
+    detach_journal_slot_lease "$base" || return 1
+    root="$(detach_journal_slot_root "$base" "$DETACH_JOURNAL_SLOT")"
+  else
+    root="$base"
+  fi
+  SANDBOX="$root/sandbox"
+  find "$SANDBOX" -type d -exec chmod u+w {} + 2>/dev/null
   rm -rf "$SANDBOX"
-  cp -Rp "$base/pristine" "$SANDBOX"
+  fixture_clone "$root/pristine" "$SANDBOX"
   export HOME="$SANDBOX/user home" TRELLIS_HOME="$SANDBOX/trellis home" TMPDIR="$SANDBOX/tmp"
   PROJECT="$SANDBOX/project with spaces"
   EXCLUDE_HASH="$(cat "$SANDBOX/exclude.sha256")"

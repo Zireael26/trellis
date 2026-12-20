@@ -1164,7 +1164,7 @@ clone/common-dir owner; common Git state persists until its final owner detaches
 | Install, verify, and adopt in one step | `trellis upgrade VERSION [--remote URL]` with exactly one selector; launcher-only, forward-only (§14.6). |
 | Measure the latency Trellis adds (hooks, lifecycle, gate) | `trellis bench [--suite hooks\|lifecycle\|gate] [--n N] [--out DIR]` in a sandbox; writes a redacted `bench-<date>-<label>.{json,md}` receipt (§6.5). |
 | Run a heavy test battery without starving other lanes | `trellis heavy --lane NAME -- <cmd...>` (add `--light` for a single-file run under 2 minutes); `trellis heavy --status` shows who holds the slots (§6.5). |
-| Wait for machine load, a project hold, or a priority job before heavy work; share a box one slot per project; pin the Docker endpoint; clean up only your own Testcontainers | `scripts/load-gate.sh -- trellis heavy ...`, `scripts/laptop-slot.sh`, `scripts/docker-endpoint.sh`, `scripts/tc-session.sh`; see [shared-resources.md](core-rules/references/shared-resources.md). |
+| Wait for machine load, a project hold, or a priority job before heavy work; share a box one slot per project; pin the Docker endpoint; clean up only your own Testcontainers | `scripts/load-gate.sh -- trellis heavy ...`, `scripts/laptop-slot.sh`, `scripts/docker-endpoint.sh`, `scripts/tc-session.sh`; see [shared-resources.md](docs/shared-resources.md). |
 | Import or rebuild local inventory | Follow [AGENT_SETUP.md](AGENT_SETUP.md). |
 | Attach, move, recover, or detach a checkout | Follow [AGENT_SETUP.md](AGENT_SETUP.md). |
 | Roll back an adopted release | Verify the prior release, then explicitly adopt it; see [docs/UPGRADING.md](docs/UPGRADING.md). |

@@ -218,11 +218,12 @@ local_registry_sha256() {
   local value="${1:-}" digest
   trellis_home_require_safe_text "hash input" "$value" || return "$?"
   if command -v sha256sum >/dev/null 2>&1; then
-    digest="$(printf '%s' "$value" | sha256sum | awk '{print $1}')"
+    IFS=' ' read -r digest _ < <(printf '%s' "$value" | sha256sum)
   elif command -v openssl >/dev/null 2>&1; then
-    digest="$(printf '%s' "$value" | openssl dgst -sha256 | awk '{print $NF}')"
+    digest="$(printf '%s' "$value" | openssl dgst -sha256)"
+    digest="${digest##* }"
   elif command -v shasum >/dev/null 2>&1; then
-    digest="$(printf '%s' "$value" | shasum -a 256 | awk '{print $1}')"
+    IFS=' ' read -r digest _ < <(printf '%s' "$value" | shasum -a 256)
   else
     local_registry_err "a SHA-256 command (sha256sum, openssl, or shasum) is required"
     return "$TRELLIS_EX_UNAVAILABLE"
@@ -269,7 +270,7 @@ local_registry_git_common_dir() {
 }
 
 local_registry_checkout_root_for_common_dir() {
-  local common="${1:-}" member_root="${2:-}" records field candidate actual_common member_git_dir
+  local common="${1:-}" member_root="${2:-}" member_common_verified="${3:-0}" records field candidate actual_common member_git_dir
   common="$(local_registry_real_directory "Git common directory" "$common")" || return "$?"
   member_root="$(local_registry_real_directory "worktree root" "$member_root")" || return "$?"
   records="$(mktemp "${TMPDIR:-/tmp}/trellis.registry.worktrees.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
@@ -304,7 +305,11 @@ local_registry_checkout_root_for_common_dir() {
     fi
     candidate="$member_root"
   fi
-  actual_common="$(local_registry_git_common_dir "$candidate")" || return "$?"
+  if [ "$member_common_verified" = 1 ] && [ "$candidate" = "$member_root" ]; then
+    actual_common="$common"
+  else
+    actual_common="$(local_registry_git_common_dir "$candidate")" || return "$?"
+  fi
   if [ "$actual_common" != "$common" ]; then
     local_registry_err "primary checkout does not match Git common directory: $common"
     return "$TRELLIS_EX_STATE"
@@ -316,15 +321,19 @@ local_registry_checkout_root_for_common_dir() {
 local_registry_identity_for_root() {
   local input_root="${1:-}" root common checkout_root checkout_id worktree_id top record
   root="$(local_registry_real_directory "worktree root" "$input_root")" || return "$?"
-  # Both facts come from one Git observation; do not re-run rev-parse for
+  # Both Git facts come from one observation; do not re-run rev-parse for
   # each field (or re-check inside-work-tree after show-toplevel succeeded).
   record="$(git -C "$root" rev-parse --show-toplevel --git-common-dir 2>/dev/null)" || {
     local_registry_err "worktree root is not a Git worktree: $root"
     return "$TRELLIS_EX_STATE"
   }
-  [ "$record" != "${record#*$'\n'}" ] || return "$TRELLIS_EX_STATE"
+  case "$record" in
+    *$'\n'*) ;;
+    *) return "$TRELLIS_EX_STATE" ;;
+  esac
   top="${record%%$'\n'*}"
   common="${record#*$'\n'}"
+  case "$common" in *$'\n'*) return "$TRELLIS_EX_STATE" ;; esac
   top="$(local_registry_real_directory "Git worktree top level" "$top")" || return "$?"
   if [ "$top" != "$root" ]; then
     local_registry_err "project root must equal the Git worktree top level: $root"
@@ -332,16 +341,26 @@ local_registry_identity_for_root() {
   fi
   case "$common" in /*) ;; *) common="$root/$common" ;; esac
   common="$(local_registry_real_directory "Git common directory" "$common")" || return "$?"
-  checkout_root="$(local_registry_checkout_root_for_common_dir "$common" "$root")" || return "$?"
+  # Always run git worktree list via local_registry_checkout_root_for_common_dir:
+  # rev-parse can succeed on corrupt packed-refs while worktree list refuses.
+  checkout_root="$(local_registry_checkout_root_for_common_dir "$common" "$root" 1)" || return "$?"
   checkout_id="$(local_registry_sha256 "$common")" || return "$?"
   worktree_id="$(local_registry_sha256 "$root")" || return "$?"
-  jq -n -S \
-    --arg root "$root" \
-    --arg checkout_root "$checkout_root" \
-    --arg git_common_dir "$common" \
-    --arg checkout_id "$checkout_id" \
-    --arg worktree_id "$worktree_id" \
-    '{root: $root, checkout_root: $checkout_root, git_common_dir: $git_common_dir, checkout_id: $checkout_id, worktree_id: $worktree_id}'
+  case "${root}${checkout_root}${common}" in
+    *'"'*|*\\*|*$'\n'*|*$'\r'*|*$'\t'*)
+      jq -n -S \
+        --arg root "$root" \
+        --arg checkout_root "$checkout_root" \
+        --arg git_common_dir "$common" \
+        --arg checkout_id "$checkout_id" \
+        --arg worktree_id "$worktree_id" \
+        '{root: $root, checkout_root: $checkout_root, git_common_dir: $git_common_dir, checkout_id: $checkout_id, worktree_id: $worktree_id}'
+      ;;
+    *)
+      printf '{\n  "checkout_id": "%s",\n  "checkout_root": "%s",\n  "git_common_dir": "%s",\n  "root": "%s",\n  "worktree_id": "%s"\n}\n' \
+        "$checkout_id" "$checkout_root" "$common" "$root" "$worktree_id"
+      ;;
+  esac
 }
 
 local_registry_normalize_harnesses() {
@@ -872,7 +891,19 @@ local_registry_identity_class_verdict() {
 local_registry_classify_identity_row() {
   local row="${1:-}" kind checkout_id checkout_root common worktree_id root id rc scope
   local actual_identity actual_root actual_checkout_root actual_common actual_checkout_id actual_worktree_id fields
-  kind="$(printf '%s\n' "$row" | jq -r '.kind')" || return "$TRELLIS_EX_STATE"
+  # Decode kind + all identity fields in one jq call.
+  fields="$(printf '%s\n' "$row" | jq -r '
+    if .kind == "unavailable" or .kind == "project" then .kind, "."
+    elif .kind == "worktree" or .kind == "checkout" then
+      [.kind, .checkout_id, .checkout_root, .git_common_dir, .root, (.worktree_id // "")]
+      | if all(.[]; type == "string" and (contains("\n") | not))
+        then .[], "." else error("invalid identity fields") end
+    else error("invalid kind") end
+  ')" || return "$TRELLIS_EX_STATE"
+  { IFS= read -r kind; IFS= read -r checkout_id; IFS= read -r checkout_root; IFS= read -r common
+    IFS= read -r root; IFS= read -r worktree_id; } <<EOF
+$fields
+EOF
   case "$kind" in
     unavailable)
       local_registry_identity_verdict 0 unavailable row 'registered root is unavailable'
@@ -885,18 +916,6 @@ local_registry_classify_identity_row() {
     worktree|checkout) ;;
     *) return "$TRELLIS_EX_STATE" ;;
   esac
-  # Decode once per record. Newlines are forbidden in identity fields, so a
-  # line-delimited record is lossless (including spaces and backslashes). The
-  # final sentinel preserves a nullable last field across command substitution.
-  fields="$(printf '%s\n' "$row" | jq -r '
-    [.checkout_id, .checkout_root, .git_common_dir, .root, (.worktree_id // "")]
-    | if all(.[]; type == "string" and (contains("\n") | not))
-      then .[], "." else error("invalid identity fields") end
-  ')" || return "$TRELLIS_EX_STATE"
-  { IFS= read -r checkout_id; IFS= read -r checkout_root; IFS= read -r common
-    IFS= read -r root; IFS= read -r worktree_id; } <<EOF
-$fields
-EOF
   if [ "$kind" = worktree ]; then scope=worktree; else scope=checkout; fi
 
   # 2. Stored checkout hash. Identical to the check the owning checkout row
@@ -1611,11 +1630,11 @@ local_registry_register_worktree() {
   # the proposal and the temp files, as an indistinguishable per-row failure.
   local_registry_require_hash_command || return "$?"
   identity="$(local_registry_identity_for_root "$root_input")" || return "$?"
-  checkout_root="$(printf '%s\n' "$identity" | jq -r '.checkout_root')"
-  common="$(printf '%s\n' "$identity" | jq -r '.git_common_dir')"
-  checkout_id="$(printf '%s\n' "$identity" | jq -r '.checkout_id')"
-  root="$(printf '%s\n' "$identity" | jq -r '.root')"
-  worktree_id="$(printf '%s\n' "$identity" | jq -r '.worktree_id')"
+  { IFS= read -r -d '' checkout_root && IFS= read -r -d '' common &&
+    IFS= read -r -d '' checkout_id && IFS= read -r -d '' root &&
+    IFS= read -r -d '' worktree_id; } < <(
+    printf '%s\n' "$identity" | jq -j '.checkout_root, "\u0000", .git_common_dir, "\u0000", .checkout_id, "\u0000", .root, "\u0000", .worktree_id, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
   trellis_home_prepare_home "$home" || return "$?"
   trellis_home_registry_lock_acquire "$home" || return "$?"
   base="$(mktemp "${TMPDIR:-/tmp}/trellis.registry.base.XXXXXX")" || { trellis_home_lock_release >/dev/null 2>&1 || true; return "$TRELLIS_EX_UNAVAILABLE"; }

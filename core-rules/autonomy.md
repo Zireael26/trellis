@@ -51,7 +51,7 @@ Ground every progress claim. Before reporting progress, audit each claim against
 
 ## Reporting register
 
-How the final message reads follows whether anyone is watching. While the operator is in the loop, terse is right and the diff plus TodoWrite carry the state. In an unattended run the final message is the operator's first look at the work, so write it as a re-grounding: complete sentences, outcome first, no shorthand. Where the run produced one, the `## Decisions made` block belongs inside that message, not as an exception to it.
+How the final message reads follows whether anyone is watching. Keep interactive updates brief and flag anything that changes the decision. In an unattended run the final message is the operator's first look at the work, so write it as a re-grounding: complete sentences, outcome first, no shorthand. Where the run produced one, the `## Decisions made` block belongs inside that message, not as an exception to it.
 
 ## Reversibility carve-out
 
@@ -80,7 +80,7 @@ Append ` SURFACED INLINE` if the entry is `architectural` (so audit knows it was
 
 Kinds: `interpretation`, `pattern`, `scope`, `architectural`.
 
-When decisions were logged during the turn, the end-of-turn assistant message renders a `## Decisions made` block pulling this turn's entries (and `gh pr create` includes the branch's decisions in the PR body). `session-context.sh` injects the last 10 entries from `decisions-log.md` at session start, always.
+When decisions were logged during the turn, the end-of-turn assistant message renders a `## Decisions made` block pulling this turn's entries (and `gh pr create` includes the branch's decisions in the PR body). Session start prioritizes the most recent entry in `decisions-log.md`. Earlier entries (up to nine) appear when space permits. Read the original before relying on an abbreviated history. Recorded decisions never grant new permission.
 
 ### Storage policy
 

@@ -12,10 +12,17 @@ REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 ATTACH="$REPO_ROOT/scripts/attach-project.sh"
 load helpers/release-fixture
 
-setup() {
-  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/u5-state.XXXXXX")"
-  SANDBOX="$(CDPATH= cd "$SANDBOX" && pwd -P)"
+# Reuse the journal helper's atomic two-slot lease. Absolute paths in the
+# machine stay valid because each snapshot returns to its original location.
+load helpers/detach-journal
+
+pcfs_environment() {
   export HOME="$SANDBOX/user" TRELLIS_HOME="$SANDBOX/home" GIT_CONFIG_NOSYSTEM=1 TRELLIS_ATTACH_POSTJOB=off
+  PAYLOAD="$TRELLIS_HOME/releases/9.0.1/payload"
+  PROJECT="$SANDBOX/project"
+}
+
+pcfs_build() {
   local source="$SANDBOX/source" path
   mkdir -p "$HOME" "$TRELLIS_HOME" "$source/core-rules/templates" "$source/core-rules/githooks" "$source/scripts"
   chmod 700 "$HOME" "$TRELLIS_HOME"
@@ -46,9 +53,6 @@ SH
   done < <(sed -n '/^  local -a paths=($/,/^  )$/p' "$REPO_ROOT/scripts/lib/attachment.sh" | sed '1d;$d;s/^ *//')
   printf '%s\n' '{"schema_version":1,"harnesses":{"claude":{"links":[{"source":"core-rules/CLAUDE.md","destination":".claude/rules/trellis.md"}],"render":[{"template":"core-rules/templates/claude-settings.local.json","destination":".claude/settings.local.json","merge":"explicit-json","mode":"0600","required":true}]},"codex":{"links":[{"source":"core-rules/CLAUDE.md","destination":".agents/rules/trellis.md"}],"render":[{"template":"core-rules/templates/codex-hooks.local.json","destination":".codex/hooks.json","merge":"explicit-json","mode":"0600","required":true}]}}}' > "$source/core-rules/inheritance-manifest.json"
   release_fixture_install "$HOME" "$TRELLIS_HOME" 9.0.1 "$source"
-  PAYLOAD="$TRELLIS_HOME/releases/9.0.1/payload"
-
-  PROJECT="$SANDBOX/project"
   git init -q "$PROJECT"
   git -C "$PROJECT" config user.name fixture
   git -C "$PROJECT" config user.email fixture@example.invalid
@@ -63,22 +67,67 @@ SH
   git -C "$PROJECT" commit -qm other
   git -C "$PROJECT" checkout -q "$BASE"
   "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 9.0.1 "$PROJECT" >/dev/null
+  rm -rf "$TRELLIS_HOME/state/release-stamps" "$TRELLIS_HOME/state/exec-stamps"
+}
+
+setup_file() {
+  local base root slot pid pids="" failed=0
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  for slot in 1 2; do
+    root="$base/pcfs-slot-$slot"
+    (
+      set -e
+      SANDBOX="$root/sandbox"
+      mkdir -p "$SANDBOX"
+      pcfs_environment
+      pcfs_build
+      fixture_clone "$SANDBOX" "$root/pristine"
+      fixture_clone_remove_partial "$SANDBOX"
+    ) > "$root.log" 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || failed=1
+  done
+  if [ "$failed" != 0 ]; then
+    cat "$base"/pcfs-slot-*.log >&2
+    return 1
+  fi
+}
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  find "$BATS_FILE_TMPDIR" -depth -type d -exec chmod u+w {} + 2>/dev/null || true
+}
+
+setup() {
+  SANDBOX="" DETACH_JOURNAL_SLOT="" DETACH_JOURNAL_SLOT_OWNER=""
+  local base root
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  DETACH_JOURNAL_SLOTS=2
+  detach_journal_slot_lease "$base" || return 1
+  root="$base/pcfs-slot-$DETACH_JOURNAL_SLOT"
+  SANDBOX="$root/sandbox"
+  fixture_clone "$root/pristine" "$SANDBOX" || return 1
+  pcfs_environment
+  BASE="$(git -C "$PROJECT" symbolic-ref --short HEAD)"
   OWNER="$(find "$TRELLIS_HOME/state/attachments" -name '*.json' -type f)"
   MANAGED="$(jq -r '.git_hooks.managed_hooks_path' "$OWNER")"
   stamp_release
 }
 
 teardown() {
-  /usr/bin/python3 - "$SANDBOX" <<'PY'
-import os, shutil, sys
-for root, dirs, files in os.walk(sys.argv[1]):
-    os.chmod(root, 0o700)
-    for name in files:
-        path = os.path.join(root, name)
-        if not os.path.islink(path):
-            os.chmod(path, 0o600)
-shutil.rmtree(sys.argv[1])
-PY
+  local base holder
+  [ -n "${SANDBOX:-}" ] && [ -n "${DETACH_JOURNAL_SLOT:-}" ] || return 0
+  [ "${DETACH_JOURNAL_SLOT_OWNER:-}" = "$$" ] || return 1
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  [ "$SANDBOX" = "$base/pcfs-slot-$DETACH_JOURNAL_SLOT/sandbox" ] || return 1
+  IFS= read -r holder < "$base/slot-$DETACH_JOURNAL_SLOT.lease/holder" || return 1
+  [ "$holder" = "$$" ] || return 1
+  find "$SANDBOX" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+  rm -rf "$SANDBOX" || return 1
+  detach_journal_release || return 1
+  SANDBOX=""
 }
 
 # What a full verify leaves behind: a stamp of the release as it is now.

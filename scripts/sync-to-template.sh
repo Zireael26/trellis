@@ -644,9 +644,11 @@ payload_no_publish=(
   'scripts/tests/fixtures/qualification'
   'scripts/tests/qualification-check.bats'
   'scripts/tests/qualification-record.bats'
-  # The paired runner pins this instance's seat and consumes the private corpus.
+  # The paired runner pins this instance's seat. Both pilots require withheld eval fixtures.
   'scripts/ablate-layer.py'
   'scripts/tests/test_ablate_layer.py'
+  'scripts/skill_selection.py'
+  'scripts/tests/skill-selection.bats'
   # Reviewer eval tooling pins this operator's live reviewer route and reads
   # a private fleet corpus (fleet project names in the code and the data
   # under core-rules/evals, already in core_rules_no_sync). Shipping the
@@ -669,6 +671,8 @@ payload_no_publish=(
 delist_prune=(
   'scripts/ablate-layer.py'
   'scripts/tests/test_ablate_layer.py'
+  'scripts/skill_selection.py'
+  'scripts/tests/skill-selection.bats'
   'scripts/collect-reviewer-cases.py'
   'scripts/run-reviewer-eval.py'
   'scripts/reviewer_eval_common.py'

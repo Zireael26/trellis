@@ -693,8 +693,8 @@ surface_plan_emit_render() {
 }
 
 surface_plan_emit_harness() {
-  local payload="$1" manifest="$2" harness="$3" selected_json="${4:-null}" links_file render_file
-  local kind source destination executable fallback entry_type suffix required_file recursive exclusions deferrable
+  local payload="$1" manifest="$2" harness="$3" selected_json="${4:-null}" entries_file
+  local row_type kind source destination executable fallback entry_type suffix required_file recursive exclusions deferrable
   local template merge mode required render_if_absent
 
   if [ "$harness" = "user" ]; then
@@ -702,53 +702,52 @@ surface_plan_emit_harness() {
   fi
 
   surface_plan_make_tempfile || return "$?"
-  links_file="$_SURFACE_PLAN_LAST_TMP"
+  entries_file="$_SURFACE_PLAN_LAST_TMP"
   if ! jq -j --arg harness "$harness" --argjson selected "$selected_json" '
     def consumer_match:
       if $selected == null or (has("consumers") | not) then true
       else any(.consumers[]; . as $c | $selected | index($c) != null) end;
-    .harnesses[$harness].links[]
-    | select(consumer_match)
-    | (if has("source") then "direct" elif has("project_target") then "project" else "children" end), "\u0000",
-      (.source // .project_target // .source_children), "\u0000", (.destination // .destination_dir), "\u0000",
-      (.executable // false), "\u0000", (.fallback_source // ""), "\u0000", (.entry_type // ""), "\u0000",
-      (.suffix // ""), "\u0000", (.required_file // ""), "\u0000", (.recursive // false), "\u0000",
-      ((.exclude_dirs // []) | join("/")), "\u0000", (if has("deferrable") then .deferrable else true end), "\u0000"' "$manifest" > "$links_file"; then
+    (
+      .harnesses[$harness].links[]
+      | select(consumer_match)
+      | "link", "\u0000",
+        (if has("source") then "direct" elif has("project_target") then "project" else "children" end), "\u0000",
+        (.source // .project_target // .source_children), "\u0000", (.destination // .destination_dir), "\u0000",
+        (.executable // false), "\u0000", (.fallback_source // ""), "\u0000", (.entry_type // ""), "\u0000",
+        (.suffix // ""), "\u0000", (.required_file // ""), "\u0000", (.recursive // false), "\u0000",
+        ((.exclude_dirs // []) | join("/")), "\u0000", (if has("deferrable") then .deferrable else true end), "\u0000"
+    ),
+    (
+      .harnesses[$harness].render[]
+      | select(consumer_match)
+      | "render", "\u0000",
+        .template, "\u0000", .destination, "\u0000", .merge, "\u0000", .mode, "\u0000",
+        .required, "\u0000", (.render_if_absent // false), "\u0000"
+    )' "$manifest" > "$entries_file"; then
     surface_plan_err "could not enumerate links for harness: $harness"
     return "$TRELLIS_EX_STATE"
   fi
-  while IFS= read -r -d '' kind && IFS= read -r -d '' source &&
+  while IFS= read -r -d '' row_type; do
+    if [ "$row_type" = link ]; then
+      IFS= read -r -d '' kind && IFS= read -r -d '' source &&
         IFS= read -r -d '' destination && IFS= read -r -d '' executable &&
         IFS= read -r -d '' fallback && IFS= read -r -d '' entry_type &&
         IFS= read -r -d '' suffix && IFS= read -r -d '' required_file &&
         IFS= read -r -d '' recursive && IFS= read -r -d '' exclusions &&
-        IFS= read -r -d '' deferrable; do
-    case "$kind" in
-      direct) surface_plan_emit_direct_link "$payload" "$harness" "$source" "$destination" "$executable" "$deferrable" ;;
-      project) surface_plan_emit_project_link "$payload" "$harness" "$source" "$destination" "$fallback" "$deferrable" ;;
-      children) surface_plan_emit_children_link "$payload" "$harness" "$source" "$destination" "$executable" \
-        "$entry_type" "$suffix" "$required_file" "$recursive" "$exclusions" "$deferrable" ;;
-    esac || return "$?"
-  done < "$links_file"
-
-  surface_plan_make_tempfile || return "$?"
-  render_file="$_SURFACE_PLAN_LAST_TMP"
-  if ! jq -j --arg harness "$harness" --argjson selected "$selected_json" '
-    def consumer_match:
-      if $selected == null or (has("consumers") | not) then true
-      else any(.consumers[]; . as $c | $selected | index($c) != null) end;
-    .harnesses[$harness].render[]
-    | select(consumer_match)
-    | .template, "\u0000", .destination, "\u0000", .merge, "\u0000", .mode, "\u0000",
-      .required, "\u0000", (.render_if_absent // false), "\u0000"' "$manifest" > "$render_file"; then
-    surface_plan_err "could not enumerate renders for harness: $harness"
-    return "$TRELLIS_EX_STATE"
-  fi
-  while IFS= read -r -d '' template && IFS= read -r -d '' destination &&
+        IFS= read -r -d '' deferrable || return "$TRELLIS_EX_STATE"
+      case "$kind" in
+        direct) surface_plan_emit_direct_link "$payload" "$harness" "$source" "$destination" "$executable" "$deferrable" ;;
+        project) surface_plan_emit_project_link "$payload" "$harness" "$source" "$destination" "$fallback" "$deferrable" ;;
+        children) surface_plan_emit_children_link "$payload" "$harness" "$source" "$destination" "$executable" \
+          "$entry_type" "$suffix" "$required_file" "$recursive" "$exclusions" "$deferrable" ;;
+      esac || return "$?"
+    else
+      IFS= read -r -d '' template && IFS= read -r -d '' destination &&
         IFS= read -r -d '' merge && IFS= read -r -d '' mode &&
-        IFS= read -r -d '' required && IFS= read -r -d '' render_if_absent; do
-    surface_plan_emit_render "$payload" "$harness" "$template" "$destination" "$merge" "$mode" "$required" "$render_if_absent" || return "$?"
-  done < "$render_file"
+        IFS= read -r -d '' required && IFS= read -r -d '' render_if_absent || return "$TRELLIS_EX_STATE"
+      surface_plan_emit_render "$payload" "$harness" "$template" "$destination" "$merge" "$mode" "$required" "$render_if_absent" || return "$?"
+    fi
+  done < "$entries_file"
   return 0
 }
 
@@ -1220,25 +1219,21 @@ surface_plan_json_array() {
 }
 
 surface_plan_write_json() {
-  local harnesses artifacts optional_missing state_excludes plan
+  local harnesses artifacts optional_missing state_excludes
 
   harnesses="$(jq -cn --args '$ARGS.positional' "${_SURFACE_PLAN_HARNESSES[@]+"${_SURFACE_PLAN_HARNESSES[@]}"}")" || return "$TRELLIS_EX_STATE"
   state_excludes="$(jq -cn --args '$ARGS.positional' "${SURFACE_PLAN_STATE_EXCLUDES[@]}")" || return "$TRELLIS_EX_STATE"
   artifacts="$(surface_plan_json_array "${_SURFACE_PLAN_RECORDS[@]+"${_SURFACE_PLAN_RECORDS[@]}"}")" || return "$TRELLIS_EX_STATE"
   optional_missing="$(surface_plan_json_array "${_SURFACE_PLAN_OPTIONAL_MISSING[@]+"${_SURFACE_PLAN_OPTIONAL_MISSING[@]}"}")" || return "$TRELLIS_EX_STATE"
-  plan="$(trellis_jq -n \
+  trellis_jq -n -S \
     --argjson harnesses "$harnesses" \
     --argjson artifacts "$artifacts" \
     --argjson optional_missing "$optional_missing" \
     --argjson state_excludes "$state_excludes" \
-    '{schema_version: 1, harnesses: $harnesses, artifacts: ($artifacts | sort_by([.harness, .destination, .kind, .source])), optional_missing: ($optional_missing | sort_by([.harness, .destination, .kind, .source])), state_excludes: $state_excludes}')" || {
+    '{schema_version: 1, harnesses: $harnesses, artifacts: ($artifacts | sort_by([.harness, .destination, .kind, .source])), optional_missing: ($optional_missing | sort_by([.harness, .destination, .kind, .source])), state_excludes: $state_excludes}' || {
       surface_plan_err "could not encode inheritance plan"
       return "$TRELLIS_EX_STATE"
     }
-  printf '%s\n' "$plan" | jq -S . || {
-    surface_plan_err "could not format inheritance plan"
-    return "$TRELLIS_EX_STATE"
-  }
 }
 
 surface_plan_emit() {
@@ -1270,7 +1265,16 @@ surface_plan_emit() {
     surface_plan_validate_manifest "$manifest" || return "$?"
     surface_plan_validate_expanded_skills "$payload_root" "$manifest" || return "$?"
 
-    manifest_schema="$(jq -r '.schema_version' "$manifest")"
+    local shared_flag=""
+    selected_json="$(jq -cn --args '$ARGS.positional' "${_SURFACE_PLAN_HARNESSES[@]+"${_SURFACE_PLAN_HARNESSES[@]}"}")" || return "$TRELLIS_EX_STATE"
+    { IFS= read -r -d '' manifest_schema && IFS= read -r -d '' shared_flag; } < <(
+      jq -j --argjson selected "$selected_json" '
+        (.schema_version | tostring), "\u0000",
+        (if .schema_version == 3 and
+            any(.harnesses.shared_agents.links[]?, .harnesses.shared_agents.render[]?;
+              any(.consumers[]; . as $c | $selected | index($c) != null))
+         then "true" else "false" end), "\u0000"' "$manifest"
+    ) || return "$TRELLIS_EX_STATE"
     if [ "$manifest_schema" = 2 ]; then
       for harness in "${_SURFACE_PLAN_HARNESSES[@]+"${_SURFACE_PLAN_HARNESSES[@]}"}"; do
         case "$harness" in codex|pi) emit_shared=true ;; esac
@@ -1278,14 +1282,8 @@ surface_plan_emit() {
       if [ "$emit_shared" = true ]; then
         surface_plan_emit_harness "$payload_root" "$manifest" shared_agents || return "$?"
       fi
-    elif [ "$manifest_schema" = 3 ]; then
-      selected_json="$(jq -cn --args '$ARGS.positional' "${_SURFACE_PLAN_HARNESSES[@]+"${_SURFACE_PLAN_HARNESSES[@]}"}")" || return "$TRELLIS_EX_STATE"
-      if jq -e --argjson selected "$selected_json" '
-        any(.harnesses.shared_agents.links[]?, .harnesses.shared_agents.render[]?;
-          any(.consumers[]; . as $c | $selected | index($c) != null))
-      ' "$manifest" >/dev/null 2>&1; then
-        surface_plan_emit_harness "$payload_root" "$manifest" shared_agents "$selected_json" || return "$?"
-      fi
+    elif [ "$manifest_schema" = 3 ] && [ "$shared_flag" = true ]; then
+      surface_plan_emit_harness "$payload_root" "$manifest" shared_agents "$selected_json" || return "$?"
     fi
 
     for harness in "${_SURFACE_PLAN_HARNESSES[@]+"${_SURFACE_PLAN_HARNESSES[@]}"}"; do

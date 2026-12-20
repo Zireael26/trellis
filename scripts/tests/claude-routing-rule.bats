@@ -164,12 +164,12 @@ PY
   [[ "$output" == *"over the 700-byte cap"* ]] || { echo "$output"; false; }
 }
 
-@test "Claude SessionStart prints the roster stamped with the release version and roster date" {
+@test "SessionStart uses a verified pointer and retains the caps without stale copies" {
   version="$(cat "$REPO_ROOT/core-rules/VERSION")"
   ctx="$(_session_ctx "$REPO_ROOT/core-rules/hooks/session-context.sh")"
-  [[ "$ctx" == *"--- Roster (Trellis $version, roster 2026-12-07) ---"* ]] || { echo "$ctx"; false; }
-  [[ "$ctx" == *"orchestration opus high; judgement fanout opus medium; mechanical haiku xhigh"* ]] || { echo "$ctx"; false; }
-  [[ "$ctx" == *"never copy this roster into project memory"* ]] || false
+  [[ "$ctx" == *"--- Roster (Trellis $version) ---"* ]] || { echo "$ctx"; false; }
+  [[ "$ctx" != *"orchestration opus high"* && "$ctx" == *"Caps: fable/opus never above high"* ]] || { echo "$ctx"; false; }
+  [[ "$ctx" == *"/core-rules/references/model-roster.md"* ]] || { echo "$ctx"; false; }
   [[ "$ctx" != *"pi heads"* ]] || { echo "$ctx"; false; }
   section="$(printf '%s\n' "$ctx" | awk '/^--- Roster /{on=1} on&&/^$/{exit} on')"
   bytes="$(printf '%s\n' "$section" | LC_ALL=C wc -c | tr -d '[:space:]')"
@@ -181,7 +181,7 @@ PY
   roster() { printf '%s\n' "$1" | awk '/^--- Roster /{on=1} on&&/^$/{exit} on'; }
   claude="$(roster "$(_session_ctx "$REPO_ROOT/core-rules/hooks/session-context.sh")")"
   codex="$(roster "$(_session_ctx "$REPO_ROOT/core-rules/codex/hooks/session-context.sh")")"
-  [[ "$codex" == "--- Roster (Trellis $(cat "$REPO_ROOT/core-rules/VERSION"), roster 2026-12-07) ---"* ]] || { echo "$codex"; false; }
+  [[ "$codex" == "--- Roster (Trellis $(cat "$REPO_ROOT/core-rules/VERSION")) ---"* ]] || { echo "$codex"; false; }
   [ "$codex" = "$claude" ] || { diff <(printf '%s\n' "$claude") <(printf '%s\n' "$codex"); false; }
 }
 

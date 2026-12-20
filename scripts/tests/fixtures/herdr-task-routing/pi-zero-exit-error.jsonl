@@ -1,0 +1,12 @@
+{"type":"session","timestamp":"2026-12-18T00:00:00Z"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"system","content":[]}}
+{"type":"message_end","message":{"role":"system","content":[]}}
+{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Trellis-Unit: review-375"}]}}
+{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Trellis-Unit: review-375"}]}}
+{"type":"message_start","message":{"role":"assistant","provider":"google-ai-ultra","model":"gemini-4-neon","stopReason":"error","thinkingLevel":"high","content":[],"errorMessage":"fixture error"}}
+{"type":"message_end","message":{"role":"assistant","provider":"google-ai-ultra","model":"gemini-4-neon","stopReason":"error","thinkingLevel":"high","content":[],"errorMessage":"fixture error"}}
+{"type":"turn_end","message":{"role":"assistant","provider":"google-ai-ultra","model":"gemini-4-neon","stopReason":"error","thinkingLevel":"high","content":[],"errorMessage":"fixture error"}}
+{"type":"agent_end","willRetry":false}
+{"type":"agent_settled","aborted":false}

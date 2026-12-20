@@ -7,28 +7,73 @@ load helpers/historical-releases
 setup_file() {
   GROUP_PLAN_RELEASE_CACHE="$(cd "$BATS_FILE_TMPDIR" && pwd -P)/group-plan-releases"
   export GROUP_PLAN_RELEASE_CACHE
+  GROUP_PLAN_RELEASE_ROOT="$GROUP_PLAN_RELEASE_CACHE"
+  export GROUP_PLAN_RELEASE_ROOT
   historical_releases_copy_or_build "$GROUP_PLAN_RELEASE_CACHE" || return 1
-  # Keep one real, fully adopted 1.3.6 -> 1.3.7/8/9 baseline. Its pathname is
-  # stable so copying it back never rebases owner IDs, Git worktree bindings,
-  # contextual render hashes, hooks or historical restoration snapshots.
-  (
-    SANDBOX="$GROUP_PLAN_RELEASE_CACHE/machine"
-    mkdir -p "$SANDBOX" || return 1
-    initialize_release_store_machine || return 1
-    group_plan_build_group history || return 1
-    # Never capture live postjob state in the reusable machine baseline.
-    wait_for_fixture_postjobs "$SANDBOX" || return 1
-    group_plan_assert_no_journal || return 1
-    fixture_clone "$SANDBOX" "$GROUP_PLAN_RELEASE_CACHE/baseline" || return 1
-    find "$SANDBOX" -depth -type d -exec chmod u+w {} \; || return 1
-    rm -rf "$SANDBOX"
-  )
+  mkdir -p "$GROUP_PLAN_RELEASE_ROOT/slot-2/trellis-home" || return 1
+  fixture_clone "$GROUP_PLAN_RELEASE_ROOT/trellis-home/releases" \
+    "$GROUP_PLAN_RELEASE_ROOT/slot-2/trellis-home/releases" || return 1
+  # Keep one real, fully adopted 1.3.6 -> 1.3.7/8/9 baseline per case slot.
+  # Its pathname is stable so copying it back never rebases owner IDs, Git
+  # worktree bindings, contextual render hashes, hooks or historical
+  # restoration snapshots. Bats runs two cases at once (scripts/run-tests.sh),
+  # so each of two slots, a complete release cache with its own case lease,
+  # holds a baseline built at its own machine pathname.
+  local slot pids='' pid status=0
+  for slot in "$GROUP_PLAN_RELEASE_ROOT" "$GROUP_PLAN_RELEASE_ROOT/slot-2"; do
+    (
+      GROUP_PLAN_RELEASE_CACHE="$slot"
+      SANDBOX="$GROUP_PLAN_RELEASE_CACHE/machine"
+      mkdir -p "$SANDBOX" || exit 1
+      initialize_release_store_machine || exit 1
+      group_plan_build_group history || exit 1
+      # Never capture live postjob state in the reusable machine baseline.
+      wait_for_fixture_postjobs "$SANDBOX" || exit 1
+      group_plan_assert_no_journal || exit 1
+      fixture_clone "$SANDBOX" "$GROUP_PLAN_RELEASE_CACHE/baseline" || exit 1
+      find "$SANDBOX" -type d -exec chmod u+w {} + || exit 1
+      rm -rf "$SANDBOX"
+    ) &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || status=1
+  done
+  return "$status"
+}
+
+# Lease the first free slot through the unchanged group-plan case lease. A
+# busy slot answers 2 after one poll of the observe window; a stale lease fails
+# at once and is never broken (R10). Periodically widen the observe window past
+# the 5s malformed-lease grace so two malformed leases fail closed instead of
+# resetting the grace counter forever.
+group_plan_case_slot_lease() {
+  local slot rc round=0 observe
+  while :; do
+    round=$((round + 1))
+    if [ $((round % 50)) -eq 0 ]; then
+      observe=6
+    else
+      observe=0.1
+    fi
+    for slot in "$GROUP_PLAN_RELEASE_ROOT" "$GROUP_PLAN_RELEASE_ROOT/slot-2"; do
+      rc=0
+      GROUP_PLAN_RELEASE_CACHE="$slot" GROUP_PLAN_LEASE_OBSERVE_MAX="$observe" \
+        group_plan_case_lease_acquire 2> "$BATS_TEST_TMPDIR/case-lease.err" || rc=$?
+      case "$rc" in
+        0) GROUP_PLAN_RELEASE_CACHE="$slot"; return 0 ;;
+        2) ;;
+        *) cat "$BATS_TEST_TMPDIR/case-lease.err" >&2; return 1 ;;
+      esac
+    done
+  done
 }
 
 teardown_file() {
   [ -d "${GROUP_PLAN_RELEASE_CACHE:-}" ] || return 0
   wait_for_fixture_postjobs "$GROUP_PLAN_RELEASE_CACHE/machine" || return 1
-  find "$GROUP_PLAN_RELEASE_CACHE" -depth -type d -exec chmod u+w {} \; 2>/dev/null || true
+  wait_for_fixture_postjobs "$GROUP_PLAN_RELEASE_CACHE/slot-2/machine" || return 1
+  find "$GROUP_PLAN_RELEASE_CACHE" -type d -exec chmod u+w {} + 2>/dev/null || true
   rm -rf "$GROUP_PLAN_RELEASE_CACHE"
 }
 
@@ -45,7 +90,7 @@ setup() {
       # working pathname until teardown; the baseline itself is never mutated.
       # R10 holder-liveness wait (see helpers/group-plan.bash): no try cap
       # while the holder is alive; fail fast on stale/malformed, never break.
-      group_plan_case_lease_acquire || return 1
+      group_plan_case_slot_lease || return 1
       SANDBOX="$GROUP_PLAN_RELEASE_CACHE/machine"
       fixture_clone "$GROUP_PLAN_RELEASE_CACHE/baseline" "$SANDBOX" || return 1
       release_store_machine_paths

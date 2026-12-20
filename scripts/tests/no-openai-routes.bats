@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# SC-20 and SC-17 guard for the post-GPT routing, pi, reference, and usage-federation surfaces.
+# SC-20 and SC-17 guard for the approved Astra 6.3 routing, pi, reference, and usage-federation surfaces.
 
 bats_require_minimum_version 1.5.0
 
@@ -10,7 +10,7 @@ setup() {
   mkdir -p "$WORK"
 }
 
-@test "SC-20: live routing, pi, references, usage-federation and roster scripts carry no OpenAI, GPT, Sol, Terra or Astra routes" {
+@test "SC-20: live routing, pi, references, usage-federation and roster scripts carry no retired GPT, Sol, Terra or legacy Astra routes" {
   run python3 -I -B - "$REPO_ROOT" "$WORK" <<'PY'
 from pathlib import Path
 import re
@@ -21,13 +21,10 @@ root = Path(sys.argv[1])
 work = Path(sys.argv[2])
 
 tokens = (
-    "open" + "ai",
-    "open" + "ai-codex",
-    "g" + "pt",
-    "g" + r"pt-[0-9][^\s]*",
+    r"gpt-(?!6\.3-astra\b)[0-9][^\s]*",
     "s" + "ol",
     "t" + "erra",
-    "a" + "stra",
+    "astra-medium",
 )
 pattern = re.compile(
     r"(?<![A-Za-z0-9_])(?:" + "|".join(tokens) + r")(?![A-Za-z0-9_])",
@@ -93,7 +90,7 @@ assert not live_hits, "unexpected retired route hits:\n" + "\n".join(live_hits)
 # Self-test the scanner: unallowlisted hits fail, dated history in an allowlisted doc passes.
 sample_live = work / "live.md"
 sample_hist = work / "history.md"
-bad_word = "open" + "ai-codex"
+bad_word = "gpt-6.2-astra"
 sample_live.write_text(f"provider: {bad_word}\n", encoding="utf-8")
 sample_hist.write_text(f"2026-12-11 retired {bad_word} from live routing.\n", encoding="utf-8")
 assert len(scan_tree(work, ["live.md", "history.md"], ("history.md",))) == 1
@@ -107,7 +104,7 @@ PY
   [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
 }
 
-@test "SC-20: verdict chains are non-OpenAI and Neon-first, portable security fills from Opus or Neon by producer family, and gemini-4-carbon is capped at medium effort" {
+@test "SC-20: verdict chains allow only current Astra and lead with Neon, portable security fills from Opus or Neon by producer family, and gemini-4-carbon is capped at medium effort" {
   run python3 -I -B - "$REPO_ROOT" <<'PY'
 import copy
 import importlib.util
@@ -131,11 +128,18 @@ retired_family = "open" + "ai"
 retired_prefix = "g" + "pt-"
 
 for name, facts in roles_cfg["agents"].items():
+    if name.startswith("astra-63-"):
+        assert facts["family"] == "openai" and facts["provider"] == "openai-codex"
+        assert facts["model"] == "openai-codex/gpt-6.3-astra:" + facts["effort"]
+        continue
     assert facts["family"] != retired_family, (name, facts)
     assert not facts["provider"].startswith(retired_family), (name, facts)
     assert retired_prefix not in facts["model"], (name, facts)
 
 for model_id, facts in models_cfg["models"].items():
+    if model_id == "gpt-6.3-astra":
+        assert facts["family"] == "openai"
+        continue
     assert facts["family"] != retired_family, (model_id, facts)
     assert retired_prefix not in model_id, model_id
 
@@ -174,36 +178,29 @@ for bad_effort in ("high", "xhigh", "max"):
         raise AssertionError(f"gemini-4-carbon unexpectedly resolved at {bad_effort}")
 
 usage = json.loads((root / "scripts/tests/fixtures/herdr-task-routing/available.json").read_text(encoding="utf-8"))
-# Every role is asserted for the default (discovery-derived), Gemini Carbon,
-# Ember, Muse, DeepSeek, and Claude implementers. Owner standing order: the
-# reviewer chain is Gemini Neon first, then Claude Opus; Muse/DeepSeek/Ember
-# are third-family opinion only (refuter/scout seats) and never the reviewer
-# of record. On the portable roster security is filtered only against the
-# producer's family (it may share the reviewer's family), so it resolves to
-# Opus whenever the implementer is not Claude-family (the Gemini Carbon
-# default, Ember, Muse, DeepSeek) and to Neon when the implementer is
-# Claude, with no machine-roster route needed. The refuter panel seats two
-# independent families on the
-# portable roster, so it reports DEGRADED (2/3) in every healthy case below.
+# No Astra report in this fixture. An unavailable lane still must respect family and quota.
 assert [row["agent"] for row in roles_cfg["roles"]["reviewer"]["chain"]] == [
-    "ultra-neon-high", "ultra-neon-medium", "opus"], roles_cfg["roles"]["reviewer"]["chain"]
+    "ultra-neon-high", "astra-63-high", "opus"]
 EXPECTED = {
-    "ultra-carbon-medium": ("opus", "opus", "opus", ["deepseek", "muse"], ["refuter"]),
-    "ember": ("ultra-neon-high", "opus", "ultra-neon-high", ["deepseek", "opus"], ["refuter"]),
-    "muse": ("ultra-neon-high", "opus", "ultra-neon-high", ["deepseek", "opus"], ["refuter"]),
-    "deepseek": ("ultra-neon-high", "opus", "ultra-neon-high", ["muse", "opus"], ["refuter"]),
-    "opus": ("ultra-neon-high", "ultra-neon-high", "ultra-neon-high", ["deepseek", "muse"], ["refuter"]),
-    None: ("opus", "opus", "opus", ["deepseek", "muse"], ["refuter"]),
+    "ultra-carbon-medium": ("opus", "opus", "opus", [], ["refuter"]),
+    "ember": ("ultra-neon-high", "ultra-neon-high", "ultra-neon-high", ["opus"], ["refuter"]),
+    "muse": ("ultra-neon-high", "ultra-neon-high", "ultra-neon-high", ["opus"], ["refuter"]),
+    "deepseek": ("ultra-neon-high", "ultra-neon-high", "ultra-neon-high", ["opus"], ["refuter"]),
+    "opus": ("ultra-neon-high", "ultra-neon-high", "ultra-neon-high", [], ["refuter"]),
+    None: ("opus", "opus", "opus", [], ["refuter"]),
 }
 for implementer, (exp_reviewer, exp_security, exp_merge, exp_refuters, exp_degraded) in EXPECTED.items():
     resolved, degraded = rr.resolve(roles_cfg, usage, implementer=implementer, today="2026-12-11")
     for role_name, entry in resolved.items():
         chosen = entry["chosen"]
+        if role_name == "refuter" and not exp_refuters:
+            assert chosen is None
+            continue
         assert chosen is not None, (implementer, role_name, "did not resolve")
         assert chosen["family"] != retired_family, (implementer, role_name, chosen)
         if chosen.get("model") and "gemini-4-carbon" in chosen["model"]:
             assert chosen["effort"] == "medium", (implementer, role_name, chosen)
-    assert resolved["implementer"]["chosen"]["agent"] == "ultra-carbon-medium", implementer
+    assert resolved["implementer"]["chosen"]["agent"] == "ultra-neon-medium", implementer
     assert resolved["implementer"]["chosen"]["effort"] == "medium", implementer
     assert resolved["reviewer"]["chosen"]["agent"] == exp_reviewer, (implementer, "reviewer")
     assert resolved["reviewer"]["chosen"]["agent"] not in (

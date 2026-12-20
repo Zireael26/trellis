@@ -30,9 +30,34 @@ mask_claude_path() {
   printf '%s\n' "$kept"
 }
 
-setup() {
-  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/a5b.fixture.XXXXXX")"
-  SANDBOX="$(CDPATH= cd "$SANDBOX" && pwd -P)"
+# Most cases start from the same attached fixture: the default one, or the
+# post-PREFLIGHT one that attaches through a private scripts/ copy. setup_file
+# builds each once per fixture slot, at the slot's fixed pathname (records hold
+# absolute paths), and every such case restores a physical copy of it there.
+# Bats runs at most two cases of this file at once (scripts/run-tests.sh), and
+# each case leases one of two slots. Cases whose fixture depends on more than
+# that build their own sandbox, exactly as every case once did.
+A5B_SLOTS="1 2"
+
+a5b_fixture_variant() {
+  case "$1" in
+    'D2 claude '*|'T34B native'*|'T2A seed'*|'post-PREFLIGHT F2 relative prior'*) echo own ;;
+    'post-PREFLIGHT '*) echo post-preflight ;;
+    *) echo default ;;
+  esac
+}
+
+a5b_fixture_description() {
+  case "$1" in
+    post-preflight) echo 'post-PREFLIGHT shared fixture' ;;
+    *) echo 'shared fixture' ;;
+  esac
+}
+
+# a5b_environment SANDBOX DESCRIPTION: the case's private homes and PATH.
+a5b_environment() {
+  local description="$2"
+  SANDBOX="$1"
   export HOME="$SANDBOX/user" TRELLIS_HOME="$SANDBOX/home" GIT_CONFIG_NOSYSTEM=1
   # Claude Code decides the Claude settings render, so no case may find the
   # caller's claude: its --version runs under a 10 s alarm, and on a loaded
@@ -43,12 +68,12 @@ setup() {
   PATH="$(mask_claude_path "$PATH" "$SANDBOX/path-mask")" || return 1
   # A forwarded caller PATH is searched first; the runner's must not leak in.
   unset TRELLIS_ATTACH_CALLER_PATH
-  case "$BATS_TEST_DESCRIPTION" in
+  case "$description" in
     'D2 claude '*)
       # The stub must sit in a trusted directory (see the helper): the
       # attach probe refuses a stub under the temp sandbox.
       TRUSTED_STUB_BIN="$(trusted_stub_bin_create)"
-      CLAUDE_STUB_VERSION="$(printf '%s\n' "$BATS_TEST_DESCRIPTION" | awk '{print $3}')"
+      CLAUDE_STUB_VERSION="$(printf '%s\n' "$description" | awk '{print $3}')"
       # A version ending in -exit1 prints its X.Y.Z line, then exits nonzero.
       printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n[ "$1" = --version ] && printf "%%s (Claude Code)\\n" %s\ncase %s in *-exit1) exit 1 ;; esac\nexit 0\n' \
         "'$SANDBOX/claude-calls'" "'${CLAUDE_STUB_VERSION%-exit1}'" "'$CLAUDE_STUB_VERSION'" > "$TRUSTED_STUB_BIN/claude"
@@ -63,6 +88,12 @@ setup() {
   # Only unit fixtures stub A4; production requires the frozen dependency.
   trellis_attach_postjob_spawn() { :; }
   export -f trellis_attach_postjob_spawn
+}
+
+# a5b_build DESCRIPTION: bootstrap, release 1.2.3, project, attach and target
+# worktree in $SANDBOX, after a5b_environment.
+a5b_build() {
+  local description="$1" path
   mkdir -p "$HOME" "$TRELLIS_HOME" "$SANDBOX/source/core-rules/templates" "$SANDBOX/source/core-rules/githooks" "$SANDBOX/source/scripts"
   chmod 700 "$HOME" "$TRELLIS_HOME"
   release_fixture_bootstrap "$HOME" "$TRELLIS_HOME" "$SANDBOX"
@@ -72,21 +103,20 @@ setup() {
   # native cases render native registrations (T34 option B).
   cp "$REPO_ROOT/core-rules/legacy-hooks/claude-settings.local.json" "$SANDBOX/source/core-rules/templates/"
   cp "$REPO_ROOT/core-rules/legacy-hooks/codex-hooks.local.json" "$SANDBOX/source/core-rules/templates/"
-  if [[ "$BATS_TEST_DESCRIPTION" == 'T34B native'* ]]; then
+  if [[ "$description" == 'T34B native'* ]]; then
     native_render_fixture_source "$SANDBOX/source"
   fi
   printf '# fixture policy\n' > "$SANDBOX/source/core-rules/CLAUDE.md"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SANDBOX/source/core-rules/githooks/pre-push"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SANDBOX/source/scripts/seed-inheritance-symlinks.sh"
   chmod 755 "$SANDBOX/source/core-rules/githooks/pre-push" "$SANDBOX/source/scripts/seed-inheritance-symlinks.sh"
-  if [[ "$BATS_TEST_DESCRIPTION" == 'T2A seed'* ]]; then
+  if [[ "$description" == 'T2A seed'* ]]; then
     cp "$REPO_ROOT/scripts/seed-inheritance-symlinks.sh" "$SANDBOX/source/scripts/seed-inheritance-symlinks.sh"
   fi
   printf '1.2.3\n' > "$SANDBOX/source/core-rules/VERSION"
   # Post-checkout hash-checks every payload file its reconcile runs and refuses
   # a release that lacks one (A1). The stub seed stays the reconcile; these
   # copies only satisfy that check.
-  local path
   while IFS= read -r path; do
     [ "$path" != scripts/seed-inheritance-symlinks.sh ] || continue
     mkdir -p "$SANDBOX/source/${path%/*}"
@@ -95,7 +125,7 @@ setup() {
   # post-PREFLIGHT cases run attach from a private copy of scripts/ whose
   # fast path, right after the real canonical PREFLIGHT returns 0, runs the
   # case's mutation once (the coordinator runs beside its attach-project.sh).
-  if [[ "$BATS_TEST_DESCRIPTION" == 'post-PREFLIGHT '* ]]; then
+  if [[ "$description" == 'post-PREFLIGHT '* ]]; then
     mkdir -p "$SANDBOX/scripts-copy"
     cp "$REPO_ROOT"/scripts/*.sh "$SANDBOX/scripts-copy/"
     cp -R "$REPO_ROOT/scripts/lib" "$SANDBOX/scripts-copy/lib"
@@ -113,7 +143,7 @@ path.write_text(text.replace(old, new))
 PY
     ATTACH="$SANDBOX/scripts-copy/attach-project.sh"
   fi
-  if [[ "$BATS_TEST_DESCRIPTION" == 'T34B native four-harness'* ]]; then
+  if [[ "$description" == 'T34B native four-harness'* ]]; then
     mkdir -p "$SANDBOX/source/core-rules/pi/extensions"
     printf '// pi fixture extension\n' > "$SANDBOX/source/core-rules/pi/extensions/trellis.ts"
     printf '%s\n' '{"schema_version":3,"harnesses":{"claude":{"links":[{"source":"core-rules/CLAUDE.md","destination":".claude/rules/trellis.md"}],"render":[{"template":"core-rules/templates/claude-settings.local.json","destination":".claude/settings.local.json","merge":"explicit-json","mode":"0600","required":true}]},"codex":{"links":[{"source":"core-rules/CLAUDE.md","destination":".agents/rules/trellis.md"}],"render":[{"template":"core-rules/templates/codex-hooks.local.json","destination":".codex/hooks.json","merge":"explicit-json","mode":"0600","required":true}]},"pi":{"links":[{"source":"core-rules/pi/extensions/trellis.ts","destination":".pi/extensions/trellis.ts"}],"render":[]},"antigravity":{"links":[],"render":[{"template":"core-rules/templates/agy-hooks.local.json","destination":".agents/hooks.json","merge":"explicit-json","mode":"0600","required":true}]},"shared_agents":{"links":[],"render":[]},"opencode":{"links":[],"render":[]}}}' > "$SANDBOX/source/core-rules/inheritance-manifest.json"
@@ -126,12 +156,12 @@ PY
   printf '{"schema_version":1,"project_id":"a5b-fixture"}\n' > "$PROJECT/.trellis.json"
   git -C "$PROJECT" add .trellis.json
   git -C "$PROJECT" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm initial
-  if [[ "$BATS_TEST_DESCRIPTION" == 'post-PREFLIGHT F2 relative prior'* ]]; then
+  if [[ "$description" == 'post-PREFLIGHT F2 relative prior'* ]]; then
     # A relative predecessor hooks path, recorded from the project's config.
     mkdir -p "$PROJECT/.githooks"
     git -C "$PROJECT" config core.hooksPath .githooks
   fi
-  if [[ "$BATS_TEST_DESCRIPTION" == 'T34B native four-harness'* ]]; then
+  if [[ "$description" == 'T34B native four-harness'* ]]; then
     "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 \
       --harness claude --harness codex --harness pi --harness antigravity "$PROJECT"
   else
@@ -142,18 +172,98 @@ PY
   git -C "$PROJECT" worktree add -q -b fast-fixture "$TARGET"
 }
 
+setup_file() {
+  local base slot variant pids='' pid status=0
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  for slot in $A5B_SLOTS; do
+    for variant in default post-preflight; do
+      (
+        set -e
+        root="$base/a5b-slot-$slot/$variant"
+        mkdir -p "$root/sandbox"
+        a5b_environment "$root/sandbox" "$(a5b_fixture_description "$variant")"
+        a5b_build "$(a5b_fixture_description "$variant")"
+        fixture_clone "$root/sandbox" "$root/pristine"
+        a5b_remove_sandbox "$root/sandbox"
+      ) > "$base/a5b-build-$slot-$variant.log" 2>&1 &
+      pids="$pids $!"
+    done
+  done
+  for pid in $pids; do
+    wait "$pid" || status=1
+  done
+  [ "$status" -eq 0 ] || { cat "$base"/a5b-build-*.log >&2; return 1; }
+}
+
+teardown_file() {
+  local base
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 0
+  chmod -R u+rwx "$base" 2>/dev/null || true
+}
+
+a5b_remove_sandbox() {
+  [ -e "$1" ] || return 0
+  chmod -R u+rwx "$1" 2>/dev/null || true
+  rm -rf "$1"
+}
+
+# mkdir is the atomic claim; the slot is free again at this case's teardown.
+a5b_slot_lease() {
+  local base="$1" slot waited=0
+  while :; do
+    for slot in $A5B_SLOTS; do
+      if mkdir "$base/a5b-slot-$slot.lease" 2>/dev/null; then
+        A5B_SLOT="$slot"
+        return 0
+      fi
+    done
+    [ "$waited" -lt 6000 ] || { printf 'attach-fastpath: no free fixture slot under %s\n' "$base" >&2; return 1; }
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+}
+
+setup() {
+  local variant base root
+  SANDBOX=""
+  A5B_SLOT=""
+  A5B_BASE=""
+  TRUSTED_STUB_BIN=""
+  variant="$(a5b_fixture_variant "$BATS_TEST_DESCRIPTION")"
+  if [ "$variant" = own ]; then
+    SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/a5b.fixture.XXXXXX")"
+    SANDBOX="$(CDPATH= cd "$SANDBOX" && pwd -P)"
+    a5b_environment "$SANDBOX" "$BATS_TEST_DESCRIPTION"
+    a5b_build "$BATS_TEST_DESCRIPTION"
+    return 0
+  fi
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")"
+  A5B_BASE="$base"
+  a5b_slot_lease "$base"
+  root="$base/a5b-slot-$A5B_SLOT/$variant"
+  a5b_remove_sandbox "$root/sandbox"
+  fixture_clone "$root/pristine" "$root/sandbox"
+  a5b_environment "$root/sandbox" "$BATS_TEST_DESCRIPTION"
+  if [ "$variant" = post-preflight ]; then
+    ATTACH="$SANDBOX/scripts-copy/attach-project.sh"
+  fi
+  PROJECT="$SANDBOX/project"
+  DONOR="$(find "$TRELLIS_HOME/state/attachments" -name '*.json' -type f)"
+  TARGET="$SANDBOX/target"
+}
+
 teardown() {
-  trusted_stub_bin_remove "$TRUSTED_STUB_BIN"
-  /usr/bin/python3 - "$SANDBOX" <<'PY'
-import os, shutil, sys
-for root, dirs, files in os.walk(sys.argv[1]):
-    os.chmod(root, 0o700)
-    for name in files:
-        path = os.path.join(root, name)
-        if not os.path.islink(path):
-            os.chmod(path, 0o600)
-shutil.rmtree(sys.argv[1])
-PY
+  local status=0
+  if [ -n "${TRUSTED_STUB_BIN:-}" ]; then
+    trusted_stub_bin_remove "$TRUSTED_STUB_BIN"
+  fi
+  if [ -n "${SANDBOX:-}" ]; then
+    a5b_remove_sandbox "$SANDBOX" || status=1
+  fi
+  if [ -n "${A5B_SLOT:-}" ]; then
+    rmdir "$A5B_BASE/a5b-slot-$A5B_SLOT.lease" || status=1
+  fi
+  return "$status"
 }
 
 @test "L2 exact current attach skips full sibling reconcile but keeps target guards" {

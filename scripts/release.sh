@@ -446,18 +446,43 @@ tracked_portable_manifest_project_id() {
   printf '%s\n' "$project_id"
 }
 
+# Decode one already-captured row, never a live pathname. Reject a short,
+# extra or ambiguous field stream. Only literal projections are supplied.
+adoption_fields() {
+  jq -csSj "if length != 1 then error(\"expected one record\") else .[0] end
+    | [$2] | .[] | if type == \"string\" and (explode | index(0) != null)
+      then error(\"NUL in field\") else ., \"\\u0000\" end" <<< "$1"
+}
+
+adoption_read_fields() {
+  local _arf_json="$1" _arf_expr="$2" _arf_tmp _arf_rc=0
+  shift 2
+  _arf_tmp="$(mktemp "${TMPDIR:-/tmp}/trellis.release.fields.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
+  if ! exec 6>"$_arf_tmp" 7<"$_arf_tmp"; then
+    rm -f "$_arf_tmp"
+    return "$TRELLIS_EX_UNAVAILABLE"
+  fi
+  if ! rm -f "$_arf_tmp"; then
+    exec 6>&- 7<&-
+    return "$TRELLIS_EX_UNAVAILABLE"
+  fi
+  if adoption_fields "$_arf_json" "$_arf_expr" >&6 2>/dev/null; then
+    exec 6>&-
+    trellis_read_nul_fields "$@" <&7 || _arf_rc="$TRELLIS_EX_STATE"
+  else
+    exec 6>&-
+    _arf_rc="$TRELLIS_EX_STATE"
+  fi
+  exec 7<&-
+  return "$_arf_rc"
+}
+
 adoption_binding_from_row() {
   local row="$1" fleet project_id project_key expected_key root checkout_root checkout worktree attachment release common harnesses
-  fleet="$(printf '%s\n' "$row" | jq -r '.fleet // empty')" || return "$TRELLIS_EX_STATE"
-  project_id="$(printf '%s\n' "$row" | jq -r '.project_id // empty')" || return "$TRELLIS_EX_STATE"
-  project_key="$(printf '%s\n' "$row" | jq -r '.project_key // empty')" || return "$TRELLIS_EX_STATE"
-  root="$(printf '%s\n' "$row" | jq -r '.root // empty')" || return "$TRELLIS_EX_STATE"
-  checkout="$(printf '%s\n' "$row" | jq -r '.checkout_id // empty')" || return "$TRELLIS_EX_STATE"
-  worktree="$(printf '%s\n' "$row" | jq -r '.worktree_id // empty')" || return "$TRELLIS_EX_STATE"
-  attachment="$(printf '%s\n' "$row" | jq -r '.attachment_id // empty')" || return "$TRELLIS_EX_STATE"
-  release="$(printf '%s\n' "$row" | jq -r '.release // empty')" || return "$TRELLIS_EX_STATE"
-  common="$(printf '%s\n' "$row" | jq -r '.git_common_dir // empty')" || return "$TRELLIS_EX_STATE"
-  harnesses="$(printf '%s\n' "$row" | jq -c '.harnesses')" || return "$TRELLIS_EX_STATE"
+  adoption_read_fields "$row" '(.fleet // ""), (.project_id // ""), (.project_key // ""), (.root // ""),
+      (.checkout_id // ""), (.worktree_id // ""), (.attachment_id // ""), (.release // ""),
+      (.git_common_dir // ""), .harnesses' \
+    fleet project_id project_key root checkout worktree attachment release common harnesses || return "$?"
   [ -n "$fleet" ] && [ -n "$project_id" ] && [ -n "$project_key" ] && [ -n "$root" ] &&
     [ -n "$checkout" ] && [ -n "$worktree" ] && [ -n "$attachment" ] && [ -n "$release" ] &&
     [ -n "$common" ] || return "$TRELLIS_EX_STATE"
@@ -553,7 +578,8 @@ resolve_verified_adoption_target() {
   local home="$1" row="$2" binding root trellis root_identity trellis_identity identity current manifest_project_id project_id checkout worktree owner release payload hook_authority status
   local identity_rc dead_fleet dead_project dead_checkout
   binding="$(adoption_binding_from_row "$row")" || return "$?"
-  root="$(printf '%s\n' "$binding" | jq -r '.root')" || return "$TRELLIS_EX_STATE"
+  adoption_read_fields "$binding" '.root, .project_id, .checkout_id, .worktree_id, .release' \
+    root project_id checkout worktree release || return "$?"
   if ! identity="$(local_registry_identity_for_root "$root")"; then
     identity_rc="$?"
     dead_fleet="$(printf '%s\n' "$binding" | jq -r '.fleet // empty')" || dead_fleet=''
@@ -586,17 +612,13 @@ resolve_verified_adoption_target() {
     return "$TRELLIS_EX_CONFLICT"
   fi
   manifest_project_id="$(tracked_portable_manifest_project_id "$root")" || return "$?"
-  project_id="$(printf '%s\n' "$binding" | jq -r '.project_id')" || return "$TRELLIS_EX_STATE"
   if [ "$manifest_project_id" != "$project_id" ]; then
     release_err "current project manifest ID does not match the selected registry row: $root"
     return "$TRELLIS_EX_CONFLICT"
   fi
-  checkout="$(printf '%s\n' "$binding" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
-  worktree="$(printf '%s\n' "$binding" | jq -r '.worktree_id')" || return "$TRELLIS_EX_STATE"
   owner="$(_attachment_ownership_path "$home" "$checkout" "$worktree")" || return "$TRELLIS_EX_STATE"
   [ -f "$owner" ] && [ ! -L "$owner" ] || return "$TRELLIS_EX_UNAVAILABLE"
   hook_authority="$(adoption_verify_owner_base "$home" "$owner")" || return "$?"
-  release="$(printf '%s\n' "$binding" | jq -r '.release')" || return "$TRELLIS_EX_STATE"
   payload="$(payload_for "$release")" || return "$?"
   owner_matches_row "$owner" "$binding" "$identity" "$payload"
   status=$?
@@ -659,19 +681,23 @@ owner_replacement() {
 # group or a singleton, so an owned link the new plan no longer selects would
 # dangle untracked. Only exact owned symlinks retire; renders and deferred
 # project files are left alone.
-adoption_retired_leaves() {
-  local owner="$1" payload="$2" selection="$3" surfaces harness harness_lines
+# One inventory for all three diffs of a single owner. Do not mix two
+# observations of a manifest or reuse a plan across worktrees.
+adoption_leaf_surfaces() {
+  local payload="$1" selection="$2" harness harness_lines
   local -a harnesses=()
-  # Without the planner nothing retires: a single-owner adopt then keeps both
-  # its leaves and its old exclude block; a group adopt refuses at exclude
-  # planning.
-  command -v surface_plan_emit >/dev/null 2>&1 || { printf '[]\n'; return 0; }
-  harness_lines="$(printf '%s\n' "$selection" | jq -r '.[]')" || return "$TRELLIS_EX_STATE"
+  command -v surface_plan_emit >/dev/null 2>&1 || return 0
+  harness_lines="$(jq -r '.[]' <<< "$selection")" || return "$TRELLIS_EX_STATE"
   while IFS= read -r harness; do
     [ -n "$harness" ] || continue
     harnesses+=("$harness")
   done <<< "$harness_lines"
-  surfaces="$(surface_plan_emit "$payload" "${harnesses[@]}")" || return "$?"
+  surface_plan_emit "$payload" "${harnesses[@]}"
+}
+
+adoption_retired_leaves() {
+  local owner="$1" surfaces="$2"
+  command -v surface_plan_emit >/dev/null 2>&1 || { printf '[]\n'; return 0; }
   jq -c --argjson surfaces "$surfaces" '
     [$surfaces.artifacts[].destination] as $planned
     | [.artifacts[] | select(.kind == "symlink" and .path != ".trellis/runtime")
@@ -688,18 +714,11 @@ adoption_retired_leaves() {
 # attach owns them), and project-owned destinations recorded exactly as attach
 # would. Anything else standing at a new destination refuses BY NAME.
 adoption_introduced_leaves() {
-  local owner="$1" payload="$2" selection="$3" root surfaces unowned deferred harness harness_lines introduced path path_lines parents='[]'
-  local -a harnesses=()
+  local owner="$1" payload="$2" surfaces="$3" root unowned deferred introduced path path_lines parents='[]'
   if ! command -v surface_plan_emit >/dev/null 2>&1 || ! command -v attach_deferred_leaves >/dev/null 2>&1; then
     printf '{"link":[],"parents":[],"deferred":[]}\n'
     return 0
   fi
-  harness_lines="$(printf '%s\n' "$selection" | jq -r '.[]')" || return "$TRELLIS_EX_STATE"
-  while IFS= read -r harness; do
-    [ -n "$harness" ] || continue
-    harnesses+=("$harness")
-  done <<< "$harness_lines"
-  surfaces="$(surface_plan_emit "$payload" "${harnesses[@]}")" || return "$?"
   root="$(jq -r '.worktree_root' "$owner")" || return "$TRELLIS_EX_STATE"
   unowned="$(printf '%s\n' "$surfaces" | jq -c --slurpfile owner "$owner" '
     ([$owner[0].artifacts[].path] + [($owner[0].pre_existing // [])[].path]) as $known
@@ -829,15 +848,8 @@ adoption_retire_leaf() (
 # changed effective target (for example 1.5.3 retargeting .claude/rules/trellis.md
 # and .agents/rules/trellis.md from core-rules/CLAUDE.md to core-rules/AGENTS.md).
 adoption_retargeted_leaves() {
-  local owner="$1" payload="$2" selection="$3" root surfaces harness harness_lines project_claude
-  local -a harnesses=()
+  local owner="$1" surfaces="$2" root project_claude
   command -v surface_plan_emit >/dev/null 2>&1 || { printf '[]\n'; return 0; }
-  harness_lines="$(printf '%s\n' "$selection" | jq -r '.[]')" || return "$TRELLIS_EX_STATE"
-  while IFS= read -r harness; do
-    [ -n "$harness" ] || continue
-    harnesses+=("$harness")
-  done <<< "$harness_lines"
-  surfaces="$(surface_plan_emit "$payload" "${harnesses[@]}")" || return "$?"
   root="$(jq -r '.worktree_root' "$owner")" || return "$TRELLIS_EX_STATE"
   project_claude=false
   if command -v attach_project_claude_present >/dev/null 2>&1 && attach_project_claude_present "$root"; then
@@ -1763,35 +1775,72 @@ adoption_snapshot_render() {
       candidate_mode:$candidate_mode,drift:$drift,template_dropped:$template_dropped}'
 }
 
-adoption_render_plan_matches_source() {
-  local root="$1" planned="$2" relative destination expected source source_identity source_hash source_mode
-  local candidate candidate_identity candidate_hash candidate_mode keys
-  relative="$(printf '%s\n' "$planned" | jq -r '.path')" || return "$TRELLIS_EX_STATE"
-  _attachment_parent_safe "$root" "$relative" || return "$TRELLIS_EX_CONFLICT"
-  if [ "$relative" = .opencode/opencode.json ] && { [ -e "$root/.opencode/opencode.jsonc" ] || [ -L "$root/.opencode/opencode.jsonc" ]; }; then
-    release_err 'OpenCode sibling .opencode/opencode.jsonc conflicts with .opencode/opencode.json; merge or remove .opencode/opencode.jsonc before adopting'
-    return "$TRELLIS_EX_CONFLICT"
+# Check every render in one process at EACH pre-publication barrier. Load
+# the same type-strict ownership comparator as settings_owned_json detail.
+# Descriptor-relative reads bind identity, mode, digest and compared bytes
+# to one observation, including the private source and candidate snapshots.
+adoption_renders_match_source() {
+  local settings verdict
+  # Only an explicit empty array has no snapshots to check.
+  if jq -se 'length == 1 and (.[0].row | has("root")) and .[0].renders == []' <<< "$1" >/dev/null 2>&1; then
+    return 0
   fi
-  destination="$(_attachment_destination "$root" "$relative")" || return "$TRELLIS_EX_STATE"
-  expected="$(printf '%s\n' "$planned" | jq -r '.destination')" || return "$TRELLIS_EX_STATE"
-  [ "$destination" = "$expected" ] || return "$TRELLIS_EX_CONFLICT"
-  source="$(printf '%s\n' "$planned" | jq -r '.source')" || return "$TRELLIS_EX_STATE"
-  source_identity="$(printf '%s\n' "$planned" | jq -r '.source_identity')" || return "$TRELLIS_EX_STATE"
-  source_hash="$(printf '%s\n' "$planned" | jq -r '.source_sha256')" || return "$TRELLIS_EX_STATE"
-  source_mode="$(printf '%s\n' "$planned" | jq -r '.source_mode')" || return "$TRELLIS_EX_STATE"
-  candidate="$(printf '%s\n' "$planned" | jq -r '.candidate')" || return "$TRELLIS_EX_STATE"
-  candidate_identity="$(printf '%s\n' "$planned" | jq -r '.candidate_identity')" || return "$TRELLIS_EX_STATE"
-  candidate_hash="$(printf '%s\n' "$planned" | jq -r '.candidate_sha256')" || return "$TRELLIS_EX_STATE"
-  candidate_mode="$(printf '%s\n' "$planned" | jq -r '.candidate_mode')" || return "$TRELLIS_EX_STATE"
-  keys="$(printf '%s\n' "$planned" | jq -c '.render.owned_keys')" || return "$TRELLIS_EX_STATE"
-  adoption_private_render_file_matches "$source" "$source_identity" "$source_hash" "$source_mode" ||
-    return "$TRELLIS_EX_CONFLICT"
-  adoption_private_render_file_matches "$candidate" "$candidate_identity" "$candidate_hash" "$candidate_mode" ||
-    return "$TRELLIS_EX_CONFLICT"
-  attach_detach_json_keys_match "$candidate" "$keys" || return "$TRELLIS_EX_CONFLICT"
-  adoption_render_live_matches "$destination" "$source" \
-    "$(printf '%s\n' "$planned" | jq -r '.path_identity')" "$source_hash" "$source_mode" ||
-    return "$TRELLIS_EX_CONFLICT"
+  settings="$(_settings_owned_json_program)" || return "$TRELLIS_EX_STATE"
+  verdict="$(python3 -B -I -c '
+import hashlib, os, stat, sys
+scope = {"__name__": "owned"}
+exec(sys.argv[1], scope)
+require = scope["require"]
+
+def snapshot(path, identity, digest, mode):
+    parts = path.split("/")
+    require(parts[0] == "" and all(p not in ("", ".", "..") for p in parts[1:]), "unsafe path")
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    fd = os.open("/", flags | os.O_DIRECTORY)
+    try:
+        for part in parts[1:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.fdopen(os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=fd), "rb") as stream:
+            before = os.fstat(stream.fileno())
+            require(stat.S_ISREG(before.st_mode), "not regular")
+            require(f"{before.st_dev}:{before.st_ino}" == identity, "identity")
+            require(format(stat.S_IMODE(before.st_mode), "04o") == mode, "mode")
+            data = stream.read()
+            require(hashlib.sha256(data).hexdigest() == digest, "digest")
+            for current in (os.fstat(stream.fileno()), os.lstat(path)):
+                require(os.path.samestat(before, current) and before.st_mode == current.st_mode
+                        and before.st_ctime_ns == current.st_ctime_ns
+                        and before.st_mtime_ns == current.st_mtime_ns, "file changed")
+            return data
+    finally:
+        os.close(fd)
+
+try:
+    plan = scope["parse"](sys.stdin.read())
+    root = plan["row"]["root"]
+    require(type(plan["renders"]) is list, "renders")
+    for r in plan["renders"]:
+        path = r["path"]
+        require(r["destination"] == root + "/" + path, "destination")
+        if path == ".opencode/opencode.json":
+            require(not os.path.lexists(root + "/" + path + "c"), "OpenCode sibling")
+        source = snapshot(r["source"], r["source_identity"], r["source_sha256"], r["source_mode"])
+        candidate = snapshot(r["candidate"], r["candidate_identity"], r["candidate_sha256"], r["candidate_mode"])
+        base = scope["parse"](candidate.decode("utf-8"))
+        keys = r["render"]["owned_keys"]
+        require(type(base) is dict, "settings")
+        scope["valid_owned"](keys)
+        require(not scope["detail"](base, keys), "owned key drift")
+        live = snapshot(r["destination"], r["path_identity"], r["source_sha256"], r["source_mode"])
+        require(live == source, "live bytes changed")
+except (KeyError, ValueError, TypeError, OSError, RecursionError) as error:
+    print("release adoption render check:", error, file=sys.stderr)
+    sys.exit(3)
+print("verified")
+' "$settings" <<< "$1")" || return "$TRELLIS_EX_CONFLICT"
+  [ "$verdict" = verified ] || return "$TRELLIS_EX_UNAVAILABLE"
 }
 
 adoption_publish_render() (
@@ -1922,16 +1971,11 @@ preflight_target() {
   local pi_hooks_required pi_hooks_owned checkout_root fleet recovery_roots recovery_root recovery_harnesses
 
   target="$(resolve_verified_adoption_target "$home" "$row")" || return "$?"
-  binding="$(printf '%s\n' "$target" | jq -cS '.binding')" || return "$TRELLIS_EX_STATE"
-  identity="$(printf '%s\n' "$target" | jq -cS '.identity')" || return "$TRELLIS_EX_STATE"
-  checkout="$(printf '%s\n' "$binding" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
-  root="$(printf '%s\n' "$binding" | jq -r '.root')" || return "$TRELLIS_EX_STATE"
-  owner="$(printf '%s\n' "$target" | jq -r '.owner')" || return "$TRELLIS_EX_STATE"
-  old_version="$(printf '%s\n' "$target" | jq -r '.old_version')" || return "$TRELLIS_EX_STATE"
-  old_payload="$(printf '%s\n' "$target" | jq -r '.old_payload')" || return "$TRELLIS_EX_STATE"
-  root_identity="$(printf '%s\n' "$target" | jq -r '.root_identity')" || return "$TRELLIS_EX_STATE"
-  trellis_identity="$(printf '%s\n' "$target" | jq -r '.trellis_identity')" || return "$TRELLIS_EX_STATE"
-  hook_authority="$(printf '%s\n' "$target" | jq -r '.hook_authority')" || return "$TRELLIS_EX_STATE"
+  local selection surfaces
+  adoption_read_fields "$target" '.binding, .identity, .binding.checkout_id, .binding.root, .owner, .old_version,
+      .old_payload, .root_identity, .trellis_identity, .hook_authority, .binding.harnesses' \
+    binding identity checkout root owner old_version old_payload \
+    root_identity trellis_identity hook_authority selection || return "$?"
 
   # Adoption links newly declared leaves only beneath existing directories
   # (adoption_introduced_leaves). Refuse a legacy Pi target whose entire owned
@@ -1986,9 +2030,10 @@ preflight_target() {
   old_owner="$work/$number.old.json"
   new_owner="$work/$number.new.json"
   cp "$owner" "$old_owner" && chmod 600 "$old_owner" || return "$TRELLIS_EX_UNAVAILABLE"
-  retired="$(adoption_retired_leaves "$old_owner" "$new_payload" "$(printf '%s\n' "$binding" | jq -c '.harnesses')")" || return "$?"
-  retargeted="$(adoption_retargeted_leaves "$old_owner" "$new_payload" "$(printf '%s\n' "$binding" | jq -c '.harnesses')")" || return "$?"
-  introduced="$(adoption_introduced_leaves "$old_owner" "$new_payload" "$(printf '%s\n' "$binding" | jq -c '.harnesses')")" || return "$?"
+  surfaces="$(adoption_leaf_surfaces "$new_payload" "$selection")" || return "$?"
+  retired="$(adoption_retired_leaves "$old_owner" "$surfaces")" || return "$?"
+  retargeted="$(adoption_retargeted_leaves "$old_owner" "$surfaces")" || return "$?"
+  introduced="$(adoption_introduced_leaves "$old_owner" "$new_payload" "$surfaces")" || return "$?"
   leaf_lines="$(printf '%s\n' "$introduced" | jq -c '.link[]')" || return "$TRELLIS_EX_STATE"
   while IFS= read -r leaf; do
     [ -n "$leaf" ] || continue
@@ -2060,83 +2105,48 @@ preflight_target() {
 }
 
 plan_matches_old() {
-  local home="$1" plan="$2" row binding planned_identity planned_root_identity planned_trellis_identity planned_hook_authority target current_binding current_identity current_root_identity current_trellis_identity current_hook_authority owner old_owner old_payload old_version new_version new_payload verified_new_payload root planned_render render_lines status
-  row="$(printf '%s\n' "$plan" | jq -c '.row')" || return "$TRELLIS_EX_STATE"
-  binding="$(printf '%s\n' "$plan" | jq -cS '.binding')" || return "$TRELLIS_EX_STATE"
-  planned_identity="$(printf '%s\n' "$plan" | jq -cS '.identity')" || return "$TRELLIS_EX_STATE"
-  planned_root_identity="$(printf '%s\n' "$plan" | jq -r '.root_identity')" || return "$TRELLIS_EX_STATE"
-  planned_trellis_identity="$(printf '%s\n' "$plan" | jq -r '.trellis_identity')" || return "$TRELLIS_EX_STATE"
-  planned_hook_authority="$(printf '%s\n' "$plan" | jq -r '.hook_authority')" || return "$TRELLIS_EX_STATE"
+  local home="$1" plan="$2" row target owner old_owner new_version new_payload verified_new_payload
+  adoption_read_fields "$plan" '.row, .owner, .old_owner, .new_version, .new_payload' \
+    row owner old_owner new_version new_payload || return "$?"
   target="$(resolve_verified_adoption_target "$home" "$row")" || return "$?"
-  current_binding="$(printf '%s\n' "$target" | jq -cS '.binding')" || return "$TRELLIS_EX_STATE"
-  current_identity="$(printf '%s\n' "$target" | jq -cS '.identity')" || return "$TRELLIS_EX_STATE"
-  current_root_identity="$(printf '%s\n' "$target" | jq -r '.root_identity')" || return "$TRELLIS_EX_STATE"
-  current_trellis_identity="$(printf '%s\n' "$target" | jq -r '.trellis_identity')" || return "$TRELLIS_EX_STATE"
-  current_hook_authority="$(printf '%s\n' "$target" | jq -r '.hook_authority')" || return "$TRELLIS_EX_STATE"
-  if [ "$current_binding" != "$binding" ] ||
-    [ "$current_identity" != "$planned_identity" ] ||
-    [ "$current_root_identity" != "$planned_root_identity" ] ||
-    [ "$current_trellis_identity" != "$planned_trellis_identity" ]; then
-    release_err 'release adoption target drifted after plan validation'
+  local mismatch
+  mismatch="$(jq -r --argjson now "$target" '
+    if .binding != $now.binding or .identity != $now.identity or
+       .root_identity != $now.root_identity or .trellis_identity != $now.trellis_identity then "target"
+    elif .hook_authority != $now.hook_authority then "hook authority"
+    elif .owner != $now.owner then "attachment owner path"
+    elif .old_version != $now.old_version or .old_payload != $now.old_payload then "release"
+    else "ok" end' <<< "$plan")" || return "$TRELLIS_EX_STATE"
+  if [ "$mismatch" != ok ]; then
+    release_err "release adoption $mismatch drifted after plan validation"
     return "$TRELLIS_EX_CONFLICT"
   fi
-  if [ "$current_hook_authority" != "$planned_hook_authority" ]; then
-    release_err 'release adoption hook authority drifted after plan validation'
-    return "$TRELLIS_EX_CONFLICT"
-  fi
-  owner="$(printf '%s\n' "$plan" | jq -r '.owner')" || return "$TRELLIS_EX_STATE"
-  if [ "$owner" != "$(printf '%s\n' "$target" | jq -r '.owner')" ]; then
-    release_err 'release adoption attachment owner path drifted after plan validation'
-    return "$TRELLIS_EX_CONFLICT"
-  fi
-  old_owner="$(printf '%s\n' "$plan" | jq -r '.old_owner')" || return "$TRELLIS_EX_STATE"
-  old_version="$(printf '%s\n' "$plan" | jq -r '.old_version')" || return "$TRELLIS_EX_STATE"
-  old_payload="$(printf '%s\n' "$plan" | jq -r '.old_payload')" || return "$TRELLIS_EX_STATE"
-  [ "$old_version" = "$(printf '%s\n' "$target" | jq -r '.old_version')" ] ||
-    return "$TRELLIS_EX_CONFLICT"
-  [ "$old_payload" = "$(printf '%s\n' "$target" | jq -r '.old_payload')" ] ||
-    return "$TRELLIS_EX_CONFLICT"
-  new_version="$(printf '%s\n' "$plan" | jq -r '.new_version')" || return "$TRELLIS_EX_STATE"
-  new_payload="$(printf '%s\n' "$plan" | jq -r '.new_payload')" || return "$TRELLIS_EX_STATE"
   verified_new_payload="$(payload_for "$new_version")" || return "$?"
   [ "$verified_new_payload" = "$new_payload" ] || return "$TRELLIS_EX_CONFLICT"
   if ! cmp -s "$old_owner" "$owner"; then
     release_err 'release adoption attachment owner changed after plan validation'
     return "$TRELLIS_EX_CONFLICT"
   fi
-  root="$(printf '%s\n' "$plan" | jq -r '.row.root')" || return "$TRELLIS_EX_STATE"
-  render_lines="$(printf '%s\n' "$plan" | jq -c '.renders[]')" || return "$TRELLIS_EX_STATE"
-  while IFS= read -r planned_render; do
-    [ -n "$planned_render" ] || continue
-    adoption_render_plan_matches_source "$root" "$planned_render"
+  local status
+  adoption_renders_match_source "$plan" || {
     status=$?
-    if [ "$status" -ne 0 ]; then
-      release_err 'release adoption render source changed after plan validation'
-      return "$status"
-    fi
-  done <<< "$render_lines"
+    release_err 'release adoption render source changed after plan validation'
+    return "$status"
+  }
 }
 
 apply_plan() {
   local plan="$1" root root_identity trellis_identity owner old_owner new_owner new_version old_payload new_payload verified_new_payload
-  local planned_render render_lines drift_count leaf leaf_lines
-  root="$(printf '%s\n' "$plan" | jq -r '.row.root')" || return "$TRELLIS_EX_STATE"
-  root_identity="$(printf '%s\n' "$plan" | jq -r '.root_identity')" || return "$TRELLIS_EX_STATE"
-  trellis_identity="$(printf '%s\n' "$plan" | jq -r '.trellis_identity')" || return "$TRELLIS_EX_STATE"
-  owner="$(printf '%s\n' "$plan" | jq -r '.owner')" || return "$TRELLIS_EX_STATE"
-  old_owner="$(printf '%s\n' "$plan" | jq -r '.old_owner')" || return "$TRELLIS_EX_STATE"
-  new_owner="$(printf '%s\n' "$plan" | jq -r '.new_owner')" || return "$TRELLIS_EX_STATE"
-  new_version="$(printf '%s\n' "$plan" | jq -r '.new_version')" || return "$TRELLIS_EX_STATE"
-  old_payload="$(printf '%s\n' "$plan" | jq -r '.old_payload')" || return "$TRELLIS_EX_STATE"
-  new_payload="$(printf '%s\n' "$plan" | jq -r '.new_payload')" || return "$TRELLIS_EX_STATE"
+  local planned_render render_lines leaf leaf_lines
+  adoption_read_fields "$plan" '.row.root, .root_identity, .trellis_identity, .owner, .old_owner, .new_owner,
+      .new_version, .old_payload, .new_payload' \
+    root root_identity trellis_identity owner old_owner new_owner new_version old_payload new_payload || return "$?"
   verified_new_payload="$(payload_for "$new_version")" || return "$?"
   [ "$verified_new_payload" = "$new_payload" ] || return "$TRELLIS_EX_CONFLICT"
 
-  render_lines="$(printf '%s\n' "$plan" | jq -c '.renders[]')" || return "$TRELLIS_EX_STATE"
+  render_lines="$(jq -c '.renders[] | select((.drift | length) > 0)' <<< "$plan")" || return "$TRELLIS_EX_STATE"
   while IFS= read -r planned_render; do
     [ -n "$planned_render" ] || continue
-    drift_count="$(printf '%s\n' "$planned_render" | jq '.drift | length')" || return "$TRELLIS_EX_STATE"
-    [ "$drift_count" -gt 0 ] || continue
     adoption_publish_render "$planned_render" forward || return "$?"
   done <<< "$render_lines"
 
@@ -2397,13 +2407,21 @@ update_group_registry() (
     state="$(jq -c . "$base")" || rc="$TRELLIS_EX_STATE"
   fi
   if [ "$rc" -eq 0 ]; then
-    # Under-lock identity revalidation of exactly the rows about to be mutated.
+    # Revalidate one checkout and every named worktree under the lock.
+    # Reject mixed or empty groups before invoking the bound-row verifier.
+    local group_id=''
+    local -a ids=()
     while read -r checkout worktree; do
-      [ -n "$checkout" ] || continue
-      local_registry_validate_bound_row_identity "$state" "$checkout" "$worktree" || { rc=$?; break; }
-    done <<EOF
-$pairs
-EOF
+      [ -n "$checkout" ] && [ -n "$worktree" ] &&
+        { [ -z "$group_id" ] || [ "$checkout" = "$group_id" ]; } || { rc="$TRELLIS_EX_STATE"; break; }
+      group_id="$checkout"
+      ids+=("$worktree")
+    done <<< "$pairs"
+    if [ "$rc" -eq 0 ] && [ "${#ids[@]}" -gt 0 ]; then
+      local_registry_validate_bound_rows "$state" "$group_id" "${ids[@]}" || rc=$?
+    else
+      rc="$TRELLIS_EX_STATE"
+    fi
   fi
   if [ "$rc" -eq 0 ]; then
     jq --arg version "$version" --slurpfile plans "$plans" '
@@ -2441,6 +2459,27 @@ EOF
   rm -f "$base" "$proposal"
   return "$rc"
 )
+
+# Sibling shells share $$ and must not contend for the home lock while
+# another sibling publishes or removes its pid. Serialize entry in private
+# invocation scratch. The real registry lock and all CAS checks still run.
+adoption_commit_group() {
+  local queue="$4" started="$SECONDS" status=0
+  if [ -z "$queue" ]; then
+    update_group_registry "$1" "$2" "$3"
+    return "$?"
+  fi
+  # Allow a full batch of four 30s registry lock waits plus validation and CAS.
+  until mkdir -m 700 "$queue/writer" 2>/dev/null; do
+    [ -d "$queue" ] && [ ! -L "$queue" ] && [ ! -L "$queue/writer" ] &&
+      [ "$((SECONDS - started))" -lt 150 ] || return "$TRELLIS_EX_UNAVAILABLE"
+    sleep 0.05 || return "$TRELLIS_EX_UNAVAILABLE"
+  done
+  update_group_registry "$1" "$2" "$3" || status=$?
+  # Cleanup failure must never turn a published commit into a rollback.
+  rmdir "$queue/writer" || release_err 'failed to clear private adoption queue'
+  return "$status"
+}
 
 # Checkout-group uniformity gate for adoption. Every plan in the group must
 # share one old_version and (for hook-managed rows) one managed hooks path.
@@ -2684,10 +2723,118 @@ recover_adoptions() (
   done
 )
 
+# Only the owner preflight and read-only checks are independent within a
+# checkout. No child publishes, touches the shared exclude or writes to the
+# transaction log. Give snapshots a unique prefix directly under the journal
+# (recovery verifies this parent), including across interrupted attempts.
+# Each call joins all its workers before the next barrier can start.
+adoption_check_rows() {
+  local phase="$1" input="$2" home="$3" version="$4" payload="$5" work="$6" plans="$7"
+  local record slot count spawned file pid status rc label
+  local -a files=() records=()
+  local __adopt_row_starting=false __adopt_row_interrupted=false
+  while :; do
+    count=0
+    rc=0
+    files=()
+    records=()
+    while [ "$count" -lt 3 ] && IFS= read -r record; do
+      [ -n "$record" ] || continue
+      records[$count]="$record"
+      count=$((count + 1))
+    done
+    [ "$count" -gt 0 ] || break
+    if [ "$count" -eq 1 ]; then
+      # Singleton checkout: run in-process without an extra worker subshell.
+      record=${records[0]}
+      status=0
+      if [ "$phase" = prepare ]; then
+        file="$(mktemp "$work/plan.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
+        preflight_target "$home" "$version" "$payload" "$record" "$work" "${file##*/}" > "$file" || status=$?
+      else
+        plan_matches_old "$home" "$record" || status=$?
+      fi
+      if [ "$status" -ne 0 ]; then
+        if [ "$status" -gt "$TRELLIS_EX_UNAVAILABLE" ]; then status="$TRELLIS_EX_UNAVAILABLE"; fi
+        if [ "$phase" = prepare ]; then
+          label="$(target_label "$record")" || status="$TRELLIS_EX_STATE"
+          release_err "attachment ownership/runtime preflight failed for $label"
+        fi
+        return "$status"
+      elif [ "$phase" = prepare ]; then
+        if ! jq -se --argjson row "$record" 'length == 1 and .[0].row == $row' "$file" >/dev/null; then
+          return "$TRELLIS_EX_STATE"
+        elif ! cat "$file" >> "$plans" || ! rm "$file"; then
+          return "$TRELLIS_EX_UNAVAILABLE"
+        fi
+      fi
+      break
+    fi
+    for ((slot = 0; slot < count; slot++)); do
+      record=${records[$slot]}
+      if [ "$phase" = prepare ]; then
+        file="$(mktemp "$work/plan.XXXXXX")" || { rc="$TRELLIS_EX_UNAVAILABLE"; break; }
+        files[$slot]="$file"
+      fi
+      # Defer group cleanup across fork and PID registration. Let the row
+      # shell finish any foreground snapshot command before exiting on TERM.
+      __adopt_row_starting=true
+      {
+        trap 'exit "$TRELLIS_EX_UNAVAILABLE"' TERM
+        if [ "$phase" = prepare ]; then
+          preflight_target "$home" "$version" "$payload" "$record" "$work" "${file##*/}" > "$file"
+        else
+          plan_matches_old "$home" "$record"
+        fi
+      } </dev/null 2> "$work/row.$slot.stderr" &
+      __adopt_row_children[$slot]=$!
+      __adopt_row_starting=false
+      if [ "$__adopt_row_interrupted" = true ]; then adopt_group_signal; fi
+    done
+    spawned="${#__adopt_row_children[@]}"
+    for ((slot = 0; slot < spawned; slot++)); do
+      pid=${__adopt_row_children[$slot]}
+      status=0
+      wait "$pid" || status=$?
+      unset '__adopt_row_children[slot]'
+      if [ -s "$work/row.$slot.stderr" ]; then
+        cat "$work/row.$slot.stderr" >&2 || rc="$TRELLIS_EX_UNAVAILABLE"
+      fi
+      [ "$rc" -eq 0 ] || continue
+      if [ "$status" -ne 0 ]; then
+        if [ "$status" -gt "$TRELLIS_EX_UNAVAILABLE" ]; then status="$TRELLIS_EX_UNAVAILABLE"; fi
+        rc=$status
+        if [ "$phase" = prepare ]; then
+          label="$(target_label "${records[$slot]}")" || rc="$TRELLIS_EX_STATE"
+          release_err "attachment ownership/runtime preflight failed for $label"
+        fi
+      elif [ "$phase" = prepare ]; then
+        file=${files[$slot]}
+        # A short or empty stream cannot silently drop a selected owner.
+        if ! jq -se --argjson row "${records[$slot]}" 'length == 1 and .[0].row == $row' "$file" >/dev/null; then
+          rc="$TRELLIS_EX_STATE"
+        elif ! cat "$file" >> "$plans" || ! rm "$file"; then
+          rc="$TRELLIS_EX_UNAVAILABLE"
+        fi
+      fi
+    done
+    __adopt_row_children=()
+    [ "$rc" -eq 0 ] || return "$rc"
+    [ "$count" -eq 3 ] || break
+  done < "$input"
+  return 0
+}
+
 adopt_group() (
+  adopt_group_body "$@"
+)
+
+# Already isolated by either the foreground wrapper or the bulk launcher's &.
+# The PID waited on by the dispatcher must own the transaction and its traps.
+adopt_group_body() {
   local home="$1" version="$2" payload="$3" rows="$4" work="$5"
   local plans="$work/plans.jsonl" changed="$work/changed.jsonl" changed_hooks="$work/changed-hooks.jsonl"
-  local row plan first checkout common rc=0 number=0 label planned_render repair render_path json_path repair_state dropped_key
+  local plan first checkout common rc=0 label planned_render repair render_path json_path repair_state dropped_key
   local render_lines drift_lines dropped_lines
   local adopted_roots root
   local owner planned_hook_authority current_hook_authority
@@ -2695,16 +2842,29 @@ adopt_group() (
   local durable=false exclude_applied=false replan=false
   local adopt_root changed_harnesses_tsv changed_summary changed_h changed_surface reload_line
   local -a group_owners=() changed_harness_list=()
+  local -a __adopt_row_children=()
 
   adopt_group_cleanup() {
-    local status="${1:-$?}" cleanup_rc=0 one
+    local status="${1:-$?}" cleanup_rc=0 one pid
     trap '' HUP INT TERM
     trap - EXIT
-    [ "$cleanup_started" = true ] && return "$status"
+    [ "${cleanup_started:-false}" = true ] && return "$status"
     cleanup_started=true
 
-    if [ "$committed" != true ] && [ "$lock_held" = true ] && [ -f "$work/ready" ]; then
-      if [ -n "$active_hook_plan" ]; then
+    # An interrupted wait leaves the entire unjoined tail in this array.
+    # With nounset, Bash 3.2 throws unbound variable on empty or unset arrays.
+    if [ -n "${__adopt_row_children[*]+x}" ]; then
+      for pid in "${__adopt_row_children[@]}"; do
+        kill -TERM "$pid" 2>/dev/null || :
+      done
+      for pid in "${__adopt_row_children[@]}"; do
+        wait "$pid" 2>/dev/null || :
+      done
+      __adopt_row_children=()
+    fi
+
+    if [ "${committed:-false}" != true ] && [ "${lock_held:-false}" = true ] && [ -f "$work/ready" ]; then
+      if [ -n "${active_hook_plan:-}" ]; then
         rollback_hook_plan "$active_hook_plan"
         one=$?
         [ "$one" -eq 0 ] || cleanup_rc="$(max_status "$cleanup_rc" "$one")"
@@ -2713,7 +2873,7 @@ adopt_group() (
       one=$?
       [ "$one" -eq 0 ] || cleanup_rc="$(max_status "$cleanup_rc" "$one")"
 
-      if [ -n "$active_plan" ]; then
+      if [ -n "${active_plan:-}" ]; then
         rollback_plan "$active_plan"
         one=$?
         [ "$one" -eq 0 ] || cleanup_rc="$(max_status "$cleanup_rc" "$one")"
@@ -2724,18 +2884,18 @@ adopt_group() (
       # A signal can arrive after CAS publication but before its caller records
       # success. Recognize the exact candidate, as crash recovery does; never
       # roll back competing external bytes after an unsuccessful CAS.
-      if [ "$exclude_applied" = true ] ||
+      if [ "${exclude_applied:-false}" = true ] ||
         cmp -s "$common/info/exclude" "$work/exclude.candidate"; then
         adoption_exclude_rollback "$work"
         one=$?
         [ "$one" -eq 0 ] || cleanup_rc="$(max_status "$cleanup_rc" "$one")"
       fi
     fi
-    if [ "$durable" = true ] && [ "$cleanup_rc" -eq 0 ]; then
+    if [ "${durable:-false}" = true ] && [ "$cleanup_rc" -eq 0 ]; then
       rm -rf "$work" || cleanup_rc="$TRELLIS_EX_UNAVAILABLE"
     fi
 
-    if [ "$lock_held" = true ]; then
+    if [ "${lock_held:-false}" = true ]; then
       _attachment_checkout_lock_release >/dev/null 2>&1 ||
         cleanup_rc="$(max_status "$cleanup_rc" "$TRELLIS_EX_UNAVAILABLE")"
       lock_held=false
@@ -2750,10 +2910,25 @@ adopt_group() (
   }
 
   adopt_group_signal() {
+    if [ "${__adopt_row_starting:-false}" = true ]; then
+      __adopt_row_interrupted=true
+      return 0
+    fi
     adopt_group_cleanup "$TRELLIS_EX_UNAVAILABLE"
     exit "$?"
   }
 
+  # A normal return unwinds function locals before the worker's EXIT trap.
+  # Handle early returns while the lock and rollback state are still in scope.
+  adopt_group_transaction "$@" || rc=$?
+  if [ "$lock_held" = true ]; then
+    adopt_group_cleanup "$rc"
+    return "$?"
+  fi
+  return "$rc"
+}
+
+adopt_group_transaction() {
   IFS= read -r first < "$rows" || return "$TRELLIS_EX_STATE"
   checkout="$(printf '%s\n' "$first" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
   common="$(printf '%s\n' "$first" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
@@ -2806,17 +2981,7 @@ adopt_group() (
     warm_release="$(local_registry_normalize_release "$warm_release" 2>/dev/null)" && [ -n "$warm_release" ] || continue
     release_store_locate "$warm_release" >/dev/null 2>&1 || :
   done <<< "$warm_releases"
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    number=$((number + 1))
-    label="$(target_label "$row")" || return "$TRELLIS_EX_STATE"
-    preflight_target "$home" "$version" "$payload" "$row" "$work" "$number" >> "$plans"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-      release_err "attachment ownership/runtime preflight failed for $label"
-      return "$rc"
-    fi
-  done < "$rows"
+  adoption_check_rows prepare "$rows" "$home" "$version" "$payload" "$work" "$plans" || return "$?"
   [ -s "$plans" ] || return "$TRELLIS_EX_UNAVAILABLE"
   adopt_group_require_uniform "$plans" || return "$?"
   : > "$changed" || return "$TRELLIS_EX_UNAVAILABLE"
@@ -2831,17 +2996,11 @@ adopt_group() (
   fi
   : > "$work/ready" || return "$TRELLIS_EX_UNAVAILABLE"
 
-  while IFS= read -r plan; do
-    [ -n "$plan" ] || continue
-    plan_matches_old "$home" "$plan" || return "$?"
-  done < "$plans"
+  adoption_check_rows verify "$plans" "$home" "$version" "$payload" "$work" "$plans" || return "$?"
 
   # Re-resolve every exact target immediately before the first checkout
   # mutation. This closes the small window after group-wide validation.
-  while IFS= read -r plan; do
-    [ -n "$plan" ] || continue
-    plan_matches_old "$home" "$plan" || return "$?"
-  done < "$plans"
+  adoption_check_rows verify "$plans" "$home" "$version" "$payload" "$work" "$plans" || return "$?"
 
   if [ "$durable" = true ]; then
     adoption_publish_render "$(jq -c . "$work/exclude.json")" forward || {
@@ -2878,7 +3037,7 @@ adopt_group() (
   # Do not let a catchable signal roll back owners after registry publication.
   # SIGKILL still leaves the durable plan and registry CAS commit record.
   trap '' HUP INT TERM
-  update_group_registry "$home" "$plans" "$version"
+  adoption_commit_group "$home" "$plans" "$version" "${6:-}"
   rc=$?
   [ "$rc" -ne 0 ] || committed=true
   trap 'adopt_group_signal' HUP INT TERM
@@ -2974,7 +3133,7 @@ adopt_group() (
     done <<< "$adopted_roots"
   fi
   return "$rc"
-)
+}
 
 # Writes the selected rows to OUTPUT and, when REJECTED is supplied, the exact
 # complement to REJECTED. The complement is built from the same predicate as the
@@ -3020,6 +3179,7 @@ adoption_path_proven_absent() {
 }
 
 adopt_registry() (
+  local queue=''
   local version="$1" selector="$2" fleet="$3" project="$4" home release payload inventory selected rejected eligible groups group_rows work row label kind availability status excluded rc=0 one
   local row_root row_checkout row_worktree row_attachment_is_null row_owner
   home="$(release_home)" || return "$?"
@@ -3037,7 +3197,9 @@ adopt_registry() (
   rejected="$(mktemp "${TMPDIR:-/tmp}/trellis.release.unselected.XXXXXX")" || { rm -f "$inventory" "$selected"; return "$TRELLIS_EX_UNAVAILABLE"; }
   eligible="$(mktemp "${TMPDIR:-/tmp}/trellis.release.eligible.XXXXXX")" || { rm -f "$inventory" "$selected" "$rejected"; return "$TRELLIS_EX_UNAVAILABLE"; }
   groups="$(mktemp "${TMPDIR:-/tmp}/trellis.release.groups.XXXXXX")" || { rm -f "$inventory" "$selected" "$rejected" "$eligible"; return "$TRELLIS_EX_UNAVAILABLE"; }
-  trap 'rm -f "$inventory" "$selected" "$rejected" "$eligible" "$groups"' EXIT INT TERM
+  trap 'rm -f "$inventory" "$selected" "$rejected" "$eligible" "$groups"
+        if [ -n "$queue" ]; then rmdir "$queue" 2>/dev/null || :; fi' EXIT
+  trap 'exit "$TRELLIS_EX_UNAVAILABLE"' HUP INT TERM
 
   if [ "$selector" = project ] && [ -z "$fleet" ]; then
     local_registry_list_json "$home" > "$inventory" || return "$?"
@@ -3156,19 +3318,76 @@ adopt_registry() (
     return "$(max_status "$rc" "$TRELLIS_EX_UNAVAILABLE")"
   fi
 
-  local group_fleet group_project group_checkout
+  # Independent checkout transactions can overlap. Keep the original
+  # foreground path for a single group (including its signal behaviour).
+  # In a bulk run each child owns its checkout lock, durable journal and
+  # rollback traps. The existing registry lock still covers the fresh read,
+  # identity validation, CAS and write. Never move a plan across a lock.
+  local group_fleet group_project group_checkout running=0 slot interrupted=0 parallel=false scratch_root
+  local -a workers=() jobs=()
+  # Darwin aliases both /tmp and /var. Resolve all parents and trailing
+  # slashes before creating snapshots for the no-follow walk.
+  scratch_root="$(CDPATH='' cd "${TMPDIR:-/tmp}" && pwd -P)" || return "$TRELLIS_EX_UNAVAILABLE"
+  # Stop dispatching on interruption. Drain admitted transactions before
+  # removing scratch; a wait interrupted by a trap is not a child exit.
+  trap 'interrupted=1' HUP INT TERM
+  if { IFS= read -r _ && IFS= read -r _; } < "$groups"; then
+    parallel=true
+    queue="$(mktemp -d "$scratch_root/trellis.release.queue.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
+  fi
+
+  adoption_join_groups() {
+    local pid
+    for ((slot = 0; slot < running; slot++)); do
+      pid=${workers[$slot]}
+      if [ "$interrupted" -eq 1 ]; then
+        trap '' HUP INT TERM
+        interrupted=2
+      fi
+      one=0
+      wait "$pid" || one=$?
+      if [ "$interrupted" -eq 1 ]; then
+        trap '' HUP INT TERM
+        interrupted=2
+        one=0
+        wait "$pid" 2>/dev/null || one=$?
+      fi
+      if [ "$one" -gt "$TRELLIS_EX_UNAVAILABLE" ]; then one="$TRELLIS_EX_UNAVAILABLE"; fi
+      [ "$one" -eq 0 ] || rc="$(max_status "$rc" "$one")"
+      # Report whole groups in selection order, even if a later one finished first.
+      cat "${jobs[$slot]}/stdout" || rc="$TRELLIS_EX_UNAVAILABLE"
+      cat "${jobs[$slot]}/stderr" >&2 || rc="$TRELLIS_EX_UNAVAILABLE"
+      rm -rf "${jobs[$slot]}"
+    done
+    running=0
+  }
+
   while IFS=$'\t' read -r group_fleet group_project group_checkout; do
-    group_rows="$(mktemp "${TMPDIR:-/tmp}/trellis.release.group.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
-    work="$(mktemp -d "${TMPDIR:-/tmp}/trellis.release.adopt.XXXXXX")" || { rm -f "$group_rows"; return "$TRELLIS_EX_UNAVAILABLE"; }
+    [ "$interrupted" -eq 0 ] || break
+    work="$(mktemp -d "$scratch_root/trellis.release.adopt.XXXXXX")" || { rc="$TRELLIS_EX_UNAVAILABLE"; break; }
+    group_rows="$work/selected"
     jq -c --arg fleet "$group_fleet" --arg project "$group_project" --arg checkout "$group_checkout" '
       select(.fleet == $fleet and .project_id == $project and .checkout_id == $checkout)
-    ' "$eligible" > "$group_rows" || { rm -f "$group_rows"; rm -rf "$work"; return "$(max_status "$rc" "$TRELLIS_EX_STATE")"; }
-    adopt_group "$home" "$version" "$payload" "$group_rows" "$work"
-    one=$?
-    rm -f "$group_rows"
-    rm -rf "$work"
-    [ "$one" -eq 0 ] || rc="$(max_status "$rc" "$one")"
+    ' "$eligible" > "$group_rows" || { rm -rf "$work"; rc="$(max_status "$rc" "$TRELLIS_EX_STATE")"; break; }
+    if [ "$parallel" = true ]; then
+      jobs[$running]="$work"
+      adopt_group_body "$home" "$version" "$payload" "$group_rows" "$work" "$queue" \
+        </dev/null > "$work/stdout" 2> "$work/stderr" &
+      workers[$running]=$!
+      running=$((running + 1))
+      if [ "$running" -ge 4 ]; then adoption_join_groups; fi
+    else
+      adopt_group "$home" "$version" "$payload" "$group_rows" "$work"
+      one=$?
+      rm -rf "$work"
+      [ "$one" -eq 0 ] || rc="$(max_status "$rc" "$one")"
+    fi
   done < "$groups"
+  adoption_join_groups
+  if [ -n "$queue" ]; then
+    if rmdir "$queue"; then queue=''; else rc="$TRELLIS_EX_UNAVAILABLE"; fi
+  fi
+  [ "$interrupted" -eq 0 ] || return "$TRELLIS_EX_UNAVAILABLE"
   return "$rc"
 )
 

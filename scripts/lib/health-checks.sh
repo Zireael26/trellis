@@ -1535,6 +1535,7 @@ hc_harness_reload_and_trust() {
 hc_portable_sha256_file() {
   local path="$1" output
   [ -f "$path" ] && [ ! -L "$path" ] || return 1
+  if declare -F _attachment_hash >/dev/null; then _attachment_hash "$path"; return "$?"; fi
   output="$(shasum -a 256 "$path" 2>/dev/null)" ||
     output="$(sha256sum "$path" 2>/dev/null)" || return 1
   printf '%s\n' "${output%% *}"
@@ -1542,6 +1543,7 @@ hc_portable_sha256_file() {
 
 hc_portable_sha256_text() {
   local value="$1" output
+  if declare -F _attachment_hash_text >/dev/null; then _attachment_hash_text "$value"; return "$?"; fi
   output="$(printf '%s' "$value" | shasum -a 256 2>/dev/null)" ||
     output="$(printf '%s' "$value" | sha256sum 2>/dev/null)" || return 1
   printf '%s\n' "${output%% *}"
@@ -1818,8 +1820,18 @@ _HC_SURFACE_PLAN_MEMO_KEY=""
 # guarded diagnostic scope both checks run release_store_audit; inside one they
 # recheck the fingerprint of this operation's full audit. A stamp alone never
 # stands in for an audit.
+_hc_release_path_for_home() {
+  local TRELLIS_HOME="$1"
+  release_store_release_path "$2" 2>/dev/null
+}
+
+_hc_releases_dir_for_home() {
+  local TRELLIS_HOME="$1"
+  release_store_canonical_releases_dir 2>/dev/null
+}
+
 hc_portable_payload_surface_plan() (
-  local home="${1:-}" version="${2:-}" payload="${3:-}" release_dir releases digest current plan
+  local home="${1:-}" version="${2:-}" payload="${3:-}" release_dir releases digest current plan ro_rc
   [ "$#" -ge 3 ] || return 1
   shift 3
   local -a harness_args=()
@@ -1832,35 +1844,60 @@ hc_portable_payload_surface_plan() (
     harness_args+=(--harness "$harness")
   done
   version="$(release_store_normalize_version "$version")" || return 1
-  release_dir="$(TRELLIS_HOME="$home" release_store_locate "$version" 2>/dev/null)" || return 1
+  if ! release_dir="$(_hc_release_path_for_home "$home" "$version")"; then
+    release_dir="$(TRELLIS_HOME="$home" release_store_locate "$version" 2>/dev/null)" || return 1
+  fi
   [ "$payload" = "$release_dir/payload" ] || return 1
   releases="$(TRELLIS_HOME="$home" release_store_canonical_releases_dir)" || return 1
-  digest="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version")" ||
-    return 1
+  ro_rc=0
+  _hc_doctor_release_verified_readonly "$home" "$version" || ro_rc=$?
+  [ "$ro_rc" -eq 2 ] && return 1
+  if [ "$ro_rc" -eq 0 ] && [ -n "${_HC_DOCTOR_VERIFIED_LAST_DIGEST:-}" ]; then
+    digest="$_HC_DOCTOR_VERIFIED_LAST_DIGEST"
+  else
+    digest="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version")" ||
+      return 1
+  fi
+  # _hc_portable_scoped_release_audit is strictly stronger than
+  # release_store_locate (full audit + ACL check, never accepts a stamp alone).
   _hc_portable_scoped_release_audit "$home" "$version" >/dev/null 2>&1 || return 1
-  current="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version")" ||
-    return 1
+  ro_rc=0
+  _hc_doctor_release_verified_readonly "$home" "$version" || ro_rc=$?
+  [ "$ro_rc" -eq 2 ] && return 1
+  if [ "$ro_rc" -eq 0 ] && [ -n "${_HC_DOCTOR_VERIFIED_LAST_DIGEST:-}" ]; then
+    current="$_HC_DOCTOR_VERIFIED_LAST_DIGEST"
+  else
+    current="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version")" ||
+      return 1
+  fi
   [ "$current" = "$digest" ] || return 1
   if [ -n "$_HC_SURFACE_PLAN_MEMO_KEY" ] &&
      [ "$_HC_SURFACE_PLAN_MEMO_KEY" = "$(hc_portable_surface_plan_key "$home" "$version" "$payload" "$digest" "$@")" ]; then
-    plan="$_HC_SURFACE_PLAN_MEMO"
-  else
-    plan="$(
-      set -o pipefail
-      hc_portable_emit_verified_surface_plan_bundle "$home" "$version" "$digest" |
-        /usr/bin/env -i \
-          HOME="${HOME:-/}" \
-          TRELLIS_HOME="$home" \
-          TMPDIR="${TMPDIR:-/tmp}" \
-          PATH="${PATH:-/usr/bin:/bin}" \
-          LC_ALL=C \
-          bash -s -- --payload "$payload" ${harness_args[@]+"${harness_args[@]}"}
-    )" || return 1
-    plan="$(hc_portable_surface_plan_metadata "$plan" "$payload")" || return 1
+    printf '%s\n' "$_HC_SURFACE_PLAN_MEMO"
+    return 0
   fi
+  plan="$(
+    set -o pipefail
+    hc_portable_emit_verified_surface_plan_bundle "$home" "$version" "$digest" |
+      /usr/bin/env -i \
+        HOME="${HOME:-/}" \
+        TRELLIS_HOME="$home" \
+        TMPDIR="${TMPDIR:-/tmp}" \
+        PATH="${PATH:-/usr/bin:/bin}" \
+        LC_ALL=C \
+        bash -s -- --payload "$payload" ${harness_args[@]+"${harness_args[@]}"}
+  )" || return 1
+  plan="$(hc_portable_surface_plan_metadata "$plan" "$payload")" || return 1
   _hc_portable_scoped_release_audit "$home" "$version" >/dev/null 2>&1 || return 1
-  current="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version")" ||
-    return 1
+  ro_rc=0
+  _hc_doctor_release_verified_readonly "$home" "$version" || ro_rc=$?
+  [ "$ro_rc" -eq 2 ] && return 1
+  if [ "$ro_rc" -eq 0 ] && [ -n "${_HC_DOCTOR_VERIFIED_LAST_DIGEST:-}" ]; then
+    current="$_HC_DOCTOR_VERIFIED_LAST_DIGEST"
+  else
+    current="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version")" ||
+      return 1
+  fi
   [ "$current" = "$digest" ] || return 1
   printf '%s\n' "$plan"
 )
@@ -1880,8 +1917,13 @@ hc_portable_surface_plan_pin() {
   shift 3
   version="$(release_store_normalize_version "$version" 2>/dev/null)" || { _HC_SURFACE_PLAN_MEMO=""; _HC_SURFACE_PLAN_MEMO_KEY=""; return 1; }
   releases="$(TRELLIS_HOME="$home" release_store_canonical_releases_dir 2>/dev/null)" || { _HC_SURFACE_PLAN_MEMO=""; _HC_SURFACE_PLAN_MEMO_KEY=""; return 1; }
-  before="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version" 2>/dev/null)" ||
-    { _HC_SURFACE_PLAN_MEMO=""; _HC_SURFACE_PLAN_MEMO_KEY=""; return 1; }
+  if _hc_doctor_release_verified_readonly "$home" "$version" &&
+     [ -n "${_HC_DOCTOR_VERIFIED_LAST_DIGEST:-}" ]; then
+    before="$_HC_DOCTOR_VERIFIED_LAST_DIGEST"
+  else
+    before="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version" 2>/dev/null)" ||
+      { _HC_SURFACE_PLAN_MEMO=""; _HC_SURFACE_PLAN_MEMO_KEY=""; return 1; }
+  fi
   # 1.5.1: a plan already pinned under this exact key (same process, home,
   # release digest, payload and harnesses) stays; doctor pins every row, and
   # a large checkout's 224 rows share one plan. Each use still re-verifies the release.
@@ -1890,9 +1932,14 @@ hc_portable_surface_plan_pin() {
   _HC_SURFACE_PLAN_MEMO=""
   _HC_SURFACE_PLAN_MEMO_KEY=""
   plan="$(hc_portable_payload_surface_plan "$home" "$version" "$payload" "$@" 2>/dev/null)" || return 1
-  after="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version" 2>/dev/null)" ||
-    return 1
-  [ "$before" = "$after" ] || return 1
+  if _hc_doctor_release_verified_readonly "$home" "$version" &&
+     [ "${_HC_DOCTOR_VERIFIED_LAST_DIGEST:-}" = "$before" ]; then
+    :
+  else
+    after="$(TRELLIS_HOME="$home" release_store_release_json_sha256_no_follow "$releases" "$version" 2>/dev/null)" ||
+      return 1
+    [ "$before" = "$after" ] || return 1
+  fi
   _HC_SURFACE_PLAN_MEMO="$plan"
   _HC_SURFACE_PLAN_MEMO_KEY="$key"
 }
@@ -2264,8 +2311,131 @@ _hc_portable_prepare_extra_audit() {
   export -n _HC_DIAG_EXTRA_HOME _HC_DIAG_EXTRA_VERSION _HC_DIAG_EXTRA_ACTIVE _HC_DIAG_EXTRA_INVALID
 }
 
+# Read-only doctor only (never --fix, never show-config, never exported):
+# per-version map populated strictly from full-verified entries recorded in
+# _TRELLIS_RELEASE_STORE_VERIFY_MEMO during this same process (never *.lock,
+# never newly installed or unverified versions), bound to each version's full
+# release_stamp_check dependency list (every ancestor anchor, release dir,
+# release.json, stamp, and every payload entry with fine-ctime qualification).
+# Any unverified version, missing/coarse stamp, or stat drift returns 1 so
+# callers run the unchanged full audit/locate path.
+unset _HC_DOCTOR_VERIFIED_KEYS _HC_DOCTOR_VERIFIED_DIRS _HC_DOCTOR_VERIFIED_DIGESTS \
+  _HC_DOCTOR_VERIFIED_OFFSETS _HC_DOCTOR_VERIFIED_COUNTS \
+  _HC_DOCTOR_VERIFIED_PATHS _HC_DOCTOR_VERIFIED_KINDS _HC_DOCTOR_VERIFIED_ROWS \
+  _HC_DOCTOR_VERIFIED_LAST_DIGEST
+_HC_DOCTOR_VERIFIED_KEYS=()
+_HC_DOCTOR_VERIFIED_DIRS=()
+_HC_DOCTOR_VERIFIED_DIGESTS=()
+_HC_DOCTOR_VERIFIED_OFFSETS=()
+_HC_DOCTOR_VERIFIED_COUNTS=()
+_HC_DOCTOR_VERIFIED_PATHS=()
+_HC_DOCTOR_VERIFIED_KINDS=()
+_HC_DOCTOR_VERIFIED_ROWS=()
+_HC_DOCTOR_VERIFIED_LAST_DIGEST=""
+export -n _HC_DOCTOR_VERIFIED_KEYS _HC_DOCTOR_VERIFIED_DIRS _HC_DOCTOR_VERIFIED_DIGESTS \
+  _HC_DOCTOR_VERIFIED_OFFSETS _HC_DOCTOR_VERIFIED_COUNTS \
+  _HC_DOCTOR_VERIFIED_PATHS _HC_DOCTOR_VERIFIED_KINDS _HC_DOCTOR_VERIFIED_ROWS \
+  _HC_DOCTOR_VERIFIED_LAST_DIGEST
+
+_hc_doctor_bind_verified_releases() {
+  local home="$1" releases pid canon digest skip allow ver prov norm off cnt
+  _HC_DOCTOR_VERIFIED_KEYS=()
+  _HC_DOCTOR_VERIFIED_DIRS=()
+  _HC_DOCTOR_VERIFIED_DIGESTS=()
+  _HC_DOCTOR_VERIFIED_OFFSETS=()
+  _HC_DOCTOR_VERIFIED_COUNTS=()
+  _HC_DOCTOR_VERIFIED_PATHS=()
+  _HC_DOCTOR_VERIFIED_KINDS=()
+  _HC_DOCTOR_VERIFIED_ROWS=()
+  _HC_DOCTOR_VERIFIED_LAST_DIGEST=""
+  export -n _HC_DOCTOR_VERIFIED_KEYS _HC_DOCTOR_VERIFIED_DIRS _HC_DOCTOR_VERIFIED_DIGESTS \
+    _HC_DOCTOR_VERIFIED_OFFSETS _HC_DOCTOR_VERIFIED_COUNTS \
+    _HC_DOCTOR_VERIFIED_PATHS _HC_DOCTOR_VERIFIED_KINDS _HC_DOCTOR_VERIFIED_ROWS \
+    _HC_DOCTOR_VERIFIED_LAST_DIGEST
+  declare -F release_stamp_check >/dev/null && declare -F _release_stamp_matches >/dev/null || return 0
+  releases="$(_hc_releases_dir_for_home "$home")" || return 0
+  [ -n "${_TRELLIS_RELEASE_STORE_VERIFY_MEMO:-}" ] || return 0
+  while IFS=$'\t' read -r pid canon digest skip allow ver prov; do
+    [ "$pid" = "$$" ] && [ "$skip" = 0 ] && [ "$allow" = 0 ] && [ "$prov" = full ] || continue
+    [ -n "$ver" ] && [ -n "$canon" ] && [ -n "$digest" ] || continue
+    case "$ver" in *.lock) continue ;; esac
+    norm="$(release_store_normalize_version "$ver" 2>/dev/null)" || continue
+    [ "$norm" = "$ver" ] && [ "$canon" = "$releases/$ver" ] || continue
+    release_stamp_check "$home" "$canon" || continue
+    [ -n "${_TRELLIS_RELEASE_STAMP_KEY:-}" ] || continue
+    cnt="${#_TRELLIS_RELEASE_STAMP_PATHS[@]}"
+    [ "$cnt" -gt 0 ] || continue
+    _release_stamp_matches || continue
+    [ "$(release_store_release_json_sha256_no_follow "$releases" "$ver" 2>/dev/null)" = "$digest" ] || continue
+    _release_stamp_matches || continue
+    off="${#_HC_DOCTOR_VERIFIED_PATHS[@]}"
+    _HC_DOCTOR_VERIFIED_KEYS+=("$$:$home:$ver")
+    _HC_DOCTOR_VERIFIED_DIRS+=("$canon")
+    _HC_DOCTOR_VERIFIED_DIGESTS+=("$digest")
+    _HC_DOCTOR_VERIFIED_OFFSETS+=("$off")
+    _HC_DOCTOR_VERIFIED_COUNTS+=("$cnt")
+    _HC_DOCTOR_VERIFIED_PATHS+=("${_TRELLIS_RELEASE_STAMP_PATHS[@]}")
+    _HC_DOCTOR_VERIFIED_KINDS+=("${_TRELLIS_RELEASE_STAMP_KINDS[@]}")
+    _HC_DOCTOR_VERIFIED_ROWS+=("${_TRELLIS_RELEASE_STAMP_ROWS[@]}")
+  done <<EOF
+${_TRELLIS_RELEASE_STORE_VERIFY_MEMO}
+EOF
+  export -n _HC_DOCTOR_VERIFIED_KEYS _HC_DOCTOR_VERIFIED_DIRS _HC_DOCTOR_VERIFIED_DIGESTS \
+    _HC_DOCTOR_VERIFIED_OFFSETS _HC_DOCTOR_VERIFIED_COUNTS \
+    _HC_DOCTOR_VERIFIED_PATHS _HC_DOCTOR_VERIFIED_KINDS _HC_DOCTOR_VERIFIED_ROWS
+}
+
+_hc_doctor_release_verified_readonly() {
+  local home="$1" version="$2" norm key i=0 n="${#_HC_DOCTOR_VERIFIED_KEYS[@]}" dir off cnt
+  local -a _TRELLIS_RELEASE_STAMP_PATHS _TRELLIS_RELEASE_STAMP_KINDS _TRELLIS_RELEASE_STAMP_ROWS
+  _HC_DOCTOR_VERIFIED_LAST_DIGEST=""
+  [ "$n" -gt 0 ] || return 1
+  case "$version" in ''|*.lock) return 1 ;; esac
+  norm="$(release_store_normalize_version "$version" 2>/dev/null)" || return 1
+  [ "$norm" = "$version" ] || return 1
+  key="$$:$home:$version"
+  while [ "$i" -lt "$n" ]; do
+    if [ "${_HC_DOCTOR_VERIFIED_KEYS[$i]}" = "$key" ]; then
+      dir="${_HC_DOCTOR_VERIFIED_DIRS[$i]}"
+      if [ "$dir" != "$(_hc_release_path_for_home "$home" "$version")" ]; then
+        _TRELLIS_RELEASE_STORE_VERIFY_MEMO=""
+        _TRELLIS_RELEASE_STAMP_KEY=""
+        export -n _TRELLIS_RELEASE_STORE_VERIFY_MEMO _TRELLIS_RELEASE_STAMP_KEY
+        return 2
+      fi
+      off="${_HC_DOCTOR_VERIFIED_OFFSETS[$i]}"
+      cnt="${_HC_DOCTOR_VERIFIED_COUNTS[$i]}"
+      _TRELLIS_RELEASE_STAMP_PATHS=("${_HC_DOCTOR_VERIFIED_PATHS[@]:$off:$cnt}")
+      _TRELLIS_RELEASE_STAMP_KINDS=("${_HC_DOCTOR_VERIFIED_KINDS[@]:$off:$cnt}")
+      _TRELLIS_RELEASE_STAMP_ROWS=("${_HC_DOCTOR_VERIFIED_ROWS[@]:$off:$cnt}")
+      if ! _release_stamp_matches; then
+        # A bound release drifted in place: evict the stale same-process verify
+        # memo and stamp key so fallback verification cannot trust them even if
+        # release.json itself is unchanged.
+        _TRELLIS_RELEASE_STORE_VERIFY_MEMO=""
+        _TRELLIS_RELEASE_STAMP_KEY=""
+        export -n _TRELLIS_RELEASE_STORE_VERIFY_MEMO _TRELLIS_RELEASE_STAMP_KEY
+        return 2
+      fi
+      _HC_DOCTOR_VERIFIED_LAST_DIGEST="${_HC_DOCTOR_VERIFIED_DIGESTS[$i]}"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
 _hc_portable_scoped_release_audit() {
-  local home="$1" version="$2"
+  local home="$1" version="$2" ro_rc=0
+  _hc_doctor_release_verified_readonly "$home" "$version" || ro_rc=$?
+  if [ "$ro_rc" -eq 0 ]; then
+    return 0
+  elif [ "$ro_rc" -eq 2 ]; then
+    _TRELLIS_RELEASE_STORE_VERIFY_MEMO=""
+    export -n _TRELLIS_RELEASE_STORE_VERIFY_MEMO
+    TRELLIS_HOME="$home" release_store_audit "$version"
+    return "$?"
+  fi
   if [ "$_HC_DIAG_AUDIT_ACTIVE" = 1 ]; then
     if [ "$_HC_DIAG_AUDIT_HOME" = "$home" ] && [ "$_HC_DIAG_AUDIT_VERSION" = "$version" ]; then
       _hc_portable_audit_scope_matches || return "$TRELLIS_EX_STATE"
@@ -2354,9 +2524,14 @@ _hc_portable_guarded_release_run() {
 # A passed row requires a full audit. Within a guarded diagnostic operation it
 # may reuse that operation's audit only while every captured dependency matches;
 # otherwise release_store_audit never accepts an earlier locate's stamp hit.
+HC_PORTABLE_RELEASE_PATH=""
 hc_portable_release() {
   local home="$1" version="$2" rc
+  # shellcheck disable=SC2034  # Out-parameter: doctor reads it after this check returns.
+  HC_PORTABLE_RELEASE_PATH=""
   if _hc_portable_scoped_release_audit "$home" "$version" >/dev/null 2>&1; then
+    # shellcheck disable=SC2034  # Out-parameter: doctor reads it after this check returns.
+    HC_PORTABLE_RELEASE_PATH="$(_hc_release_path_for_home "$home" "$version")" || HC_PORTABLE_RELEASE_PATH=""
     echo "immutable release: $version passed installed payload integrity verification"
     return "$HC_OK"
   else
@@ -2376,13 +2551,18 @@ hc_portable_release() {
 # The store can be internally sound while config.json points its CLI selection
 # at an absent release.  Treat that selection as machine health, not a later
 # best-effort repair detail.
+HC_PORTABLE_ACTIVE_CLI_RELEASE=""
 hc_portable_active_cli_release() {
   local home="$1" release
+  # shellcheck disable=SC2034  # Out-parameter: doctor reads it after this check returns.
+  HC_PORTABLE_ACTIVE_CLI_RELEASE=""
   release="$(jq -r '.active_cli_release // empty' "$home/config.json" 2>/dev/null)" || release=""
   if [ -z "$release" ]; then
     echo "active CLI release: local config has no usable active_cli_release"
     return "$HC_ERROR"
   fi
+  # shellcheck disable=SC2034  # Out-parameter: doctor reads it after this check returns.
+  HC_PORTABLE_ACTIVE_CLI_RELEASE="$release"
   hc_portable_release "$home" "$release"
 }
 
@@ -2781,7 +2961,11 @@ hc_user_skill_roots() {
   release="$(jq -r '.active_cli_release // empty' "$trellis_home/config.json" 2>/dev/null)" || release=""
   payload_dir=""
   if [ -n "$release" ]; then
-    payload_dir="$(TRELLIS_HOME="$trellis_home" release_store_locate "$release" 2>/dev/null)" || payload_dir=""
+    if _hc_doctor_release_verified_readonly "$trellis_home" "$release"; then
+      payload_dir="$(_hc_release_path_for_home "$trellis_home" "$release")" || payload_dir=""
+    else
+      payload_dir="$(TRELLIS_HOME="$trellis_home" release_store_locate "$release" 2>/dev/null)" || payload_dir=""
+    fi
     if [ -n "$payload_dir" ] && [ -d "$payload_dir/payload" ]; then
       payload_dir="$payload_dir/payload"
     else
@@ -3794,11 +3978,16 @@ hc_launcher_currency() {
     echo "launcher currency: native bootstrap has no valid active release"
     return "$HC_ERROR"
   fi
-  release_path="$(TRELLIS_HOME="$home" release_store_locate "$release" 2>/dev/null)" || {
+  if _hc_doctor_release_verified_readonly "$home" "$release"; then
+    release_path="$(_hc_release_path_for_home "$home" "$release")" || release_path=""
+  else
+    release_path="$(TRELLIS_HOME="$home" release_store_locate "$release" 2>/dev/null)" || release_path=""
+  fi
+  if [ -z "$release_path" ]; then
     [ "$pinned" = 0 ] && return "$HC_OK"
     echo "launcher currency: native bootstrap release could not be verified"
     return "$HC_ERROR"
-  }
+  fi
   payload_launcher="$release_path/payload/scripts/trellis-launcher.sh"
   native_manifest="$release_path/payload/core-rules/native/artifacts.json"
   if [ ! -f "$native_manifest" ] && [ "$pinned" = 1 ]; then
@@ -4242,6 +4431,8 @@ hc_guard_registrations() {
   # Native is not represented by legacy .sh filenames: a render that names the
   # companion under /bin/native/ is compared with its expected render before
   # the legacy diagnostics below.
+  local -a native_harnesses=() native_files=() native_templates=() native_sources=() native_triples=()
+  local guard_tmp="" guard_idx=0
   for harness in claude codex; do
     if [ "$harness" = claude ]; then
       file=.claude/settings.local.json; template=claude-settings.local.json
@@ -4249,32 +4440,67 @@ hc_guard_registrations() {
       file=.codex/hooks.json; template=codex-hooks.local.json
     fi
     [ -f "$root/$file" ] && jq -e 'any(.. | strings; contains("/bin/native/"))' "$root/$file" >/dev/null 2>&1 || continue
+    native_harnesses+=("$harness")
+    native_files+=("$file")
+    native_templates+=("$template")
+    native_sources+=("$root/.trellis/runtime/core-rules/templates/$template")
+  done
+  if [ "${#native_harnesses[@]}" -gt 0 ]; then
     home="${TRELLIS_HOME:-${HOME%/}/.trellis}"
     context="$(attachment_contextual_render_context "$home" 2>/dev/null)" || {
-      echo "guard registration: $harness native render context is invalid"; return "$HC_ERROR";
+      echo "guard registration: ${native_harnesses[0]} native render context is invalid"; return "$HC_ERROR";
     }
-    source="$root/.trellis/runtime/core-rules/templates/$template"
-    expected="$(attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null)" || {
-      echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
-    }
-    # The direct (R1) or adapter (R2) form is chosen from the claude found
-    # on the renderer's PATH, and `release adopt` runs without the caller's
-    # PATH while doctor runs with it. R2 stays a valid render of the same
-    # release, so either canonical form passes, exactly as the owned-render
-    # check reconstructs both; never trust the recorded argv instead.
-    if [ "$harness" = claude ] && ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
-      expected="$(
-        attachment_claude_on_failure_supported() { return 1; }
-        attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null
-      )" || {
-        echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
-      }
+    if [ "${#native_harnesses[@]}" -gt 1 ] && declare -F attachment_contextual_template_render_batch >/dev/null 2>&1; then
+      guard_tmp="$(mktemp -d "${TMPDIR:-/tmp}/trellis-guard-render.XXXXXX" 2>/dev/null)" || guard_tmp=""
+      if [ -n "$guard_tmp" ]; then
+        guard_idx=0
+        while [ "$guard_idx" -lt "${#native_harnesses[@]}" ]; do
+          native_triples+=("${native_sources[$guard_idx]}" "core-rules/templates/${native_templates[$guard_idx]}" "$guard_tmp/r-$guard_idx.json")
+          guard_idx=$((guard_idx + 1))
+        done
+        if ! attachment_contextual_template_render_batch "$context" "$root" "${native_triples[@]}"; then
+          rm -rf "$guard_tmp"
+          guard_tmp=""
+        fi
+      fi
     fi
-    if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
-      echo "guard registration: $harness native member coverage or wiring differs from its expected render — re-render it with trellis release adopt or detach + attach"
-      return "$HC_ERROR"
-    fi
-  done
+    guard_idx=0
+    while [ "$guard_idx" -lt "${#native_harnesses[@]}" ]; do
+      harness="${native_harnesses[$guard_idx]}"
+      file="${native_files[$guard_idx]}"
+      template="${native_templates[$guard_idx]}"
+      source="${native_sources[$guard_idx]}"
+      if [ -n "$guard_tmp" ] && [ -f "$guard_tmp/r-$guard_idx.json" ]; then
+        expected="$(cat "$guard_tmp/r-$guard_idx.json")"
+      else
+        expected="$(attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null)" || {
+          [ -z "$guard_tmp" ] || rm -rf "$guard_tmp"
+          echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
+        }
+      fi
+      # The direct (R1) or adapter (R2) form is chosen from the claude found
+      # on the renderer's PATH, and `release adopt` runs without the caller's
+      # PATH while doctor runs with it. R2 stays a valid render of the same
+      # release, so either canonical form passes, exactly as the owned-render
+      # check reconstructs both; never trust the recorded argv instead.
+      if [ "$harness" = claude ] && ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
+        expected="$(
+          attachment_claude_on_failure_supported() { return 1; }
+          attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null
+        )" || {
+          [ -z "$guard_tmp" ] || rm -rf "$guard_tmp"
+          echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
+        }
+      fi
+      if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
+        [ -z "$guard_tmp" ] || rm -rf "$guard_tmp"
+        echo "guard registration: $harness native member coverage or wiring differs from its expected render — re-render it with trellis release adopt or detach + attach"
+        return "$HC_ERROR"
+      fi
+      guard_idx=$((guard_idx + 1))
+    done
+    [ -z "$guard_tmp" ] || rm -rf "$guard_tmp"
+  fi
   hc_guard_registrations_legacy "$root"
 }
 
@@ -4860,10 +5086,8 @@ hc_portable_verify_payload_render_record() (
   local merge template destination mode source expected expected_render render_record artifact_record tmp_root="" before_path before_document after_path reconstructed_path
   local before_exists before64 before_mode before_hash expected_before_hash after64 after_hash
   local actual_root rendered_template reconstruction derived_keys preserved_prefix=false
-  merge="$(printf '%s\n' "$record" | jq -r '.merge')" || return 1
-  template="$(printf '%s\n' "$record" | jq -r '.template')" || return 1
-  destination="$(printf '%s\n' "$record" | jq -r '.destination')" || return 1
-  mode="$(printf '%s\n' "$record" | jq -r '.mode')" || return 1
+  trellis_read_nul_fields merge template destination mode < <(jq -j '
+    [.merge, .template, .destination, .mode][] | ., "\u0000"' <<< "$record") || return 1
   source="$payload/$template"
   _attachment_canonical_file "$source" || return 1
   case "$merge" in
@@ -4894,15 +5118,15 @@ hc_portable_verify_payload_render_record() (
         | if length == 1 then .[0] else empty end
       ' "$owner")" || return 1
       [ -n "$render_record" ] && [ -n "$artifact_record" ] || return 1
-      before_exists="$(printf '%s\n' "$render_record" | jq -r '.before_exists')" || return 1
-      before64="$(printf '%s\n' "$render_record" | jq -r '.before_base64')" || return 1
-      before_mode="$(printf '%s\n' "$render_record" | jq -r '.before_mode')" || return 1
-      before_hash="$(printf '%s\n' "$render_record" | jq -r '.before_sha256')" || return 1
+      trellis_read_nul_fields before_exists before64 before_mode before_hash after64 after_hash < <(jq -j '
+        [.before_exists, .before_base64, .before_mode, .before_sha256, .after_base64, .after_sha256][]
+        | ., "\u0000"' <<< "$render_record") || return 1
       tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/trellis-health-render.XXXXXX")" || return 1
       trap 'rm -rf "$tmp_root"' EXIT HUP INT TERM
       # The scratch becomes the render's project root, which must be canonical;
       # /tmp and the macOS /var/folders TMPDIR are reached through symlinks.
       tmp_root="$(cd "$tmp_root" && pwd -P)" || return 1
+      after_path="$tmp_root/after.json"
       case "$before_exists" in
         true)
           [ "$before_mode" != null ] || return 1
@@ -4959,9 +5183,6 @@ hc_portable_verify_payload_render_record() (
           and .created_paths == $created
           and ((.owned_keys | sort_by(.path)) == ($keys | sort_by(.path)))
         ' >/dev/null || return 1
-        after64="$(printf '%s\n' "$render_record" | jq -r '.after_base64')" || return 1
-        after_hash="$(printf '%s\n' "$render_record" | jq -r '.after_sha256')" || return 1
-        after_path="$tmp_root/after.json"
         hc_portable_decode_base64 "$after64" > "$after_path" || return 1
         [ "$(hc_portable_sha256_file "$after_path")" = "$after_hash" ] || return 1
         jq -se 'length == 1 and (.[0] | type == "object")' "$after_path" >/dev/null 2>&1 || return 1
@@ -4978,9 +5199,6 @@ hc_portable_verify_payload_render_record() (
       fi
       expected="$(attach_json_render_plan "$tmp_root" "$payload" "$record" "$context" 2>/dev/null)" || return 1
       expected_render="$(printf '%s\n' "$expected" | jq -c '.render')" || return 1
-      after64="$(printf '%s\n' "$render_record" | jq -r '.after_base64')" || return 1
-      after_hash="$(printf '%s\n' "$render_record" | jq -r '.after_sha256')" || return 1
-      after_path="$tmp_root/after.json"
       hc_portable_decode_base64 "$after64" > "$after_path" || return 1
       [ "$(hc_portable_sha256_file "$after_path")" = "$after_hash" ] || return 1
       jq -se 'length == 1 and (.[0] | type == "object")' "$after_path" >/dev/null 2>&1 || return 1
@@ -5032,6 +5250,230 @@ hc_portable_verify_payload_render_record() (
   esac
 )
 
+# Positive-only batch verifier for explicit-json renders under a native-bearing
+# payload: runs reconstruct + after-byte/sha256/artifact checks + live owned-key
+# verification for every render in one Python process using the same
+# _settings_owned_json_program authority. Any miss (R2 fallback, non-explicit-json
+# merge, formatting difference, or error) returns 10 and the per-record shell
+# loop decides.
+_hc_portable_verify_payload_renders_batch() {
+  local owner="$1" payload="$2" plan="$3" context="$4" deferred="$5"
+  local actual_root tmp_root="" rows_file="" settings merge template destination mode source idx=0 rendered
+  local -a batch_args=() render_triples=()
+  [ -f "$payload/core-rules/native/artifacts.json" ] || return 10
+  declare -F _settings_owned_json_program >/dev/null 2>&1 || return 10
+  command -v python3 >/dev/null 2>&1 || return 10
+  actual_root="$(jq -r '.worktree_root' "$owner" 2>/dev/null)" || return 10
+  _attachment_canonical_dir "$actual_root" || return 10
+  tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/trellis-health-render-batch.XXXXXX")" || return 10
+  rows_file="$tmp_root/render-rows.nul"
+  if ! printf '%s\n' "$plan" | trellis_jq -j --argjson deferred "$deferred" '
+    .artifacts[]
+    | select(.kind == "render")
+    | .destination as $d | select(($deferred | index($d)) == null)
+    | .merge, "\u0000", .template, "\u0000", .destination, "\u0000", .mode, "\u0000"' > "$rows_file" 2>/dev/null; then
+    rm -rf "$tmp_root"; return 10
+  fi
+  merge=""
+  while IFS= read -r -d '' merge; do
+    if ! { IFS= read -r -d '' template && IFS= read -r -d '' destination && IFS= read -r -d '' mode; }; then
+      rm -rf "$tmp_root"; return 10
+    fi
+    source="$payload/$template"
+    if ! _attachment_canonical_file "$source"; then
+      rm -rf "$tmp_root"; return 10
+    fi
+    case "$merge" in
+      replace)
+        batch_args+=(replace "$destination" "$mode" "$source" "")
+        idx=$((idx + 1))
+        ;;
+      explicit-json)
+        if ! _attachment_parent_safe "$actual_root" "$destination"; then
+          rm -rf "$tmp_root"; return 10
+        fi
+        if [ "$destination" = .opencode/opencode.json ] &&
+           { [ -e "$actual_root/.opencode/opencode.jsonc" ] || [ -L "$actual_root/.opencode/opencode.jsonc" ]; }; then
+          rm -rf "$tmp_root"; return 10
+        fi
+        rendered="$tmp_root/rendered-$idx.json"
+        render_triples+=("$source" "$template" "$rendered")
+        batch_args+=(explicit-json "$destination" "$mode" "$source" "$rendered")
+        idx=$((idx + 1))
+        ;;
+      *)
+        rm -rf "$tmp_root"; return 10
+        ;;
+    esac
+    merge=""
+  done < "$rows_file"
+  if [ -n "$merge" ]; then
+    rm -rf "$tmp_root"; return 10
+  fi
+  if [ "$idx" -eq 0 ]; then
+    rm -rf "$tmp_root"
+    return 0
+  fi
+  if [ "${#render_triples[@]}" -gt 0 ]; then
+    if ! { [ -n "$context" ] && [ "$context" != null ] &&
+           declare -F attachment_contextual_template_render_batch >/dev/null 2>&1 &&
+           attachment_contextual_template_render_batch "$context" "$actual_root" "${render_triples[@]}"; }; then
+      local r_i=0
+      while [ "$r_i" -lt "${#render_triples[@]}" ]; do
+        if ! attachment_contextual_template_render "${render_triples[$r_i]}" "${render_triples[$((r_i + 1))]}" "$context" "$actual_root" > "${render_triples[$((r_i + 2))]}" 2>/dev/null; then
+          rm -rf "$tmp_root"; return 10
+        fi
+        r_i=$((r_i + 3))
+      done
+    fi
+  fi
+  settings="$(_settings_owned_json_program)" || { rm -rf "$tmp_root"; return 10; }
+  if /usr/bin/env TRELLIS_SETTINGS_OWNED_JSON_PROGRAM="$settings" LC_ALL=C python3 -B -I - "$owner" "$actual_root" "${batch_args[@]}" <<'PY'
+import base64, copy, hashlib, json, os, stat, sys
+
+owner_path, actual_root = sys.argv[1:3]
+items = sys.argv[3:]
+if len(items) % 5 != 0:
+    sys.exit(10)
+
+ns = {"__name__": "trellis_settings_owned_json"}
+exec(compile(os.environ["TRELLIS_SETTINGS_OWNED_JSON_PROGRAM"], "<settings-owned-json>", "exec"), ns)
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def jq_safe_json(v):
+    if v is None or type(v) is bool or type(v) is int:
+        return True
+    if type(v) is float:
+        return False
+    if type(v) is str:
+        return not any(ord(c) == 0x7f or 0xd800 <= ord(c) <= 0xdfff for c in v)
+    if type(v) is list:
+        return all(jq_safe_json(x) for x in v)
+    if type(v) is dict:
+        return all(jq_safe_json(k) and jq_safe_json(val) for k, val in v.items())
+    return False
+
+def read_single_object(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    obj = ns["parse"](raw.decode("utf-8"))
+    if type(obj) is not dict or not jq_safe_json(obj):
+        raise ValueError("not jq-safe object")
+    return obj, raw
+
+try:
+    owner, _ = read_single_object(owner_path)
+    renders = owner.get("renders")
+    artifacts = owner.get("artifacts")
+    if type(renders) is not list or type(artifacts) is not list:
+        sys.exit(10)
+    empty_sha = sha256_bytes(b"")
+    for i in range(0, len(items), 5):
+        merge_kind, dest, mode, source_path, rendered_path = items[i:i + 5]
+        if merge_kind == "replace":
+            with open(source_path, "rb") as f:
+                src_sha = sha256_bytes(f.read())
+            am = [a for a in artifacts if type(a) is dict and a.get("path") == dest]
+            rm = [r for r in renders if type(r) is dict and r.get("path") == dest]
+            if len(am) != 1 or len(rm) != 0:
+                sys.exit(10)
+            if not ns["same"](am[0], {"path": dest, "kind": "file", "sha256": src_sha, "mode": mode}):
+                sys.exit(10)
+            continue
+        read_single_object(source_path)
+        rm = [r for r in renders if type(r) is dict and r.get("path") == dest]
+        am = [a for a in artifacts if type(a) is dict and a.get("path") == dest]
+        if len(rm) != 1 or len(am) != 1:
+            sys.exit(10)
+        rr, ar = rm[0], am[0]
+        before_exists = rr.get("before_exists")
+        before64 = rr.get("before_base64")
+        before_mode = rr.get("before_mode")
+        before_hash = rr.get("before_sha256")
+        after64 = rr.get("after_base64")
+        after_hash = rr.get("after_sha256")
+        if before_exists is True:
+            if before_mode is None or type(before64) is not str:
+                sys.exit(10)
+            before_bytes = base64.b64decode(before64.encode("ascii"), validate=True)
+            if sha256_bytes(before_bytes) != before_hash:
+                sys.exit(10)
+            base = ns["parse"](before_bytes.decode("utf-8"))
+            if type(base) is not dict or not jq_safe_json(base):
+                sys.exit(10)
+        elif before_exists is False:
+            if before64 != "" or before_mode is not None or before_hash != empty_sha:
+                sys.exit(10)
+            base = {}
+        else:
+            sys.exit(10)
+        template, _ = read_single_object(rendered_path)
+        t_leaves = ns["leaves"](template)
+        ns["event_ownership"] = {tuple(k["path"]) for k in t_leaves if ns["event_path"](k["path"])}
+        residual = copy.deepcopy(base)
+        for key in t_leaves:
+            p = key["path"]
+            if ns["event_path"](p) and ns["restored_event_prefix"](ns["lookup"](base, p), key):
+                rest = ns["event_residual"](ns["lookup"](base, p), key["value"])
+                if rest:
+                    ns["set_path"](residual, p, rest)
+                else:
+                    ns["delete_path"](residual, p)
+        saved_argv = sys.argv
+        sys.argv = ["reconstruct"]
+        try:
+            after_obj = ns["merge"](residual, template)
+        finally:
+            sys.argv = saved_argv
+        if not jq_safe_json(after_obj):
+            sys.exit(10)
+        derived_keys = t_leaves
+        created_paths = [list(p) for p in sorted({tuple(p) for p in ns["objects"](template) if ns["lookup"](base, p) is ns["missing"]})]
+        if (rr.get("merge") != "explicit-json" or rr.get("mode") != mode or rr.get("after_mode") != mode
+                or not ns["same"](rr.get("created_paths"), created_paths)):
+            sys.exit(10)
+        rec_keys = rr.get("owned_keys")
+        if type(rec_keys) is not list:
+            sys.exit(10)
+        if not all(type(x) is dict and type(x.get("path")) is list and all(type(seg) is str for seg in x["path"]) for x in rec_keys):
+            sys.exit(10)
+        if not ns["same"](sorted(rec_keys, key=lambda x: x["path"]), sorted(derived_keys, key=lambda x: x["path"])):
+            sys.exit(10)
+        if type(after64) is not str:
+            sys.exit(10)
+        after_bytes = base64.b64decode(after64.encode("ascii"), validate=True)
+        if sha256_bytes(after_bytes) != after_hash:
+            sys.exit(10)
+        after_parsed = ns["parse"](after_bytes.decode("utf-8"))
+        if type(after_parsed) is not dict or not jq_safe_json(after_parsed):
+            sys.exit(10)
+        reconstructed_bytes = (json.dumps(after_obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        if reconstructed_bytes != after_bytes or sha256_bytes(reconstructed_bytes) != after_hash:
+            sys.exit(10)
+        if not ns["same"](ar, {"kind": "file", "path": dest, "mode": mode, "sha256": after_hash}):
+            sys.exit(10)
+        live_path = os.path.join(actual_root, dest)
+        st = os.lstat(live_path)
+        if not stat.S_ISREG(st.st_mode) or format(stat.S_IMODE(st.st_mode), "o") != mode.lstrip("0"):
+            sys.exit(10)
+        live_obj, _ = read_single_object(live_path)
+        ns["valid_owned"](derived_keys)
+        ns["event_ownership"] = {tuple(k["path"]) for k in derived_keys if ns["event_path"](k["path"])}
+        if ns["detail"](live_obj, derived_keys):
+            sys.exit(10)
+except Exception:
+    sys.exit(10)
+PY
+  then
+    rm -rf "$tmp_root"
+    return 0
+  fi
+  rm -rf "$tmp_root"
+  return 10
+}
+
 hc_portable_verify_payload_renders() (
   local home="$1" owner="$2" payload="$3" plan="$4"
   local runtime_lib runtime_script context="" expected_paths actual_paths record deferred
@@ -5063,13 +5505,30 @@ hc_portable_verify_payload_renders() (
   elif ! jq -e '(has("render_context") | not) or .render_context == null' "$owner" >/dev/null 2>&1; then
     return 1
   fi
-  while IFS= read -r record; do
-    [ -n "$record" ] || continue
-    hc_portable_verify_payload_render_record "$home" "$owner" "$payload" "$record" "$context" || return 1
-  done < <(printf '%s\n' "$plan" | trellis_jq -c --argjson deferred "$deferred" '
+  if _hc_portable_verify_payload_renders_batch "$owner" "$payload" "$plan" "$context" "$deferred"; then
+    return 0
+  fi
+  local fallback_file=""
+  fallback_file="$(mktemp "${TMPDIR:-/tmp}/trellis-health-render-fallback.XXXXXX")" || return 1
+  if ! printf '%s\n' "$plan" | trellis_jq -j --argjson deferred "$deferred" '
     .artifacts[]
     | select(.kind == "render")
-    | .destination as $d | select(($deferred | index($d)) == null)')
+    | .destination as $d | select(($deferred | index($d)) == null)
+    | tojson, "\u0000"' > "$fallback_file"; then
+    rm -f "$fallback_file"
+    return 1
+  fi
+  record=""
+  while IFS= read -r -d '' record; do
+    [ -n "$record" ] || { record=""; continue; }
+    hc_portable_verify_payload_render_record "$home" "$owner" "$payload" "$record" "$context" || {
+      rm -f "$fallback_file"
+      return 1
+    }
+    record=""
+  done < "$fallback_file"
+  rm -f "$fallback_file"
+  [ -z "$record" ] || return 1
 )
 
 # Attach defers three leaf shapes to the project and records them on the owner

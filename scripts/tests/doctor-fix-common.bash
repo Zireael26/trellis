@@ -49,6 +49,7 @@ DOCTOR="$REPO_ROOT/scripts/doctor.sh"
 WORKTREE_HOOKS="$REPO_ROOT/core-rules/hooks"
 SHARED_FIXTURE="$BATS_TEST_DIRNAME/fixtures/shared-infra"
 load helpers/doctor-payload-libs
+load helpers/release-fixture
 # The repo's configured canonical clone — what doctor must NOT print when run
 # against a fixture (proves the $TRELLIS_CONFIG override took effect).
 # Consumed by the doctor-fix-part1.bats suite that loads this helper.
@@ -59,7 +60,8 @@ CANON_SKILLS="process-gate security-gate aeo-gate spec orchestrate debrief writi
 CANON_COMMANDS="primer primer-refresh primer-check explore autonomy"
 
 setup() {
-  SANDBOX="$(mktemp -d)"
+  SANDBOX=""
+  SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/doctor-fix.XXXXXX")"
   SANDBOX="$(cd "$SANDBOX" && pwd -P)"
   CANON="$SANDBOX/canonical"
   PROJECTS="$SANDBOX/projects"
@@ -437,7 +439,48 @@ run_portable_doctor_fix() {
   run env -u TRELLIS_CONFIG HOME="$PORTABLE_ACCOUNT_HOME" TRELLIS_HOME="$PORTABLE_HOME" bash "$DOCTOR" "$@"
 }
 
+# A carrier witness contains this test's absolute path. Never publish or
+# consume the shared fixture when the test asks for such a carrier.
 install_portable_doctor_release() {
+  local proto="$BATS_FILE_TMPDIR/portable-release-proto" waited=0
+  if [ -n "${PORTABLE_CARRIER_SENTINEL:-}" ]; then
+    build_portable_doctor_release
+    return
+  fi
+  while [ ! -d "$proto" ]; do
+    if mkdir "$proto.lock" 2>/dev/null; then
+      # A previous builder may have published just before our mkdir.
+      if [ -d "$proto" ]; then
+        rmdir "$proto.lock" || return 1
+        break
+      fi
+      (
+        set -e
+        trap 'fixture_clone_remove_partial "$proto.lock"' EXIT
+        build_portable_doctor_release || exit 1
+        mkdir "$proto.lock/ready" || exit 1
+        fixture_clone "$SANDBOX/portable-release" "$proto.lock/ready/source" || exit 1
+        fixture_clone "$PORTABLE_HOME/releases/1.2.3" "$proto.lock/ready/1.2.3" || exit 1
+        mv "$proto.lock/ready" "$proto"
+      )
+      return
+    fi
+    [ "$waited" -lt 6000 ] || { echo "timeout building $proto" >&2; return 1; }
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  fixture_clone "$proto/source" "$SANDBOX/portable-release" || return 1
+  fixture_clone "$proto/1.2.3" "$PORTABLE_HOME/releases/1.2.3" || return 1
+  release_fixture_rewrite_release_remote "$PORTABLE_HOME/releases/1.2.3" "$SANDBOX/portable-release"
+}
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  fixture_clone_remove_partial "$BATS_FILE_TMPDIR/portable-release-proto"
+  fixture_clone_remove_partial "$BATS_FILE_TMPDIR/portable-release-proto.lock"
+}
+
+build_portable_doctor_release() {
   local repo="$SANDBOX/portable-release" command_name
   mkdir -p \
     "$repo/core-rules/skills/fixture" \
@@ -510,12 +553,12 @@ EOF
     "$PORTABLE_ACCOUNT_HOME/.local/bin/trellis" release install 1.2.3 --remote "$repo"
   # Bats run sets status and output in the calling shell.
   # shellcheck disable=SC2154
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   run env -u TRELLIS_CONFIG HOME="$PORTABLE_ACCOUNT_HOME" TRELLIS_HOME="$PORTABLE_HOME" \
     "$PORTABLE_ACCOUNT_HOME/.local/bin/trellis" release verify 1.2.3
   # Bats run sets status and output in the calling shell.
   # shellcheck disable=SC2154
-  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
 attach_portable_doctor_project() {

@@ -744,7 +744,7 @@ conformance" ] || { cat "$CONSUMER_LOG"; return 1; }
   local root
   root="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd -P)"
   [ -f "$root/scripts/conformance-check.sh" ]
-  grep -qF '@test "SC-20: live routing, pi, references, usage-federation and roster scripts carry no OpenAI, GPT, Sol, Terra or Astra routes"' \
+  grep -qF '@test "SC-20: live routing, pi, references, usage-federation and roster scripts carry no retired GPT, Sol, Terra or legacy Astra routes"' \
     "$root/scripts/tests/no-openai-routes.bats"
   grep -qF '@test "A3.8 every off-main tag consumer pattern in the repository is reviewed"' \
     "$root/scripts/tests/release-tag-consumers.bats"

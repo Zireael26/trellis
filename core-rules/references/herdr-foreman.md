@@ -48,10 +48,14 @@ own cwd before it starts. A running agent keeps the tools it started with.
   the apex in the Herdr app's Agents sidebar with live status. No pane is opened
   for them and Trellis carries no pane or grid placement; the operator peeks at an
   agent or pulls it into a pane with the app's own controls.
-- Agents run interactively, never in a print mode (`pi -p`, `codex exec`,
-  `claude -p`), so they stay watchable, steerable and available for another turn.
-  Harness-native subagents and Dynamic Workflow agents are the only other route.
-  Non-model jobs (process-gate runs, test suites) are outside this rule.
+- Agents launched via `hc run` run **interactively** across all 5 harnesses so they stay watchable, steerable, and available for follow-up turns in Herdr — never in print/batch mode (enforced by `block-destructive` rule `hc-run-noninteractive-agent`):
+  - **Pi:** `hc run --bg --name <n> --cwd <dir> -- pi --model <provider/model:effort> ...` (ban `-p`, `--print`, `--mode json`, `--mode rpc`)
+  - **Codex:** `hc run --bg --name <n> --cwd <dir> -- codex ...` (ban `exec`, `e`, `review`)
+  - **Claude Code:** `hc run --bg --name <n> --cwd <dir> -- claude ...` (ban `-p`, `--print`)
+  - **OpenCode:** `hc run --bg --name <n> --cwd <dir> -- opencode ...` (ban `run`, `serve`, `web`)
+  - **antigravity (`agy`):** `hc run --bg --name <n> --cwd <dir> -- agy ...` (ban `-p`, `--print`, `--prompt`, `--hub`)
+  **Permission policy is separate from interactive mode:** keep each harness's default sandbox and permission protections unless the owner explicitly authorizes unattended permission-skipping flags (`--dangerously-bypass-approvals-and-sandbox` for Codex, `--dangerously-skip-permissions` for Claude or `agy`). Because shell aliases (`cx`, `ax`) do not expand in direct `hc run -- argv`, write the expanded flags whenever an authorized unattended launch needs them.
+  Harness-native subagents, Dynamic Workflow agents, direct one-shot hook/eval helpers outside `hc run` (such as `code-reviewer.sh`), and non-model jobs (process-gate runs, test suites) are exempt.
 - End each agent you started as soon as its output is accepted, superseded, or
   abandoned (`hc kill <t>`, then `hc rm <t>`); never end terminals you did not
   start. On a review panel, end the reviewers before starting the judge: the judge

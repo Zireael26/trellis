@@ -341,7 +341,7 @@ attach_relink_directory_identity() {
 }
 attach_locked_checkout_namespace_matches() {
   local root="$1" locked_identity="$2" locked_root_dev_ino="$3" locked_common_dev_ino="$4"
-  local current common current_root_dev_ino current_common_dev_ino
+  local current common="" current_root_dev_ino current_common_dev_ino line
   [ "$#" -eq 4 ] || return "$TRELLIS_EX_STATE"
   current="$(local_registry_identity_for_root "$root")" || {
     attach_err 'Git worktree identity changed while holding the checkout lock'
@@ -351,7 +351,21 @@ attach_locked_checkout_namespace_matches() {
     attach_err 'Git worktree identity changed while holding the checkout lock'
     return "$TRELLIS_EX_CONFLICT"
   }
-  common="$(printf '%s\n' "$current" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  while IFS= read -r line; do
+    case "$line" in
+      '  "git_common_dir": "'*'",')
+        common="${line#'  "git_common_dir": "'}"
+        common="${common%'",'}"
+        case "$common" in *'"'*|*\\*) common="" ;; esac
+        break
+        ;;
+    esac
+  done <<EOF
+$current
+EOF
+  if [ -z "$common" ]; then
+    common="$(printf '%s\n' "$current" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  fi
   current_root_dev_ino="$(attach_relink_directory_identity "$root")" || {
     attach_err 'Git worktree filesystem identity changed while holding the checkout lock'
     return "$TRELLIS_EX_CONFLICT"
@@ -857,11 +871,11 @@ PY
 
 attach_exclude_verify_state() (
   local exclude_json="$1" expected_path block_file block_hash block64 block_state rc path_display actual_hash
-  expected_path="$(printf '%s\n' "$exclude_json" | jq -r '.path')" || return "$TRELLIS_EX_STATE"
+  { IFS= read -r -d '' expected_path && IFS= read -r -d '' block_hash && IFS= read -r -d '' block64; } < <(
+    printf '%s\n' "$exclude_json" | jq -j '.path, "\u0000", .managed_block_sha256, "\u0000", .managed_block_base64, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
   block_file="$(mktemp "${TMPDIR:-/tmp}/trellis.exclude.block.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
   trap 'rm -f "$block_file"' EXIT
-  block_hash="$(printf '%s\n' "$exclude_json" | jq -r '.managed_block_sha256')" || return "$TRELLIS_EX_STATE"
-  block64="$(printf '%s\n' "$exclude_json" | jq -r '.managed_block_base64')" || return "$TRELLIS_EX_STATE"
   attach_decode_base64 "$block64" > "$block_file" || return "$TRELLIS_EX_STATE"
   [ "$(attach_sha_file "$block_file")" = "$block_hash" ] || return "$TRELLIS_EX_STATE"
   block_state="$(attach_exclude_parse "$expected_path" "$block_file")"
@@ -1638,7 +1652,7 @@ attach_exclude_effective_preflight() (
 )
 
 attach_parent_artifacts() {
-  local root="$1" leaves="$2" paths path destination parents='[]'
+  local root="$1" leaves="$2" paths path destination parents=""
   paths="$(printf '%s\n' "$leaves" | jq -r '
     [ .[] | .path | split("/") | .[0:-1]
       | range(1; length + 1) as $depth
@@ -1657,9 +1671,9 @@ attach_parent_artifacts() {
       }
       continue
     fi
-    parents="$(trellis_jq -cn --argjson parents "$parents" --arg path "$path" '$parents + [{path:$path,kind:"parent"}]')" || return "$TRELLIS_EX_STATE"
+    parents+="$path"$'\n'
   done <<< "$paths"
-  printf '%s\n' "$parents"
+  jq -Rcs 'split("\n") | map(select(length > 0) | {path:., kind:"parent"})' <<< "$parents"
 }
 
 attach_mode_json() {
@@ -1694,10 +1708,9 @@ attach_contextual_template_render() {
 
 attach_json_render_plan() (
   local root="$1" payload="$2" record="$3" context="${4:-}" template destination mode source template_file before_file after_file detail
-  local before_exists=false before_hash before64 before_mode=null after_hash after64 owned created artifact render
-  template="$(printf '%s\n' "$record" | jq -r '.template')" || return "$TRELLIS_EX_STATE"
-  destination="$(printf '%s\n' "$record" | jq -r '.destination')" || return "$TRELLIS_EX_STATE"
-  mode="$(printf '%s\n' "$record" | jq -r '.mode')" || return "$TRELLIS_EX_STATE"
+  local before_exists=false before_hash before64 before_mode=null after_hash after64
+  trellis_read_nul_fields template destination mode < <(jq -j '
+    [.template, .destination, .mode][] | ., "\u0000"' <<< "$record") || return "$TRELLIS_EX_STATE"
   source="$payload/$template"
   _attachment_canonical_file "$source" || return "$TRELLIS_EX_STATE"
   jq -e 'type == "object"' "$source" >/dev/null 2>&1 || {
@@ -1735,27 +1748,210 @@ attach_json_render_plan() (
   printf '%s\n' "$detail" | jq -S '.after' > "$after_file" || return "$TRELLIS_EX_STATE"
   after_hash="$(attach_sha_file "$after_file")" || return "$?"
   after64="$(attach_base64_file "$after_file")" || return "$?"
-  owned="$(printf '%s\n' "$detail" | jq -cS '.owned_keys')" || return "$TRELLIS_EX_STATE"
-  created="$(printf '%s\n' "$detail" | jq -cS '.created_paths')" || return "$TRELLIS_EX_STATE"
-  artifact="$(trellis_jq -cn --arg path "$destination" --arg sha "$after_hash" --arg content "$after64" --arg mode "$mode" \
-    --arg before_hash "$before_hash" --arg before64 "$before64" --argjson before_exists "$before_exists" --arg before_mode "$before_mode" '
-      {path:$path,kind:"file",content_base64:$content,sha256:$sha,mode:$mode}
-      + (if $before_exists then {replace:{before_base64:$before64,before_mode:$before_mode,before_sha256:$before_hash}} else {} end)')" || return "$TRELLIS_EX_STATE"
-  render="$(trellis_jq -cn --arg path "$destination" --arg mode "$mode" --arg before_hash "$before_hash" --arg before64 "$before64" \
-    --arg after_hash "$after_hash" --arg after64 "$after64" --argjson before_exists "$before_exists" --arg before_mode "$before_mode" \
-    --argjson owned "$owned" --argjson created "$created" '
-      {path:$path,merge:"explicit-json",mode:$mode,before_exists:$before_exists,before_sha256:$before_hash,before_base64:$before64,before_mode:(if $before_exists then $before_mode else null end),after_sha256:$after_hash,after_base64:$after64,after_mode:$mode,owned_keys:$owned,created_paths:$created}')" || return "$TRELLIS_EX_STATE"
-  trellis_jq -cn --argjson artifact "$artifact" --argjson render "$render" '{artifact:$artifact,render:$render}'
+  # Keep large render data off argv and build both records from one
+  # planner result. The artifact and its owner must describe identical bytes.
+  trellis_jq -c --arg path "$destination" --arg mode "$mode" --arg before_hash "$before_hash" --arg before64 "$before64" \
+    --arg after_hash "$after_hash" --arg after64 "$after64" --argjson before_exists "$before_exists" --arg before_mode "$before_mode" '
+      {artifact:({path:$path,kind:"file",content_base64:$after64,sha256:$after_hash,mode:$mode}
+         + (if $before_exists then {replace:{before_base64:$before64,before_mode:$before_mode,before_sha256:$before_hash}} else {} end)),
+       render:{path:$path,merge:"explicit-json",mode:$mode,before_exists:$before_exists,before_sha256:$before_hash,
+         before_base64:$before64,before_mode:(if $before_exists then $before_mode else null end),
+         after_sha256:$after_hash,after_base64:$after64,after_mode:$mode,owned_keys:.owned_keys,created_paths:.created_paths}}
+    ' <<< "$detail"
 )
+
+# Positive-only batch planner for explicit-json renders: renders each template
+# via attach_contextual_template_render, then runs all settings_owned_json
+# merges, sha256/base64 encodings, and artifact/render JSON assembly in one
+# Python process. Any miss, conflict, or non-explicit-json record returns 10 so
+# attach_render_artifacts falls back to the exact per-record loop (preserving
+# every error message and exit code).
+_attach_render_artifacts_batch() {
+  local root="$1" payload="$2" surfaces="$3" context="${4:-}"
+  local tmp_root="" rows_file="" settings merge template destination mode source idx=0 rendered out
+  local -a batch_args=() render_triples=()
+  declare -F _settings_owned_json_program >/dev/null 2>&1 || return 10
+  command -v python3 >/dev/null 2>&1 || return 10
+  tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/trellis.render-batch.XXXXXX")" || return 10
+  rows_file="$tmp_root/render-rows.nul"
+  if ! jq -j '.artifacts[] | select(.kind == "render") | .merge, "\u0000", .template, "\u0000", .destination, "\u0000", .mode, "\u0000"' <<< "$surfaces" > "$rows_file" 2>/dev/null; then
+    rm -rf "$tmp_root"; return 10
+  fi
+  merge=""
+  while IFS= read -r -d '' merge; do
+    if ! IFS= read -r -d '' template || ! IFS= read -r -d '' destination || ! IFS= read -r -d '' mode; then
+      rm -rf "$tmp_root"; return 10
+    fi
+    source="$payload/$template"
+    if ! _attachment_canonical_file "$source"; then
+      rm -rf "$tmp_root"; return 10
+    fi
+    case "$merge" in
+      replace)
+        if [ -e "$root/$destination" ] || [ -L "$root/$destination" ]; then
+          rm -rf "$tmp_root"; return 10
+        fi
+        batch_args+=(replace "$destination" "$mode" "$source" "")
+        idx=$((idx + 1))
+        ;;
+      explicit-json)
+        if [ "$destination" = .opencode/opencode.json ] &&
+           { [ -e "$root/.opencode/opencode.jsonc" ] || [ -L "$root/.opencode/opencode.jsonc" ]; }; then
+          rm -rf "$tmp_root"; return 10
+        fi
+        rendered="$tmp_root/t-$idx.json"
+        render_triples+=("$source" "$template" "$rendered")
+        batch_args+=(explicit-json "$destination" "$mode" "$source" "$rendered")
+        idx=$((idx + 1))
+        ;;
+      *)
+        rm -rf "$tmp_root"; return 10
+        ;;
+    esac
+    merge=""
+  done < "$rows_file"
+  if [ -n "$merge" ]; then
+    rm -rf "$tmp_root"; return 10
+  fi
+  if [ "$idx" -eq 0 ]; then
+    rm -rf "$tmp_root"
+    printf '{"artifacts":[],"renders":[]}\n'
+    return 0
+  fi
+  if [ "${#render_triples[@]}" -gt 0 ]; then
+    if ! { [ -n "$context" ] && [ "$context" != null ] &&
+           declare -F attachment_contextual_template_render_batch >/dev/null 2>&1 &&
+           attachment_contextual_template_render_batch "$context" "$root" "${render_triples[@]}"; }; then
+      local r_i=0
+      while [ "$r_i" -lt "${#render_triples[@]}" ]; do
+        if ! attach_contextual_template_render "${render_triples[$r_i]}" "${render_triples[$((r_i + 1))]}" "$context" "$root" > "${render_triples[$((r_i + 2))]}" 2>/dev/null; then
+          rm -rf "$tmp_root"; return 10
+        fi
+        r_i=$((r_i + 3))
+      done
+    fi
+  fi
+  settings="$(_settings_owned_json_program)" || { rm -rf "$tmp_root"; return 10; }
+  if out="$(/usr/bin/env TRELLIS_SETTINGS_OWNED_JSON_PROGRAM="$settings" LC_ALL=C python3 -B -I - "$root" "${batch_args[@]}" <<'PY'
+import base64, hashlib, json, os, stat, sys
+
+root = sys.argv[1]
+items = sys.argv[2:]
+if len(items) % 5 != 0:
+    sys.exit(10)
+
+ns = {"__name__": "trellis_settings_owned_json"}
+exec(compile(os.environ["TRELLIS_SETTINGS_OWNED_JSON_PROGRAM"], "<settings-owned-json>", "exec"), ns)
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def jq_safe_json(v):
+    if v is None or type(v) is bool or type(v) is int:
+        return True
+    if type(v) is float:
+        return False
+    if type(v) is str:
+        return not any(ord(c) == 0x7f or 0xd800 <= ord(c) <= 0xdfff for c in v)
+    if type(v) is list:
+        return all(jq_safe_json(x) for x in v)
+    if type(v) is dict:
+        return all(jq_safe_json(k) and jq_safe_json(val) for k, val in v.items())
+    return False
+
+def read_obj(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    obj = ns["parse"](raw.decode("utf-8"))
+    if type(obj) is not dict or not jq_safe_json(obj):
+        raise ValueError("not jq-safe object")
+    return obj, raw
+
+try:
+    empty_sha = sha256_bytes(b"")
+    artifacts = []
+    renders = []
+    for i in range(0, len(items), 5):
+        merge_kind, dest, mode, source_path, rendered_path = items[i:i + 5]
+        if merge_kind == "replace":
+            with open(source_path, "rb") as f:
+                src_sha = sha256_bytes(f.read())
+            artifacts.append({"path": dest, "kind": "file", "source": source_path, "sha256": src_sha, "mode": mode})
+            continue
+        read_obj(source_path)
+        template_obj, _ = read_obj(rendered_path)
+        live = os.path.join(root, dest)
+        try:
+            st = os.lstat(live)
+            exists = True
+        except FileNotFoundError:
+            st = None
+            exists = False
+        if exists:
+            if not stat.S_ISREG(st.st_mode):
+                sys.exit(10)
+            base_obj, before_bytes = read_obj(live)
+            before_exists = True
+            before_hash = sha256_bytes(before_bytes)
+            before64 = base64.b64encode(before_bytes).decode("ascii")
+            before_mode = "0" + format(stat.S_IMODE(st.st_mode), "o")
+        else:
+            base_obj = {}
+            before_exists = False
+            before_hash = empty_sha
+            before64 = ""
+            before_mode = None
+        ns["event_ownership"] = set()
+        saved_argv = sys.argv
+        sys.argv = ["merge"]
+        try:
+            after_obj = ns["merge"](base_obj, template_obj)
+        finally:
+            sys.argv = saved_argv
+        if not jq_safe_json(after_obj):
+            sys.exit(10)
+        owned_keys = ns["leaves"](template_obj)
+        created_paths = [list(p) for p in sorted({tuple(p) for p in ns["objects"](template_obj) if ns["lookup"](base_obj, p) is ns["missing"]})]
+        after_bytes = (json.dumps(after_obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        after_hash = sha256_bytes(after_bytes)
+        after64 = base64.b64encode(after_bytes).decode("ascii")
+        art = {"path": dest, "kind": "file", "content_base64": after64, "sha256": after_hash, "mode": mode}
+        if before_exists:
+            art["replace"] = {"before_base64": before64, "before_mode": before_mode, "before_sha256": before_hash}
+        ren = {
+            "path": dest, "merge": "explicit-json", "mode": mode,
+            "before_exists": before_exists, "before_sha256": before_hash,
+            "before_base64": before64, "before_mode": before_mode,
+            "after_sha256": after_hash, "after_base64": after64, "after_mode": mode,
+            "owned_keys": owned_keys, "created_paths": created_paths,
+        }
+        artifacts.append(art)
+        renders.append(ren)
+    print(json.dumps({"artifacts": artifacts, "renders": renders}, separators=(",", ":"), ensure_ascii=False))
+except Exception:
+    sys.exit(10)
+PY
+  )"; then
+    rm -rf "$tmp_root"
+    printf '%s\n' "$out"
+    return 0
+  fi
+  rm -rf "$tmp_root"
+  return 10
+}
 
 attach_render_artifacts() {
   local root="$1" payload="$2" surfaces="$3" context="${4:-}" record merge template destination mode source hash result
-  local artifacts='[]' renders='[]'
+  local results="" records
+  if result="$(_attach_render_artifacts_batch "$root" "$payload" "$surfaces" "$context")"; then
+    printf '%s\n' "$result"
+    return 0
+  fi
+  records="$(jq -c '.artifacts[] | select(.kind == "render")' <<< "$surfaces")" || return "$TRELLIS_EX_STATE"
   while IFS= read -r record; do
-    merge="$(printf '%s\n' "$record" | jq -r '.merge')" || return "$TRELLIS_EX_STATE"
-    template="$(printf '%s\n' "$record" | jq -r '.template')" || return "$TRELLIS_EX_STATE"
-    destination="$(printf '%s\n' "$record" | jq -r '.destination')" || return "$TRELLIS_EX_STATE"
-    mode="$(printf '%s\n' "$record" | jq -r '.mode')" || return "$TRELLIS_EX_STATE"
+    [ -n "$record" ] || continue
+    trellis_read_nul_fields merge template destination mode < <(jq -j '
+      [.merge, .template, .destination, .mode][] | ., "\u0000"' <<< "$record") || return "$TRELLIS_EX_STATE"
     case "$merge" in
       replace)
         source="$payload/$template"
@@ -1765,18 +1961,18 @@ attach_render_artifacts() {
           return "$TRELLIS_EX_CONFLICT"
         }
         hash="$(attach_sha_file "$source")" || return "$?"
-        artifacts="$(trellis_jq -cn --argjson current "$artifacts" --arg path "$destination" --arg source "$source" --arg hash "$hash" --arg mode "$mode" \
-          '$current + [{path:$path,kind:"file",source:$source,sha256:$hash,mode:$mode}]')" || return "$TRELLIS_EX_STATE"
+        result="$(jq -cn --arg path "$destination" --arg source "$source" --arg hash "$hash" --arg mode "$mode" \
+          '{artifact:{path:$path,kind:"file",source:$source,sha256:$hash,mode:$mode}}')" || return "$TRELLIS_EX_STATE"
         ;;
       explicit-json)
         result="$(attach_json_render_plan "$root" "$payload" "$record" "$context")" || return "$?"
-        artifacts="$(printf '%s\n' "$result" | trellis_jq -c --argjson current "$artifacts" '$current + [.artifact]')" || return "$TRELLIS_EX_STATE"
-        renders="$(printf '%s\n' "$result" | trellis_jq -c --argjson current "$renders" '$current + [.render]')" || return "$TRELLIS_EX_STATE"
         ;;
       *) return "$TRELLIS_EX_STATE" ;;
     esac
-  done < <(printf '%s\n' "$surfaces" | jq -c '.artifacts[] | select(.kind == "render")')
-  trellis_jq -cn --argjson artifacts "$artifacts" --argjson renders "$renders" '{artifacts:$artifacts,renders:$renders}'
+    [ -n "$result" ] || return "$TRELLIS_EX_STATE"
+    results+="$result"$'\n'
+  done <<< "$records"
+  jq -cs '{artifacts:map(.artifact),renders:map(select(has("render")) | .render)}' <<< "$results"
 }
 
 attach_plan_from_surfaces() {
@@ -1804,15 +2000,20 @@ attach_plan_from_surfaces() {
         else {path:.destination,kind:"symlink",target:.target} end]
   ')" || return "$TRELLIS_EX_STATE"
   render_data="$(attach_render_artifacts "$root" "$payload" "$surfaces" "$context")" || return "$?"
-  render_artifacts="$(printf '%s\n' "$render_data" | jq -c '.artifacts')" || return "$TRELLIS_EX_STATE"
-  renders="$(printf '%s\n' "$render_data" | jq -c '.renders')" || return "$TRELLIS_EX_STATE"
+  local id_checkout id_worktree
+  { IFS= read -r -d '' render_artifacts && IFS= read -r -d '' renders; } < <(
+    printf '%s\n' "$render_data" | jq -j '(.artifacts | tojson), "\u0000", (.renders | tojson), "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
+  { IFS= read -r -d '' id_checkout && IFS= read -r -d '' id_worktree; } < <(
+    printf '%s\n' "$identity" | jq -j '.checkout_id, "\u0000", .worktree_id, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
   leaves="$(trellis_jq -cn --argjson leaves "$leaves" --argjson renders "$render_artifacts" '$leaves + $renders')" || return "$TRELLIS_EX_STATE"
   parents="$(attach_parent_artifacts "$root" "$leaves")" || return "$?"
   artifacts="$(trellis_jq -cn --argjson parents "$parents" --argjson leaves "$leaves" '$parents + $leaves')" || return "$TRELLIS_EX_STATE"
   trellis_jq -n -S \
     --arg fleet "$fleet" --arg project_id "$project_id" \
-    --arg checkout_id "$(printf '%s\n' "$identity" | jq -r '.checkout_id')" \
-    --arg worktree_id "$(printf '%s\n' "$identity" | jq -r '.worktree_id')" \
+    --arg checkout_id "$id_checkout" \
+    --arg worktree_id "$id_worktree" \
     --arg attachment_id "$attachment_id" --arg root "$root" --arg release "$release" \
     --argjson harnesses "$(printf '%s\n' "$surfaces" | jq -c '.harnesses | sort')" \
     --argjson artifacts "$artifacts" --argjson renders "$renders" --argjson render_context "$render_context" --argjson exclude "$exclude" \
@@ -2916,7 +3117,9 @@ _attach_reconcile_siblings_batch() {
     [ -e "$candidate" ] || [ -L "$candidate" ] || continue
     candidates+=("$candidate")
   done
-  [ "${#candidates[@]}" -gt 0 ] || return 10
+  # Single-owner checkouts have zero siblings; skip the batch Python/jq pass
+  # because the loop verifies OWNER itself in full either way.
+  [ "${#candidates[@]}" -gt 1 ] || return 10
   # Exactly one document per candidate file (exact_inputs): an empty owner file
   # must reach the loop's own owner check, never vanish from the batch.
   expected="$(_attachment_paths_json "${candidates[@]}")" || return 10
@@ -3391,11 +3594,9 @@ attach_detach_registry_preflight() {
   tmp="$(mktemp "${TMPDIR:-/tmp}/trellis.registry.preflight.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
   local_registry_load "$home" "$tmp" || rc="$?"
   if [ "$rc" -ne 0 ]; then rm -f "$tmp"; return "$rc"; fi
-  fleet="$(printf '%s\n' "$owner" | jq -r '.fleet')" || { rc="$TRELLIS_EX_STATE"; rm -f "$tmp"; return "$rc"; }
-  project="$(printf '%s\n' "$owner" | jq -r '.project_id')" || { rc="$TRELLIS_EX_STATE"; rm -f "$tmp"; return "$rc"; }
-  checkout="$(printf '%s\n' "$owner" | jq -r '.checkout_id')" || { rc="$TRELLIS_EX_STATE"; rm -f "$tmp"; return "$rc"; }
-  worktree="$(printf '%s\n' "$owner" | jq -r '.worktree_id')" || { rc="$TRELLIS_EX_STATE"; rm -f "$tmp"; return "$rc"; }
-  attachment="$(printf '%s\n' "$owner" | jq -r '.attachment_id')" || { rc="$TRELLIS_EX_STATE"; rm -f "$tmp"; return "$rc"; }
+  trellis_read_nul_fields fleet project checkout worktree attachment < <(jq -j '
+    [.fleet, .project_id, .checkout_id, .worktree_id, .attachment_id][] | ., "\u0000"' <<< "$owner") ||
+    { rm -f "$tmp"; return "$TRELLIS_EX_STATE"; }
   key="$(local_registry_project_key "$fleet" "$project")" || { rc="$?"; rm -f "$tmp"; return "$rc"; }
   jq -e --arg key "$key" --arg checkout "$checkout" --arg worktree "$worktree" --arg attachment "$attachment" '
     (.projects[$key].checkouts[$checkout].worktrees[$worktree].attachment_id // null) as $actual
@@ -3501,9 +3702,17 @@ attach_detach_partial_journal_preflight() {
 }
 
 attach_detach_restore_registry() {
-  local home="$1" owner="$2"
-  local_registry_clear_attachment "$home" "$(printf '%s\n' "$owner" | jq -r '.fleet')" "$(printf '%s\n' "$owner" | jq -r '.project_id')" \
-    "$(printf '%s\n' "$owner" | jq -r '.checkout_id')" "$(printf '%s\n' "$owner" | jq -r '.worktree_id')" "$(printf '%s\n' "$owner" | jq -r '.attachment_id')"
+  local home="$1" owner="$2" fleet project_id checkout_id worktree_id attachment_id
+  { IFS= read -r -d '' fleet && IFS= read -r -d '' project_id && IFS= read -r -d '' checkout_id &&
+    IFS= read -r -d '' worktree_id && IFS= read -r -d '' attachment_id; } < <(
+    printf '%s\n' "$owner" | jq -j '.fleet, "\u0000", .project_id, "\u0000", .checkout_id, "\u0000", .worktree_id, "\u0000", .attachment_id, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
+  local_registry_clear_attachment "$home" "$fleet" "$project_id" "$checkout_id" "$worktree_id" "$attachment_id"
+}
+
+attach_detach_clear_registry_if_needed() {
+  attach_detach_registry_already_clear "$1" "$2" && return 0
+  attach_detach_restore_registry "$1" "$2"
 }
 
 
@@ -3869,8 +4078,66 @@ attach_hooks_write_file() {
   fi
 }
 
+# Creates every staged hook file in one exclusive fd pass (O_CREAT|O_EXCL|O_NOFOLLOW
+# + fchmod on the open fd before writing), matching attach_hooks_write_file's
+# atomic mode-on-create and conflict/unavailable exit codes.
+attach_hooks_write_staged_files_batch() {
+  local stage_dir="$1" rc=0 py_code
+  shift
+  [ "$#" -gt 0 ] && [ $(( $# % 3 )) -eq 0 ] || return "$TRELLIS_EX_STATE"
+  py_code='import errno, os, sys
+stage_dir = sys.argv[1]
+ex_conflict, ex_unavailable, ex_state = (int(x) for x in sys.argv[2:5])
+raw = sys.stdin.buffer.read()
+if not raw.endswith(b"\0"):
+    sys.exit(ex_state)
+parts = raw[:-1].split(b"\0")
+if len(parts) % 3 != 0:
+    sys.exit(ex_state)
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+for i in range(0, len(parts), 3):
+    name = parts[i].decode("utf-8")
+    mode_str = parts[i + 1].decode("ascii")
+    body = parts[i + 2] + b"\n"
+    if not name or "/" in name or name in (".", ".."):
+        sys.exit(ex_state)
+    mode = int(mode_str, 8)
+    path = os.path.join(stage_dir, name)
+    fd = -1
+    try:
+        fd = os.open(path, flags, 0o600)
+        os.fchmod(fd, mode)
+        view = memoryview(body)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(errno.EIO, "short write")
+            view = view[written:]
+    except FileExistsError:
+        sys.exit(ex_conflict)
+    except OSError:
+        if fd >= 0:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        sys.exit(ex_unavailable)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+'
+  {
+    while [ "$#" -gt 0 ]; do
+      printf '%s\0%s\0%s\0' "$1" "$2" "$3"
+      shift 3
+    done
+  } | /usr/bin/env LC_ALL=C python3 -B -I -c "$py_code" "$stage_dir" "$TRELLIS_EX_CONFLICT" "$TRELLIS_EX_UNAVAILABLE" "$TRELLIS_EX_STATE" || rc=$?
+  return "$rc"
+}
+
 attach_hooks_create() {
   local hooks_root="$1" managed="$2" previous="$3" payload="$4" source="$5" manifest="$6" root="$7" temporary rc expected_shims name shim_body post_checkout pre_push
+  local -a staged_files=()
   [ -n "${root:-}" ] || return "$TRELLIS_EX_STATE"
   _attachment_hooks_pre_push_source_valid "$source" || return "$TRELLIS_EX_STATE"
   # Capture the generator status before any hook files are published.
@@ -3884,31 +4151,13 @@ attach_hooks_create() {
   fi
   temporary="$(mktemp -d "$hooks_root/.git-hooks.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
   chmod 700 "$temporary" || { rm -rf "$temporary"; return "$TRELLIS_EX_UNAVAILABLE"; }
-  attach_hooks_write_file "$temporary/post-checkout" "$post_checkout" 700 || {
-    rc=$?
-    rm -rf "$temporary"
-    return "$rc"
-  }
-  attach_hooks_write_file "$temporary/pre-push" "$pre_push" 700 || {
-    rc=$?
-    rm -rf "$temporary"
-    return "$rc"
-  }
-  attach_hooks_write_file "$temporary/previous-hooks-path" "$previous" 600 || {
-    rc=$?
-    rm -rf "$temporary"
-    return "$rc"
-  }
-  attach_hooks_write_file "$temporary/release-payload" "$payload" 600 || {
-    rc=$?
-    rm -rf "$temporary"
-    return "$rc"
-  }
-  attach_hooks_write_file "$temporary/pre-push-source" "$source" 600 || {
-    rc=$?
-    rm -rf "$temporary"
-    return "$rc"
-  }
+  staged_files=(
+    post-checkout 700 "$post_checkout"
+    pre-push 700 "$pre_push"
+    previous-hooks-path 600 "$previous"
+    release-payload 600 "$payload"
+    pre-push-source 600 "$source"
+  )
   expected_shims=$(_attachment_hooks_expected_passthrough_names "$root" "$previous" "$payload") || {
     rm -rf "$temporary"
     return "$TRELLIS_EX_UNAVAILABLE"
@@ -3920,12 +4169,13 @@ attach_hooks_create() {
       rm -rf "$temporary"
       return "$TRELLIS_EX_STATE"
     }
-    attach_hooks_write_file "$temporary/$name" "$shim_body" 700 || {
-      rc=$?
-      rm -rf "$temporary"
-      return "$rc"
-    }
+    staged_files+=("$name" 700 "$shim_body")
   done <<<"$expected_shims"
+  attach_hooks_write_staged_files_batch "$temporary" "${staged_files[@]}" || {
+    rc=$?
+    rm -rf "$temporary"
+    return "$rc"
+  }
   if [ "${ATTACHMENT_FAULT_PHASE:-}" = hooks-staged ]; then
     rm -rf "$temporary"
     return "$TRELLIS_EX_UNAVAILABLE"
@@ -4277,14 +4527,15 @@ attach_hooks_install() {
   [ -n "$locked_identity" ] && [ -n "$locked_root_dev_ino" ] && [ -n "$locked_common_dev_ino" ] || return "$TRELLIS_EX_STATE"
   [ -f "$owner" ] && [ ! -L "$owner" ] || return "$TRELLIS_EX_STATE"
   attach_expected_owner_state_matches "$owner" "$expected_owner_sha256" "$expected_owner_parent_dev_ino" || return "$?"
-  enabled="$(jq -r '.git_hooks.enabled // false' "$owner")" || return "$TRELLIS_EX_STATE"
+  { IFS= read -r -d '' enabled && IFS= read -r -d '' managed && IFS= read -r -d '' checkout &&
+    IFS= read -r -d '' root && IFS= read -r -d '' previous && IFS= read -r -d '' release &&
+    IFS= read -r -d '' source; } < <(jq -j '
+    [(if .git_hooks.enabled == true then "true" else "false" end),
+     (.git_hooks.managed_hooks_path // ""), (.checkout_id // ""), (.worktree_root // ""),
+     (.git_hooks.previous_hooks_path // ""), (.release // ""), (.git_hooks.pre_push_source // "")][]
+    | ., "\u0000"' "$owner") || return "$TRELLIS_EX_STATE"
   [ "$enabled" = true ] || return 0
-  managed="$(jq -r '.git_hooks.managed_hooks_path // empty' "$owner")" || return "$TRELLIS_EX_STATE"
-  checkout="$(jq -r '.checkout_id' "$owner")" || return "$TRELLIS_EX_STATE"
-  root="$(jq -r '.worktree_root' "$owner")" || return "$TRELLIS_EX_STATE"
-  previous="$(jq -r '.git_hooks.previous_hooks_path // empty' "$owner")" || return "$TRELLIS_EX_STATE"
-  release="$(jq -r '.release' "$owner")" || return "$TRELLIS_EX_STATE"
-  source="$(jq -r '.git_hooks.pre_push_source // empty' "$owner")" || return "$TRELLIS_EX_STATE"
+  _attachment_hooks_post_checkout_filters_prime || true
   attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino" >/dev/null || return "$?"
   [ "$managed" = "$(attach_hooks_managed_path "$home" "$checkout")" ] || {
     attach_err "managed hooks path mismatch for checkout $checkout: $(attach_diagnostic_escape "$managed")"
@@ -4923,8 +5174,13 @@ attach_cmd_detach() (
   trellis_home_prepare_home "$home" || return "$?"
   root="$(attach_canonical_root "$root_opt")" || return "$?"
   identity="$(local_registry_identity_for_root "$root")" || return "$?"
-  checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
-  common="$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  local worktree="" owner_file="" record_worktree="" remove_count="" removed_renders=""
+  local plan_path="" plan_next="" plan_remove="" plan_external="" plan_record="" plan_att=""
+  local -a plan_attachments=() plan_is_partial=()
+  local plan_idx=0
+  { IFS= read -r -d '' checkout && IFS= read -r -d '' common && IFS= read -r -d '' worktree; } < <(
+    printf '%s\n' "$identity" | jq -j '.checkout_id, "\u0000", .git_common_dir, "\u0000", .worktree_id, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
   attach_checkout_lock_wait "$home" "$checkout" "$common" || return "$?"
   _attachment_install_checkout_lock_traps
   if [ -n "${ATTACHMENT_TEST_HOLD_CHECKOUT_LOCK:-}" ]; then sleep "$ATTACHMENT_TEST_HOLD_CHECKOUT_LOCK"; fi
@@ -4941,24 +5197,33 @@ attach_cmd_detach() (
       attach_detach_finish_journal "$home" "$journal" || return "$?"
     done <<< "$pending"
   fi
-  owner_path="$(attach_detach_owner_files "$home" "$(printf '%s\n' "$identity" | jq -r '.checkout_id')")" || {
+  owner_path="$(attach_detach_owner_files "$home" "$checkout")" || {
     rc=$?
     [ "$rc" -eq "$TRELLIS_EX_UNAVAILABLE" ] || return "$rc"
     printf 'already detached: %s\n' "$root"
     return 0
   }
   owners="$(attach_detach_verified_owners "$home" "$owner_path")" || return "$?"
-  [ "$(printf '%s\n' "$owners" | jq 'length')" -gt 0 ] || { printf 'already detached: %s\n' "$root"; return 0; }
+  [ "$owners" != '[]' ] || { printf 'already detached: %s\n' "$root"; return 0; }
   manager="$(printf '%s\n' "$owners" | jq -c '[.[] | select(.record.exclude.managed_by_attachment == true)] | if length == 1 then .[0] else error("missing manager") end' 2>/dev/null)" || {
     attach_err 'committed checkout ownership has no single exclude manager'
     return "$TRELLIS_EX_CONFLICT"
   }
   attach_exclude_verify_state "$(printf '%s\n' "$manager" | jq -c '.record.exclude')" || return "$?"
   # Only the selected owners are planned; the others are read once, below.
-  while IFS= read -r owner; do
-    [ -n "$owner" ] || continue
-    record="$(printf '%s\n' "$owner" | jq -c '.record')" || return "$TRELLIS_EX_STATE"
-    if [ "$all_worktrees" = true ] || [ "$(printf '%s\n' "$record" | jq -r '.worktree_id')" = "$(printf '%s\n' "$identity" | jq -r '.worktree_id')" ]; then
+  local detach_rows_file=""
+  detach_rows_file="$(mktemp "${TMPDIR:-/tmp}/trellis.detach-rows.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
+  if ! printf '%s\n' "$owners" | jq -j --argjson all "$all_worktrees" --arg worktree "$worktree" \
+      '.[] | select($all or .record.worktree_id == $worktree) | .path, "\u0000", .record.worktree_id, "\u0000", (.record | tojson), "\u0000"' > "$detach_rows_file"; then
+    rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"
+  fi
+  owner_file=""
+  while IFS= read -r -d '' owner_file; do
+    if ! IFS= read -r -d '' record_worktree || ! IFS= read -r -d '' record; then
+      rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"
+    fi
+    [ -n "$record" ] || { owner_file=""; continue; }
+    if [ "$all_worktrees" = true ] || [ "$record_worktree" = "$worktree" ]; then
       if [ "${#harnesses[@]}" -eq 0 ]; then
         selected="$(printf '%s\n' "$record" | jq -c '
           if .schema_version == 2 then
@@ -4971,35 +5236,41 @@ attach_cmd_detach() (
                  elif startswith(".claude/") then "claude"
                  elif (. == "AGENTS.md" or startswith(".agents/")) and ($has_pi | not) then "codex"
                  else empty end] | unique | sort
-          end')" || return "$TRELLIS_EX_STATE"
+          end')" || { rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"; }
       else
         selected="$requested_harnesses"
       fi
       plan="$(attach_detach_owner_plan "$record" "$selected")" || {
-        _attachment_refuse "$ATTACHMENT_ACTION" plan-failed "$(printf '%s\n' "$owner" | jq -r '.path')"
+        rm -f "$detach_rows_file"
+        _attachment_refuse "$ATTACHMENT_ACTION" plan-failed "$owner_file"
         return "$TRELLIS_EX_STATE"
       }
       registry_update=null
       local next_owner exclude_action=none exclude_rewrite=null rewrite_plan
-      next_owner="$(printf '%s\n' "$plan" | jq -c '.next_owner')" || return "$TRELLIS_EX_STATE"
+      { IFS= read -r -d '' next_owner && IFS= read -r -d '' remove_count && IFS= read -r -d '' removed_renders; } < <(
+        printf '%s\n' "$plan" | jq -j '(.next_owner | tojson), "\u0000", ((.remove + .removed_renders) | length | tostring), "\u0000", (.removed_renders | tojson), "\u0000"'
+      ) || { rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"; }
       if [ "$next_owner" != null ]; then
-        registry_update="$(attach_detach_partial_registry "$home" "$record" "$next_owner")" || return "$?"
+        registry_update="$(attach_detach_partial_registry "$home" "$record" "$next_owner")" || { rc=$?; rm -f "$detach_rows_file"; return "$rc"; }
       fi
-      if [ "$(printf '%s\n' "$plan" | jq '(.remove + .removed_renders) | length')" -gt 0 ]; then
-        attach_detach_render_preflight "$record" "$(printf '%s\n' "$plan" | jq -c '.removed_renders')" || return "$?"
+      if [ "$remove_count" -gt 0 ]; then
+        attach_detach_render_preflight "$record" "$removed_renders" || { rc=$?; rm -f "$detach_rows_file"; return "$rc"; }
         if [ "$next_owner" != null ]; then
-          rewrite_plan="$(attach_exclude_plan_rewrite "$record" "$next_owner")" || return "$?"
-          next_owner="$(printf '%s\n' "$rewrite_plan" | jq -c '.next_owner')" || return "$TRELLIS_EX_STATE"
-          exclude_rewrite="$(printf '%s\n' "$rewrite_plan" | jq -c '.exclude_rewrite')" || return "$TRELLIS_EX_STATE"
+          rewrite_plan="$(attach_exclude_plan_rewrite "$record" "$next_owner")" || { rc=$?; rm -f "$detach_rows_file"; return "$rc"; }
+          { IFS= read -r -d '' next_owner && IFS= read -r -d '' exclude_rewrite; } < <(
+            printf '%s\n' "$rewrite_plan" | jq -j '(.next_owner | tojson), "\u0000", (.exclude_rewrite | tojson), "\u0000"'
+          ) || { rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"; }
           exclude_action=rewrite
         fi
-        plans="$(trellis_jq -cn --argjson current "$plans" --arg path "$(printf '%s\n' "$owner" | jq -r '.path')" --argjson record "$record" --argjson plan "$plan" --argjson next_owner "$next_owner" --arg exclude_action "$exclude_action" --argjson exclude_rewrite "$exclude_rewrite" --argjson registry_update "$registry_update" \
-          '$current + [{path:$path,record:$record,worktree_id:$record.worktree_id,next:$next_owner,remove:$plan.remove,external:({exclude_action:$exclude_action,restore_hooks:false,clear_registry:($next_owner == null),registry_update:$registry_update,transfer:null,renders:$plan.removed_renders} + (if $exclude_rewrite == null then {} else {exclude_rewrite:$exclude_rewrite} end))}]')" || return "$TRELLIS_EX_STATE"
+        plans="$(trellis_jq -cn --argjson current "$plans" --arg path "$owner_file" --argjson record "$record" --argjson plan "$plan" --argjson next_owner "$next_owner" --arg exclude_action "$exclude_action" --argjson exclude_rewrite "$exclude_rewrite" --argjson registry_update "$registry_update" \
+          '$current + [{path:$path,record:$record,worktree_id:$record.worktree_id,next:$next_owner,remove:$plan.remove,external:({exclude_action:$exclude_action,restore_hooks:false,clear_registry:($next_owner == null),registry_update:$registry_update,transfer:null,renders:$plan.removed_renders} + (if $exclude_rewrite == null then {} else {exclude_rewrite:$exclude_rewrite} end))}]')" || { rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"; }
       fi
     fi
-  done < <(printf '%s\n' "$owners" | jq -c --argjson all "$all_worktrees" --arg worktree "$(printf '%s\n' "$identity" | jq -r '.worktree_id')" \
-    '.[] | select($all or .record.worktree_id == $worktree)')
-  if [ "$(printf '%s\n' "$plans" | jq 'length')" -eq 0 ]; then
+    owner_file=""
+  done < "$detach_rows_file"
+  rm -f "$detach_rows_file"
+  [ -z "$owner_file" ] || return "$TRELLIS_EX_STATE"
+  if [ "$plans" = '[]' ]; then
     # Stdout and the exit code stay the machine contract; the notice is for the
     # operator who expected something to be removed.
     printf 'already detached: %s\n' "$root"
@@ -5019,7 +5290,7 @@ attach_cmd_detach() (
   manager_worktree="$(printf '%s\n' "$manager" | jq -r '.record.worktree_id')" || return "$TRELLIS_EX_STATE"
   manager_plan="$(printf '%s\n' "$plans" | jq -c --arg worktree "$manager_worktree" '[.[] | select(.worktree_id == $worktree)] | if length == 1 then .[0] else null end')" || return "$TRELLIS_EX_STATE"
   if [ "$manager_plan" != null ] && [ "$(printf '%s\n' "$manager_plan" | jq -r '.next == null')" = true ]; then
-    if [ "$(printf '%s\n' "$after" | jq 'length')" -eq 0 ]; then
+    if [ "$after" = '[]' ]; then
       external="$(printf '%s\n' "$manager_plan" | jq -c '.external + {exclude_action:"restore"}')" || return "$TRELLIS_EX_STATE"
       plans="$(printf '%s\n' "$plans" | trellis_jq -c --arg worktree "$manager_worktree" --argjson external "$external" 'map(if .worktree_id == $worktree then .external = $external else . end)')" || return "$TRELLIS_EX_STATE"
       hooks_owner="$(printf '%s\n' "$plans" | jq -c '[.[] | select(.record.git_hooks.enabled // false)] | if length == 0 then null else .[0].worktree_id end')" || return "$TRELLIS_EX_STATE"
@@ -5042,26 +5313,60 @@ attach_cmd_detach() (
     fi
   fi
 
-  while IFS= read -r plan; do
-    [ -n "$plan" ] || continue
-    if [ "$(printf '%s\n' "$plan" | jq -r '.next == null')" = true ]; then
-      attach_detach_registry_preflight "$home" "$(printf '%s\n' "$plan" | jq -c '.record')" || return "$?"
+  detach_rows_file="$(mktemp "${TMPDIR:-/tmp}/trellis.detach-plans.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
+  if ! printf '%s\n' "$plans" | jq -j '.[] | .path, "\u0000", .record.attachment_id, "\u0000", (.next | tojson), "\u0000", (.remove | tojson), "\u0000", (.external | tojson), "\u0000", (.record | tojson), "\u0000"' > "$detach_rows_file"; then
+    rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"
+  fi
+  local -a plan_paths=() plan_nexts=() plan_removes=() plan_externals=() plan_records=()
+  plan_path=""
+  while IFS= read -r -d '' plan_path; do
+    if ! IFS= read -r -d '' plan_att || ! IFS= read -r -d '' plan_next ||
+       ! IFS= read -r -d '' plan_remove || ! IFS= read -r -d '' plan_external ||
+       ! IFS= read -r -d '' plan_record; then
+      rm -f "$detach_rows_file"; return "$TRELLIS_EX_STATE"
     fi
-    attachment_detach_prepare "$home" "$(printf '%s\n' "$plan" | jq -r '.path')" "$(printf '%s\n' "$plan" | jq -c '.next')" "$(printf '%s\n' "$plan" | jq -c '.remove')" "$(printf '%s\n' "$plan" | jq -c '.external')" || return "$?"
-  done < <(printf '%s\n' "$plans" | jq -c '.[]')
+    [ -n "$plan_path" ] || { plan_path=""; continue; }
+    plan_paths+=("$plan_path")
+    plan_attachments+=("$plan_att")
+    plan_nexts+=("$plan_next")
+    plan_removes+=("$plan_remove")
+    plan_externals+=("$plan_external")
+    plan_records+=("$plan_record")
+    plan_path=""
+  done < "$detach_rows_file"
+  rm -f "$detach_rows_file"
+  [ -z "$plan_path" ] || return "$TRELLIS_EX_STATE"
+  plan_idx=0
+  while [ "$plan_idx" -lt "${#plan_paths[@]}" ]; do
+    plan_path="${plan_paths[$plan_idx]}"
+    plan_next="${plan_nexts[$plan_idx]}"
+    plan_remove="${plan_removes[$plan_idx]}"
+    plan_external="${plan_externals[$plan_idx]}"
+    plan_record="${plan_records[$plan_idx]}"
+    if [ "$plan_next" = null ]; then
+      plan_is_partial+=(0)
+      attach_detach_registry_preflight "$home" "$plan_record" || return "$?"
+    else
+      plan_is_partial+=(1)
+    fi
+    attachment_detach_prepare "$home" "$plan_path" "$plan_next" "$plan_remove" "$plan_external" || return "$?"
+    plan_idx=$((plan_idx + 1))
+  done
   if [ "${ATTACHMENT_FAULT_PHASE:-}" = detach-prepared ]; then return "$TRELLIS_EX_UNAVAILABLE"; fi
-  while IFS= read -r plan; do
-    [ -n "$plan" ] || continue
-    journal="$(_attachment_detach_journal_path "$home" "$(printf '%s\n' "$plan" | jq -r '.record.attachment_id')")"
-    attach_detach_partial_journal_preflight "$home" "$journal" || return "$?"
+  plan_idx=0
+  for plan_att in "${plan_attachments[@]}"; do
+    journal="$(_attachment_detach_journal_path "$home" "$plan_att")"
+    if [ "${plan_is_partial[$plan_idx]}" = 1 ]; then
+      attach_detach_partial_journal_preflight "$home" "$journal" || return "$?"
+    fi
     attachment_detach_commit "$home" "$journal" || return "$?"
-  done < <(printf '%s\n' "$plans" | jq -c '.[]')
+    plan_idx=$((plan_idx + 1))
+  done
   if [ "${ATTACHMENT_FAULT_PHASE:-}" = detach-committed ]; then return "$TRELLIS_EX_UNAVAILABLE"; fi
-  while IFS= read -r plan; do
-    [ -n "$plan" ] || continue
-    journal="$(_attachment_detach_journal_path "$home" "$(printf '%s\n' "$plan" | jq -r '.record.attachment_id')")"
+  for plan_att in "${plan_attachments[@]}"; do
+    journal="$(_attachment_detach_journal_path "$home" "$plan_att")"
     attach_detach_finish_journal "$home" "$journal" || return "$?"
-  done < <(printf '%s\n' "$plans" | jq -c '.[]')
+  done
   printf 'detached: %s\n' "$root"
 )
 
@@ -5694,8 +5999,9 @@ attach_cmd_attach() (
   fi
   trellis_home_prepare_home "$home" || return "$?"
   identity="$(local_registry_identity_for_root "$root")" || return "$?"
-  checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
-  common="$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  { IFS= read -r -d '' checkout && IFS= read -r -d '' common; } < <(
+    printf '%s\n' "$identity" | jq -j '.checkout_id, "\u0000", .git_common_dir, "\u0000"'
+  ) || return "$TRELLIS_EX_STATE"
   locked_identity="$identity"
   locked_root_dev_ino="$(attach_relink_directory_identity "$root")" || return "$?"
   locked_common_dev_ino="$(attach_relink_directory_identity "$common")" || return "$?"
@@ -5719,8 +6025,7 @@ attach_cmd_attach() (
     attach_expected_binding_test_barrier || return "$?"
   fi
   identity="$(attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino")" || return "$?"
-  checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
-  common="$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  # identity == locked_identity was just proved, so $checkout and $common are unchanged.
   project_id="$(local_registry_manifest_project_id "$root/.trellis.json")" || return "$?"
   [ -z "$expected_project_id" ] || [ "$project_id" = "$expected_project_id" ] || {
     attach_err 'project manifest changed while waiting for the expected repair binding'
@@ -5863,7 +6168,7 @@ attach_cmd_attach() (
   fi
   exclude_before="$(mktemp "${TMPDIR:-/tmp}/trellis.exclude.before.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
   exclude_after="$(mktemp "${TMPDIR:-/tmp}/trellis.exclude.after.XXXXXX")" || { rm -f "$exclude_before"; return "$TRELLIS_EX_UNAVAILABLE"; }
-  exclude="$(attach_exclude_preflight "$home" "$(printf '%s\n' "$identity" | jq -r '.checkout_id')" "$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" "$exclude_before" "$exclude_after" "$surfaces" "$root")" || { rc=$?; rm -f "$exclude_before" "$exclude_after"; return "$rc"; }
+  exclude="$(attach_exclude_preflight "$home" "$checkout" "$common" "$exclude_before" "$exclude_after" "$surfaces" "$root")" || { rc=$?; rm -f "$exclude_before" "$exclude_after"; return "$rc"; }
   if [ -n "$expected_donor_binding" ]; then
     if [ -z "$donor_snapshot" ]; then
       donor_snapshot="$(attach_expected_donor_verify_artifacts "$home" "$expected_donor_binding")" || { rc=$?; rm -f "$exclude_before" "$exclude_after"; return "$rc"; }
@@ -5961,7 +6266,7 @@ attach_cmd_attach() (
   fi
   rm -f "$plan" "$exclude_before" "$exclude_after"
   attach_reconcile_owner_registry "$home" "$owner" "$identity" "$harnesses_json" || return "$?"
-  trellis_attach_postjob_spawn "$home" "$root" || return "$?"
+  trellis_attach_postjob_spawn "$home" "$root" "$identity" || return "$?"
   attach_await_ready "$home" "$root" || return "$?"
   printf 'attached: %s\n' "$root"
   attach_warn_multi_suite_test_cmd "$root" || true

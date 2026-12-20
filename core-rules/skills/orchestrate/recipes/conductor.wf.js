@@ -90,7 +90,10 @@ const SAFETY_BUDGET_CEILING_USD = 60
 // Per-stage author/reviewer family contract — mirroring core-rules/skills/herdr-foreman/roles.json
 const AGENT_FAMILIES = {
   'ultra-neon-high': 'google', 'ultra-neon-medium': 'google',
-  'ultra-carbon-medium': 'google', 'ultra-hydrogen-low': 'google',
+  'ultra-carbon-medium': 'google', 'ultra-helium-low': 'google', 'ultra-helium-medium': 'google',
+  'ultra-helium-high': 'google', 'ultra-helium-xhigh': 'google',
+  'astra-63-low': 'openai', 'astra-63-medium': 'openai',
+  'astra-63-high': 'openai', 'astra-63-xhigh': 'openai',
   'ultra-flash-lite': 'google', 'code-reviewer': 'google',
   'security-reviewer': 'google',
   opus: 'anthropic', haiku: 'anthropic', 'haiku-xhigh': 'anthropic', sonnet: 'anthropic',
@@ -103,7 +106,7 @@ const AGENT_FAMILIES = {
 // Old routing receipts can still supply a family override for these Pi seats.
 const RETIRED_PI_AGENTS = new Set([
   'gemini', 'gemini-ro', 'flash', 'argon', 'carbon', 'carbon-high',
-  'hydrogen-low', 'hydrogen-medium', 'hydrogen-high',
+  'ultra-hydrogen-low', 'hydrogen-low', 'hydrogen-medium', 'hydrogen-high',
   'neon', 'neon-low', 'neon-medium', 'neon-xhigh',
 ])
 const RETIRED_GPT_SEATS = new Set(['sol', 'sol-low', 'sol-medium', 'sol-xhigh', 'sol-max', 'sol-ro', 'sol-rw', 'terra-low', 'terra-medium', 'astra', 'astra-medium', 'astra-ro']) // retired 2026-12-11 (GPT cancellation)

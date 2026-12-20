@@ -2117,7 +2117,14 @@ run_check '  ' hc_portable_source_root "$HOME_PATH" || true
 fleet_keys_status=0
 fleet_keys_message="$(hc_deprecated_fleet_policy_keys "$HOME_PATH")" || fleet_keys_status=$?
 [ "$fleet_keys_status" -eq 0 ] || report '  ' "$fleet_keys_status" "$fleet_keys_message"
-run_check '  ' hc_portable_release_store "$HOME_PATH" || true
+if run_check '  ' hc_portable_release_store "$HOME_PATH"; then
+  if [ "$DO_FIX" -eq 0 ]; then
+    # Read-only doctor only: bind ONLY the exact per-version full-verified
+    # releases from _TRELLIS_RELEASE_STORE_VERIFY_MEMO to their live stat
+    # fingerprints (never *.lock or unverified versions).
+    _hc_doctor_bind_verified_releases "$HOME_PATH" || true
+  fi
+fi
 # Spec 087 W1/W12: verified release payloads whose parent root is checked after
 # the rows (the active CLI release here, each adopted release in the row loop).
 RULE_RELEASES=''
@@ -2131,7 +2138,7 @@ doctor_rule_release_add() {
 active_release_rc=0
 run_check '  ' hc_portable_active_cli_release "$HOME_PATH" || active_release_rc=$?
 if [ "$active_release_rc" -ne "$HC_ERROR" ]; then
-  doctor_rule_release_add "$(jq -r '.active_cli_release // empty' "$HOME_PATH/config.json" 2>/dev/null)"
+  doctor_rule_release_add "${HC_PORTABLE_ACTIVE_CLI_RELEASE:-$(jq -r '.active_cli_release // empty' "$HOME_PATH/config.json" 2>/dev/null)}"
 fi
 run_check '  ' hc_release_tmp_scratch "$HOME_PATH" || true
 # Spec 055 R2.7: WARN-only rows; silent when healthy.
@@ -2142,6 +2149,10 @@ fi
 if scratch_row="$(hc_scratch_reap "${HOME:-}")"; then :; else
   report '  ' "$?" "$scratch_row"
 fi
+# Prime the read-only harness trust-PATH memo once in this shell so every
+# subshell check below (version probes, native renders, guard registrations)
+# inherits it instead of re-spawning python3 per probe.
+_attachment_trust_refresh || true
 # Claude Code version floor for hook fail-open fixes: WARN/INFO, silent when healthy.
 if claude_row="$(hc_claude_code_version)"; then :; else
   report '  ' "$?" "$claude_row"
@@ -2398,20 +2409,29 @@ if [ "$DO_FIX" -eq 0 ]; then
   fi
 fi
 while IFS= read -r row; do
-  fleet="$(printf '%s\n' "$row" | jq -r '.fleet')"
-  project_id="$(printf '%s\n' "$row" | jq -r '.project_id')"
-  kind="$(printf '%s\n' "$row" | jq -r '.kind')"
-  availability="$(printf '%s\n' "$row" | jq -r '.availability')"
-  registry_status="$(printf '%s\n' "$row" | jq -r '.status // empty')"
-  excluded="$(printf '%s\n' "$row" | jq -r '.excluded // false')"
-  identity_state="$(printf '%s\n' "$row" | jq -r '.identity.state // "unknown"')"
-  identity_detail="$(printf '%s\n' "$row" | jq -r '.identity.detail // empty')"
-  root="$(printf '%s\n' "$row" | jq -r '.root // empty')"
-  release="$(printf '%s\n' "$row" | jq -r '.release // empty')"
-  harnesses="$(printf '%s\n' "$row" | jq -c '.harnesses // []')"
-  checkout_id="$(printf '%s\n' "$row" | jq -r '.checkout_id // empty')"
-  worktree_id="$(printf '%s\n' "$row" | jq -r '.worktree_id // empty')"
-  attachment_id="$(printf '%s\n' "$row" | jq -r '.attachment_id // empty')"
+  row_fields_file=""
+  row_extra=""
+  if ! doctor_scratch_require ||
+     ! row_fields_file="$(mktemp "$DOCTOR_SCRATCH_DIR/row-fields.XXXXXX")" ||
+     ! printf '%s\n' "$row" | jq -j '
+       [(.fleet // ""), (.project_id // ""), (.kind // ""), (.availability // ""),
+        (.status // ""), (if has("excluded") and .excluded != null then (.excluded | tostring) else "false" end),
+        (.identity.state // "unknown"), (.identity.detail // ""),
+        (.root // ""), (.release // ""), ((.harnesses // []) | tojson),
+        (.checkout_id // ""), (.worktree_id // ""), (.attachment_id // "")][]
+       | ., "\u0000"' > "$row_fields_file" 2>/dev/null ||
+     ! { IFS= read -r -d '' fleet && IFS= read -r -d '' project_id && IFS= read -r -d '' kind &&
+         IFS= read -r -d '' availability && IFS= read -r -d '' registry_status && IFS= read -r -d '' excluded &&
+         IFS= read -r -d '' identity_state && IFS= read -r -d '' identity_detail && IFS= read -r -d '' root &&
+         IFS= read -r -d '' release && IFS= read -r -d '' harnesses && IFS= read -r -d '' checkout_id &&
+         IFS= read -r -d '' worktree_id && IFS= read -r -d '' attachment_id &&
+         ! IFS= read -r -d '' row_extra && [ -z "$row_extra" ]; } < "$row_fields_file"; then
+    [ -z "$row_fields_file" ] || rm -f "$row_fields_file"
+    ROWS_CHECKED=$((ROWS_CHECKED + 1))
+    report '  ' "$HC_ERROR" 'registered row: failed to decode diagnostic listing entry' "$DOCTOR_EX_STATE"
+    continue
+  fi
+  rm -f "$row_fields_file"
   # REPORTED spellings of the two free-form, registry-derived fields. This row
   # comes from the diagnostic listing, which deliberately does not require the
   # file to be strict-clean, so a root or classifier detail printed here must go
@@ -2427,7 +2447,11 @@ while IFS= read -r row; do
   payload=""; release_ok=false
   if [ -n "$release" ]; then
     if run_check '  ' hc_portable_release "$HOME_PATH" "$release"; then
-      if payload="$(TRELLIS_HOME="$HOME_PATH" release_store_locate "$release" 2>/dev/null)"; then
+      if [ -n "${HC_PORTABLE_RELEASE_PATH:-}" ] && [ -d "$HC_PORTABLE_RELEASE_PATH" ] && [ ! -L "$HC_PORTABLE_RELEASE_PATH" ]; then
+        payload="$HC_PORTABLE_RELEASE_PATH"
+        release_ok=true
+        doctor_rule_release_add "$release"
+      elif payload="$(TRELLIS_HOME="$HOME_PATH" release_store_locate "$release" 2>/dev/null)"; then
         release_ok=true
         doctor_rule_release_add "$release"
       else
@@ -2729,7 +2753,11 @@ if [ -n "$RULE_RELEASES" ]; then
   echo; echo '== Release parent rules =='
   while IFS= read -r rule_release; do
     [ -n "$rule_release" ] || continue
-    rule_path="$(TRELLIS_HOME="$HOME_PATH" release_store_locate "$rule_release" 2>/dev/null)" || continue
+    if _hc_doctor_release_verified_readonly "$HOME_PATH" "$rule_release"; then
+      rule_path="$(_hc_release_path_for_home "$HOME_PATH" "$rule_release")" || continue
+    else
+      rule_path="$(TRELLIS_HOME="$HOME_PATH" release_store_locate "$rule_release" 2>/dev/null)" || continue
+    fi
     printf '  release %s\n' "$(local_registry_safe_display "$rule_release")"
     run_check '    ' hc_claudemd_budget "$rule_path/payload" || true
     run_check '    ' hc_root_governance "$rule_path/payload" || true

@@ -11,29 +11,23 @@ REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 . "$REPO_ROOT/scripts/tests/helpers/release-fixture.bash"
 . "$REPO_ROOT/scripts/tests/helpers/doctor-wait-postjobs.bash"
 
-setup_file() {
-  RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")/prototype"
-  mkdir -p "$RELEASE_FIXTURE_PROTOTYPE"
-  RELEASE_FIXTURE_PROTOTYPE="$(release_fixture_canonical_dir "$RELEASE_FIXTURE_PROTOTYPE")"
-  export RELEASE_FIXTURE_PROTOTYPE
-  release_fixture_prototype_build "$RELEASE_FIXTURE_PROTOTYPE"
-}
+# Reuse the journal helper's atomic two-slot lease. Absolute paths in the
+# machine stay valid because each snapshot returns to its original location.
+load helpers/detach-journal
 
-teardown_file() {
-  chmod -R u+w "$RELEASE_FIXTURE_PROTOTYPE" 2>/dev/null || true
-  rm -rf "$RELEASE_FIXTURE_PROTOTYPE"
-}
-
-setup() {
+ovb_environment() {
   export TRELLIS_ATTACH_POSTJOB=off
-  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/owner-verify.XXXXXX")"
-  SANDBOX="$(release_fixture_canonical_dir "$SANDBOX")"
   HOME="$SANDBOX/user"
   TRELLIS_HOME="$SANDBOX/trellis"
   PROJECT="$SANDBOX/project"
   LINKED="$SANDBOX/linked"
   export HOME TRELLIS_HOME
-  release_fixture_prototype_clone "$RELEASE_FIXTURE_PROTOTYPE" "$SANDBOX"
+  LAUNCHER="$HOME/.local/bin/trellis"
+  PAYLOAD="$TRELLIS_HOME/releases/9.9.9/payload"
+}
+
+ovb_build() {
+  release_fixture_prototype_clone "$1" "$SANDBOX"
   mkdir -p "$PROJECT"
   git -C "$PROJECT" init -q
   git -C "$PROJECT" config user.email fixture@example.invalid
@@ -42,13 +36,56 @@ setup() {
   printf '{"schema_version":1,"project_id":"owner-verify"}\n' > "$PROJECT/.trellis.json"
   git -C "$PROJECT" add .trellis.json
   git -C "$PROJECT" -c core.hooksPath=/dev/null commit -qm initial
-  LAUNCHER="$HOME/.local/bin/trellis"
-  PAYLOAD="$TRELLIS_HOME/releases/9.9.9/payload"
   run "$LAUNCHER" attach --fleet personal "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q -b linked "$LINKED"
   run "$LAUNCHER" attach --fleet personal "$LINKED"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  doctor_wait_postjobs "$TRELLIS_HOME"
+  rm -rf "$TRELLIS_HOME/state/release-stamps" "$TRELLIS_HOME/state/exec-stamps"
+}
+
+setup_file() {
+  local base root slot pid pids="" failed=0
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  release_fixture_prototype_build "$base/prototype"
+  for slot in 1 2; do
+    root="$base/ovb-slot-$slot"
+    (
+      set -e
+      SANDBOX="$root/sandbox"
+      mkdir -p "$SANDBOX"
+      ovb_environment
+      ovb_build "$base/prototype"
+      fixture_clone "$SANDBOX" "$root/pristine"
+      fixture_clone_remove_partial "$SANDBOX"
+    ) > "$root.log" 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || failed=1
+  done
+  if [ "$failed" != 0 ]; then
+    cat "$base"/ovb-slot-*.log >&2
+    return 1
+  fi
+}
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  find "$BATS_FILE_TMPDIR" -depth -type d -exec chmod u+w {} + 2>/dev/null || true
+}
+
+setup() {
+  SANDBOX="" DETACH_JOURNAL_SLOT="" DETACH_JOURNAL_SLOT_OWNER=""
+  local base root
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  DETACH_JOURNAL_SLOTS=2
+  detach_journal_slot_lease "$base" || return 1
+  root="$base/ovb-slot-$DETACH_JOURNAL_SLOT"
+  SANDBOX="$root/sandbox"
+  fixture_clone "$root/pristine" "$SANDBOX" || return 1
+  ovb_environment
   OWNERS="$(dirname "$(find "$TRELLIS_HOME/state/attachments" -name '*.json' -type f | head -n 1)")"
   MAIN_OWNER="$OWNERS/$(printf '%s' "$PROJECT" | shasum -a 256 | cut -d' ' -f1).json"
   LINKED_OWNER="$OWNERS/$(printf '%s' "$LINKED" | shasum -a 256 | cut -d' ' -f1).json"
@@ -56,14 +93,18 @@ setup() {
 }
 
 teardown() {
-  local i
-  chmod -R u+w "$SANDBOX" 2>/dev/null || true
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    rm -rf "$SANDBOX" 2>/dev/null && break
-    chmod -R u+w "$SANDBOX" 2>/dev/null || true
-    sleep 1
-  done
-  rm -rf "$SANDBOX"
+  local base holder
+  [ -n "${SANDBOX:-}" ] && [ -n "${DETACH_JOURNAL_SLOT:-}" ] || return 0
+  [ "${DETACH_JOURNAL_SLOT_OWNER:-}" = "$$" ] || return 1
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  [ "$SANDBOX" = "$base/ovb-slot-$DETACH_JOURNAL_SLOT/sandbox" ] || return 1
+  IFS= read -r holder < "$base/slot-$DETACH_JOURNAL_SLOT.lease/holder" || return 1
+  [ "$holder" = "$$" ] || return 1
+  doctor_wait_postjobs "$SANDBOX/trellis" || return 1
+  find "$SANDBOX" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+  rm -rf "$SANDBOX" || return 1
+  detach_journal_release || return 1
+  SANDBOX=""
 }
 
 # The shell verifier's own status (before public mapping) and stderr.

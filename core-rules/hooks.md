@@ -246,9 +246,9 @@ Goal: sub-second feedback, zero approval fatigue. If a fast-local hook fails, th
 ### session-context
 - **Event:** `SessionStart` (source: `startup`, `resume`, or `fork`), through `session-start` (Claude, Codex) or native lifecycle (Pi, Antigravity)
 - **Release integrity (linked worktrees):** the post-attach job's `ok` verdict for the live owner record, else the release stamp, else the full release verify (which stamps), else a warning that integrity could not be confirmed. Never silent.
-- **Injects:** current git branch, last 5 commits on the branch, dirty-file count, any `context-log.md` from the last session, any outstanding `gotchas.md` entries tagged unresolved
+- **Startup evidence** includes attachment warnings, branch, short HEAD, dirty count and a reserved task summary. The latest decision precedes history. If too long, a pointer replaces it. The remaining space carries the previous log, audit digest, availability and historical receipts. Older decisions and unresolved gotchas appear when the full set fits. The roster pointer, caps and scratch guidance have a separate 700-byte allowance. A missing or unsafe pointer leaves the generated fallback.
 - **Path resolution:** `gotchas.md` is read from the **canonical project root** (resolved via `git rev-parse --git-common-dir`). The context log is the **per-branch** file `<canonical-root>/.claude/context-log/<branch>-<hash8>.md` for the current checkout (detached HEAD: the worktree directory name), falling back to the legacy root `context-log.md` only on the main checkout and only when its recorded `## Branch` equals the current branch (branch-less legacy files qualify only outside a work tree).
-- **Return:** `{ "additionalContext": "<assembled header, <2K chars>" }`
+- **Return** uses a 2,000-byte UTF-8 context plus the separate roster block.
 - **Exit:** never blocks
 
 ### save-context-log

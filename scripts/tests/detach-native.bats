@@ -15,8 +15,14 @@ bats_require_minimum_version 1.5.0
 BASE_REV=cf8be187a
 STEPS="intent q_mkdir q_claim q_rm q_rmdir clear phase"
 
+# Bats runs this file's cases two at a time (scripts/run-tests.sh), each in
+# its own fixed-path fixture slot.
+DETACH_JOURNAL_SLOTS=2
+
 setup_file() {
-  detach_journal_setup_file
+  detach_journal_setup_file || return 1
+  # Extract the 1.5.0 scripts before any case can race to.
+  have_base || true
 }
 
 teardown_file() {
@@ -29,18 +35,23 @@ setup() {
 }
 
 teardown() {
-  chmod -R u+w "$SANDBOX" 2>/dev/null || true
+  find "$SANDBOX" -type d -exec chmod u+w {} + 2>/dev/null || true
+  detach_journal_release
 }
 
 # The 1.5.0 scripts, once per file, outside the sandbox the cases restore.
+# setup_file extracts them first; a private staging directory keeps a late
+# extraction from ever meeting a concurrent one.
 have_base() {
-  local base
+  local base staged
   base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")/base-$BASE_REV"
   git -C "$REPO_ROOT" cat-file -e "$BASE_REV^{commit}" 2>/dev/null || return 1
   if [ ! -d "$base" ]; then
-    mkdir -p "$base.tmp" || return 1
-    git -C "$REPO_ROOT" archive "$BASE_REV" scripts | tar -x -C "$base.tmp" || return 1
-    mv "$base.tmp" "$base" || return 1
+    staged="$(mktemp -d "$base.XXXXXX")" || return 1
+    git -C "$REPO_ROOT" archive "$BASE_REV" scripts | tar -x -C "$staged" || return 1
+    # rename(2), unlike mv, never moves the tree into a base that won the race.
+    python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$staged" "$base" 2>/dev/null ||
+      { rm -rf "$staged"; [ -d "$base/scripts" ]; } || return 1
   fi
   BASE_ATTACH="$base/scripts/attach-project.sh"
 }
@@ -362,9 +373,9 @@ two_documents() {
   sibling="$SANDBOX/sibling 2"
   pristine="$SANDBOX.siblings"
   rm -rf "$pristine"
-  cp -Rp "$SANDBOX" "$pristine"
+  fixture_clone "$SANDBOX" "$pristine"
   for tamper in mode schema location root file symlink missing empty blank two empty-two two-empty invalid-names; do
-    chmod -R u+w "$SANDBOX"; rm -rf "$SANDBOX"; cp -Rp "$pristine" "$SANDBOX"
+    chmod -R u+w "$SANDBOX"; rm -rf "$SANDBOX"; fixture_clone "$pristine" "$SANDBOX"
     owner="$(owner_of "$sibling")"
     case "$tamper" in
       mode) chmod 644 "$owner" ;;
@@ -460,10 +471,10 @@ count_detach_processes() {
   local pristine one four
   pristine="$SANDBOX.scale"
   rm -rf "$pristine"
-  cp -Rp "$SANDBOX" "$pristine"
+  fixture_clone "$SANDBOX" "$pristine"
   attach_siblings 1
   one="$(count_detach_processes)"
-  chmod -R u+w "$SANDBOX"; rm -rf "$SANDBOX"; cp -Rp "$pristine" "$SANDBOX"
+  chmod -R u+w "$SANDBOX"; rm -rf "$SANDBOX"; fixture_clone "$pristine" "$SANDBOX"
   attach_siblings 4
   four="$(count_detach_processes)"
   echo "processes: one sibling $one, four siblings $four"
@@ -522,7 +533,7 @@ count_detach_processes() {
 restore_sandbox_from() {
   chmod -R u+w "$SANDBOX" 2>/dev/null
   rm -rf "$SANDBOX"
-  cp -Rp "$1" "$SANDBOX"
+  fixture_clone "$1" "$SANDBOX"
 }
 
 # As assert_detached, with the project's own settings files back in place.
@@ -557,7 +568,7 @@ assert_merged_detached() {
   run env TRELLIS_ATTACH_POSTJOB=off "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   rm -rf "$pristine"
-  cp -Rp "$SANDBOX" "$pristine"
+  fixture_clone "$SANDBOX" "$pristine"
   kill_detach_at phase 1
   first=$((7 * $(jq '.remove | length' "$(detach_journal_path)") + 1))
   restore_sandbox_from "$pristine"

@@ -31,3 +31,5 @@ Bytes are `wc -c` of `core-rules/AGENTS.md`. Add rows at the bottom.
 | Date | Root bytes | PR | Change |
 |---|---|---|---|
 | 2026-12-11 | 6121 | baseline (spec 087 T6) | PROMPT-v2 root over 1.6.2; obsolete rules deleted (`audits/2026-12-11-rule-prune.md`) |
+| 2026-12-19 | 5353 | candidate | Condense reporting and remove prescribed narration. Keep outcome, scope, evidence and unattended decisions (see `audits/2026-12-19-rule-prune.md`). |
+| 2026-12-19 | 5268 | candidate | Add 5-harness interactive `hc run` rule and condense redundant prose in DoD, primers, and on-demand sections. |

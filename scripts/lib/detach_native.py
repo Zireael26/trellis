@@ -992,10 +992,84 @@ class DetachCommit(object):
         external["phase"] = phase
         self.write_journal("attachment_detach_mark_external_phase")
 
+    def try_begin_after_render(self):
+        # Fast path for unmodified renders created by attach (state == "after"
+        # and before_exists is False, so no stage file is ever created or
+        # unlinked): revalidates owner roots and Git common-dir identity,
+        # computes before/after snapshots, and writes render_pending in-process.
+        # Any before_exists == True render (which requires exclusive stage
+        # reservation) or non-"after" state returns False so run_renders stops
+        # with BEGIN for the canonical shell attach_detach_render_begin path.
+        self.step_valid()
+        if not owner_roots_and_ids_valid(self.journal["original_owner"]):
+            return False
+        external = self.external()
+        if not (self.journal["owner_committed"] is True and self.removal is None
+                and external["phase"] == 1 and external["render_pending"] is None
+                and external["render_phase"] < len(external["renders"])):
+            return False
+        render = external["renders"][external["render_phase"]]
+        if render.get("before_exists") is not False:
+            return False
+        relative = render.get("path")
+        if not isinstance(relative, str) or not parent_safe(self.root, relative):
+            return False
+        path = self.root + "/" + relative
+        parent = os.path.dirname(path)
+        if not canonical_dir(parent):
+            return False
+        parent_id = identity(parent)
+        if not parent_id:
+            return False
+        info = lstat_or_none(path)
+        if info is None or not stat.S_ISREG(info.st_mode):
+            return False
+        before_id = "%d:%d" % (info.st_dev, info.st_ino)
+        before_mode = "%04o" % stat.S_IMODE(info.st_mode)
+        try:
+            before_sha = sha256_file(path)
+        except OSError:
+            return False
+        if before_sha != render.get("after_sha256") or before_mode != render.get("after_mode"):
+            return False
+        result_exists = False
+        result_base64 = ""
+        result_sha = sha256_text("")
+        result_mode = None
+        staging_path = None
+        # Re-snapshot to match attach_detach_render_begin's before == after check.
+        after_info = lstat_or_none(path)
+        if after_info is None or not stat.S_ISREG(after_info.st_mode):
+            return False
+        if ("%d:%d" % (after_info.st_dev, after_info.st_ino)) != before_id:
+            return False
+        if ("%04o" % stat.S_IMODE(after_info.st_mode)) != before_mode:
+            return False
+        try:
+            if sha256_file(path) != before_sha:
+                return False
+        except OSError:
+            return False
+        external["render_pending"] = {
+            "render": render,
+            "source_identity": before_id,
+            "source_sha256": before_sha,
+            "source_mode": before_mode,
+            "result_exists": result_exists,
+            "result_base64": result_base64,
+            "result_sha256": result_sha,
+            "result_mode": result_mode,
+            "staging_path": staging_path,
+            "staging_identity": None,
+            "parent_identity": parent_id,
+        }
+        self.write_journal("attachment_detach_render_begin")
+        return True
+
     def run_renders(self):
-        # Finish phases 1 and 2: mark 1, every render restored, mark 2. A
-        # render not yet begun stops the run with BEGIN: its begin computes
-        # the restored bytes in the shell, which then runs this again.
+        # Finish phases 1 and 2: mark 1, every render restored, mark 2. An
+        # unmodified ("after") render begins in-process; any merged/conflict
+        # render stops the run with BEGIN so the shell computes the inverse.
         external = self.external()
         if external["phase"] == 0:
             self.mark_external(1)
@@ -1005,7 +1079,8 @@ class DetachCommit(object):
             if external["render_pending"] is not None:
                 self.resume_render()
             elif external["render_phase"] < len(external["renders"]):
-                raise Stop(BEGIN)
+                if not self.try_begin_after_render():
+                    raise Stop(BEGIN)
             else:
                 break
         if self.removal is None:
@@ -1084,19 +1159,48 @@ class DetachCommit(object):
             self.reload()
         return status
 
+    def has_remaining_checkout_owners(self, home, checkout):
+        # Match attach_detach_owner_files: empty or absent dir means no
+        # remaining owners; any unsafe dir or present entry falls back to shell.
+        attach_dir = "%s/state/attachments/%s" % (home, checkout)
+        if not exists(attach_dir):
+            return False
+        if not canonical_dir_kept(attach_dir):
+            return True
+        try:
+            for name in os.listdir(attach_dir):
+                if name.endswith(".json"):
+                    return True
+            return False
+        except OSError:
+            return True
+
     def finish(self, home, filters):
         journal_path = self.journal_path
-        status = self.leaf("attach_detach_partial_journal_preflight", home, journal_path)
-        if status:
-            raise Stop(status)
+        if self.journal.get("next_owner") is not None:
+            status = self.leaf("attach_detach_partial_journal_preflight", home, journal_path)
+            if status:
+                raise Stop(status)
         original = self.journal["original_owner"]
         original_json = compact(original)
-        status = self.leaf("attach_detach_rebase_shared_restore", home, journal_path)
-        if status:
-            raise Stop(status)
         external = self.external()
         phase = external["phase"]
         action = external.get("exclude_action") or "none"
+        # attach_detach_rebase_shared_restore is a no-op when owner_committed is
+        # true, action is "restore", phase is 0..2, and no sibling owner remains.
+        need_rebase = True
+        if self.journal.get("owner_committed") is True:
+            if action != "restore" or phase in (3, 4, 5):
+                need_rebase = False
+            elif phase in (0, 1, 2) and not self.has_remaining_checkout_owners(home, original["checkout_id"]):
+                need_rebase = False
+        if need_rebase:
+            status = self.leaf("attach_detach_rebase_shared_restore", home, journal_path)
+            if status:
+                raise Stop(status)
+            external = self.external()
+            phase = external["phase"]
+            action = external.get("exclude_action") or "none"
         if action == "transfer":
             status = self.leaf("attach_detach_transfer_exclude", compact(external), home)
             if status:
@@ -1152,10 +1256,9 @@ class DetachCommit(object):
         if phase < 5:
             fault = os.environ.get("ATTACHMENT_FAULT_PHASE", "")
             if external.get("clear_registry") is True:
-                if self.leaf("attach_detach_registry_already_clear", home, original_json):
-                    status = self.leaf("attach_detach_restore_registry", home, original_json)
-                    if status:
-                        raise Stop(status)
+                status = self.leaf("attach_detach_clear_registry_if_needed", home, original_json)
+                if status:
+                    raise Stop(status)
             elif external.get("registry_update") is not None:
                 if fault == "detach-registry-before":
                     raise Stop(5)

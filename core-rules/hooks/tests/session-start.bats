@@ -74,6 +74,7 @@ check_roster_envelope() {
     .hookSpecificOutput | .hookEventName == "SessionStart" and
     (.additionalContext |
       (split("\n\n") | any(startswith("--- Roster (Trellis ") and utf8bytelength < 700)) and
+      (contains("Claude fallback") == ($roster == "")) and
       ([split("\n")[] | select(contains("model-roster.md") or startswith("Model roster"))] ==
        (if $roster == "" then [] else ["Model roster (updated 2031-04-07): " + $roster] end)))
   ' <<< "$out" >/dev/null || { echo "$harness_dir $source: $out"; return 1; }
@@ -148,7 +149,8 @@ check_dispatched_roster() {
 
 @test "a long payload path keeps the complete roster reference within the digest budget" {
   local long rel=core-rules/references/model-roster.md
-  long="$SANDBOX/$(printf '%0160d' 0)"
+  long="$SANDBOX/$(printf '%0220d' 0)/$(printf '%0220d' 0)"
+  mkdir -p "${long%/*}"
   mv "$PAYLOAD" "$long"
   PAYLOAD="$long"
   mkdir -p "$PAYLOAD/core-rules/references"

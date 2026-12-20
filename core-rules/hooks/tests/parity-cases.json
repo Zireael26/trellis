@@ -721,7 +721,7 @@
     },
     {
       "id": "env-non-ascii-suffix",
-      "command": "cat .envé",
+      "command": "cat .env\u00e9",
       "expect": "warn:env-read",
       "note": "bytes outside ASCII are never letters: the result does not depend on the host locale"
     },
@@ -2028,27 +2028,27 @@
     },
     {
       "id": "ascii-not-long-s",
-      "command": "DROP DATABAſE prod",
+      "command": "DROP DATABA\u017fE prod",
       "expect": "allow"
     },
     {
       "id": "ascii-not-nbsp",
-      "command": "DROP TABLE users",
+      "command": "DROP\u00a0TABLE users",
       "expect": "allow"
     },
     {
       "id": "anchor-not-unicode-line-separator",
-      "command": "git push -f ",
+      "command": "git push -f\u2028",
       "expect": "allow"
     },
     {
       "id": "anchor-not-unicode-paragraph-separator",
-      "command": "git reset --hard HEAD ",
+      "command": "git reset --hard HEAD\u2029",
       "expect": "allow"
     },
     {
       "id": "anchor-rm-not-unicode-line-separator",
-      "command": "rm -rf .. ",
+      "command": "rm -rf ..\u2028",
       "expect": "allow"
     },
     {
@@ -5750,6 +5750,286 @@
       "id": "n6f-restore-quoted-staged",
       "command": "git restore \"--staged\" .",
       "expect": "allow"
+    },
+    {
+      "id": "hc-run-pi-print-short",
+      "command": "hc run --bg --name r1 --cwd /tmp/wt -- pi --model foo -p \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-print-long",
+      "command": "hc run --bg --cwd /tmp/wt /opt/homebrew/bin/pi --print \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-exec",
+      "command": "hc run --bg --name c1 --cwd /tmp/wt -- codex --dangerously-bypass-approvals-and-sandbox exec \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-e-short",
+      "command": "hc run --bg --name c2 codex e \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-claude-print",
+      "command": "hc run --bg --name cl1 claude --dangerously-skip-permissions -p \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-opencode-run",
+      "command": "hc run --bg --name oc1 opencode run \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-opencode-serve",
+      "command": "hc run --bg --name oc2 opencode serve --port 4096",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-agy-prompt",
+      "command": "hc run --bg --name a1 agy --dangerously-skip-permissions --prompt \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-agy-print-short",
+      "command": "hc run --bg --cwd \"/tmp/wt with spaces\" -- agy -p \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-interactive-pi-allowed",
+      "command": "hc run --bg --name r1 --cwd /tmp/wt -- pi --model foo @brief.md \"review -p flag\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-interactive-codex-allowed",
+      "command": "hc run --bg --name c1 --cwd /tmp/wt -- codex --dangerously-bypass-approvals-and-sandbox \"check exec handler\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-interactive-codex-profile-e-allowed",
+      "command": "hc run --bg --name c1 -- codex --profile e \"work\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-interactive-claude-allowed",
+      "command": "hc run --bg --name cl1 -- claude --dangerously-skip-permissions \"explain -p option\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-interactive-opencode-allowed",
+      "command": "hc run --bg --name oc1 -- opencode \"debug run command\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-interactive-agy-allowed",
+      "command": "hc run --bg --name a1 -- agy --dangerously-skip-permissions \"investigate --prompt\"",
+      "expect": "allow"
+    },
+    {
+      "id": "direct-codex-exec-outside-hc-allowed",
+      "command": "codex exec -m gpt-6.3-astra --sandbox read-only \"review diff\"",
+      "expect": "allow"
+    },
+    {
+      "id": "direct-claude-print-outside-hc-allowed",
+      "command": "claude -p \"summarize\"",
+      "expect": "allow"
+    },
+    {
+      "id": "direct-pi-print-outside-hc-allowed",
+      "command": "pi -p --model foo \"review\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-non-model-pytest-p-allowed",
+      "command": "hc run --bg --name tests -- pytest -p no:warnings",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-pi-prompt-mentioning-codex-exec-allowed",
+      "command": "hc run --bg -- pi \"Review how codex exec handles input\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-name-pi-pytest-p-allowed",
+      "command": "hc run --bg --name pi -- pytest -p no:warnings",
+      "expect": "allow"
+    },
+    {
+      "id": "direct-codex-exec-quoting-hc-run-allowed",
+      "command": "codex exec \"Please document hc run -- pi -p examples\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-codex-quoted-model-exec-denied",
+      "command": "hc run --bg -- codex -m \"gpt-6.3-astra\" exec \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-review-denied",
+      "command": "hc run --bg -- codex --model \"gpt-6.3-astra\" review --uncommitted",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-quoted-model-mode-json-denied",
+      "command": "hc run --bg -- pi --model \"google/gemini\" --mode json \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-mode-eq-rpc-denied",
+      "command": "hc run --bg -- pi --no-approve --mode=rpc \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-claude-quoted-model-print-denied",
+      "command": "hc run --bg -- claude --model \"opus\" -p \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-opencode-quoted-model-run-denied",
+      "command": "hc run --bg -- opencode --model \"foo\" run \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-agy-quoted-model-prompt-denied",
+      "command": "hc run --bg -- agy --model \"gemini-helium-high\" --prompt \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-chained-after-cd-denied",
+      "command": "cd /tmp/wt && FOO=1 hc run --bg -- pi -p \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-model-then-e-denied",
+      "command": "hc run --bg -- codex -m gpt-6 e \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-atfile-then-p-denied",
+      "command": "hc run --bg -- pi @brief.md -p \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-profile-review-allowed",
+      "command": "hc run --bg -- codex --profile review \"work\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-codex-cd-review-allowed",
+      "command": "hc run --bg -- codex -C review \"work\"",
+      "expect": "allow"
+    },
+    {
+      "id": "direct-codex-exec-quoted-semicolon-hc-run-allowed",
+      "command": "codex exec \"Compare these; hc run -- pi -p test\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-env-wrapper-pi-print-denied",
+      "command": "hc run --bg -- env TMPDIR=/tmp pi -p \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-foreman-env-wrapper-interactive-pi-allowed",
+      "command": "hc run --bg --name w1 --cwd /tmp/wt env -u PI_CODING_AGENT_DIR \"TMPDIR=/tmp/p\" pi --model foo --session /tmp/s.jsonl \"@brief.md\" \"execute brief\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-foreman-env-wrapper-pi-atfile-print-denied",
+      "command": "hc run --bg --name w1 --cwd /tmp/wt env -u PI_CODING_AGENT_DIR \"TMPDIR=/tmp/p\" pi --model foo \"@brief.md\" -p \"execute brief\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-name-pi-no-dashdash-pytest-p-allowed",
+      "command": "hc run --bg --name pi pytest -p no:warnings",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-opencode-session-run-allowed",
+      "command": "hc run --bg -- opencode -s run \"continue\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-pi-after-dashdash-print-allowed",
+      "command": "hc run --bg -- pi -- --print",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-after-quoted-semicolon-then-real-semicolon-denied",
+      "command": "echo \"a; b\"; hc run -- pi -p test",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-mixed-quoted-config-exec-denied",
+      "command": "hc run --bg -- codex -c model_reasoning_effort=\"high\" exec \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-codex-quoted-prompt-starting-with-review-allowed",
+      "command": "hc run --bg -- codex -m gpt-6 \"review this diff\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-codex-attached-short-model-e-denied",
+      "command": "hc run --bg -- codex -mgpt-6 e \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-quoted-dashdash-terminator-allowed",
+      "command": "hc run --bg -- pi \"--\" --print",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-pi-trailing-comment-p-allowed",
+      "command": "hc run --bg -- pi \"review\" # -p for batch mode only",
+      "expect": "allow"
+    },
+    {
+      "id": "direct-codex-exec-escaped-quotes-semicolon-hc-run-allowed",
+      "command": "codex exec \"Compare \\\"a; hc run -- pi -p test\\\" with b\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-mixed-quoted-cwd-label-pi-atfile-print-denied",
+      "command": "hc run --bg --cwd \"$HOME\"/work --label team=\"core\" -- pi @\"$BRIEF\" -p \"fix\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-after-escaped-quoted-semicolon-then-real-semicolon-denied",
+      "command": "echo \"a \\\"b\\\"; c\"; hc run -- pi -p test",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-trailing-comment-with-semicolon-allowed",
+      "command": "hc run --bg -- pi \"review\" # interactive; hc run -- pi -p test",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-after-midword-hash-semicolon-denied",
+      "command": "echo foo#bar; hc run -- pi -p test",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-pi-single-char-quoted-args-allowed",
+      "command": "hc run --bg -- pi \"a\" \"b\" 'c' 'd' \"-\" '-' \"review\"",
+      "expect": "allow"
+    },
+    {
+      "id": "hc-run-pi-single-char-quoted-args-then-print-denied",
+      "command": "hc run --bg -- pi \"a\" 'b' \"-\" -p \"review\"",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-after-dquoted-midword-hash-semicolon-denied",
+      "command": "echo \"foo\"#bar; hc run -- pi -p test",
+      "expect": "deny:hc-run-noninteractive-agent"
+    },
+    {
+      "id": "hc-run-after-squoted-midword-hash-semicolon-denied",
+      "command": "echo 'foo'#bar; hc run -- pi -p test",
+      "expect": "deny:hc-run-noninteractive-agent"
     }
   ],
   "reread": [
@@ -6391,7 +6671,7 @@
     {
       "id": "unicode-path",
       "files": [
-        "café.txt"
+        "caf\u00e9.txt"
       ],
       "turn_epoch": 1000,
       "steps": [
@@ -6400,7 +6680,7 @@
             "session_id": "parity-session",
             "tool_name": "Edit",
             "tool_input": {
-              "file_path": "{project}/café.txt"
+              "file_path": "{project}/caf\u00e9.txt"
             }
           }
         },
@@ -6409,7 +6689,7 @@
             "session_id": "parity-session",
             "tool_name": "Edit",
             "tool_input": {
-              "file_path": "{project}/café.txt"
+              "file_path": "{project}/caf\u00e9.txt"
             }
           }
         },
@@ -6418,12 +6698,12 @@
             "session_id": "parity-session",
             "tool_name": "Edit",
             "tool_input": {
-              "file_path": "{project}/café.txt"
+              "file_path": "{project}/caf\u00e9.txt"
             }
           }
         }
       ],
-      "expect": "warn:1/2:{project}/café.txt | warn:2/2:{project}/café.txt | block:{project}/café.txt"
+      "expect": "warn:1/2:{project}/caf\u00e9.txt | warn:2/2:{project}/caf\u00e9.txt | block:{project}/caf\u00e9.txt"
     },
     {
       "id": "override",

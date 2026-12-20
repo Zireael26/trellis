@@ -160,3 +160,23 @@ for (const native of ['tool_call', 'user_bash']) {
     totals(t, 'destructive', checked);
   });
 }
+
+test('hc-run-noninteractive-agent stays linear in V8 across repeated options and quoted args', () => {
+  const n = 40;
+  const shapes = [
+    ['dquot-1char', `hc run --bg -- pi ${Array.from({ length: n }, () => '"a"').join(' ')} "review"`],
+    ['squot-1char', `hc run --bg -- pi ${Array.from({ length: n }, () => "'a'").join(' ')} "review"`],
+    ['dquot-dash', `hc run --bg -- pi ${Array.from({ length: n }, () => '"-"').join(' ')} "review"`],
+    ['labels', `hc run --bg ${Array.from({ length: n }, (_, i) => `--label=k${i}=v`).join(' ')} -- pi "review"`],
+    ['codex-opts', `hc run --bg -- codex ${Array.from({ length: n }, (_, i) => `--model=m${i}`).join(' ')} "review this"`],
+    ['env-vars', `hc run --bg -- env ${Array.from({ length: n }, (_, i) => `K${i}=V${i}`).join(' ')} pi "review"`],
+    ['midword-hash', `${Array.from({ length: n }, (_, i) => `echo x${i}##y`).join('; ')}; echo done`],
+  ];
+  for (const [name, command] of shapes) {
+    const start = performance.now();
+    const matches = destructiveMatches(rules, command);
+    const elapsedMs = performance.now() - start;
+    assert.deepEqual(matches, [], `${name} must allow`);
+    assert.ok(elapsedMs < 250, `${name} took ${elapsedMs.toFixed(1)}ms (expected linear < 250ms)`);
+  }
+});

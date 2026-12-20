@@ -125,6 +125,19 @@
           "description": "False marks a provisional route that still needs operator confirmation.",
           "type": "boolean"
         },
+        "pi_confirmation": {
+          "description": "Successful subscription probe on this machine and exact provider/model:effort. No transcript or credentials.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["machine", "seat", "route", "verified_at", "sha256"],
+          "properties": {
+            "machine": { "$ref": "#/$defs/id" },
+            "seat": { "$ref": "#/$defs/id" },
+            "route": { "$ref": "#/$defs/modelId" },
+            "verified_at": { "type": "string" },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        },
         "env_only": {
           "description": "Route is visible with inherited environment variables but not in a minimal environment.",
           "type": "boolean"

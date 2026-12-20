@@ -15,6 +15,34 @@ This guide has two reading modes:
 
 The operator input is five credential actions: paste two OpenCode Go keys and one OpenRouter key into hidden terminal prompts, then complete the Google AI Ultra (`google-ai-ultra`) and Meta (`meta`) OAuth browser flows. The executing agent must hand those actions to the operator and must never ask the operator to paste a secret into chat.
 
+## Confirming Trellis subscription seats
+
+Pi subscription seats require the private machine roster. Sign in to the
+provider as described below. Run `trellis roster discover --write` and
+identify the exact provider, native model, seat and effort. A listing,
+quota report, standalone CLI run or legacy `confirmed: true` alone leaves
+the route unconfirmed.
+
+For each authorized seat, run one fresh, harmless Pi probe. This example
+uses Neon High and consumes subscription quota. Keep the event file private.
+
+```bash
+events="$(mktemp)" || exit 1
+pi -p --mode json --no-session --no-tools --no-extensions --no-skills \
+  --no-prompt-templates --no-themes --no-context-files --no-approve \
+  --model google-ai-ultra/gemini-4-neon:high \
+  $'Trellis-Unit: confirm-ultra-neon-high\nReply with exactly READY.' >"$events" &&
+  trellis roster confirm-pi ultra-neon-high --events "$events"
+```
+
+The marker must be `Trellis-Unit: confirm-<seat>`. Within ten minutes,
+`confirm-pi` checks the actual provider, model, effort and a single successful
+turn returning exactly `READY`. It saves the machine, seat, route, time and event SHA-256 in
+the private roster. Remove the private event file after checking the result.
+Run `trellis roster show`. Discovery preserves the exact confirmation
+across rewrites. Other efforts require their own probe. Revoke confirmation
+if the account changes or a provider check fails. Quota checks still apply.
+
 ## What this repository does and does not ship
 
 The boundary is a **subset**, not the whole pi tree. The public publisher withholds exactly two directories under `core-rules/pi` — `agents/`, the provider roster, and `extensions/tests/`, the pi extensions' test suite, whose fixtures the mirror lint rejects — and publishes everything else there. So the machinery this guide depends on is in the public mirror:
@@ -150,7 +178,7 @@ cat > "$HOME/.pi/agent/settings.json" <<'JSON'
   "lastChangelogVersion": "1.5.2",
   "theme": "dark",
   "defaultProvider": "google-ai-ultra",
-  "defaultModel": "gemini-4-carbon",
+  "defaultModel": "gemini-4-neon",
   "packages": [
     "npm:@tintinweb/pi-subagents"
   ],
@@ -169,11 +197,8 @@ cat > "$HOME/.pi/agent/settings.json" <<'JSON'
   "modelThinkingLevels": {
     "google-ai-ultra/gemini-4-carbon": "medium",
     "google-ai-ultra/gemini-4-neon": "high",
-    "google-ai-ultra/gemini-4-hydrogen": "low",
     "google-ai-ultra/gemini-3.5-flash-lite": "medium",
     "meta/muse-ember-1.1": "max",
-    "opencode-go/muse-spark-1.3-contributor": "xhigh",
-    "opencode-go/deepseek-v4.1-flash": "xhigh",
     "anthropic/claude-haiku-5-5": "xhigh"
   },
   "tuiMode": "fullscreen",
@@ -256,7 +281,7 @@ assert settings["modelThinkingLevels"]["google-ai-ultra/gemini-4-carbon"] == "me
 assert settings["modelThinkingLevels"]["google-ai-ultra/gemini-4-neon"] == "high", settings
 assert settings["modelThinkingLevels"]["meta/muse-ember-1.1"] == "max", settings
 assert settings["defaultProvider"] == "google-ai-ultra", settings
-assert settings["defaultModel"] == "gemini-4-carbon", settings
+assert settings["defaultModel"] == "gemini-4-neon", settings
 assert settings["extensions"] == ["-builtin:mcp"], settings
 print(f"settings.json keys={len(settings)} thinking_levels={len(settings['modelThinkingLevels'])}")
 PY
@@ -396,7 +421,8 @@ This is the second operator handoff. Pi's OAuth flows open a browser and require
 
 1. Type `/login google-ai-ultra` and complete the Google AI Ultra browser flow.
 2. Type `/login meta` and complete the Meta browser flow.
-3. Type `/exit` and press Return.
+3. For a machine using Astra through Pi, also complete `/login openai-codex` with the owner. Check `pi auth check --provider openai-codex --json` for readiness. The resolver sets the effort per call on `openai-codex/gpt-6.3-astra`. Keep it out of global thinking defaults. Confirm a fresh, successful reply with the requested model and effort before enabling a seat.
+4. Type `/exit` and press Return.
 
 Pi stores OAuth access/refresh state in `auth.json`; the `!security` value form applies to API-key `key` fields, not OAuth credential objects. Keep `auth.json` at `0600` and never print its OAuth objects.
 

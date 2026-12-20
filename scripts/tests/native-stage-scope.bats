@@ -435,3 +435,35 @@ core_suite_fixtures() {
     done
   done
 }
+
+@test "the twelve-shard plan keeps the heaviest Cargo target alone and shares a second target for the rest" {
+  local target
+  for target in events optional_locks pi_stop_noop proof session_save supervision; do
+    touch "$FIX/native/trellis-hooks/tests/$target.rs"
+  done
+  # Give events more than the other seven default weights combined.
+  printf 'stage\tseconds\ncargo test native/trellis-hooks/tests/events.rs\t300\n' > "$SANDBOX/weights"
+  run env TRELLIS_STAGE_WEIGHTS_TSV="$SANDBOX/weights" bash "$FIX/scripts/run-tests.sh" --native-stages=always --shard=1/12 --plan
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  printf '%s\n' "$output" | awk -F '\t' '
+    $2 ~ /^cargo / {
+      if ($2 == "cargo test native/trellis-hooks/tests/events.rs") {
+        events++
+        if ($1 != 1) wrong = 1
+      } else {
+        others++
+        if ($1 != 2) wrong = 1
+      }
+    }
+    END { exit !(events == 1 && others == 7 && !wrong) }'
+}
+
+@test "Cargo affinity respects a single shard and leaves other work for idle shards first" {
+  local plan
+  plan="$(bash "$FIX/scripts/run-tests.sh" --native-stages=always --shard=1/1 --plan)"
+  printf '%s\n' "$plan" | awk -F '\t' '$2 ~ /^cargo / { n++; if ($1 != 1) wrong = 1 } END { exit !(n == 2 && !wrong) }'
+  plan="$(bash "$FIX/scripts/run-tests.sh" --native-stages=always --shard=1/99 --plan)"
+  printf '%s\n' "$plan" | awk -F '\t' '
+    $1 ~ /^[0-9]+$/ && $2 !~ /^cargo / { n++; if ($1 <= 2) wrong = 1 }
+    END { exit !(n && !wrong) }'
+}

@@ -106,14 +106,14 @@ the two identical.
 - **Precedence.** An explicit operator selection wins. The pi role chains above
   (`roles`) stay the route for non-Anthropic quota and cross-family review.
 
-## Google routes and post-completion roster
+## Host-specific routes
 
-Trellis operates two Google routes side by side:
+Consult `model-roster.md` for role choices. Only the selected host can
+demonstrate a working model, effort and tool combination.
 
-- **`agy` CLI** — standalone CLI route dispatched directly by the apex, outside roster discovery and quota routing.
-- **`pi` `google-ai-ultra`** — official `pi` provider with its own quota lane, serving roster seats `gemini-4-neon` (reviews, foreman, hard work), `gemini-4-carbon` (builds, capped at `medium` effort — never above `medium`), `gemini-4-hydrogen` (`low` scouts), and `gemini-3.5-flash-lite` (`medium` scouts). `resolve-roles.py` allows `google-ai-ultra` on `pi` while continuing to refuse `antigravity`, `google-gemini-cli`, and other `google-*` OAuth routes (`retired-pi-route`).
-
-Alongside the two Google routes, Muse Ember (`meta/muse-ember-1.1:max`, free through `2026-12-15`) handles mechanical implementation, deep work, and scouts during its free window and never holds a deciding review seat; Claude Opus owns the apex and final review. Reviewer and merge-reviewer fallback resolves `pi` `google-ai-ultra` Neon first, then Claude, reporting explicit `DEGRADED` when Claude would review Claude-produced work.
+- **`agy`** is a standalone route. Standalone `antigravity` availability does not attest to Pi.
+- **Pi** uses `google-ai-ultra` for `gemini-4-neon`, `gemini-4-carbon` (approved overflow at `medium` only) and `gemini-helium` where individually verified. Other Google Pi providers stay refused. Astra uses `openai-codex/gpt-6.3-astra` on a verified subscription route. `meta/muse-ember-1.1:max` requires authorized paid capacity.
+- The Claude-family table applies within Claude dispatches only. Sonnet and Fable require an explicit owner request. Keep Haiku to single-shot extraction or classification within its cap.
 
 ## Independent and cross-family review
 

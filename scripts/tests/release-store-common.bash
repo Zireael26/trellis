@@ -63,6 +63,34 @@ initialize_release_store_machine() {
   release_store_machine_paths
 }
 
+# One bootstrapped machine per Bats file: <proto> holds trellis-home,
+# operator-home and repo-0.0.0 exactly as initialize_release_store_machine
+# leaves them in a sandbox. The sealed payload names no sandbox (see
+# install_release_test_fixture); release.json's remote is the only
+# path-bound record, and each clone rewrites it.
+release_store_prototype_build() (
+  SANDBOX="$1"
+  mkdir -p "$SANDBOX" || exit 1
+  SANDBOX="$(cd "$SANDBOX" && pwd -P)" || exit 1
+  initialize_release_store_machine >/dev/null || exit 1
+  [ "$(jq -r .remote "$TRELLIS_HOME_FIX/releases/0.0.0/release.json")" = "$SANDBOX/repo-0.0.0" ] || {
+    echo 'release-store prototype: unexpected bootstrap remote' >&2
+    exit 1
+  }
+)
+
+# A physical copy of the file's prototype machine in this case's $SANDBOX.
+initialize_release_store_machine_from_prototype() {
+  local proto="$1" name
+  for name in trellis-home operator-home repo-0.0.0; do
+    fixture_clone "$proto/$name" "$SANDBOX/$name" || return 1
+  done
+  release_fixture_rewrite_release_remote \
+    "$SANDBOX/trellis-home/releases/0.0.0" "$SANDBOX/repo-0.0.0" || return 1
+  bootstrap_repo="$SANDBOX/repo-0.0.0"
+  release_store_machine_paths
+}
+
 # Release/adopt runs across env -i, so the runner's postjob-off switch is not
 # inherited. This bounded, test-only process scan drains the observed workers
 # before fixture reuse; it cannot prove absence during exec or exclude a later
@@ -84,9 +112,11 @@ release_store_fixture_teardown() {
   done
   if [ -n "${SANDBOX:-}" ]; then
     # A timeout or process-table error must retain both the machine and lease.
-    wait_for_fixture_postjobs "$SANDBOX" || return 1
+    if [ -d "$SANDBOX/trellis-home" ]; then
+      wait_for_fixture_postjobs "$SANDBOX" || return 1
+    fi
     if [ -d "$SANDBOX" ]; then
-      find "$SANDBOX" -depth -type d -exec chmod u+w {} \; 2>/dev/null || true
+      find "$SANDBOX" -type d -exec chmod u+w {} + 2>/dev/null || true
       rm -rf "$SANDBOX" || return 1
     fi
   fi
@@ -99,12 +129,12 @@ teardown() {
   release_store_fixture_teardown
 }
 
+# The barrier roots are RELEASE_TEST_*_BARRIER: siblings of the fixture home
+# (release_store_machine_paths). They are derived from TRELLIS_HOME when the
+# payload runs, as the hooks root is, so a sealed bootstrap names no sandbox
+# and one prototype can be cloned into every case.
 install_release_test_fixture() {
-  local repo="$1" store_barrier="$2" adoption_barrier="$3" hook_barrier="$4"
-  local fixture quoted_store quoted_adoption quoted_hook
-  quoted_store="$(printf '%q' "$store_barrier")"
-  quoted_adoption="$(printf '%q' "$adoption_barrier")"
-  quoted_hook="$(printf '%q' "$hook_barrier")"
+  local repo="$1" fixture
   fixture="$repo/scripts/lib/release-test-fixture.sh"
 
   {
@@ -132,10 +162,10 @@ release_fixture_self_pid() {
   exec sh -c 'echo $PPID'
 }
 EOF
-    printf 'release_fixture_store_barrier=%s\n' "$quoted_store"
-    printf 'release_fixture_adoption_barrier=%s\n' "$quoted_adoption"
-    printf 'release_fixture_hook_barrier=%s\n' "$quoted_hook"
     cat <<'EOF'
+release_fixture_store_barrier="${TRELLIS_HOME%/*}/release-store-barrier"
+release_fixture_adoption_barrier="${TRELLIS_HOME%/*}/adoption-barrier"
+release_fixture_hook_barrier="${TRELLIS_HOME%/*}/hook-swap-barrier"
 release_fixture_hooks_root="$TRELLIS_HOME/state/git-hooks"
 
 release_store_test_barrier() {
@@ -319,8 +349,7 @@ EOF
       mkdir -p "$repo/core-rules/skills/process-gate/scripts/lib" || return 1
       cp "$REPO_ROOT/core-rules/skills/process-gate/scripts/lib/pi-artifacts.py" \
         "$repo/core-rules/skills/process-gate/scripts/lib/pi-artifacts.py" || return 1
-      install_release_test_fixture "$repo" "$RELEASE_TEST_STORE_BARRIER" \
-        "$RELEASE_TEST_ADOPTION_BARRIER" "$RELEASE_TEST_HOOK_BARRIER" || return 1
+      install_release_test_fixture "$repo" || return 1
       ;;
     '') ;;
     *) return 1 ;;

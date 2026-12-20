@@ -33,7 +33,7 @@
 #             authorized by the active immutable release roles.json, scoped to
 #             this exact hc terminal (`HC_SCOPE`), fresh, private regular mode 0600,
 #             policy-bound, cross-family, and non-degraded → one-turn
-#             `pi -p --no-session --no-tools --no-extensions --no-skills
+#             `pi -p --mode json --no-session --no-tools --no-extensions --no-skills
 #             --no-prompt-templates --no-themes --no-context-files --no-approve
 #             --model "$model"` with the reviewer prompt as the positional
 #             argument and the envelope on stdin. No Anthropic fallback, no
@@ -332,11 +332,13 @@ normalize_findings() {
   local text="$1" out
   [ -n "$text" ] || return 1
   if command -v jq >/dev/null 2>&1; then
-    # Require an object with a .findings array. -c → single compact line.
-    # Slurp (-s) collapses a stream of >1 JSON value into one array, then take
-    # the first valid findings object — guarantees a single output line even if
-    # the model emits multiple objects. `// empty` → no output when none match.
-    if out="$(printf '%s' "$text" | jq -ces '[ .[] | select(type=="object" and (.findings|type=="array")) | {status: "completed", findings: .findings} ] | (.[0] // empty)')"; then
+    # A failed/degraded or ambiguous response must never mint a completed review.
+    if out="$(printf '%s' "$text" | jq -ces '
+      select(length == 1) | .[0]
+      | select(type == "object" and (.findings | type == "array"))
+      | select((has("status") | not) or .status == "completed")
+      | select((.error | not) and (.errorMessage | not))
+      | {status: "completed", findings: .findings}')"; then
       if [ -n "$out" ]; then
         printf '%s\n' "$out"
         return 0
@@ -348,6 +350,7 @@ normalize_findings() {
   # object. Collapse to one line; require a leading '{' and a "findings" key.
   out="$(printf '%s' "$text" | tr -d '\n\r' || true)"
   case "$out" in
+    *\"status\"*|*\"error\"*|*\"errorMessage\"*) return 1 ;;
     \{*\"findings\"*\}) printf '%s\n' "$out"; return 0 ;;
     *) return 1 ;;
   esac
@@ -972,6 +975,8 @@ reviewer_model_allowed() {
   [ -n "$model" ] || return 1
   lower="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
   provider="${lower%%/*}"
+  # Only the approved cross-family Astra reviewer may use the Codex subscription.
+  [ "$model" != "openai-codex/gpt-6.3-astra:high" ] || return 0
   if [ "$provider" != "google-ai-ultra" ]; then
     case "$provider" in
       agy|agy-*|google|google-*|*antigravity*|openai|openai-*|codex)
@@ -1022,10 +1027,23 @@ pi_review() {
 
   export TRELLIS_REVIEW_IN_PROGRESS=1
 
+  # Pi can exit zero after an authentication failure. For this no-tools
+  # review accept exactly one successful turn on the resolved route. Parse
+  # only its response, never the echoed prompt or a partial stream.
+  command -v jq >/dev/null 2>&1 || return 1
   if raw="$(printf '%s' "$envelope" \
-      | run_with_timeout 55 pi -p --no-session --no-tools --no-extensions --no-skills \
+      | run_with_timeout 55 pi -p --mode json --no-session --no-tools --no-extensions --no-skills \
           --no-prompt-templates --no-themes --no-context-files --no-approve \
-          --model "$model" "$prompt")"; then
+          --model "$model" "$prompt" \
+      | jq -ers --arg model "$model" '
+          map(select(.type == "session" or .type == "turn_end" or .type == "agent_end" or .type == "agent_settled"))
+          | select(map(.type) == ["session","turn_end","agent_end","agent_settled"])
+          | select(.[2].willRetry == false and .[3].aborted == false)
+          | .[1].message
+          | select(.role == "assistant" and .stopReason == "stop" and (.errorMessage | not))
+          | select((.provider + "/" + .model + ":" + .thinkingLevel) == $model)
+          | select((has("providerThinkingLevel") | not) or .providerThinkingLevel == .thinkingLevel)
+          | [.content[] | select(.type == "text") | .text] | join("")' 2>/dev/null)"; then
     :
   else
     return 1

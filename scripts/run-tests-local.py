@@ -1693,9 +1693,18 @@ def _spawn(data: Dict[str, Any], path: Path, fd: int, processes: List[subprocess
     # still strike here, but the already-persisted sentinel/root/token owns the
     # in-flight child even before its process group is appended.
     output_info = os.fstat(output.fileno())
-    data["output_ids"].append({"path": str(Path(output.name).resolve()),
-                               "dev": output_info.st_dev, "ino": output_info.st_ino})
-    save_record(path, data)  # Pin inherited stdio BEFORE Popen, even on SIGKILL.
+    output_id = {"path": str(Path(output.name).resolve()),
+                 "dev": output_info.st_dev, "ino": output_info.st_ino}
+    # Probes reopen planner.out. Its pin is cumulative, but a replacement
+    # inode needs a fresh durable pin. Each process group still gets its own.
+    if output_id not in data["output_ids"]:
+        data["output_ids"].append(output_id)
+        try:
+            save_record(path, data)  # Pin inherited stdio BEFORE Popen, even on SIGKILL.
+        except BaseException:
+            # safe_inputs can recover from a probe I/O error and run the planner.
+            data["output_ids"].pop()
+            raise
     ready_read, ready_write = os.pipe()
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
     # A one-byte admission handshake prevents a very short planner/shard from
@@ -2009,12 +2018,12 @@ def main(argv: Sequence[str]) -> int:
             with planner_output.open("wb") as stream:
                 process = _spawn(data, record_path, sentinel_fd, processes, command, cwd, probe_env, stream)
                 end = time.monotonic() + 15
-                while observe_exit(process) is None:
+                while (probe_status := observe_exit(process)) is None:
                     if time.monotonic() >= end:
                         return "unavailable: probe timeout"
                     time.sleep(0.01)
-            if observe_exit(process):
-                return "unavailable: probe exit {}".format(observe_exit(process))
+            if probe_status:
+                return "unavailable: probe exit {}".format(probe_status)
             lines = planner_output.read_text(encoding="utf-8", errors="replace").strip().splitlines()
             if not lines:
                 return "unavailable: empty probe"
@@ -2057,13 +2066,19 @@ def main(argv: Sequence[str]) -> int:
         shard_prefix, priority = _shard_priority(environment)
         emit({"phase": "shard-priority", "priority": priority}, aggregate)
         pending = list(range(1, SHARD_COUNT + 1))
-        while pending or any(e["process"] is not None and observe_exit(e["process"]) is None for e in shards):
+        while True:
+            running = 0
             for entry in shards:
-                if entry["process"] is not None and observe_exit(entry["process"]) is not None and entry["finished"] is None:
+                if entry["process"] is None or entry["finished"] is not None:
+                    continue
+                if observe_exit(entry["process"]) is None:
+                    running += 1
+                else:
                     entry["finished"] = time.monotonic()
-            running = [e for e in shards if e["process"] is not None and observe_exit(e["process"]) is None]
+            if not pending and not running:
+                break
             # Add shards only as the current load allows under the guard.
-            if pending and len(running) < load_capped_concurrency(SHARD_COUNT, guard=loaded_guard):
+            if pending and running < load_capped_concurrency(SHARD_COUNT, guard=loaded_guard):
                 shard = pending.pop(0)
                 state.check()
                 output_path = run_root / "shard-{}.out".format(shard)

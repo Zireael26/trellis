@@ -91,6 +91,33 @@ fresh baseline**. `validate` rejects drift without one.
 | `stochastic_quality` | Model or judge scores. | Fixed dataset digest, enough reps to beat the MDE. |
 | `observational` | Production signals you cannot A/B. | Record `condition`; never claim causality. |
 
+## Before optimizing agent behavior
+
+Use the existing protocol and receipts. Reserve independent scenarios before
+the first run. Leave the blind set sealed until integration.
+
+- Pin the model, effort, host, version, tool access and grader. Record what
+  the host actually exposed. Treat an unknown invocation as unknown. A
+  proposed action is a simulation, not proof that a tool ran.
+- Include common tasks, hard cases chosen independently of this model,
+  near misses, changed authorizations and cases where doing nothing is right.
+  Score the outcome separately from method. Count explicit requirements,
+  optional choices and unwanted activations separately.
+- Check known-good and deliberately broken outputs before comparing arms.
+  Blind subjective graders to the variant. Regrade identical outputs and
+  inspect disagreements. If plausible grader error changes the decision,
+  improve the evaluation first.
+- Run unchanged controls to estimate variation. Choose repetitions for the
+  smallest effect worth acting on. Report paired differences and uncertainty
+  by host. Cluster repeated turns from one task. If the available budget
+  cannot distinguish the effect from noise, mark the result inconclusive.
+- Account for failures and retries in cost per verified success. Separate
+  missing tools, provider timeouts and environment failures from model
+  mistakes. Keep quota and dollars separate.
+- Around 95% baseline quality, consider reducing cost or wait time at a
+  fixed quality floor. After two or three flat rounds, group the remaining
+  failures by cause and revisit the hypothesis. Existing ceilings apply first.
+
 ## Measure
 
 ```bash

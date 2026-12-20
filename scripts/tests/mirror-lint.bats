@@ -813,6 +813,46 @@ EOF
   [ -z "$output" ]
 }
 
+@test "identity findings preserve literal overlap, per-token counts and content before names" {
+  printf '%s\n' '{"projects":{"work/fixtureproj":{},"work/fixtureproj.v2":{}}}' > "$IDENTITY_SOURCE"
+  mkdir -p "$MIRROR/.git" "$MIRROR/scripts/lib" "$MIRROR/scripts/tests"
+  printf 'fixtureproj.v2\n' | tee "$MIRROR/.git/fixtureproj" "$MIRROR/scripts/lib/mirror-lint.sh" \
+    > "$MIRROR/scripts/tests/mirror-lint.bats"
+  printf 'fixtureprojXv2\n' > "$MIRROR/neutral"
+  printf '\377FIXTUREPROJ.V2\000fixtureproj.v2\n' > "$MIRROR/history"
+  ln -s neutral "$MIRROR/fixtureproj_link"
+
+  run lint_mirror "$MIRROR"
+  [ "$status" -eq 1 ]
+  local reason='local fleet project identifier must not publish'
+  [ "$output" = "history: $reason
+fixtureproj_link: $reason
+history: $reason" ] || { echo "$output"; false; }
+}
+
+@test "binary identity boundaries span reads without turning a longer word into a match" {
+  python3 -B -I - "$MIRROR" <<'PY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+block = 256 * 1024
+token = b'FIXTUREPROJ'
+(root / 'split').write_bytes(b'\0' * (block - 4) + token + b'\xff')
+(root / 'prefix').write_bytes(b'\0' * (block - len(token)) + token + b'ection')
+(root / 'suffix').write_bytes(b'a' * block + token)
+PY
+  run lint_mirror "$MIRROR"
+  [ "$status" -eq 1 ]
+  [ "$output" = 'split: local fleet project identifier must not publish' ] || { echo "$output"; false; }
+}
+
+@test "identity scan attributes verified printable bytes to the published native path" {
+  t57_native_fixture 'FIXTUREPROJ_HOME'
+  run lint_mirror "$MIRROR"
+  [ "$status" -eq 1 ]
+  [ "$output" = 'core-rules/native/x86_64-unknown-linux-musl/trellis-hooks: local fleet project identifier must not publish' ] || { echo "$output"; false; }
+}
+
 # A registry row written by the real `local-registry.sh` writer, in the exact
 # `jq -S` two-space shape the public-identity parser reads by indentation. The
 # `legacy` note carries literal braces inside a JSON string on purpose: that is

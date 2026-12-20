@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Render the SessionStart roster digest from herdr-foreman/roles.json.
 
-The digest carries the Claude routing rule and its caps; the pi role heads were
+The fallback digest carries Claude routing and caps. With a safe roster pointer
+only the caps and scratch rule are printed. The pi role heads were
 dropped (owner ruling 2026-12-07); roles.json and its live resolver own them.
 
 The digest is a generated block inside core-rules/hooks/lib/session-context-core.sh,
@@ -69,7 +70,12 @@ def render_block(cfg):
     return (
         BEGIN
         + "_se_roster_digest() {\n"
-        + f"  printf -- '--- Roster (Trellis %s, roster {as_of}) ---\\n' \"$1\"\n"
+        + "  if [ \"$2\" = compact ]; then\n"
+        + "    printf -- '--- Roster (Trellis %s) ---\\n' \"$1\"\n"
+        + "    printf '%s\\n' '" + lines[1] + "' '" + SCRATCH_RULE + "'\n"
+        + "    return\n"
+        + "  fi\n"
+        + f"  printf -- '--- Roster (Trellis %s, Claude fallback {as_of}) ---\\n' \"$1\"\n"
         + "  cat <<'ROSTER'\n"
         + body + "\n"
         + "ROSTER\n"
@@ -79,7 +85,7 @@ def render_block(cfg):
 
 
 def digest_bytes(as_of, lines, version="0.0.0"):
-    header = f"--- Roster (Trellis {version}, roster {as_of}) ---\n"
+    header = f"--- Roster (Trellis {version}, Claude fallback {as_of}) ---\n"
     return len((header + "\n".join(lines) + "\n").encode())
 
 

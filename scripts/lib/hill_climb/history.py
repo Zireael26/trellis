@@ -46,7 +46,10 @@ def entries(campaigns, cards):
             yield f"{label} open iteration {r['iteration']} {r['intervention_key']} -> record iteration_result"
         if r["type"] == "holdout_reserved" and not t.holdout:
             yield f"{label} open holdout -> record holdout_result"
-        if r.get("verdict") == "inconclusive" or r.get("guardrails_passed") is False:
+        if r["type"] == "iteration_result" and (r.get("verdict") == "inconclusive" or r.get("guardrails_passed") is False):
+            if not any(later.get("verdict") == "keep" and later["seq"] > r["seq"] for later in t.results):
+                yield f"{label} unresolved failure {r['event_id']}"
+        elif r["type"] != "iteration_result" and r.get("guardrails_passed") is False:
             yield f"{label} unresolved failure {r['event_id']}"
         if r["type"] == "holdout_result" and t.holdout["invalidated"]:
             yield f"{label} invalidated holdout"
@@ -98,10 +101,25 @@ def digest(campaigns, cards, limit, as_json):
     return data
 
 
-def summary(outcome):
+def summary(outcome, plan=None):
     lines = ["# " + outcome["campaign_id"], "", "Closed " + outcome["closed_at"]]
+    executed = set()
     for row in outcome["climbs"]:
+        executed.add(row["climb_id"])
         lines.extend(["", f"## {row['climb_id']} {row['surface_id']}", ""])
         lines.extend(f"- {k} = {s.canonical(v)}" for k, v in sorted(row.items())
                      if k not in ("surface_id", "climb_id"))
+    if plan and plan.get("surfaces"):
+        unrun = [surf for surf in plan["surfaces"] if surf["climb_id"] not in executed]
+        deferred_sat = [surf for surf in unrun if surf.get("bucket") in ("deferred", "saturated")]
+        other_unrun = [surf for surf in unrun if surf.get("bucket") not in ("deferred", "saturated")]
+        for heading, group in (("## Deferred and saturated surfaces", deferred_sat),
+                               ("## Unexecuted surfaces", other_unrun)):
+            if group:
+                lines.extend(["", heading])
+                for surf in group:
+                    lines.extend(["", f"### {surf['climb_id']} {surf['surface_id']}", ""])
+                    lines.append(f"- bucket = {s.canonical(surf.get('bucket'))}")
+                    lines.append(f"- baseline = {s.canonical((surf.get('targets') or {}).get('baseline'))}")
+                    lines.append(f"- reopen_if = {s.canonical(surf.get('reopen_if'))}")
     return "\n".join(lines) + "\n"

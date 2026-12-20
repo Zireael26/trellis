@@ -191,6 +191,10 @@ assert_output_has() {
 }
 
 copy_user_release_runtime() {
+  fixture_clone "$BATS_FILE_TMPDIR/user-release-runtime/scripts" "$1/scripts"
+}
+
+build_user_release_runtime() {
   local repo="$1"
   mkdir -p "$repo/scripts"
   cp "$REPO_ROOT/scripts/trellis" "$repo/scripts/trellis"
@@ -336,20 +340,18 @@ make_full_user_release() {
   release_fixture_install "$HOME" "$TRELLIS_HOME" "$version" "$repo"
 }
 
-setup() {
-  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/trellis-user-surface.XXXXXX")"
-  SANDBOX="$(canonical_dir "$SANDBOX")"
+fixture_environment() {
   export HOME="$SANDBOX/operator home with spaces"
   export TRELLIS_HOME="$SANDBOX/machine home with spaces"
-  mkdir -p "$HOME" "$TRELLIS_HOME"
-  HOME="$(canonical_dir "$HOME")"
-  TRELLIS_HOME="$(canonical_dir "$TRELLIS_HOME")"
-  export HOME TRELLIS_HOME
+  export USER_CLI="$HOME/.local/bin/trellis" USER_RELEASE=1.0.0
+}
 
+setup_file() (
+  SANDBOX="$(canonical_dir "$BATS_FILE_TMPDIR")/proto"
+  fixture_environment
+  mkdir -p "$HOME" "$TRELLIS_HOME"
+  build_user_release_runtime "$BATS_FILE_TMPDIR/user-release-runtime"
   release_fixture_bootstrap "$HOME" "$TRELLIS_HOME" "$SANDBOX"
-  USER_CLI="$RELEASE_FIXTURE_LAUNCHER"
-  USER_RELEASE=1.0.0
-  export USER_CLI USER_RELEASE
   make_user_release "$USER_RELEASE" false
   jq --arg release "$USER_RELEASE" '.active_cli_release = $release' \
     "$TRELLIS_HOME/config.json" > "$TRELLIS_HOME/config.json.tmp"
@@ -379,12 +381,37 @@ setup() {
 }
 JSON
   chmod 640 "$HOME/.claude/settings.json"
+  # The remote changes on relocation and the stamps bind the original inodes.
+  fixture_clone_remove_partial "$TRELLIS_HOME/releases/.exec"
+  rm -rf "$TRELLIS_HOME/state/release-stamps" "$TRELLIS_HOME/state/exec-stamps"
+)
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  fixture_clone_remove_partial "$BATS_FILE_TMPDIR/proto"
+}
+
+setup() {
+  SANDBOX=""
+  local base bootstrap config
+  base="$(canonical_dir "$BATS_TEST_TMPDIR")" || return 1
+  SANDBOX="$base/machine"
+  fixture_clone "$BATS_FILE_TMPDIR/proto" "$SANDBOX" || return 1
+  fixture_environment
+  bootstrap="$SANDBOX/bootstrap release source"
+  config="$TRELLIS_HOME/config.json"
+  jq --arg source "$bootstrap" --arg root "$SANDBOX" \
+    '.source_root = $source | .fleets.personal.discovery_roots = [$root]' "$config" > "$config.next"
+  mv "$config.next" "$config"
+  chmod 600 "$config"
+  release_fixture_rewrite_release_remote "$TRELLIS_HOME/releases/0.0.0" "$bootstrap"
+  RELEASE_FIXTURE_LAUNCHER="$HOME/.local/bin/trellis"
+  release_fixture_rewrite_release_remote "$TRELLIS_HOME/releases/$USER_RELEASE" "$SANDBOX/release source $USER_RELEASE"
 }
 
 teardown() {
   if [ -n "${SANDBOX:-}" ] && [ -d "$SANDBOX" ]; then
-    chmod -R u+w "$SANDBOX" 2>/dev/null || true
-    rm -rf "$SANDBOX"
+    fixture_clone_remove_partial "$SANDBOX"
   fi
 }
 

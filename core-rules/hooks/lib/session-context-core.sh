@@ -767,7 +767,12 @@ _se_release_version() {
 
 # BEGIN GENERATED roster digest (scripts/roster-digest.py --write; do not edit)
 _se_roster_digest() {
-  printf -- '--- Roster (Trellis %s, roster 2026-12-07) ---\n' "$1"
+  if [ "$2" = compact ]; then
+    printf -- '--- Roster (Trellis %s) ---\n' "$1"
+    printf '%s\n' 'Caps: fable/opus never above high; never sonnet xhigh/sonnet max for cost.' 'Scratch: scratchpad or ~/scratch/<project>/<YYYYMMDD>-<topic>/, never a new ~/ dir.'
+    return
+  fi
+  printf -- '--- Roster (Trellis %s, Claude fallback 2026-12-07) ---\n' "$1"
   cat <<'ROSTER'
 Claude: orchestration opus high; judgement fanout opus medium; mechanical haiku xhigh (<=100K ctx), max if quality dips; latency sonnet high.
 Caps: fable/opus never above high; never sonnet xhigh/sonnet max for cost.
@@ -841,10 +846,10 @@ $label: $path"
 
 trellis_session_context() (
   local PROJECT_DIR="$1" scripts_lib="$2" task_lib="$3" receipt_lib="$4" hookspath_lib="$5"
-  local REPO_ROOT CTX CTX_TAIL TASK_CTX BRANCH DIRTY COMMITS
+  local REPO_ROOT CTX CTX_TAIL TASK_CTX BRANCH DIRTY REVISION HISTORY LATEST
   local LOG_CONTENT DIGEST_CONTENT RECENT UNRESOLVED _se_worktree_warn _se_wt_msg
   local _se_hookspath_line _se_attach_status_line FULL_CTX FULL_CTX_BYTES
-  local TRIM_MARKER RESERVED_CTX RESERVED_BYTES MARKER_BYTES NONCRITICAL_BUDGET NONCRITICAL_CTX ROSTER_CTX
+  local TRIM_MARKER RESERVED_CTX RESERVED_BYTES NONCRITICAL_BUDGET NONCRITICAL_CTX ROSTER_CTX
   export GIT_OPTIONAL_LOCKS=0
   unset CDPATH
 
@@ -876,33 +881,25 @@ trellis_session_context() (
   CTX=""
 
   # --- Git section ---
-  # Branch / commits / dirty count reflect the active checkout (worktree HEAD
-  # when in a worktree, main HEAD otherwise) — the user's working context.
+  # Branch and revision identify the checkout. Fetch commit history on demand.
   if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
     DIRTY=$(git status --porcelain 2>/dev/null | awk 'END{print NR}')
-    COMMITS=$(git log --oneline -n 5 2>/dev/null || true)
-
-    CTX="${CTX}Branch: ${BRANCH}    Dirty files: ${DIRTY}
-
-Last 5 commits:
-${COMMITS}
+    REVISION=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+    CTX="Branch: ${BRANCH}    HEAD: ${REVISION}    Dirty files: ${DIRTY}
 
 "
   fi
 
-  # --- context-log.md (from a previous session) ---
-  # Read 1200 bytes: 2000-byte cap below leaves ~1600 after the branch section
-  # (~400). Worst-case gotchas (10 lines × ~80 chars) can claim up to ~800, but
-  # in practice the anchored gotchas regex (audit §2.1) keeps that section
-  # small enough that 1200 of log content fits without crowding gotchas out.
+  # History is optional. It must not crowd out task and decision evidence.
+  HISTORY=""
   # Paired with post-compact-context.sh's 8000 — see comment there for asymmetry.
   # Per-branch log for this checkout (spec 087 W10), falling back to the
   # legacy root context-log.md once and only on the main checkout.
   _se_ctx_log=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
   if [ -f "$_se_ctx_log" ]; then
     LOG_CONTENT=$(_se_utf8_head "$(head -c 1200 "$_se_ctx_log")" 1200)
-    CTX="${CTX}--- context-log.md (previous session) ---
+    HISTORY="${HISTORY}--- context-log.md (previous session) ---
 ${LOG_CONTENT}
 
 "
@@ -913,7 +910,7 @@ ${LOG_CONTENT}
   # Limit it to 400 bytes so it cannot crowd out the other context.
   if [ -f "${REPO_ROOT}/.claude/audit-digest.md" ]; then
     DIGEST_CONTENT=$(_se_utf8_head "$(head -c 400 "${REPO_ROOT}/.claude/audit-digest.md")" 400)
-    CTX="${CTX}--- audit digest (unresolved findings) ---
+    HISTORY="${HISTORY}--- audit digest (unresolved findings) ---
 ${DIGEST_CONTENT}
 
 "
@@ -926,22 +923,33 @@ $(_se_task_context_block "$PROJECT_DIR" "$task_lib")
 
   local version
   version="$(_se_release_version "$scripts_lib")"
-  ROSTER_CTX="$(_se_roster_digest "$version")"
+  ROSTER_CTX="$(_se_roster_digest "$version" compact)"
+  local short_digest="$ROSTER_CTX"
   _se_add_roster_pointer "$scripts_lib" "$version"
+  if [ "$ROSTER_CTX" = "$short_digest" ]; then
+    ROSTER_CTX="$(_se_roster_digest "$version" fallback)"
+  fi
   ROSTER_CTX="$ROSTER_CTX
 
 "
 
+  # Show the newest decision before historical material. Never cut a
+  # decision in half (a qualifier at the end can reverse its meaning).
+  LATEST=""
   CTX_TAIL=""
-
-  # --- Recent decisions (always: owner-side decisions are session context) ---
-  if [ -f "$REPO_ROOT/decisions-log.md" ]; then
+  if [ -f "$REPO_ROOT/decisions-log.md" ] && [ ! -L "$REPO_ROOT/decisions-log.md" ]; then
     RECENT=$(grep -E '^- 20[0-9]{2}-' "$REPO_ROOT/decisions-log.md" 2>/dev/null | tail -10)
     if [ -n "$RECENT" ]; then
-      CTX_TAIL="${CTX_TAIL}--- Recent decisions ---
-${RECENT}
+      LATEST="--- Recent decisions ---
+${RECENT##*$'\n'}
 
 "
+      if [[ "$RECENT" == *$'\n'* ]]; then
+        CTX_TAIL="--- Earlier decisions ---
+${RECENT%$'\n'*}
+
+"
+      fi
     fi
   fi
 
@@ -960,11 +968,11 @@ ${UNRESOLVED}
     fi
   fi
 
-  CTX_TAIL="${CTX_TAIL}$(_se_lane_availability_line)
+  HISTORY="${HISTORY}$(_se_lane_availability_line)
 
 "
 
-  CTX_TAIL="${CTX_TAIL}$(_se_verification_receipts_block "$receipt_lib" 2>/dev/null)
+  HISTORY="${HISTORY}$(_se_verification_receipts_block "$receipt_lib" 2>/dev/null)
 
 "
 
@@ -1001,27 +1009,27 @@ ${CTX}"
     fi
   fi
 
-  FULL_CTX="${CTX}${TASK_CTX}${CTX_TAIL}"
-  # Hard cap at 2000 UTF-8 BYTES per spec. The task advisory is the only task
-  # evidence in this envelope, so it is
-  # RESERVED: the surrounding context is trimmed around it, never the other way
-  # round, and the cut lands on a UTF-8 character boundary. Normal output retains
-  # the established section order. The roster digest is not part of the cap; it
-  # follows the capped context (see _se_roster_digest).
-  FULL_CTX_BYTES=$(printf '%s' "$FULL_CTX" | /usr/bin/env LC_ALL=C wc -c | tr -d '[:space:]')
+  # Reserve the complete task evidence. Warnings precede the branch summary.
+  # On overflow retain the most recent complete decision or an explicit
+  # pointer, and drop the older decision block as a unit.
+  FULL_CTX="${CTX}${TASK_CTX}${LATEST}${HISTORY}${CTX_TAIL}"
+  FULL_CTX_BYTES=$(printf '%s' "$FULL_CTX" | LC_ALL=C wc -c)
   if [ "$FULL_CTX_BYTES" -gt 2000 ]; then
     TRIM_MARKER="
 ...[trimmed]
 
 "
-    RESERVED_CTX="${TASK_CTX}"
-    RESERVED_BYTES=$(printf '%s' "$RESERVED_CTX" | /usr/bin/env LC_ALL=C wc -c | tr -d '[:space:]')
-    MARKER_BYTES=$(printf '%s' "$TRIM_MARKER" | /usr/bin/env LC_ALL=C wc -c | tr -d '[:space:]')
-    NONCRITICAL_BUDGET=$((2000 - RESERVED_BYTES - MARKER_BYTES))
-    [ "$NONCRITICAL_BUDGET" -ge 0 ] || NONCRITICAL_BUDGET=0
-    NONCRITICAL_CTX="${CTX}${CTX_TAIL}"
+    RESERVED_CTX="${TASK_CTX}${TRIM_MARKER}"
+    RESERVED_BYTES=$(printf '%s' "$RESERVED_CTX" | LC_ALL=C wc -c)
+    NONCRITICAL_BUDGET=$((2000 - RESERVED_BYTES))
+    if [ "$(printf '%s' "${CTX}${LATEST}" | LC_ALL=C wc -c)" -gt "$NONCRITICAL_BUDGET" ] && [ -n "$LATEST" ]; then
+      LATEST="Recent decision too long. Read decisions-log.md before acting.
+
+"
+    fi
+    NONCRITICAL_CTX="${CTX}${LATEST}${HISTORY}"
     CTX="$(_se_utf8_head "$NONCRITICAL_CTX" "$NONCRITICAL_BUDGET")"
-    CTX="${CTX}${TRIM_MARKER}${RESERVED_CTX}"
+    CTX="${CTX}${TRIM_MARKER}${TASK_CTX}"
   else
     CTX="$FULL_CTX"
   fi

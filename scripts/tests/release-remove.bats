@@ -11,47 +11,82 @@ RELEASE_STORE_LIB="$REPO_ROOT/scripts/lib/release-store.sh"
 HASH=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 load helpers/release-fixture
 
-setup_file() {
-  local proto
-  proto="$(CDPATH='' cd "$BATS_FILE_TMPDIR" && pwd -P)/proto"
-  mkdir -p "$proto"
-  release_fixture_bootstrap "$proto/user" "$proto/trellis" "$proto"
-}
+# Reuse the journal helper's atomic two-slot lease. Absolute paths in the
+# machine stay valid because each snapshot returns to its original location.
+load helpers/detach-journal
 
-teardown_file() {
-  find "$BATS_FILE_TMPDIR" -depth -type d -exec chmod u+w {} \; 2>/dev/null || true
-}
-
-setup() {
-  local proto config
-  proto="$(CDPATH='' cd "$BATS_FILE_TMPDIR" && pwd -P)/proto"
-  SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/relrm.XXXXXX")"
-  SANDBOX="$(CDPATH='' cd "$SANDBOX" && pwd -P)"
-  for name in user trellis 'bootstrap release source'; do
-    fixture_clone "$proto/$name" "$SANDBOX/$name"
-  done
+relrm_environment() {
   USER_HOME="$SANDBOX/user"
   TRELLIS_HOME="$SANDBOX/trellis"
   RELEASES="$TRELLIS_HOME/releases"
   LAUNCHER="$USER_HOME/.local/bin/trellis"
-  chmod 700 "$USER_HOME" "$TRELLIS_HOME"
-  config="$TRELLIS_HOME/config.json"
-  jq --arg source "$SANDBOX/bootstrap release source" --arg root "$SANDBOX" \
-    '.source_root = $source | .fleets.personal.discovery_roots = [$root]' "$config" > "$config.next"
-  mv "$config.next" "$config"
-  chmod 600 "$config"
-  release_fixture_rewrite_release_remote "$RELEASES/0.0.0" "$SANDBOX/bootstrap release source"
-  # The launcher makes its private stores (state, scratch, .exec) on first use.
+}
+
+relrm_build() {
+  release_fixture_bootstrap "$USER_HOME" "$TRELLIS_HOME" "$SANDBOX"
+  # Materialize launcher state before adding the synthetic snapshot and stamps.
   trellis release list >/dev/null
   umask 077
   fake_release 1.0.0
-  LIVE_PID=""
+}
+
+setup_file() {
+  local base root slot pid pids="" failed=0
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  for slot in 1 2; do
+    root="$base/relrm-slot-$slot"
+    (
+      set -e
+      SANDBOX="$root/sandbox"
+      mkdir -p "$SANDBOX"
+      relrm_environment
+      relrm_build
+      fixture_clone "$SANDBOX" "$root/pristine"
+      fixture_clone_remove_partial "$SANDBOX"
+    ) > "$root.log" 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || failed=1
+  done
+  if [ "$failed" != 0 ]; then
+    cat "$base"/relrm-slot-*.log >&2
+    return 1
+  fi
+}
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  find "$BATS_FILE_TMPDIR" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
+}
+
+setup() {
+  SANDBOX="" DETACH_JOURNAL_SLOT="" DETACH_JOURNAL_SLOT_OWNER="" LIVE_PID=""
+  local base root
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  DETACH_JOURNAL_SLOTS=2
+  detach_journal_slot_lease "$base" || return 1
+  root="$base/relrm-slot-$DETACH_JOURNAL_SLOT"
+  SANDBOX="$root/sandbox"
+  fixture_clone "$root/pristine" "$SANDBOX" || return 1
+  relrm_environment
+  umask 077
 }
 
 teardown() {
+  local base holder status=0
+  [ -n "${SANDBOX:-}" ] && [ -n "${DETACH_JOURNAL_SLOT:-}" ] || return 0
+  [ "${DETACH_JOURNAL_SLOT_OWNER:-}" = "$$" ] || return 1
+  base="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")" || return 1
+  [ "$SANDBOX" = "$base/relrm-slot-$DETACH_JOURNAL_SLOT/sandbox" ] || return 1
+  IFS= read -r holder < "$base/slot-$DETACH_JOURNAL_SLOT.lease/holder" || return 1
+  [ "$holder" = "$$" ] || return 1
   [ -z "${LIVE_PID:-}" ] || kill "$LIVE_PID" 2>/dev/null || true
-  find "$SANDBOX" -depth -type d -exec chmod u+w {} \; 2>/dev/null || true
-  rm -rf "${SANDBOX:?}"
+  find "$SANDBOX" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm -rf "$SANDBOX" || status=1
+  detach_journal_release || status=1
+  SANDBOX=""
+  return "$status"
 }
 
 trellis() {
@@ -1359,7 +1394,7 @@ zombie_fixture() {
   printf 'keep\n' > "$outside/payload/file"
   fake_release 1.0.2
   chmod u+w "$RELEASES"
-  find "$RELEASES/1.0.2" -depth -type d -exec chmod u+w {} \;
+  find "$RELEASES/1.0.2" -depth -type d -exec chmod u+w {} +
   rm -rf "$RELEASES/1.0.2"
   ln -s "$outside" "$RELEASES/1.0.2"
   run trellis release remove 1.0.2 --apply
@@ -1367,7 +1402,7 @@ zombie_fixture() {
   [[ "$output" == *"refusing to remove 1.0.2: release is a symlink or not a directory: $RELEASES/1.0.2"* ]] || { echo "$output"; false; }
   [ -L "$RELEASES/1.0.2" ] && [ -f "$outside/payload/file" ]
 
-  find "$RELEASES/.exec/1.0.0-$HASH" -depth -type d -exec chmod u+w {} \;
+  find "$RELEASES/.exec/1.0.0-$HASH" -depth -type d -exec chmod u+w {} +
   rm -rf "$RELEASES/.exec/1.0.0-$HASH"
   ln -s "$outside" "$RELEASES/.exec/1.0.0-$HASH"
   run trellis release remove 1.0.0 --apply

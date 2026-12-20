@@ -110,6 +110,10 @@ roster_bytes() { roster_section | LC_ALL=C wc -c | tr -d '[:space:]'; }
 event_name() { printf '%s' "$output" | jq -r '.hookSpecificOutput.hookEventName'; }
 
 big_git_history() {
+  # The hook now loads a revision instead of commit subjects. Force real
+  # pressure with an audit digest so the exact budget is still exercised.
+  mkdir -p "$PROJECT_DIR/.claude"
+  printf '%0400d' 0 > "$PROJECT_DIR/.claude/audit-digest.md"
   local subject
   subject=$(printf '%*s' 220 '' | tr ' ' x)
   for n in 1 2 3 4 5; do

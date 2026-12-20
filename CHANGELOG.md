@@ -6,6 +6,34 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-20
+
+1.10.0 combines lean startup and Helium model routing with the Campaign 1 dogfood hill-climb (3.3×–4.9× faster fleet adoption, 14× faster mirror pre-seal, and 43.8% lower pre-push CPU work), 5-harness interactive `hc run` PreToolUse enforcement across Claude, Codex, Pi, and sealed native companions, Stop-hook concurrent-writer hardening, and `trellis hill-climb` dogfood fixes. Projects on 1.8.0, 1.8.1, or 1.9.0 hand off to 1.10.0 automatically without session restarts.
+
+### Added
+
+- **Interactive `hc run` 5-harness enforcement (`core-rules/AGENTS.md`, `core-rules/references/herdr-foreman.md`, `core-rules/references/delegation.md`, `core-rules/hooks/rules/destructive.json`, sealed macOS & Linux `trellis-hooks`).** Documents canonical expanded-flag interactive `hc run` launch specs across all 5 harnesses (`pi`, `codex`, `claude`, `opencode`, `agy`; separating permission policy from the interactive requirement and noting zsh aliases `ax`/`cx` do not expand in `hc run -- argv`) and adds `hc-run-noninteractive-agent` PreToolUse deny guard across Claude, Codex, Pi, and native Rust companions covering `pi -p/--print/--mode json|rpc`, `codex exec/e/review`, `claude -p/--print`, `opencode run/serve/web`, and `agy -p/--print/--prompt/--hub` (exempting interactive `hc run` launches and direct one-shot hook/eval helpers outside `hc run`).
+
+### Changed
+
+- Session startup now shows the current revision, preserves a recent decision or recovery pointer ahead of old history, and uses a compact roster when its source is available. The task summary keeps its reserved space.
+- Shorter reporting guidance leaves tool selection to the host. Owner approval, protected actions, independent review and verification requirements remain in force.
+- Routing prefers Neon for ordinary code and Astra 6.3 for hard debugging. Helium succeeds Hydrogen for supported assignments. Each host needs separate confirmation. Pi completion checks can bind an observed response to the dispatched unit, policy, model and effort.
+- Hill climbing now documents how to calibrate judgments, detect misleading improvements and measure time and cost at a fixed quality floor.
+
+### Fixed
+
+- Simultaneous first Stop writers can share a newly created private directory after ownership and type checks. A missing worktree attachment still refuses verification.
+- `trellis hill-climb` (`scripts/lib/hill_climb/{validation,history,cli}.py`): accept `1e-9` float-rounding tolerance when reconciling `spent` sums at `close`, omit superseded iteration failures from `digest` once a later `keep` lands, and include planned `deferred`/`saturated` surfaces with `reopen_if` triggers in rendered `SUMMARY.md`.
+
+### Performance
+
+- **Campaign 1 dogfood hill-climb (`2026-12-18-trellis-c1`, 433 stages / 7,756 tests pinned, 0 tests dropped, +10 regression tests added):**
+  - **Fleet `release adopt` & single-worktree lifecycle (`HC-1`):** Batched owner/plan projections, native digests (`shasum` `748 -> 0`), bounded checkout/row concurrency with Bash 3.2 `SIGTERM` rollback safety, and single-worktree fork collapse (`1,280 -> 846` forks, `-33.9%`; `doctor` `python3` `-68.5%`), speeding synthetic fleet adoption **`3.3×–4.9×`** (`16.33 s/wt -> 4.60 s/wt` median, `3.39 s/wt` calm).
+  - **Mirror pre-seal (`HC-2`):** Single-pass bytewise identity scanner cuts `check-mirror-preseal.sh` **`14×`** (`248 s -> 17.5 s`, byte-identical across 486 boundary tests).
+  - **Pre-push battery & Cargo affinity (`HC-3`..`HC-6`):** Copy-on-write fixture pools and `bats --jobs 2` across 25 heavy Bats suites plus 2-shard Cargo affinity (`7 -> 2` Cargo shards, **`-62.2%`** peak target disk `2,529 -> 957 MB`) and `7 -> 1` fence Python startups cut total battery CPU work **`-43.8%`** (`~79,900 -> 44,865` stage-seconds) and calm wall time `6,046 -> 4,989 s`.
+  - **Core rules ablation (`HC-7`):** Reduced orphan bytes under `core-rules/references/` from `11,472 -> 0 B` (relocated operator guide to `docs/shared-resources.md`).
+
 ## [1.9.0] - 2026-12-17
 
 1.9.0 adds native hill-climbing experimentation and institutional memory to Trellis (`trellis hill-climb`, portable `hill-climb` skill, opt-in `process-gate` validator, and `hillclimb-wave` `orchestrate` recipe), adding 0 bytes to `core-rules/AGENTS.md`. Projects on 1.8.0 or 1.8.1 hand off to 1.9.0 automatically without session restarts.

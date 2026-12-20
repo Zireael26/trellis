@@ -34,6 +34,7 @@ SECRET = re.compile(r"(?i)(?:^(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|wrk_)
 EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 REPLY_RESET = re.compile(r"(?i)\b(resets?\s+in\s+(?:[0-9]{1,6}\s*[dhms]\b\s*){1,4})")
 QUOTA_KEYS = {
+    "openai-codex": "codex",
     "google-ai-ultra": "google-ai-ultra",
     "anthropic": "claude", "claude": "claude", "github-copilot": "copilot",
     "opencode": "opencode",
@@ -493,6 +494,10 @@ def discover_inventory(kb, adapters, retired_route):
                    "seats": seats, "env_only": provider in env_only,
                    "confirmed": auth_ok and flags_ok, "auth_probe": auth_probe, "verified_flags": flags_ok,
                    "opportunistic": harness == "opencode" and provider == "opencode" and native.endswith("-free")}
+            # A Pi listing can succeed with an expired login. Keep these lanes
+            # pending until a successful provider reply verifies the account.
+            if harness == "pi" and provider in {"google-ai-ultra", "openai-codex"}:
+                row["confirmed"] = False
             listings.append(row)
             for seat in seats:
                 if kb["seats"][seat].get("verdict_only") and harness not in {"claude-code", "cursor"}:
@@ -563,7 +568,8 @@ def discovery_proposal(current, proposals, auth, fleet, retired_route, known_sea
             route["credential_ref"] = f"pi-auth:{provider}"
         matches = [old for old in doc["routes"].get(seat, []) if route_key(old) == route_key(route)]
         if matches:
-            # Environment dependence is an observation, not a billing or plan assertion.
+            # Keep the operator's confirmation and billing choice on this
+            # exact seat, harness, provider, pool and native model only.
             if row["harness"] == "pi" and row["confirmed"]:
                 matches[0]["env_only"] = row["env_only"]
         else:
@@ -601,6 +607,39 @@ def discovery_proposal(current, proposals, auth, fleet, retired_route, known_sea
     return doc
 
 
+def confirm_pi(args, state):
+    """Register only a fresh, successful no-secret probe; never start inference here."""
+    doc, sha = state.current()
+    rr = state.resolver
+    seat = args.seat
+    facts = portable()[1]["seats"].get(seat)
+    routes = [r for r in doc["routes"].get(seat, []) if r["harness"] == "pi"
+              and r.get("provider") in rr.PI_SUBSCRIPTIONS]
+    if not facts or len(routes) != 1:
+        raise Refusal("expected one discovered Pi subscription route for this seat")
+    route = routes[0]
+    provider, native = route["provider"], route.get("native_model", facts["model"])
+    if native != facts["model"] or rr.retired_route_reason("pi", provider, native):
+        raise Refusal("unsupported Pi route")
+    model = f"{provider}/{native}:{facts['effort']}"
+    now = rr.utc_time()
+    try:
+        info = os.lstat(args.events)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Refusal("expected a private event file")
+        result = rr.verify_pi_stream(
+            {"model": model, "provider": provider, "unit_key": "confirm-" + seat},
+            args.events, now - dt.timedelta(minutes=10), now, 600, probe=True)
+    except (OSError, TypeError, ValueError, OverflowError, RecursionError, rr.CLIError):
+        raise Refusal("need private evidence of a fresh successful Pi reply for this exact seat") from None
+    route["confirmed"] = True
+    route["pi_confirmation"] = {"machine": doc["machine"]["label"], "seat": seat,
+                                "route": model, "verified_at": utcstamp(),
+                                "sha256": result["evidence_sha256"]}
+    state.replace(doc, sha, backup=True)
+    print(f"Confirmed {seat} on this machine. Quota checks still apply.")
+
+
 def discover(args, state):
     _, kb, adapters = portable()
     fleet = state.resolver.active_fleet(args.fleet)
@@ -608,6 +647,15 @@ def discover(args, state):
     retired_route = state.resolver.retired_route_reason
     proposals, listings, health, auth = discover_inventory(kb, adapters, retired_route)
     doc = discovery_proposal(current, proposals, auth, fleet, retired_route, set(kb["seats"]))
+    # Old discovery versions set confirmed on listing alone. Only the
+    # exact host/seat proof may survive a refresh as confirmed.
+    for seat, routes in doc["routes"].items():
+        facts = kb["seats"].get(seat, {})
+        for route in routes:
+            if route["harness"] == "pi" and route.get("provider") in state.resolver.PI_SUBSCRIPTIONS:
+                route["confirmed"] = state.resolver.pi_confirmed(
+                    route, doc["machine"]["label"], seat,
+                    route.get("native_model", facts.get("model")), facts.get("effort"))
     state.prepare_state()
     # These rows are the parsed inventory. No raw output or secret-bearing argv.
     for row in listings:
@@ -637,7 +685,7 @@ def discover(args, state):
     print(f"Discovery recorded; {len(report['unclassified'])} unclassified model(s).")
     if args.write:
         state.replace(doc, sha, backup=True)
-        print("Roster written. Review unconfirmed routes and their quota before use.")
+        print("Roster written. Keep new Pi subscription routes unconfirmed until a model and effort check succeeds. See AGENT_PI_SETUP.md.")
     else:
         print("Dry run: roster unchanged.")
 
@@ -718,7 +766,9 @@ def migrate(args, state):
             omitted += 1
             continue
         route = {"harness": harness, "provider": provider, "native_model": native,
-                 "confirmed": facts.get("confirmed", True), "env_only": facts.get("env_only", False),
+                 "confirmed": (facts.get("confirmed", True) and not
+                               (harness == "pi" and provider in state.resolver.PI_SUBSCRIPTIONS)),
+                 "env_only": facts.get("env_only", False),
                  "quota": facts.get("quota", quota_for(harness, provider, facts.get("metered")))}
         for field in ("metered", "live_probe", "auth_probe", "opportunistic", "credential_ref", "fleets", "verified_flags"):
             if field in facts:
@@ -1063,6 +1113,9 @@ def parser():
     discover_cmd = commands.add_parser("discover", help="inventory installed harnesses without inference")
     discover_cmd.add_argument("--fleet")
     discover_cmd.add_argument("--write", action="store_true", help="write proposals to the private roster")
+    confirm_cmd = commands.add_parser("confirm-pi", help="verify a private Pi subscription probe")
+    confirm_cmd.add_argument("seat")
+    confirm_cmd.add_argument("--events", required=True)
     show_cmd = commands.add_parser("show", help="show effective routes, topology and pool health")
     show_cmd.add_argument("--json", action="store_true")
     show_cmd.add_argument("--fleet")
@@ -1095,7 +1148,7 @@ def parser():
 
 def main():
     args = parser().parse_args()
-    handlers = {"discover": discover, "show": show, "gaps": gaps, "probe": probe,
+    handlers = {"discover": discover, "confirm-pi": confirm_pi, "show": show, "gaps": gaps, "probe": probe,
                 "latch": manual_latch, "unlatch": manual_latch, "classify": classify, "migrate": migrate}
     try:
         return handlers[args.command](args, State(resolver_module())) or 0

@@ -150,20 +150,31 @@ _attachment_mode_matches() {
   [ "$actual" = "${expected#0}" ]
 }
 
-_attachment_hash() {
+# Hash stdin so filenames (including backslashes) never enter the digest
+# record. Use a native implementation where available. Keep OpenSSL isolated
+# from caller-supplied configuration, modules and dynamic loader settings.
+_attachment_digest() {
   local output digest
-  output=$(shasum -a 256 "$1" 2>/dev/null) || output=$(sha256sum "$1" 2>/dev/null) || return 1
-  case "$output" in \\*) output=${output:1} ;; esac
-  digest=${output%% *}
-  trellis_is_sha256_hex "$digest" || return 1
+  if [ -x /usr/bin/sha256sum ]; then
+    output=$(/usr/bin/sha256sum) || return 1
+    digest=${output%% *}
+  elif [ -x /usr/bin/openssl ]; then
+    output=$(/usr/bin/env -i /usr/bin/openssl dgst -sha256) || return 1
+    digest=${output##* }
+  else
+    output=$(shasum -a 256) || return 1
+    digest=${output%% *}
+  fi
+  [ "${#digest}" -eq 64 ] && trellis_is_sha256_hex "$digest" || return 1
   printf '%s\n' "$digest"
 }
 
+_attachment_hash() {
+  _attachment_digest < "$1"
+}
+
 _attachment_hash_text() {
-  local output
-  output=$(printf '%s' "$1" | shasum -a 256 2>/dev/null) ||
-    output=$(printf '%s' "$1" | sha256sum 2>/dev/null) || return 1
-  printf '%s\n' "${output%% *}"
+  printf '%s' "$1" | _attachment_digest
 }
 
 _attachment_fs_identity() {
@@ -205,6 +216,15 @@ _attachment_fd_fs_identity() {
 
 _attachment_capture_current_pid() {
   local directory=$1 pid_file
+  # Bash 4+ exposes BASHPID dynamically (even inside subshells), avoiding a
+  # mktemp + /bin/sh + rm round-trip on every lock acquire.
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && [ -n "${BASHPID:-}" ]; then
+    _ATTACHMENT_PROCESS_PID=$BASHPID
+    case "$_ATTACHMENT_PROCESS_PID" in
+      ''|*[!0-9]*) ;;
+      *) return 0 ;;
+    esac
+  fi
   pid_file=$(mktemp "$directory/.attachment-pid.XXXXXX") || return 1
   /bin/sh -c 'printf "%s\n" "$PPID" > "$1"' attachment-pid "$pid_file" || {
     rm -f "$pid_file"
@@ -223,6 +243,32 @@ _attachment_capture_current_pid() {
 # Delegates to the canonical helper (scripts/lib/trellis-home.sh), which
 # attachment.sh already sources. Same token, same "any nonzero is
 # indeterminate" contract for every caller below.
+_ATTACHMENT_SELF_BIRTH_PID=""
+_ATTACHMENT_SELF_BIRTH_VAL=""
+_ATTACHMENT_CAPTURED_BIRTH=""
+export -n _ATTACHMENT_SELF_BIRTH_PID _ATTACHMENT_SELF_BIRTH_VAL _ATTACHMENT_CAPTURED_BIRTH
+
+# Captures process birth into _ATTACHMENT_CAPTURED_BIRTH in the caller's shell
+# (without a command-substitution subshell, so $BASHPID stays the caller's PID).
+_attachment_capture_self_birth() {
+  local pid="${1:-}" birth
+  _ATTACHMENT_CAPTURED_BIRTH=""
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && [ -n "${BASHPID:-}" ] &&
+     [ "$pid" = "$BASHPID" ] && [ "${_ATTACHMENT_SELF_BIRTH_PID:-}" = "$pid" ] &&
+     [ -n "${_ATTACHMENT_SELF_BIRTH_VAL:-}" ]; then
+    _ATTACHMENT_CAPTURED_BIRTH="$_ATTACHMENT_SELF_BIRTH_VAL"
+    return 0
+  fi
+  birth=$(trellis_process_birth "$pid" 2>/dev/null) || return 1
+  [ -n "$birth" ] || return 1
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && [ -n "${BASHPID:-}" ] && [ "$pid" = "$BASHPID" ]; then
+    _ATTACHMENT_SELF_BIRTH_PID=$pid
+    _ATTACHMENT_SELF_BIRTH_VAL=$birth
+    export -n _ATTACHMENT_SELF_BIRTH_PID _ATTACHMENT_SELF_BIRTH_VAL
+  fi
+  _ATTACHMENT_CAPTURED_BIRTH=$birth
+}
+
 _attachment_process_birth() {
   trellis_process_birth "$1" 2>/dev/null
 }
@@ -1605,6 +1651,262 @@ attachment_contextual_template_render() {
   attachment_contextual_template_select "$@"
 }
 
+# Positive-only batch renderer for native-bearing contextual templates sharing
+# one context and project root: hashes the companion binary and adapter ONCE in
+# one Python process instead of once per template. Returns 10 on any non-native,
+# legacy-fallback, or unexpected template so callers fall back to per-template
+# attachment_contextual_template_render.
+attachment_contextual_template_render_batch() {
+  local context="$1" project_root="$2" direct=false
+  shift 2
+  [ "$#" -ge 3 ] && [ $(( $# % 3 )) -eq 0 ] || return 10
+  attachment_contextual_render_context_validate "$context" >/dev/null 2>&1 || return 10
+  [ -n "$project_root" ] && _attachment_canonical_dir "$project_root" || return 10
+  attachment_claude_on_failure_supported && direct=true
+  python3 -B -I - "$context" "$project_root" "$direct" "$@" 2>/dev/null <<'PY'
+import hashlib, json, os, platform, re, stat, sys
+from pathlib import Path
+
+encoded_context, root, direct = sys.argv[1:4]
+items = sys.argv[4:]
+if not items or len(items) % 3 != 0:
+    raise SystemExit(10)
+
+markers = ('__TRELLIS_USER_HOME__', '__TRELLIS_HOME__', '__TRELLIS_LAUNCHER__')
+allowed_templates = {
+    'core-rules/templates/agy-hooks.local.json',
+    'core-rules/templates/claude-settings.local.json',
+    'core-rules/templates/codex-hooks.local.json',
+}
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def pairs(kv):
+    d = {}
+    for k, v in kv:
+        require(k not in d, 'duplicate contextual JSON key')
+        d[k] = v
+    return d
+
+def parse(text):
+    return json.loads(text, object_pairs_hook=pairs)
+
+def marked(v):
+    return type(v) is str and ('__TRELLIS_' in v or any(m in v for m in markers))
+
+def reject_marks(v):
+    if type(v) is dict:
+        require(not any(marked(k) for k in v), 'marker in JSON key')
+        for value in v.values():
+            reject_marks(value)
+    elif type(v) is list:
+        for value in v:
+            reject_marks(value)
+    else:
+        require(not marked(v), 'marker outside validated hook command')
+
+def has_candidate_markers(doc):
+    found_obj = [False]
+    found_str = [False]
+    def walk(v):
+        if type(v) is dict:
+            if v.get('command') == '__TRELLIS_LAUNCHER__':
+                found_obj[0] = True
+            args = v.get('args')
+            if type(args) is list and any(type(x) is str and '__TRELLIS_' in x for x in args):
+                found_obj[0] = True
+            for val in v.values():
+                walk(val)
+        elif type(v) is list:
+            for val in v:
+                walk(val)
+        elif type(v) is str and '__TRELLIS_' in v:
+            found_str[0] = True
+    walk(doc)
+    if found_obj[0]:
+        return True
+    hooks = doc.get('hooks')
+    return found_str[0] and type(hooks) is dict and ('WorktreeCreate' in hooks or 'WorktreeRemove' in hooks)
+
+def ordinary(path, trusted_roots):
+    p = Path(path)
+    require(p.is_absolute() and str(p) == path and not any(x in ('..', '.') for x in p.parts), 'unsafe registration path')
+    for lexical, physical in trusted_roots:
+        try:
+            relative = p.relative_to(lexical)
+        except ValueError:
+            continue
+        p = physical / relative
+        break
+    else:
+        raise ValueError('registration dependency outside trusted roots')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in p.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd); fd = child
+        child = os.open(p.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            s = os.fstat(child)
+            require(stat.S_ISREG(s.st_mode), 'non-regular registration dependency')
+            with os.fdopen(os.dup(child), 'rb') as stream:
+                data = stream.read()
+            require((s.st_ino, s.st_size, s.st_ctime_ns) == (os.fstat(child).st_ino, os.fstat(child).st_size, os.fstat(child).st_ctime_ns), 'registration dependency changed')
+            return data, s
+        finally:
+            os.close(child)
+    finally:
+        os.close(fd)
+
+try:
+    context = parse(encoded_context)
+    user, home, launcher = (context[k] for k in ('user_home', 'trellis_home', 'launcher'))
+    require('=' not in home and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in home), 'unsafe native env command operand')
+    replacements = dict(zip(markers, (user, home, launcher)))
+    q = lambda value: "'" + value.replace("'", "'\\''") + "'"
+    home_res = (Path(home), Path(home).resolve(strict=True))
+    launcher_res = (Path(launcher).parent, Path(launcher).parent.resolve(strict=True))
+    native_cache = {}
+    budgets = {'Stop': 300, 'PostToolUse': 120, 'WorktreeCreate': 50, 'WorktreeRemove': 110}
+    STOP_SETTINGS = ('TRELLIS_REVIEW_IN_PROGRESS', 'PROCESS_GATE_FORCE_ROOT', 'PROCESS_GATE_NO_RECEIPTS', 'TODOS_FILE', 'TRELLIS_NO_JQ_DEGRADE', 'RUSTUP_HOME')
+    POST_ACTION_SETTINGS = ('SLOP_TRIPWIRE', 'TRELLIS_NO_JQ_DEGRADE')
+    WORKTREE_SETTINGS = ('TRELLIS_WORKTREE_ROOT', 'TRELLIS_WORKTREE_SYNC_WAIT_S')
+    def env_settings(names):
+        return ''.join('"' + name + '=${' + name + '-}" ' for name in names)
+    shell = '/bin/dash' if os.access('/bin/dash', os.X_OK) else '/bin/sh'
+    target = {('Darwin','arm64'):'aarch64-apple-darwin',('Linux','x86_64'):'x86_64-unknown-linux-musl',('Linux','aarch64'):'aarch64-unknown-linux-musl'}.get((platform.system(), platform.machine()))
+    numeric = r'(?:0|[1-9][0-9]*)'
+    prerelease = r'(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+    semver = numeric + r'\.' + numeric + r'\.' + numeric + r'(?:-' + prerelease + r'(?:\.' + prerelease + r')*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
+    root_verified = bool(root and Path(root).is_dir() and str(Path(root).resolve()) == root)
+
+    outputs = []
+    for i in range(0, len(items), 3):
+        source, template, out_path = items[i:i + 3]
+        if template not in allowed_templates:
+            raise SystemExit(10)
+        doc = parse(Path(source).read_text())
+        require(type(doc) is dict, 'contextual template must be an object')
+        if template != 'core-rules/templates/agy-hooks.local.json' and not has_candidate_markers(doc):
+            raise SystemExit(10)
+        sentinel = []
+        if template == 'core-rules/templates/agy-hooks.local.json':
+            harness = 'antigravity'
+            require(set(doc) == {'trellis'} and type(doc['trellis']) is dict, 'invalid AGY hook template')
+            agy_events = {
+                'SessionStart': '__TRELLIS_SESSION_START__',
+                'PreInvocation': '__TRELLIS_PRE_INVOCATION__',
+                'PreToolUse': '__TRELLIS_PRE_TOOL_USE__',
+                'PostToolUse': '__TRELLIS_POST_TOOL_USE__',
+                'Stop': '__TRELLIS_STOP__',
+            }
+            require(set(doc['trellis']) == set(agy_events), 'invalid rendered AGY hook events')
+            for event, ev_items in doc['trellis'].items():
+                require(type(ev_items) is list and len(ev_items) > 0, 'invalid rendered AGY hook list')
+                if event in ('PreToolUse', 'PostToolUse'):
+                    hook_items = []
+                    for block in ev_items:
+                        require(type(block) is dict and set(block) == {'matcher', 'hooks'} and type(block['matcher']) is str and len(block['matcher']) > 0 and type(block['hooks']) is list and len(block['hooks']) > 0, 'invalid rendered AGY matcher block')
+                        hook_items.extend(block['hooks'])
+                else:
+                    hook_items = ev_items
+                for hook in hook_items:
+                    require(type(hook) is dict and set(hook) == {'type', 'command', 'timeout'} and hook.get('type') == 'command' and hook.get('command') == agy_events[event] and type(hook.get('timeout')) is int and hook['timeout'] >= 30, 'invalid native AGY registration placeholder')
+                    sentinel.append((event, hook))
+        else:
+            hooks = doc.get('hooks', {}); require(type(hooks) is dict, 'invalid hook events')
+            harness = 'codex' if template.endswith('/codex-hooks.local.json') else 'claude'
+            events = {'PreToolUse','PostToolUse','UserPromptSubmit','UserPromptExpansion','SessionStart','Stop','PreCompact','WorktreeCreate','WorktreeRemove'}
+            for event, blocks in hooks.items():
+                require(event in events and type(blocks) is list, 'invalid rendered hook event')
+                for block in blocks:
+                    require(type(block) is dict and type(block.get('hooks')) is list, 'invalid rendered hook block')
+                    for hook in block['hooks']:
+                        require(type(hook) is dict, 'invalid rendered hook')
+                        command = hook.get('command')
+                        if command == markers[2]:
+                            require(hook.get('type') == 'command' and hook.get('args') == ['hook','event',harness,event], 'invalid native registration placeholder')
+                            require(type(hook.get('timeout')) is int and hook['timeout'] >= 30, 'native registration timeout below 30')
+                            require(set(hook) <= {'type','command','args','timeout','onFailure'}, 'unknown native registration field')
+                            worktree = harness == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove')
+                            require(worktree or harness != 'claude' or hook.get('onFailure') == 'block', 'native Claude registration must block on failure')
+                            require(not worktree or hook.get('onFailure', 'block') == 'block', 'native worktree registration onFailure must be block or absent')
+                            require(harness != 'codex' or 'onFailure' not in hook, 'unsupported Codex onFailure')
+                            sentinel.append((event, hook))
+                            continue
+                        args = hook.get('args')
+                        if type(args) is list and any(marked(v) for v in args):
+                            require(command == '/usr/bin/env' and args[:5] == ['-i','HOME='+markers[0], 'TRELLIS_HOME='+markers[1], 'PATH=/usr/bin:/bin:/usr/sbin:/sbin',markers[2]], 'invalid contextual exec registration')
+                            require(all(type(v) is str for v in args) and len(args) > 5, 'invalid contextual argv')
+                            hook['args'] = [v.replace(markers[0], user).replace(markers[1], home).replace(markers[2], launcher) for v in args]
+                        elif marked(command):
+                            prefix = '/usr/bin/env -i HOME='+markers[0]+' TRELLIS_HOME='+markers[1]+' PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc '+markers[2]+' '
+                            require(command.startswith(prefix), 'invalid contextual shell registration')
+                            for marker, value in replacements.items():
+                                command = command.replace(marker, q(value))
+                            hook['command'] = command
+                        elif type(args) is list and direct != 'true' and harness == 'claude' and command == '/usr/bin/env':
+                            brace_var = chr(36) + '{CLAUDE_PROJECT_DIR}'
+                            plain_var = chr(36) + 'CLAUDE_PROJECT_DIR'
+                            rendered_cmd = ' '.join(
+                                (a.split('=', 1)[0] + '="' + a.split('=', 1)[1].replace(brace_var, plain_var) + '"')
+                                if '=' in a and not a.startswith('/')
+                                else ('"' + a.replace(brace_var, plain_var) + '"')
+                                for a in args
+                            )
+                            del hook['args']
+                            hook['command'] = rendered_cmd
+        if sentinel:
+            require(root_verified, 'native registration needs a concrete canonical project root')
+            base = Path(source).parents[1] / 'native'
+            base_key = str(base)
+            if base_key not in native_cache:
+                if not os.path.lexists(base) and not os.path.lexists(base / 'artifacts.json'):
+                    raise SystemExit(10)
+                src_root = Path(source).parents[2]
+                trusted_roots = [home_res, (src_root, src_root.resolve(strict=True)), launcher_res]
+                manifest_bytes, _ = ordinary(str(base / 'artifacts.json'), trusted_roots)
+                d = parse(manifest_bytes.decode())
+                if target not in d.get('assets', {}):
+                    raise SystemExit(10)
+                a = d['assets'][target]
+                require(type(d['version']) is str and re.fullmatch('[0-9a-f]{64}', a['sha256']) and re.fullmatch(semver, d['version']), 'invalid native registration identity')
+                companion = home + '/bin/native/' + d['version'] + '/' + target + '/' + a['sha256'] + '/trellis-hooks'
+                data, mode = ordinary(companion, trusted_roots)
+                require(stat.S_IMODE(mode.st_mode) == 0o500 and mode.st_uid == os.getuid(), 'unsafe companion ownership/mode')
+                require(len(data) == a['size'] and hashlib.sha256(data).hexdigest() == a['sha256'], 'registration companion digest mismatch')
+                adapter_bytes, _ = ordinary(str(base / 'hook-adapter.sh'), trusted_roots)
+                require(hashlib.sha256(adapter_bytes).hexdigest() == d['adapter']['sha256'] and len(adapter_bytes) == d['adapter']['size'], 'registration adapter digest mismatch')
+                adapter = '\n'.join(line for line in adapter_bytes.decode().splitlines() if not line.lstrip().startswith('#'))
+                native_cache[base_key] = (companion, adapter)
+            companion, adapter = native_cache[base_key]
+            for event, hook in sentinel:
+                timeout = budgets.get(event, 20) + 10
+                hook.clear()
+                if harness == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove'):
+                    command = '/usr/bin/env -i HOME='+q(user)+' TRELLIS_HOME='+q(home)+' PATH=/usr/bin:/bin:/usr/sbin:/sbin "TRELLIS_ATTACH_CALLER_PATH=$PATH" '+env_settings(WORKTREE_SETTINGS)+q(companion)+' event-client claude '+event+' '+q(root)
+                    hook.update(type='command', command=command, timeout=timeout)
+                elif harness == 'claude' and direct == 'true' and event in ('PostToolUse', 'Stop'):
+                    command = '/usr/bin/env -i HOME='+q(user)+' TRELLIS_HOME='+q(home)+' PATH=/usr/bin:/bin:/usr/sbin:/sbin "TRELLIS_CALLER_PATH=$PATH" '+env_settings(STOP_SETTINGS if event == 'Stop' else POST_ACTION_SETTINGS)+q(companion)+' event-client claude '+event+' '+q(root)
+                    hook.update(type='command', command=command, timeout=timeout, onFailure='block')
+                elif harness == 'claude' and direct == 'true':
+                    hook.update(type='command', command='/usr/bin/env', args=['-i','HOME='+user,'TRELLIS_HOME='+home,'PATH=/usr/bin:/bin:/usr/sbin:/sbin',companion,'event-client',harness,event,root], timeout=timeout, onFailure='block')
+                else:
+                    command = 'HOME='+q(user)+' TRELLIS_HOME='+q(home)+' '+q(shell)+' -c '+q(adapter)+' trellis-hooks '+q(companion)+' '+q(harness)+' '+q(event)+' '+q(root)
+                    hook.update(type='command', command=command, timeout=timeout)
+        reject_marks(doc)
+        outputs.append((out_path, json.dumps(doc, sort_keys=True, indent=2) + '\n'))
+    for out_path, body in outputs:
+        Path(out_path).write_text(body, encoding='utf-8')
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(10)
+PY
+}
+
 attachment_contextual_template_render_impl() {
   local source=$1 template=$2 context=$3 expected user_home trellis_home launcher provider
   local user_home_shell trellis_home_shell launcher_shell legacy_hooks=null
@@ -1788,13 +2090,13 @@ _attachment_hooks_read_sidecar() {
 }
 
 _attachment_hooks_file_matches() {
-  local path=$1 expected=$2 mode=$3 actual_hash expected_hash
+  local path=$1 expected=$2 mode=$3
   [ -f "$path" ] && [ ! -L "$path" ] || return 1
   _attachment_canonical_file "$path" || return 1
   _attachment_mode_matches "$path" "$mode" || return 1
-  actual_hash=$(_attachment_hash "$path") || return 1
-  expected_hash=$(_attachment_hash_text "$expected"$'\n') || return 1
-  [ "$actual_hash" = "$expected_hash" ]
+  # The generated body has its terminal LF stripped by command substitution.
+  # Compare the complete bytes, including that LF, in a single pass.
+  cmp -s "$path" - <<< "$expected"
 }
 
 _attachment_hooks_has_only_state_files() {
@@ -4413,21 +4715,13 @@ esac
 ' attachment-dispatcher-generator "$generator" "$kind" "$payload" "$source" "$manifest"
 }
 
-_attachment_hooks_post_checkout_dispatcher_body_in_process() {
-  local passthrough_names="" library="" registry="" home_lib=""
-  # A failed common body must not be hidden by the successful cat that follows.
-  _attachment_hooks_dispatcher_common_body "${1:-}" "" "${2:-}" post-checkout || return "$?"
-  passthrough_names="$(_attachment_hooks_passthrough_names)" || return 1
-  [ -n "$passthrough_names" ] || return 1
-  printf 'expected_passthrough_names=%q\n' "$passthrough_names" || return 1
-  library="$(_attachment_library_source)" || return 1
-  registry="${library%/*}/local-registry.sh"
-  home_lib="${library%/*}/trellis-home.sh"
-  # Extract both jq predicates from the release generator itself. Only the
-  # known wrappers and helper implementations may be elided: if those change,
-  # emit empty filters so current-worktree proof misses rather than guessing.
-  if [ -f "$registry" ] && [ ! -L "$registry" ] && [ -f "$home_lib" ] && [ ! -L "$home_lib" ]; then
-    if /usr/bin/env LC_ALL=C python3 -I - "$library" "$registry" "$home_lib" 2>/dev/null <<'PY'
+_ATTACHMENT_PC_FILTERS_KEY=""
+_ATTACHMENT_PC_FILTERS_OUT=""
+export -n _ATTACHMENT_PC_FILTERS_KEY _ATTACHMENT_PC_FILTERS_OUT
+
+_attachment_hooks_post_checkout_filters_extract() {
+  local library="$1" registry="$2" home_lib="$3"
+  /usr/bin/env LC_ALL=C python3 -B -I - "$library" "$registry" "$home_lib" 2>/dev/null <<'PY'
 import base64
 import hashlib
 from pathlib import Path
@@ -4514,7 +4808,43 @@ manifest = jq_filter(registry, "local_registry_manifest_project_id", manifest_pr
 for name, expression in (("trellis_owner_schema_b64", owner), ("trellis_manifest_schema_b64", manifest)):
     print(name + "=" + base64.b64encode(expression.encode()).decode("ascii"))
 PY
-    then
+}
+
+_attachment_hooks_post_checkout_filters_prime() {
+  local library="" registry="" home_lib="" key="" out=""
+  library="$(_attachment_library_source 2>/dev/null)" || return 0
+  registry="${library%/*}/local-registry.sh"
+  home_lib="${library%/*}/trellis-home.sh"
+  [ -f "$registry" ] && [ ! -L "$registry" ] && [ -f "$home_lib" ] && [ ! -L "$home_lib" ] || return 0
+  key="$$:$library:$registry:$home_lib"
+  if [ "${_ATTACHMENT_PC_FILTERS_KEY:-}" = "$key" ] && [ -n "${_ATTACHMENT_PC_FILTERS_OUT:-}" ]; then
+    return 0
+  fi
+  if out="$(_attachment_hooks_post_checkout_filters_extract "$library" "$registry" "$home_lib")" && [ -n "$out" ]; then
+    _ATTACHMENT_PC_FILTERS_KEY="$key"
+    _ATTACHMENT_PC_FILTERS_OUT="$out"
+    export -n _ATTACHMENT_PC_FILTERS_KEY _ATTACHMENT_PC_FILTERS_OUT
+  fi
+}
+
+_attachment_hooks_post_checkout_dispatcher_body_in_process() {
+  local passthrough_names="" library="" registry="" home_lib="" key=""
+  # A failed common body must not be hidden by the successful cat that follows.
+  _attachment_hooks_dispatcher_common_body "${1:-}" "" "${2:-}" post-checkout || return "$?"
+  passthrough_names="$(_attachment_hooks_passthrough_names)" || return 1
+  [ -n "$passthrough_names" ] || return 1
+  printf 'expected_passthrough_names=%q\n' "$passthrough_names" || return 1
+  library="$(_attachment_library_source)" || return 1
+  registry="${library%/*}/local-registry.sh"
+  home_lib="${library%/*}/trellis-home.sh"
+  # Extract both jq predicates from the release generator itself. Only the
+  # known wrappers and helper implementations may be elided: if those change,
+  # emit empty filters so current-worktree proof misses rather than guessing.
+  if [ -f "$registry" ] && [ ! -L "$registry" ] && [ -f "$home_lib" ] && [ ! -L "$home_lib" ]; then
+    key="$$:$library:$registry:$home_lib"
+    if [ "${_ATTACHMENT_PC_FILTERS_KEY:-}" = "$key" ] && [ -n "${_ATTACHMENT_PC_FILTERS_OUT:-}" ]; then
+      printf '%s\n' "$_ATTACHMENT_PC_FILTERS_OUT" || return 1
+    elif _attachment_hooks_post_checkout_filters_extract "$library" "$registry" "$home_lib"; then
       :
     else
       printf '%s\n' 'trellis post-checkout generator: canonical schema unavailable; current-worktree fast path will reconcile' >&2 || :
@@ -5337,8 +5667,9 @@ _attachment_hooks_pre_push_dispatcher_body() {
 
 _attachment_hooks_state_owned_matches_data() {
   local home=$1 owner=$2 strict=${3:-true} checkout managed previous release payload source manifest stored root post_checkout pre_push
-  checkout=$(printf '%s\n' "$owner" | jq -r '.checkout_id') || return 4
-  managed=$(printf '%s\n' "$owner" | jq -r '.git_hooks.managed_hooks_path // empty') || return 4
+  trellis_read_nul_fields checkout managed previous release source root < <(jq -j '
+    [.checkout_id, (.git_hooks.managed_hooks_path // ""), (.git_hooks.previous_hooks_path // ""),
+     .release, (.git_hooks.pre_push_source // ""), .worktree_root][] | ., "\u0000"' <<< "$owner") || return 4
   [ "$managed" = "$home/state/git-hooks/$checkout" ] || return 3
   [ -d "$home/state/git-hooks" ] && [ ! -L "$home/state/git-hooks" ] || return 3
   _attachment_canonical_dir "$home/state/git-hooks" || return 3
@@ -5346,9 +5677,6 @@ _attachment_hooks_state_owned_matches_data() {
   _attachment_canonical_dir "$managed" || return 3
   _attachment_mode_matches "$managed" 700 || return 3
   _attachment_hooks_has_only_state_files "$managed" || return 3
-  previous=$(printf '%s\n' "$owner" | jq -r '.git_hooks.previous_hooks_path // empty') || return 4
-  release=$(printf '%s\n' "$owner" | jq -r '.release') || return 4
-  source=$(printf '%s\n' "$owner" | jq -r '.git_hooks.pre_push_source // empty') || return 4
   _attachment_hooks_pre_push_source_valid "$source" || return 3
   payload="$home/releases/$release/payload"
   stored=$(_attachment_hooks_read_sidecar "$managed/previous-hooks-path" true) || return 3
@@ -5370,7 +5698,6 @@ _attachment_hooks_state_owned_matches_data() {
   _attachment_hooks_file_matches "$managed/pre-push" "$pre_push" 700 || return 3
   case "$strict" in
     true)
-      root=$(printf '%s\n' "$owner" | jq -r '.worktree_root') || return 4
       _attachment_hooks_verify_passthrough_shims "$managed" "$root" "$previous" "$payload" || return 3
       ;;
     *)
@@ -5400,11 +5727,13 @@ _attachment_hooks_state_matches() {
 
 _attachment_verify_managed_hooks() {
   local home=$1 owner=$2 enabled root managed current
-  enabled=$(jq -r '.git_hooks.enabled // false' "$owner") || return 4
+  { IFS= read -r -d '' enabled && IFS= read -r -d '' root && IFS= read -r -d '' managed; } < <(
+    jq -j '(if .git_hooks.enabled == true then "true" else "false" end), "\u0000",
+      (.worktree_root // ""), "\u0000", (.git_hooks.managed_hooks_path // ""), "\u0000"' "$owner"
+  ) || return 4
   [ "$enabled" = true ] || return 0
   _attachment_hooks_state_matches "$home" "$owner" || return $?
-  root=$(jq -r '.worktree_root' "$owner") || return 4
-  managed=$(jq -r '.git_hooks.managed_hooks_path' "$owner") || return 4
+  [ -n "$root" ] && [ -n "$managed" ] || return 4
   current=$(_attachment_hooks_current_path "$root") || return $?
   [ "$current" = "$managed" ] || return 3
 }
@@ -5632,21 +5961,20 @@ _attachment_git_common_dir() {
 }
 
 _attachment_validate_ids() {
-  local plan=$1 root common expected actual
-  root=$(printf '%s\n' "$plan" | jq -r '.worktree_root') || return 2
-  expected=$(printf '%s\n' "$plan" | jq -r '.worktree_id') || return 2
+  local plan=$1 root common expected checkout actual
+  trellis_read_nul_fields root expected checkout < <(jq -j '
+    .worktree_root, "\u0000", .worktree_id, "\u0000", .checkout_id, "\u0000"' <<< "$plan") || return 2
   actual=$(_attachment_hash_text "$root") || return 2
   [ "$actual" = "$expected" ] || return 2
   common=$(_attachment_git_common_dir "$root") || return 2
-  expected=$(printf '%s\n' "$plan" | jq -r '.checkout_id') || return 2
   actual=$(_attachment_hash_text "$common") || return 2
-  [ "$actual" = "$expected" ] || return 2
+  [ "$actual" = "$checkout" ] || return 2
 }
 
 _attachment_validate_roots() {
   local plan=$1 project_root worktree_root
-  project_root=$(printf '%s\n' "$plan" | jq -r '.project_root') || return 2
-  worktree_root=$(printf '%s\n' "$plan" | jq -r '.worktree_root') || return 2
+  trellis_read_nul_fields project_root worktree_root < <(jq -j '
+    .project_root, "\u0000", .worktree_root, "\u0000"' <<< "$plan") || return 2
   _attachment_canonical_dir "$project_root" || return 2
   _attachment_canonical_dir "$worktree_root" || return 2
 }
@@ -6440,12 +6768,9 @@ attach_detach_json_keys_match() {
 
 attach_detach_render_state() {
   local root=$1 render=$2 path current_hash after_hash before_hash after_mode before_mode before_exists keys
-  path="$(printf '%s\n' "$render" | jq -r '.path')" || return "$TRELLIS_EX_STATE"
-  before_exists="$(printf '%s\n' "$render" | jq -r '.before_exists')" || return "$TRELLIS_EX_STATE"
-  after_hash="$(printf '%s\n' "$render" | jq -r '.after_sha256')" || return "$TRELLIS_EX_STATE"
-  before_hash="$(printf '%s\n' "$render" | jq -r '.before_sha256')" || return "$TRELLIS_EX_STATE"
-  after_mode="$(printf '%s\n' "$render" | jq -r '.after_mode')" || return "$TRELLIS_EX_STATE"
-  before_mode="$(printf '%s\n' "$render" | jq -r '.before_mode // empty')" || return "$TRELLIS_EX_STATE"
+  trellis_read_nul_fields path before_exists after_hash before_hash after_mode before_mode < <(jq -j '
+    [.path, .before_exists, .after_sha256, .before_sha256, .after_mode, (.before_mode // "")][]
+    | ., "\u0000"' <<< "$render") || return "$TRELLIS_EX_STATE"
   if [ ! -e "$root/$path" ] && [ ! -L "$root/$path" ]; then
     [ "$before_exists" = false ] && { printf 'before\n'; return 0; }
     _attachment_refuse "${ATTACHMENT_ACTION:-}" render-missing "$root/$path"
@@ -6706,7 +7031,8 @@ _attachment_lock_acquire() {
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 3
   _attachment_capture_current_pid "$locks" || return 1
   pid=$_ATTACHMENT_PROCESS_PID
-  birth=$(_attachment_process_birth "$pid") || return 1
+  _attachment_capture_self_birth "$pid" || return 1
+  birth=$_ATTACHMENT_CAPTURED_BIRTH
   [ -n "$birth" ] || return 1
   prefix=$(_attachment_lock_holder_prefix "$checkout" "$worktree")
   holder=$(mktemp -d "$locks/${prefix}${attachment}.${pid}.XXXXXX") || return 1
@@ -6830,7 +7156,8 @@ _attachment_checkout_lock_acquire() {
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 3
   _attachment_capture_current_pid "$locks" || return 1
   pid=$_ATTACHMENT_PROCESS_PID
-  birth=$(_attachment_process_birth "$pid") || return 1
+  _attachment_capture_self_birth "$pid" || return 1
+  birth=$_ATTACHMENT_CAPTURED_BIRTH
   [ -n "$birth" ] || return 1
   prefix=$(_attachment_checkout_lock_holder_prefix "$checkout")
   holder=$(mktemp -d "$locks/${prefix}${pid}.XXXXXX") || return 1
@@ -8600,40 +8927,39 @@ PY
 }
 
 _attachment_detach_journal_data_valid() {
-  local file=$1 original next transfer expected after attachment journal_dir state_dir home transfer_path transfer_checkout transfer_worktree
+  local file=$1 attachment journal_dir state_dir home transfer_path transfer_checkout transfer_worktree action
   _attachment_valid_absolute "$file" || return 2
-  _attachment_json_file "$file" || return 2
+  [ -f "$file" ] && [ ! -L "$file" ] || return 2
   [ "$(_attachment_mode "$file")" = 600 ] || return 3
-  jq -e "$_attachment_detach_journal_schema_filter" "$file" >/dev/null 2>&1 || return 2
-  original=$(jq -c '.original_owner' "$file") || return 2
-  _attachment_detach_owner_data_valid "$original" || return 2
-  next=$(jq -c '.next_owner' "$file") || return 2
-  if [ "$next" != null ] && [ "$(jq -r '.external.registry_update == null' "$file")" = true ]; then
-    printf 'trellis attachment: legacy partial detach journal lacks a trusted registry snapshot\n' >&2
-    return 2
-  fi
-  [ "$next" = null ] || _attachment_detach_owner_data_valid "$next" || return 2
-  transfer=$(jq -c '.external.transfer' "$file") || return 2
-  if [ "$transfer" != null ]; then
-    expected=$(printf '%s\n' "$transfer" | jq -c '.expected') || return 2
-    after=$(printf '%s\n' "$transfer" | jq -c '.after') || return 2
-    _attachment_detach_owner_data_valid "$expected" || return 2
-    _attachment_detach_owner_data_valid "$after" || return 2
-  fi
-  trellis_jq -e --argjson original "$original" --argjson next "$next" "$_attachment_detach_journal_invariants_filter" "$file" >/dev/null 2>&1 || return 2
-  if [ "$(jq -r '.external.exclude_action' "$file")" = rewrite ]; then
+  # All owners are nested values in this journal. Apply the exact same
+  # schema and cross-record filters to one snapshot, without serializing
+  # each owner to a second temporary 0600 file and parsing the journal again.
+  trellis_read_nul_fields attachment action transfer_path transfer_checkout transfer_worktree < <(
+    jq -sj "
+      def owner_valid: ($_attachment_owner_schema_filter);
+      select(length == 1) | .[0]
+      | select(($_attachment_detach_journal_schema_filter))
+      | .original_owner as \$original | .next_owner as \$next
+      | select(\$original | owner_valid)
+      | select(\$next == null or (\$next | owner_valid))
+      | if \$next != null and .external.registry_update == null
+        then error(\"legacy partial detach journal lacks a trusted registry snapshot\") else . end
+      | .external.transfer as \$t
+      | select(\$t == null or ((\$t.expected | owner_valid) and (\$t.after | owner_valid)))
+      | select(($_attachment_detach_journal_invariants_filter))
+      | [.attachment_id, .external.exclude_action, (\$t.owner_path // \"\"),
+         (\$t.expected.checkout_id // \"\"), (\$t.expected.worktree_id // \"\")][]
+      | ., \"\\u0000\"" "$file"
+  ) || return 2
+  if [ "$action" = rewrite ]; then
     _attachment_detach_exclude_rewrite_data_valid "$file" || return 2
   fi
-  attachment=$(jq -r '.attachment_id' "$file") || return 2
-  journal_dir=$(dirname "$file") || return 2
-  state_dir=$(dirname "$journal_dir") || return 2
-  home=$(dirname "$state_dir") || return 2
+  trellis_dirname_to journal_dir "$file" || return 2
+  trellis_dirname_to state_dir "$journal_dir" || return 2
+  trellis_dirname_to home "$state_dir" || return 2
   [ "$journal_dir" = "$home/state/attachment-journals" ] || return 2
   [ "$file" = "$(_attachment_detach_journal_path "$home" "$attachment")" ] || return 2
-  if [ "$transfer" != null ]; then
-    transfer_path=$(printf '%s\n' "$transfer" | jq -r '.owner_path') || return 2
-    transfer_checkout=$(printf '%s\n' "$expected" | jq -r '.checkout_id') || return 2
-    transfer_worktree=$(printf '%s\n' "$expected" | jq -r '.worktree_id') || return 2
+  if [ -n "$transfer_path" ]; then
     [ "$transfer_path" = "$(_attachment_ownership_path "$home" "$transfer_checkout" "$transfer_worktree")" ] || return 2
   fi
 }
@@ -9399,7 +9725,8 @@ _attachment_user_lock_acquire() {
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 3
   _attachment_capture_current_pid "$locks" || return 1
   pid=$_ATTACHMENT_PROCESS_PID
-  birth=$(_attachment_process_birth "$pid") || return 1
+  _attachment_capture_self_birth "$pid" || return 1
+  birth=$_ATTACHMENT_CAPTURED_BIRTH
   [ -n "$birth" ] || return 1
   prefix=$(_attachment_user_lock_holder_prefix)
   holder=$(mktemp -d "$locks/${prefix}${attachment}.${pid}.XXXXXX") || return 1

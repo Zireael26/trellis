@@ -9,22 +9,22 @@
       "format": "mach-o",
       "minimum_os": "13.0",
       "path": "aarch64-apple-darwin/trellis-hooks",
-      "sha256": "9867215b3073767a6528c8bf3d9552e2e969127bdffbe55997112563f15a00f8",
+      "sha256": "4f4ce793cb6929b5e0649251523668178edd48e490688d4b010b3a956db60015",
       "signature": "adhoc",
-      "size": 3346336
+      "size": 3362752
     },
     "x86_64-unknown-linux-musl": {
       "format": "elf-static",
       "minimum_os": null,
       "path": "x86_64-unknown-linux-musl/trellis-hooks",
-      "sha256": "cce45f3811936a543a88d0f93d8969a5fd65edbcc9301eadb53047b0d2beb42e",
+      "sha256": "6b90583ef2b94f91c27d7b32c23447db3d9ed4d7ca7d773acbef77d2453a4b7a",
       "signature": "none",
-      "size": 4113792
+      "size": 4126080
     }
   },
-  "generation": "0653e41fe8bcb244f557bc84c232446f19dceec070a59b68081a961c80aacafe",
+  "generation": "e5ba844fc1abfb2974570aef9d6e2282080484006b62e9425c66475394e53d7f",
   "inputs": {
-    "core-rules/VERSION": "30f4611383aa30a15753789f40effde81332f2f8714e6d3b2940bf0fc4592377",
+    "core-rules/VERSION": "4f5ba6a3e380bf810cc968b58d30a8d7163eafe9e2fb1ad19bdc6d9d64a1e549",
     "core-rules/codex/hooks/hookspath-guard.sh": "9123d74037c029ec5393eb539122aed739f916862f65636b2048084beb2784c0",
     "core-rules/codex/hooks/lib/deps-heavy.sh": "f46614b87e8397b4de342b97f9dd1d6418c594cb4c343afcf2273e7940401297",
     "core-rules/codex/hooks/lib/deps.sh": "a3468ea13f648f1584f2e40980c1f69bcc3d243a05548e30d76e392c337da6c1",
@@ -43,7 +43,7 @@
     "core-rules/hooks/lib/pr-gate-shiftleft-core.sh": "05dff1fbd45adbcd5d48b66b2b37fc28717948957a250d7f9da0dc3e2e2e5cec",
     "core-rules/hooks/lib/resource-signals.sh": "1c5d1be11456f6f86e63611d964507c985e9d86d3f816eef570073ecfb2d488d",
     "core-rules/hooks/lib/save-context-log-core.sh": "f2e3685b7c023282f3be23199e4c0afb98061c5d42d7d10983c5312eaffca588",
-    "core-rules/hooks/lib/session-context-core.sh": "7841da834fa4d4170ddc40804a1cc1223482b9f1dc343523693e6e0d59396332",
+    "core-rules/hooks/lib/session-context-core.sh": "c042bdb5134132aed86a0987b97e6ff0b7cabd67bea0ecc0e3b0a18c4e18d324",
     "core-rules/hooks/lib/slop-patterns.sh": "f3b3004dcd8730944a71939b879dfdc0cc0ef09c1e0e94e0141ced5fc6e8141d",
     "core-rules/hooks/lib/task-context.sh": "8d8717e48e4cb905ee4d205867fbdab4719be1d0d22de4a547ee9804103c8846",
     "core-rules/hooks/lib/task-state.py": "5be45a38f0188ec79f10dd2f1df00fd16c6bf9504534fb18945228f171365756",
@@ -52,11 +52,11 @@
     "core-rules/hooks/lib/verification-receipt.sh": "b24a9cb90ff5d5ba0cb2e5cb3e8efbc16b7d2db491bd22086ddf976d619e6d2f",
     "core-rules/hooks/post-edit-verify.sh": "36e8165d0bc1867c08f5e569fa7fa74409ad5ceedf9b56395b2b34c01f348e8c",
     "core-rules/hooks/pr-gate-shiftleft.sh": "263dc51af20953e2f81a6fdb3cf9122cf90a1e719222a24e2839844416535e7e",
-    "core-rules/hooks/rules/destructive.json": "f7dc97993834a89121a108badfeace1e8991bdd6191a8c823f0b4df677b171c5",
+    "core-rules/hooks/rules/destructive.json": "2dae0186581af0a054c7c50e0e781ff8084e662e6cbd4620890bca72c5013e3e",
     "core-rules/hooks/rules/reread.json": "3bc1a9eea14c2d3aca0f1223c8e0933681e6db5fecc85c546f86a4c0ef404221",
     "core-rules/hooks/session-start.sh": "355b4c01539ccf83d0488a8be30ae4a3f7023bbbeed5ab102c46737df2a50709",
     "core-rules/hooks/slop-tripwire.sh": "65b3fc12b4ebc4db534bdee50efbf3c99f1bc7d93542007368bc5979cbe718a2",
-    "core-rules/hooks/tests/parity-cases.json": "413cf3c9b0a545ab2ccc66409dbb5a39ab50852170412353d0d49897280ecd2c",
+    "core-rules/hooks/tests/parity-cases.json": "70508773d97d16d9e0c48a1d3ae584579e1515fcf7648631b0ba2b842d8f3079",
     "core-rules/hooks/ui-verify.sh": "43a541568ed9cf3b8612616a6eb03a01f37c96bb25df6e4f6982f45333afc8b2",
     "core-rules/legacy-hooks/codex-hooks.local.json": "048e5d59b790f59eb93c7db692c9a5b592d8eb1771450cfd7481b587f6552f37",
     "core-rules/skills/process-gate/scripts/lib/diff-base.sh": "73c1d4c4b13284f6834f6101ad33f84f1d8530bed22335e670f6493471f76c97",
@@ -95,14 +95,14 @@
     "native/trellis-hooks/src/stop.rs": "eac4e6f72f3a50f177f6cb6adb3c3f1dfb51da4dd34ef78a7891018ef595f5ac",
     "native/trellis-hooks/src/stop/baseline.rs": "78d08c15a2b5d09d1a873f7edfb847442a5340f7b04c1ed263f0a87bdcd41780",
     "native/trellis-hooks/src/stop/review.rs": "91cb580209db4e97e84748774663a10eb4931d9678a2a2e9653cbd5254339101",
-    "native/trellis-hooks/src/stop/verify.rs": "eccf84eb54ee6bfdb9c94db82ae5ca6da67728cb227d8a5497b79e4342ae1f4b",
+    "native/trellis-hooks/src/stop/verify.rs": "fc517293825dfc2c9de691480c6d322f68d2bbe4f05a7c940f25a625ff3a3322",
     "native/trellis-hooks/src/supervisor.rs": "38d450a9bcd5315954d91c08f51d730a21d0f503908d951a411e05d6240be05c",
     "native/trellis-hooks/src/worktree.rs": "73244c123be2fba713f50ff8589ca1aaf5963b5ba5d20e77e6babd800334edb3",
     "native/trellis-hooks/tests/common/dispatch.rs": "917913b1774ea679cd0a30b092c3a2f48799129cabffc8537fa1136be4a69ca0",
     "native/trellis-hooks/tests/common/fixture.rs": "4459abd247208e6b8731ba74678783b86aa151d5edbc581164372cda2d942801",
     "native/trellis-hooks/tests/common/mod.rs": "e5a3d03343bcfea14a55a442f7281d7186811f491a4220859fa3a59a14bae041",
     "native/trellis-hooks/tests/contract.rs": "47ac35aeeb4c2de2e3bafac38f8844edd5ce89706e27de48d5aecc3c4ae11abf",
-    "native/trellis-hooks/tests/events.rs": "692d4b74ec64b96c4c091130053937567b04e284b1fce9292a27b99ae1933758",
+    "native/trellis-hooks/tests/events.rs": "240644a262310ab1a4b195fd471ce33fc2ba95e08e18edd1eccff072555c9506",
     "native/trellis-hooks/tests/optional_locks.rs": "f562d0263ff974e931b8fe091cc098a69a3883fcabe658476f8db3c1c11f459f",
     "native/trellis-hooks/tests/pi_stop_noop.rs": "c50daa81fbc745915d521b828e42f282ba4266a986f9d8cc4504b74ec3a13b9b",
     "native/trellis-hooks/tests/proof.rs": "e621a3b1693ceba875a06d1f10801b8c2652e9bcd8400862f5994069f504de13",
@@ -124,12 +124,12 @@
   },
   "install_path": "bin/native/{version}/{target}/{sha256}/trellis-hooks",
   "schema_version": 1,
-  "source_commit": "2c01b1818473c372174ae0b06a9e7508c7bb26f6",
+  "source_commit": "31efbe45ca5159b23c3ef892b6d524c485d507e4",
   "toolchain": {
     "cargo_lock_sha256": "8b2fe25a7d3d583796c4c6650bff0d61ed0d3575ab1ae40287dcf17c154f9290",
     "channel": "1.97.1",
     "rust_toolchain_sha256": "3003a09987459e5921dcddde94f8ea929b2d5e66efbbc30160e9d78de7ff010a",
     "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
   },
-  "version": "1.9.0"
+  "version": "1.10.0"
 }

@@ -231,11 +231,16 @@ class Trace:
 
     def reconcile(self, row):
         blind = self.holdout and not self.holdout["invalidated"]
+        actual_spent = spent(self.events)
+        expected_spent = {k: Decimal(str(v)) for k, v in row["spent"].items()}
+        spent_ok = (set(actual_spent) == set(expected_spent) and all(
+            abs(actual_spent[k] - expected_spent[k]) <= Decimal("1e-9") for k in actual_spent
+        ))
         s.require(row["surface_id"] == self.surface and row["iterations_run"] == len(self.results)
                   and row["baseline"] == self.baseline and row["incumbent"] == self.incumbent
                   and row["integrated_value"] == (self.integration or {}).get("candidate_remeasured")
                   and row["holdout_value"] == (self.holdout["value"] if blind else None)
-                  and spent(self.events) == {k: Decimal(str(v)) for k, v in row["spent"].items()},
+                  and spent_ok,
                   "outcome disagrees with evidence for " + self.id)
         if row["lifecycle_state"] != "experiment_kept":
             s.require(self.integration and self.integration["guardrails_passed"],

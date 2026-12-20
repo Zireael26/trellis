@@ -722,3 +722,42 @@ class HillClimb(unittest.TestCase):
                 self.assertIn("disk-leases.json", error)
                 self.assertNotIn("Traceback", error)
                 self.assertEqual(path.read_text(), raw)
+
+    def test_close_summary_includes_deferred_surfaces_and_float_spent_rounding(self):
+        p = plan(count=3)
+        p["budgets"]["compute_minutes"] = 100
+        p["surfaces"][1].update(bucket="deferred", reopen_if="Campaign 2 trigger")
+        p["surfaces"][2].update(bucket="candidate", reopen_if=None)
+        c = Campaign(self.store, p)
+        t = c.traces["HC-1"]
+        t.propose("baseline", dict(BASE, cost=dict(agent_usd=0.0, external_api_usd=0.0, compute_minutes=61.879833411095508)))
+        t.propose("iteration_started", start(1))
+        t.propose("iteration_result", dict(result(1, "revert", guardrails_passed=False),
+                                           cost=dict(agent_usd=0.0, external_api_usd=0.0, compute_minutes=0.0)))
+        t.propose("integration", dict(INTEGRATION, guardrails_passed=False,
+                                      cost=dict(agent_usd=0.0, external_api_usd=0.0, compute_minutes=0.0)))
+        t.propose("iteration_started", start(2, intervention_key="fixed"))
+        t.propose("iteration_result", dict(result(2, "keep"),
+                                           cost=dict(agent_usd=0.0, external_api_usd=0.0, compute_minutes=10.9)))
+        t.propose("campaign_closed", CLOSED)
+        # IEEE-754 float sum rounds 72.779833411095508 -> 72.77983341109551; reconcile must accept 1e-9 rounding.
+        c.outcome = outcome()
+        c.outcome["climbs"][0].update(
+            iterations_run=2,
+            integrated_value=INTEGRATION["candidate_remeasured"],
+            spent=dict(agent_usd=0.0, external_api_usd=0.0, compute_minutes=72.77983341109551),
+        )
+        self.check(c)
+        # Superseded HC-1-3 iteration failure is omitted once HC-1-6 kept,
+        # but failed integration HC-1-4 MUST remain visible as unresolved.
+        lines = list(history.entries({"2026-12-17-demo": c}, []))
+        self.assertFalse(any("unresolved failure HC-1-3" in line for line in lines))
+        self.assertTrue(any("unresolved failure HC-1-4" in line for line in lines))
+        # SUMMARY.md separates deferred/saturated surfaces from unexecuted candidate surfaces.
+        rendered = history.summary(c.outcome, c.plan)
+        self.assertIn("## Deferred and saturated surfaces", rendered)
+        self.assertIn("### HC-2 cpu.speed2", rendered)
+        self.assertIn('- reopen_if = "Campaign 2 trigger"', rendered)
+        self.assertIn("## Unexecuted surfaces", rendered)
+        self.assertIn("### HC-3 cpu.speed3", rendered)
+        self.assertGreater(rendered.index("## Unexecuted surfaces"), rendered.index("### HC-2 cpu.speed2"))

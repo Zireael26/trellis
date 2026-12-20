@@ -7,19 +7,56 @@
 # release_store_json_valid refuses them first.
 
 load release-store-common
+load helpers/release-fixture
 load helpers/native-render-fixture
 export TRELLIS_TEST_REAL_HOME="${HOME:-}"
 # shellcheck source=helpers/trusted-stub-bin.bash
 . "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 
+show_config_builder_hash() {
+  if command -v shasum >/dev/null 2>&1; then
+    declare -f build_release_repo | shasum -a 256
+  else
+    declare -f build_release_repo | sha256sum
+  fi
+}
+
+setup_file() (
+  export TRELLIS_ATTACH_POSTJOB=off
+  SANDBOX="$(release_fixture_canonical_dir "$BATS_FILE_TMPDIR")"
+  STORE="$SANDBOX/small-store"
+  build_small_release 1.0.0 >/dev/null
+  show_config_builder_hash > "$SANDBOX/builder.sha256"
+  release_store_prototype_build "$SANDBOX/machine"
+)
+
+teardown_file() {
+  [ -n "${BATS_FILE_TMPDIR:-}" ] || return 0
+  fixture_clone_remove_partial "$BATS_FILE_TMPDIR/small-store"
+  fixture_clone_remove_partial "$BATS_FILE_TMPDIR/machine"
+}
+
+show_config_initialize_machine() {
+  # Some probes patch the bootstrap payload by overriding its repo builder.
+  local original current
+  IFS= read -r original < "$BATS_FILE_TMPDIR/builder.sha256" || return 1
+  current="$(show_config_builder_hash)" || return 1
+  if [ "$current" = "$original" ]; then
+    initialize_release_store_machine_from_prototype "$BATS_FILE_TMPDIR/machine"
+  else
+    initialize_release_store_machine
+  fi
+}
+
 teardown() {
-  trusted_stub_bin_remove "$TRUSTED_STUB_BIN"
+  trusted_stub_bin_remove "${TRUSTED_STUB_BIN:-}"
   release_store_fixture_teardown
 }
 
 LIB="$REPO_ROOT/scripts/lib"
 
 setup() {
+  SANDBOX="" TRUSTED_STUB_BIN="" RELEASE_PROCESS_PID_A="" RELEASE_PROCESS_PID_B=""
   export TRELLIS_ATTACH_POSTJOB=off
   GROUP_PLAN_CASE_LOCK_HELD=false
   SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/show-config-batch.XXXXXX")"
@@ -63,6 +100,15 @@ seal_small_release() {
 
 # VERSION and CLAUDE.md are the same size, for the swap cases.
 install_small_release() {
+  if [ "${1:-1.0.0}" = 1.0.0 ]; then
+    fixture_clone "$BATS_FILE_TMPDIR/small-store/releases/1.0.0" "$STORE/releases/1.0.0" || return 1
+    printf '%s\n' "$STORE/releases/1.0.0"
+  else
+    build_small_release "$@"
+  fi
+}
+
+build_small_release() {
   local version="${1:-1.0.0}" rel="$STORE/releases/${1:-1.0.0}"
   mkdir -p "$rel/payload/core-rules" "$rel/payload/bin"
   printf '1.0.0\n' > "$rel/payload/core-rules/VERSION"
@@ -473,7 +519,7 @@ locate_logged() {
 # over the changed release, so the launcher's own stamp check lets show-config
 # start. Neither the active release nor the attachment may read as verified.
 @test "show-config: a stamp over a tampered release shows nothing as verified" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -499,7 +545,7 @@ locate_logged() {
 # Without a usable stamp the launcher's full verify refuses before show-config
 # runs; whichever refuses, nothing reads as verified.
 @test "show-config: a tampered release with a missing or stale stamp shows nothing as verified" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -563,7 +609,7 @@ with_attachment_libs() {
 }
 
 @test "the strict attachment check expands the surface plan once for excludes and native surfaces" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" plan-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -575,7 +621,7 @@ with_attachment_libs() {
 # The pin skips only the expansion. A change to the release after the pin is
 # still refused: each reuse locates and verifies the release afresh.
 @test "a pinned surface plan is not used once the release has changed" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" plan-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -602,7 +648,7 @@ with_attachment_libs() {
 # planner. Those are audits: a same-shell stamp hit over a changed release does
 # not let the planner run.
 @test "the surface plan expansion does not take a same-shell stamp hit" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" plan-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -880,7 +926,7 @@ logged_show_config() {
 }
 
 @test "T12 one bound owner capture serves the surface checks" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -896,7 +942,7 @@ logged_show_config() {
 }
 
 @test "T12 actual show-config performs one full audit for the shared release" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -923,7 +969,7 @@ use_modern_claude_fixture() {
 
 @test "T12 show-config refuses corrupt registry identity and typed rendered key drift" {
   use_modern_claude_fixture
-  initialize_release_store_machine
+  show_config_initialize_machine
   repo="$(build_explicit_json_release_repo 1.6.4 medium)"
   install_release 1.6.4 "$repo"
   project="$SANDBOX/project"
@@ -1001,7 +1047,7 @@ use_modern_claude_fixture() {
     fi
     printf '%s\n' "$built"
   }
-  initialize_release_store_machine
+  show_config_initialize_machine
   repo="$(build_explicit_json_release_repo 1.5.0 medium)"
   # The native and complete legacy providers are the actual candidate assets.
   cp -R "$REPO_ROOT/core-rules/native" "$repo/core-rules/native"
@@ -1057,7 +1103,7 @@ fixture_owner_postflight_race() {
     retag_release_repo "$repo" "$1" || return 1
     printf '%s\n' "$repo"
   }
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -1077,7 +1123,7 @@ fixture_owner_postflight_race() {
 }
 
 @test "T12 registry postflight refuses a same-bytes metadata change" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -1101,7 +1147,7 @@ fixture_owner_postflight_race() {
 }
 
 @test "T12 coarse registry token falls back to state postflight and refuses a mid-diagnostic change" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -1189,7 +1235,7 @@ SH
     retag_release_repo "$repo" "$1" || return 1
     printf '%s\n' "$repo"
   }
-  initialize_release_store_machine || return 1
+  show_config_initialize_machine || return 1
   project="$SANDBOX/project"
   make_portable_project "$project" batch-fixture || return 1
   attach_portable_project "$project" personal 0.0.0 || return 1
@@ -1304,7 +1350,7 @@ SH
 m4_prepare_show_config_differential() {
   local source_repo real_python
   use_modern_claude_fixture || return 1
-  initialize_release_store_machine || return 1
+  show_config_initialize_machine || return 1
   source_repo="$(build_explicit_json_release_repo 1.6.4 medium)" || return 1
   install_release 1.6.4 "$source_repo" || return 1
   project="$SANDBOX/project"
@@ -1481,7 +1527,7 @@ m4_compare_show_config() {
 }
 
 @test "a pinned surface plan serves only its own harness selection" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" plan-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -1500,7 +1546,7 @@ m4_compare_show_config() {
 # so rows of one release and harness selection expand it once per process; a
 # changed selection still re-expands.
 @test "a repeated pin under the same key does not re-expand the surface plan" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   project="$SANDBOX/project"
   make_portable_project "$project" plan-fixture
   attach_portable_project "$project" personal 0.0.0
@@ -1519,7 +1565,7 @@ m4_compare_show_config() {
 # 1.5.1: read-only doctor reuses one checkout's sibling-owner scan across its
 # rows, but never across a change to any owner file in that checkout.
 @test "the managed-hooks sibling scan memo is dropped when a sibling owner changes" {
-  initialize_release_store_machine
+  show_config_initialize_machine
   local project="$SANDBOX/project" sibling="$SANDBOX/sibling" owner sibling_owner
   make_portable_project "$project" plan-fixture
   attach_portable_project "$project" personal 0.0.0

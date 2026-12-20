@@ -171,7 +171,7 @@ def run(args, store):
         for log, event in closures:
             append(log, event)
         if args.render_summary:
-            atomic(path / "SUMMARY.md", history.summary(campaign.outcome), raw=True)
+            atomic(path / "SUMMARY.md", history.summary(campaign.outcome, campaign.plan), raw=True)
         atomic(path / "outcome.json", campaign.outcome)
     else:
         validate(store, campaigns, selected, allow_open=True, check_tree=action == "transfer", drafting=True)
