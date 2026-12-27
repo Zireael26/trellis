@@ -1013,7 +1013,7 @@ EOF
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
   # The fixed launcher is a real file at the documented destination.
-  [ -f "$HOME/.local/bin/trellis" ] && [ ! -L "$HOME/.local/bin/trellis" ]
+  [ -f "$HOME/.local/bin/trellis" ] && [ ! -L "$HOME/.local/bin/trellis" ] || false
   [ -x "$HOME/.local/bin/trellis" ]
   jq -e --arg release "$RELEASE_VERSION" \
     '.active_cli_release == $release and .default_fleet == "personal"' \
@@ -1129,7 +1129,7 @@ EOF
   writer=$!
   assert_adoption_checks 9.9.10 > "$SANDBOX/assertion.out" 2>&1 || rc=$?
   wait "$writer"
-  [ "$rc" -eq 1 ] && [ "$terminal_probes" -eq 2 ]
+  [ "$rc" -eq 1 ] && [ "$terminal_probes" -eq 2 ] || false
   grep -Fq 'attachment checks did not pass for release 9.9.10' "$SANDBOX/assertion.out"
   grep -Fq '"state": "failed"' "$SANDBOX/assertion.out"
 }
@@ -1140,7 +1140,7 @@ EOF
   pgrep() { probes=$((probes + 1)); SECONDS=$((SECONDS + 901)); return 0; }
   sleep() { return 0; }
   wait_for_postjob > "$SANDBOX/wait.out" 2>&1 || rc=$?
-  [ "$rc" -eq 1 ] && [ "$probes" -eq 1 ]
+  [ "$rc" -eq 1 ] && [ "$probes" -eq 1 ] || false
   grep -Fq 'attach postjob did not finish within 900 s' "$SANDBOX/wait.out"
 }
 
@@ -1219,7 +1219,7 @@ EOF
   wait_for_postjob || rc=$?
   observed="$(jq -r .state "$dir/running.json")"
   wait "$writer"
-  [ "$rc" -eq 0 ] && [ "$observed" = ok ]
+  [ "$rc" -eq 0 ] && [ "$observed" = ok ] || false
   [ "$(jq -r .state "$dir/failed.json")" = failed ]
 }
 
@@ -1240,6 +1240,6 @@ EOF
   printf '{"state":"blocked-by-journal"}\n' > "$dir/worktree.json"
   pgrep() { probes=$((probes + 1)); [ "$probes" -le 3 ]; }
   wait_for_postjob || rc=$?
-  [ "$rc" -eq 0 ] && [ "$probes" -eq 4 ]
+  [ "$rc" -eq 0 ] && [ "$probes" -eq 4 ] || false
   [ "$(jq -r .state "$dir/worktree.json")" = blocked-by-journal ]
 }

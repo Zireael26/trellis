@@ -1112,7 +1112,7 @@ function ledgerFindingFromBaseline(finding) {
   return {
     id: `baseline-${slug(identity.join('-'))}`,
     source: 'dependency-baseline.json',
-    project: finding.project ?? 'trellis-instance',
+    project: finding.project ?? 'trellis',
     workspace: finding.workspace ?? '.',
     category: finding.type,
     summary: JSON.stringify(finding),

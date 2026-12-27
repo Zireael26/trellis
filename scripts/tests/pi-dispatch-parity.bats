@@ -277,7 +277,7 @@ run_post() {
   post_event failed
   run_post
   [ "$status" -eq 0 ]
-  [ ! -s "$log/argv" ] && [ ! -e "$log/order" ]
+  [ ! -s "$log/argv" ] && [ ! -e "$log/order" ] || false
   printf '%s' "$output" | jq -e '.capability_status == "unsupported"'
   post_event
   chmod 644 "$TEST_ROOT/event/event.json"

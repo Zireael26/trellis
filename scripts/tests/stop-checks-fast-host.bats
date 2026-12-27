@@ -54,7 +54,7 @@ fast_row() {
 
 @test "doctor row: silent when no project sets a fast suite" {
   fast_row
-  [ "$status" -eq 0 ] && [ -z "$output" ]
+  [ "$status" -eq 0 ] && [ -z "$output" ] || false
   write_config '{"/p/a":{"stop_checks":{}},"/p/b":{}}'
   fast_row
   [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "$status $output"; false; }

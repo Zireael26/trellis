@@ -299,6 +299,37 @@ EOF
   done
 }
 
+# A configured eslint that is not installed must be named, never passed over: a
+# Stop that only type-checked recorded a verified receipt and said nothing.
+missing_eslint_is_named() {
+  local candidate="$1" lv="$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  printf '#!/bin/bash\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/npx"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  printf '#!/bin/bash\ncase " $* " in *" --listFilesOnly "*) echo "$PWD/app.ts" ;; esac\n' > "$PROJECT_DIR/node_modules/.bin/tsc"
+  chmod +x "$PROJECT_DIR/node_modules/.bin/tsc"
+  printf 'node_modules\n' > "$PROJECT_DIR/.gitignore"
+  printf '{}\n' > "$PROJECT_DIR/package.json"
+  touch "$PROJECT_DIR/eslint.config.js"
+  git -C "$PROJECT_DIR" add -A
+  git -C "$PROJECT_DIR" commit -qm base
+  echo note > "$PROJECT_DIR/note.md"
+  run_hook '{"session_id":"s"}'      # a docs-only Stop leaves the first record
+  echo 'export const changed = 1' > "$PROJECT_DIR/app.ts"
+  run_hook '{"session_id":"s"}'
+  [[ "$output" == *'"decision":"block"'* ]] || { echo "not blocked: $output"; cat "$lv"; return 1; }
+  [[ "$output" == *'eslint not found on PATH; lint (eslint) skipped'* ]] || { echo "not named: $output"; return 1; }
+  # The type check may have passed, but no record may call this tree verified.
+  [ ! -f "$lv" ] || jq -e '.unverified != null' "$lv" >/dev/null || { cat "$lv"; return 1; }
+}
+
+@test "Claude names a configured eslint that is not installed" {
+  missing_eslint_is_named "$HOOKS_DIR/stop-verify.sh"
+}
+
+@test "Codex names a configured eslint that is not installed" {
+  missing_eslint_is_named "$CODEX_HOOKS_DIR/stop-verify.sh"
+}
+
 @test "U3 missing dependencies skip runner without failure counter or executed receipt" {
   export TOOL_STATUS=127 PROCESS_GATE_NO_RECEIPTS=1
   local candidate

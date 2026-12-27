@@ -5,7 +5,7 @@
 
 ## Context
 
-`trellis-instance` had **zero active git hooks**: `.git/hooks` held 14 `.sample` files and nothing
+The Trellis source repository had **zero active git hooks**: `.git/hooks` held 14 `.sample` files and nothing
 else — no `pre-push`, no `commit-msg`, no `pre-commit`. The repository that authors and ships the
 fleet's process gate was the least protected of the sixteen projects, and every commit and push from
 it was unchecked at the git boundary.

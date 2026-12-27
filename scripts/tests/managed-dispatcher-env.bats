@@ -797,7 +797,7 @@ gate_first_line() {
   printf '%s\n' "$DISPATCHER_TEXT" > "$ROOT/body.txt"
   extract_shell_function "$REPO_ROOT/scripts/lib/attachment.sh" trellis_toolchain_control_only > "$ROOT/pred.lib"
   extract_shell_function "$ROOT/body.txt" trellis_toolchain_control_only > "$ROOT/pred.body"
-  [ -s "$ROOT/pred.lib" ] && [ -s "$ROOT/pred.body" ]
+  [ -s "$ROOT/pred.lib" ] && [ -s "$ROOT/pred.body" ] || false
   diff -u "$ROOT/pred.lib" "$ROOT/pred.body"
 }
 

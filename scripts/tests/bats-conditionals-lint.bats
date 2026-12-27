@@ -28,7 +28,7 @@ setup() {
   [ "${lines[0]}" = "$FIXTURES/bare.bats:3:[[ \"\$output\" == *x* ]]" ] || { printf '%s\n' "$output"; false; }
   [ "${lines[1]}" = "$FIXTURES/bare.bats:7:[[ -n \"\$1\" ]]   # trailing comment" ] || { printf '%s\n' "$output"; false; }
   [ "${#lines[@]}" -eq 2 ] || { printf '%s\n' "$output"; false; }
-  [[ "$stderr" == "2 bare [[ ]] statement(s) inside Bats tests or helpers"* ]] || { printf '%s\n' "$stderr"; false; }
+  [[ "$stderr" == "2 ignored test(s) inside Bats tests or helpers"* ]] || { printf '%s\n' "$stderr"; false; }
 }
 
 @test "guarded, conditional, continued, quoted and heredoc [[ ]] are not flagged" {
@@ -39,6 +39,36 @@ setup() {
   run python3 -I "$LINT" "$WORK/unguarded.bats"
   [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
   [[ "$output" == *"unguarded.bats:2:"* ]] || { printf '%s\n' "$output"; false; }
+}
+
+@test "a one-line AND-list of tests is flagged unless it is guarded, control flow or last" {
+  run --separate-stderr python3 -I "$LINT" "$FIXTURES/and-list.bats"
+  [ "$status" -eq 1 ] || { printf '%s\n' "$output" "$stderr"; false; }
+  [ "$(printf '%s\n' "$output" | cut -d: -f2 | tr '\n' ' ')" = "2 3 4 6 " ] || { printf '%s\n' "$output"; false; }
+  cp "$FIXTURES/and-list.bats" "$WORK/fix-list.bats"
+  run python3 -I "$LINT" --fix "$WORK/fix-list.bats"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$(sed -n 3p "$WORK/fix-list.bats")" = '  [[ -n "$a" ]] && ! [ -e "$b" ] && [ -f "$c" ] || false # why' ] || { cat "$WORK/fix-list.bats"; false; }
+  run python3 -I "$LINT" "$WORK/fix-list.bats"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+}
+
+@test "here-strings, ANSI-C quotes and unfollowed quotes do not blind the rest of a file" {
+  run --separate-stderr python3 -I "$LINT" "$FIXTURES/resync.bats"
+  [ "$status" -eq 1 ] || { printf '%s\n' "$output" "$stderr"; false; }
+  [ "$(printf '%s\n' "$output" | cut -d: -f2 | tr '\n' ' ')" = "3 8 13 21 " ] || { printf '%s\n' "$output"; false; }
+}
+
+@test "every bash ignores a false first test in an AND-list and || false fails it" {
+  printf '%s\n' '@test "inert" {' '  [ a = b ] && [ a = a ]' '  true' '}' > "$WORK/and-inert.bats"
+  printf '%s\n' '@test "last operand is live" {' '  [ a = a ] && [ a = b ]' '  true' '}' > "$WORK/and-last.bats"
+  printf '%s\n' '@test "live" {' '  [ a = b ] && [ a = a ] || false' '  true' '}' > "$WORK/and-live.bats"
+  run bats "$WORK/and-inert.bats"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  run bats "$WORK/and-last.bats"
+  [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
+  run bats "$WORK/and-live.bats"
+  [ "$status" -eq 1 ] || { printf '%s\n' "$output"; false; }
 }
 
 @test "--fix appends || false before any comment and leaves the file lint-clean" {

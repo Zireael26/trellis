@@ -203,7 +203,7 @@ setup() {
   TRELLIS_HOME="$SANDBOX/trellis home"
   PROJECT="$SANDBOX/project with spaces"
   PROJECT_ID="portable-project"
-  CANONICAL="$SANDBOX/legacy machine/trellis-instance"
+  CANONICAL="$SANDBOX/legacy machine/trellis-source"
 
   mkdir -p "$HOME_DIR" "$PROJECT" \
     "$CANONICAL/core-rules/skills"
@@ -309,7 +309,7 @@ EOF
 @test "forbidden machine fields fail before every project write" {
   local before head index
   prepare_exact_legacy_project
-  jq '.trellis_root = "/Users/example/trellis-instance" | .fleet = "personal" | .installed_release = "9.9.9"' \
+  jq '.trellis_root = "/Users/example/trellis-source" | .fleet = "personal" | .installed_release = "9.9.9"' \
     "$PROJECT/.trellis.config.json" > "$PROJECT/.trellis.config.json.tmp"
   mv "$PROJECT/.trellis.config.json.tmp" "$PROJECT/.trellis.config.json"
   before="$(project_tree_state "$PROJECT")"

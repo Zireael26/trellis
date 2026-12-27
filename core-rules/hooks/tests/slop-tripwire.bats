@@ -40,8 +40,9 @@ run_tripwire() {
     '{tool_name: "Edit", tool_input: {file_path: $t}}')"
 }
 
-# The advisory message the hook emitted (empty when it stayed silent).
-ctx() { printf '%s' "$output" | jq -r '.additionalContext // empty'; }
+# The advisory message the hook emitted (empty when it stayed silent), read
+# only from where Claude Code reads it.
+ctx() { printf '%s' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty'; }
 
 # Commit $1 (repo-relative) with the remaining args as its lines, so a later
 # append is a genuine `git diff HEAD` addition.
@@ -65,6 +66,19 @@ write_lines() {
 # TS — real tracked diff. The reported line number is the NEW-file line, and
 # only lines this diff ADDED are scanned.
 # =============================================================================
+# Claude Code adds PostToolUse context only from
+# hookSpecificOutput.additionalContext with the matching hookEventName. A
+# top-level additionalContext is dropped without an error, so pin every byte.
+@test "the finding is one PostToolUse context document, byte for byte" {
+  local expected
+  write_lines src/raw.ts 'const raw = JSON.parse(body) as any;'
+  run_tripwire "$PROJECT_DIR/src/raw.ts"
+  [ "$status" -eq 0 ]
+  expected="$(printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"slop-tripwire: ts-as-any at %s:1 — evidence doctrine: %s"}}' \
+    "$PROJECT_DIR/src/raw.ts" "$DOCTRINE")"
+  [ "$output" = "$expected" ] || { printf 'got:  %s\nwant: %s\n' "$output" "$expected"; false; }
+}
+
 @test "ts-red: an added 'as any' trips with the new-file line number" {
   commit_lines src/client.ts 'export const a = 1;' 'export const b = 2;'
   append_lines src/client.ts 'const widget: Widget = WidgetSchema.parse(raw);' \

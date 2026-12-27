@@ -758,7 +758,7 @@ EOF
   # check over the loop body does catch it, and costs nothing to keep.
   local loop start end
   start="$(grep -n '^while IFS= read -r row; do$' "$DOCTOR" | cut -d: -f1)"
-  end="$(grep -n "^done < <(jq -c '.entries\[\]' \"\$SNAPSHOT\")\$" "$DOCTOR" | cut -d: -f1)"
+  end="$(grep -n '^done < <(doctor_rows)$' "$DOCTOR" | cut -d: -f1)"
   [ -n "$start" ] && [ -n "$end" ] && [ "$end" -gt "$start" ] ||
     { echo "could not locate the registry row loop in $DOCTOR"; false; }
   loop="$(sed -n "${start},${end}p" "$DOCTOR")"

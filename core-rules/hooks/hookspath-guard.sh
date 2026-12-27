@@ -77,5 +77,6 @@ if [ "$__hp_override" = true ] && [[ "$CMD" =~ worktree\ add ]]; then
 fi
 
 [ -n "$MSG" ] || exit 0
-jq -nc --arg msg "$MSG" '{additionalContext: $msg}'
+# Nested: Claude Code drops a top-level additionalContext on PostToolUse.
+jq -nc --arg msg "$MSG" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $msg}}'
 exit 0

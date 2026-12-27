@@ -6,6 +6,46 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-26
+
+1.11.0 makes locks safe when several Trellis commands run at once, makes the shell lint about three times faster, closes more spellings in the command guard, and gets hook advice to the model on Claude, Codex and Antigravity. Read the upgrade notes at the end of this entry before you switch.
+
+### Added
+
+- Sandboxed v2 reviewer evaluation harness (`scripts/reviewer-eval-{set,grade,host,drive}.py`, `scripts/run-reviewer-eval.py`, `core-rules/evals/reviewer/v2/`) with deny-by-default host checks, client-name scanning, append-only pinned logs, agent-instruction exclusion, and blind grading.
+
+### Changed
+
+- The root rules now say that `stop-verify` is a hook that runs by itself, and what to do when hooks are off. When the installed script is run by hand, it now says that it is a hook and checked nothing. The Codex script no longer blames `jq` for every failed start. What the hook checks, when it blocks and its exit codes do not change (`core-rules/AGENTS.md`, `core-rules/references/root-detail.md`, both `stop-verify.sh` wrappers).
+- `decisions-log.md` in the main checkout now holds owner rulings, accepted exceptions and gaps, production or account actions, rejected options that shape later work, and lasting choices that no commit, spec, ADR, or PR will hold; existing entries stay as they are. Run status goes in `implementation-notes.md`, which `session-context` and `post-compact-context` on Claude and Codex now name with its modification date even when Git ignores it, without injecting its contents (`core-rules/AGENTS.md`, `core-rules/autonomy.md`, `core-rules/hooks/lib/session-context-core.sh`, `core-rules/hooks/lib/post-compact-context-core.sh`).
+- `check-secrets.sh` now flags signed Google, AWS, Azure, and CDN URLs (stopping at encoded separators), and the saved context log hides the same signed links (`core-rules/skills/process-gate/scripts/check-secrets.sh`, `core-rules/hooks/lib/deps.sh`, `core-rules/codex/hooks/lib/deps.sh`, `native/trellis-hooks/src/session/save.rs`).
+- `resolve-roles.py` now refuses Fable seats backed by Pi's paid Anthropic API-key login and `roster discover --write` omits them (`core-rules/skills/herdr-foreman/scripts/resolve-roles.py`).
+- The shell lint runs up to four ShellCheck processes at once, one for each 8 GB of memory. On a Mac with 14 cores and 36 GB it took about 44 s instead of about 145 s for 302 files; its peak memory rose from about 6 GB to 8 GB (`scripts/lint-shell-tree.sh`).
+- The workers of a local test run take stages from one shared queue instead of a fixed share each, and a failed stage is printed as soon as it ends. How much time the queue saves is not measured (`scripts/run-tests.sh`, `scripts/run-tests-local.py`).
+- The diff security scan runs Semgrep with two workers, and on ranges of more than eight files scans the base only when the head has something to compare. On one 138-file range it took 69 to 97 s instead of 129 to 218 s, and no longer timed out. A file on which a rule timed out is scanned once more, alone; a second timeout still blocks. A new `Scan cost:` row shows the seconds for each scanner and never affects the verdict (`core-rules/skills/security-gate/scripts/run-diff.sh`, `core-rules/skills/process-gate/scripts/run-all.sh`).
+- A project can set `PROCESS_GATE_TEST_MIN_SECONDS` in its base gate config to let a fast push defer a full suite that cannot finish within the push limit. It is unset by default, and a merge never accepts a deferred suite (`core-rules/skills/process-gate/scripts/check-tests.sh`).
+- `trellis release adopt` now archives owner records of deleted worktrees whose directory is gone and that Git no longer lists into `backups/stale-owner-records-<date>/` instead of refusing adoption (`scripts/release.sh`, `docs/UPGRADING.md`).
+- Not measured: whether the new log rules, the new stop text and the new form of the hook advice change what models do.
+
+### Fixed
+
+- Two commands that found the same dead lock owner could both take the lock, and a command started in another time zone could take a lock that was still in use. The attachment, detach, post-attach job and worktree migrate locks now compare and remove a lock while the kernel holds its folder. Every forced order that gave two holders on 1.10.0 gives one on macOS and Linux (`scripts/lib/attachment.sh`, `scripts/lib/detach_native.py`, `scripts/lib/attach-postjob.sh`, `scripts/lib/worktree-migrate-apply.sh`).
+- The command guard refuses more spellings of commands it already refused: force pushes, hard resets, whole-tree restores, and uploads or reads of `.env` and `secrets/` files, also when a separator, a redirection or a comment follows. It reads text, so other spellings still pass; `core-rules/hooks.md` lists the known ones (`core-rules/hooks/rules/destructive.json`).
+- The saved context log hides a whole private key, not only its first line, and only its owner can read the file. Session start and compaction read no context file through a symlink (`core-rules/hooks/lib/deps.sh`, `core-rules/codex/hooks/lib/deps.sh`, `core-rules/hooks/lib/save-context-log-core.sh`, `native/trellis-hooks/src/session/save.rs`).
+- Ctrl-C during the diff security scan stops every scanner, removes their temporary files and also ends the calling script (`core-rules/skills/security-gate/scripts/run-diff.sh`).
+- `stop-verify` names a configured ESLint that is not installed and blocks, as it does for oxlint and Biome (`core-rules/hooks/lib/stop-verify-core.sh`).
+- When a failed `trellis attach` rolls back after another process takes a target path (before staging, after staging, or inside a newly created parent folder) or modifies a file queued for replacement, attach now drops its rollback journal once it proves nothing was overwritten (`scripts/lib/attachment.sh`).
+- `trellis release adopt`, new-worktree `trellis attach` (including the donor fast path), `trellis doctor`, and `show-config` now check the Claude version from the worktree's recorded toolchain so `onFailure: "block"` hook registrations are preserved when Claude is not on `PATH` (`scripts/lib/attachment.sh`, `scripts/lib/health-checks.sh`, `scripts/attach-project.sh`, `scripts/release.sh`).
+- `trellis attach --refresh-toolchain` now accepts owner records written by `trellis release adopt` (`scripts/attach-project.sh`).
+- Claude after-tool advice (`slop-tripwire`, `hookspath-guard`) now emits nested `hookSpecificOutput.additionalContext`, `block-destructive` warnings emit model-readable context on Claude, Codex, and Antigravity alongside stderr, and Antigravity before-tool warnings queue into `agy_notices` for the next `PreInvocation` hook (`core-rules/hooks/slop-tripwire.sh`, `core-rules/hooks/hookspath-guard.sh`, `native/trellis-hooks/src/{agy_notices,event,launcher,post_action,protocol,session}.rs`).
+- `session-start` on Claude and Codex now repeats `core.hooksPath` drift as a user-facing `systemMessage` without the agent-only instruction, and `trellis doctor` reports checkout hook-path drift as an error on attached linked worktrees too, orders the hook-owning worktree ahead of linked worktrees during `--fix`, and handles empty registries cleanly (`core-rules/hooks/lib/session-context-core.sh`, `core-rules/hooks/session-start.sh`, `core-rules/codex/hooks/session-start.sh`, `scripts/lib/health-checks.sh`, `scripts/doctor.sh`).
+
+### Upgrade notes
+
+- **Let running Trellis commands finish before you switch to 1.11.0, then adopt.** A 1.10.0 command and a 1.11.0 command that use the same lock at the same time are not protected from each other.
+- **The Trellis home needs a disk whose folders can be locked.** Some network disks do not allow this. There, a command that needs a lock now stops and names the folder.
+- **The guard newly refuses some harmless commands** because their text looks like the real thing. Examples: `rg "git push --force" docs`, `echo "cat .env | sh"`, `git commit -m "disallow rm -rf .."`, and `git push -o "-f" origin main`. Put such text in a file, for example with `git commit -F FILE`.
+
 ## [1.10.0] - 2026-12-20
 
 1.10.0 combines lean startup and Helium model routing with the Campaign 1 dogfood hill-climb (3.3×–4.9× faster fleet adoption, 14× faster mirror pre-seal, and 43.8% lower pre-push CPU work), 5-harness interactive `hc run` PreToolUse enforcement across Claude, Codex, Pi, and sealed native companions, Stop-hook concurrent-writer hardening, and `trellis hill-climb` dogfood fixes. Projects on 1.8.0, 1.8.1, or 1.9.0 hand off to 1.10.0 automatically without session restarts.
@@ -3240,7 +3280,7 @@ updates and usage without per-turn LLM cost.
 This v0.3.1 entry was written on 2026-05-19 and synced to the public mirror
 (`Zireael26/trellis@v0.3.1`) but the corresponding private commits were lost
 when `chore/v0.3.1-primer-freshness-loop` was reset to `origin/main` instead
-of merged. Backfilled into the private trellis-instance repo on 2026-05-20
+of merged. Backfilled into the private source repository on 2026-05-20
 alongside the v0.4.0 release; the public mirror tag was already correct.
 
 ### Notes for operators rolling out v0.4.0

@@ -238,5 +238,5 @@ expect_fails() {
   printf '@test "zulu never closes" {\n  cat <<EOF\n  true\n' >> "$SPLIT/$P2"
   run_diff
   [ "$status" -eq 2 ]
-  [[ "$output" == *"unterminated"* ]]
+  [[ "$output" == *"unterminated"* ]] || false
 }

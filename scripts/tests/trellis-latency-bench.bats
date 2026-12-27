@@ -162,7 +162,7 @@ PY
   local receipt md
   receipt="$(find "$ROOT/out" -name 'bench-*-tiny.json')"
   md="$(find "$ROOT/out" -name 'bench-*-tiny.md')"
-  [ -f "$receipt" ] && [ -f "$md" ]
+  [ -f "$receipt" ] && [ -f "$md" ] || false
   [[ "$(basename "$receipt")" =~ ^bench-[0-9]{4}-[0-9]{2}-[0-9]{2}-tiny\.json$ ]] || false
 
   jq -e '
@@ -311,27 +311,27 @@ SH
 
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='101 1 101 bash bash -lc scripts/run-tests.sh' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = False ]
+  [ "$status" -eq 0 ] && [ "$output" = False ] || false
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='102 1 102 bash bash /repo/scripts/run-tests.sh' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = True ]
+  [ "$status" -eq 0 ] && [ "$output" = True ] || false
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='103 1 103 python3 python3 /repo/scripts/run-tests-local.py' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = True ]
+  [ "$status" -eq 0 ] && [ "$output" = True ] || false
   # Flattened whitespace-bearing script paths are ambiguous: ERROR is busy,
   # never a quiet measurement. Prompt and command-string rows still stay clear.
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='104 1 104 bash bash /repo with spaces/scripts/run-tests.sh' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = True ]
+  [ "$status" -eq 0 ] && [ "$output" = True ] || false
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='105 1 105 python3 python3 /repo with spaces/scripts/run-tests-local.py' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = True ]
+  [ "$status" -eq 0 ] && [ "$output" = True ] || false
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='106 1 106 bash bash -lc python3 /repo with spaces/scripts/run-tests-local.py' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = False ]
+  [ "$status" -eq 0 ] && [ "$output" = False ] || false
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='107 1 107 herdr herdr prompt /repo with spaces/scripts/run-tests.sh' \
     python3 -I -c "$probe" "$BENCH"
-  [ "$status" -eq 0 ] && [ "$output" = False ]
+  [ "$status" -eq 0 ] && [ "$output" = False ] || false
   run env PATH="$ROOT/bin:$PATH" PS_FIXTURE='' PS_EXIT=3 python3 -I -c "$probe" "$BENCH"
   [ "$status" -eq 0 ] && [ "$output" = True ]
 }

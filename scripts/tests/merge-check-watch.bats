@@ -463,7 +463,7 @@ SH
   cat > "$SANDBOX/n1-slow-setup.sh" <<EOF
 #!/usr/bin/env bash
 echo ran >> '$run_counter'
-exec -a "$sleep_token" sleep 45
+exec -a "$sleep_token" sleep 300
 EOF
   chmod +x "$SANDBOX/n1-slow-setup.sh"
 
@@ -472,7 +472,7 @@ EOF
 PROCESS_GATE_SPLIT=1
 PROCESS_GATE_STATUS_POSTER="Zireael26"
 PROCESS_GATE_STACK_PROFILE=n-a
-PROCESS_GATE_SETUP_TIMEOUT=60
+PROCESS_GATE_SETUP_TIMEOUT=600
 PROCESS_GATE_SETUP_CMD="bash $SANDBOX/n1-slow-setup.sh"
 EOF
   git -C "$CLONE" commit -am "chore: slow setup exceeding watcher job timeout"
@@ -494,7 +494,8 @@ EOF
   # Also plant a stale dead-watcher worktree directory before startup to verify dead-PID cleanup.
   mkdir -p "$SANDBOX/state/worktrees/wt-acme_widget-pr9-watch-99999999-1-stale"
 
-  # Run watcher against REAL merge-check.sh (via wrapper passing --no-slot so we test merge-check.sh directly under --job-timeout 2)!
+  # Run watcher against REAL merge-check.sh (via wrapper passing --no-slot so we test merge-check.sh directly under --job-timeout 30)!
+  # The job must reach the setup command before the cap: on a busy host 2 s is not enough.
   cat > "$SANDBOX/bin/real-mc-noslot.sh" <<EOF
 #!/usr/bin/env bash
 exec '$REPO_ROOT/scripts/merge-check.sh' --no-slot "\$@"
@@ -502,9 +503,9 @@ EOF
   chmod +x "$SANDBOX/bin/real-mc-noslot.sh"
 
   TRELLIS_MERGE_CHECK_BIN="$SANDBOX/bin/real-mc-noslot.sh" run "$WATCH_SCRIPT" --once --repo "$CLONE" \
-    --state-dir "$SANDBOX/state" --job-timeout 2
+    --state-dir "$SANDBOX/state" --job-timeout 30
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"merge-check timed out after 2s"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"merge-check timed out after 30s"* ]] || { echo "$output"; false; }
 
   # 1. No surviving inner process!
   ! pgrep -f "$sleep_token" >/dev/null 2>&1 || {
@@ -539,7 +540,7 @@ for ctx in ("trellis/merge-check", "trellis/security"):
   # 4. Next `--once` poll sees terminal timeout failure naming def_tip and does NOT re-run the head!
   [ "$(wc -l < "$run_counter" | tr -d ' ')" -eq 1 ]
   TRELLIS_MERGE_CHECK_BIN="$SANDBOX/bin/real-mc-noslot.sh" run "$WATCH_SCRIPT" --once --repo "$CLONE" \
-    --state-dir "$SANDBOX/state" --job-timeout 2
+    --state-dir "$SANDBOX/state" --job-timeout 30
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(wc -l < "$run_counter" | tr -d ' ')" -eq 1 ]
 }

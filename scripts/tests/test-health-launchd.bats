@@ -100,7 +100,7 @@ assert_refusal() {
   for entry in "TRELLIS_HOME:$TRELLIS_HOME" "TRELLIS_FLEET:personal" "TRELLIS_ROOT:$TRELLIS_ROOT" "TRELLIS_LAUNCHER:$TRELLIS_LAUNCHER" "MAX_BUDGET_USD:5"; do
     key="${entry%%:*}" value="${entry#*:}"
     run /usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$key" "$plist"
-    [ "$status" -eq 0 ] && [ "$output" = "$value" ]
+    [ "$status" -eq 0 ] && [ "$output" = "$value" ] || false
   done
   # Logs belong in mutable private state, never in an immutable payload.
   [ "$(/usr/libexec/PlistBuddy -c 'Print :StandardOutPath' "$plist")" = "$TRELLIS_HOME/logs/test-health.out.log" ]
@@ -163,7 +163,7 @@ PY
   [ "$status" -eq 0 ]
   hash="$(/usr/bin/shasum -a 256 "$PROMPT")"; hash="${hash%% *}"
   [ "$output" = "$MANIFEST"$'\n'"$PROMPT"$'\n'"$hash"$'\n''placeholders: none unfilled' ]
-  [ ! -e "$LAUNCHER_CALLS" ] && [ ! -e "$TEST_HEALTH_FAKE_ARGS" ]
+  [ ! -e "$LAUNCHER_CALLS" ] && [ ! -e "$TEST_HEALTH_FAKE_ARGS" ] || false
   [ "$(cat "$TEST_HEALTH_LOCK_FILE")" = "$$" ]
   rm -f "$TEST_HEALTH_LOCK_FILE"
 }
@@ -183,8 +183,8 @@ PY
   /usr/bin/shlock -f "$TEST_HEALTH_LOCK_FILE" -p "$$"
   rm -f "$LAUNCHER_CALLS" "$TEST_HEALTH_FAKE_ARGS"
   run /bin/bash "$RUNNER"
-  [ "$status" -eq 0 ] && [[ "$output" == info:* ]]
-  [ ! -e "$LAUNCHER_CALLS" ] && [ ! -e "$TEST_HEALTH_FAKE_ARGS" ]
+  [ "$status" -eq 0 ] && [[ "$output" == info:* ]] || false
+  [ ! -e "$LAUNCHER_CALLS" ] && [ ! -e "$TEST_HEALTH_FAKE_ARGS" ] || false
   rm -f "$TEST_HEALTH_LOCK_FILE"
 }
 
@@ -201,7 +201,7 @@ PY
   for bad in 0 -3 twenty; do
     run env MAX_BUDGET_USD="$bad" /bin/bash "$RUNNER"
     assert_refusal budget
-    [ ! -e "$LAUNCHER_CALLS" ] && [ ! -e "$TEST_HEALTH_LOCK_FILE" ]
+    [ ! -e "$LAUNCHER_CALLS" ] && [ ! -e "$TEST_HEALTH_LOCK_FILE" ] || false
   done
 }
 

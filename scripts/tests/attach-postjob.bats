@@ -163,7 +163,7 @@ wait_for_state() {
   # records the failure, and the push is refused on that verdict.
   write_status pending
   leaf="$(jq -r '[.artifacts[] | select(.kind == "symlink" and .path != ".trellis/runtime")][0].path' "$HF_OWNER")"
-  [ -n "$leaf" ] && [ "$leaf" != null ]
+  [ -n "$leaf" ] && [ "$leaf" != null ] || false
   rm "$PORTABLE_PROJECT/$leaf"
   run_pre_push
   [ "$status" -ne 0 ] || { echo "$output"; false; }
@@ -342,6 +342,20 @@ wait_for_state() {
   release_checkout_lock
   [ "$status" -eq 5 ] || { echo "$output"; false; }
   [ "$(state_of)" = pending ]
+  [[ "$output" == *"another Trellis writer holds the checkout lock"* ]] || { echo "$output"; false; }
+  # A lock that cannot be taken is not blamed on another job or writer.
+  : > "$ST_DIR/$PORTABLE_WORKTREE_ID.job"
+  run_job run --sync --target "$PORTABLE_PROJECT"
+  rm "$ST_DIR/$PORTABLE_WORKTREE_ID.job"
+  [ "$status" -eq 5 ] || { echo "$output"; false; }
+  [[ "$output" == *"the job lock "*".job could not be taken"* && "$output" != *"another job"* ]] || { echo "$output"; false; }
+  link="$PORTABLE_HOME/state/locks/attachment-checkout-$PORTABLE_CHECKOUT_ID.lock"
+  mv "$link" "$link.aside"
+  : > "$link"
+  run_job run --sync --target "$PORTABLE_PROJECT"
+  mv "$link.aside" "$link"
+  [ "$status" -eq 5 ] || { echo "$output"; false; }
+  [[ "$output" == *"the checkout lock could not be taken"* && "$output" != *"another Trellis writer"* ]] || { echo "$output"; false; }
   # A journal published after the first journal read but before the checkout
   # lock is taken blocks the reassert: hooksPath stays as husky left it.
   husky_prepare

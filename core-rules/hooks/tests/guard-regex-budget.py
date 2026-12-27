@@ -3,16 +3,19 @@
 
 --self-test is non-timed: it checks ERE inventory completeness, runtime =~ site
 boundaries, twin include equality, fixture digests, mutant construction, and
-watchdog retry/load-guard logic.
+the CPU-time meter and watchdog retry logic.
 --inventory emits a redacted JSON manifest of all audited patterns and runtime
 =~ sites without executing inputs.
 --timed runs every inventoried ERE pattern, integrated full-guard routes, dense-
 quote full-guard p95 budgets, and the chunked _gr_json_str watchdog + mutant
 kill on Bash 3.2. On non-Darwin it exits 77 (skip) unless GUARD_REGEX_BASH3
-explicitly selects Bash 3.2; Darwin defaults to /bin/bash. Each attempt starts
-only below the load ceiling (default max(40, 4 * ncpu), overridable via
-GUARD_REGEX_MAX_LOAD) and enforces a 1.0s per-child watchdog. Exit 75
-means INCONCLUSIVE, 77 means unsupported host, and any other nonzero means fail.
+explicitly selects Bash 3.2; Darwin defaults to /bin/bash. Exit 77 means
+unsupported host, and any other nonzero means fail.
+
+Budgets are CPU time (user + system of the worker and its children), not wall
+time: the guard is pure computation, so on an idle host the two agree, and on a
+busy one only wall time grows. RLIMIT_CPU stops a runaway pattern after 1 CPU
+second; WALL_BACKSTOP fails a worker that blocks without using CPU.
 """
 
 from dataclasses import dataclass
@@ -24,11 +27,11 @@ import os
 from pathlib import Path
 import platform
 import re
-import select
+import resource
+import signal
 import subprocess
 import sys
 import tempfile
-import time
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -100,8 +103,8 @@ DENSE_HASHES = {
     "double-65536": "2e80ebca6168d343f8e7757ce4bfb162f24e8935935e0d5cf916ce514b40c6d4",
 }
 
-DEADLINE = 1.0
-MAX_LOAD = float(os.environ.get("GUARD_REGEX_MAX_LOAD") or max(40.0, float((os.cpu_count() or 4) * 4)))
+DEADLINE = 1  # CPU seconds; RLIMIT_CPU takes whole seconds
+WALL_BACKSTOP = 60.0
 MAX_ATTEMPTS = 3
 DENSE_SAMPLES = 5
 SUB_64K_P95_MS = 250.0
@@ -131,18 +134,14 @@ fi
 exit 14
 '''
 
-# R signals include loaded and fixture ingested; G triggers the timed guard call.
 DENSE_WORKER = r'''export LC_ALL=C LANG=C
 shopt -u nocasematch
 source "$1" || exit 13
 IFS= read -r -d '' fixture || exit 13
-printf R
-IFS= read -r -n 1 go || exit 13
-[ "$go" = G ] || exit 13
 _gr_destructive "$2" "$fixture" >/dev/null 2>&1; rc=$?
-if [ "$rc" = 1 ] && [ -z "$GR_DENY_ID" ]; then printf P; exit 0; fi
-if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then printf F; exit 0; fi
-printf E; exit 13
+[ "$rc" = 1 ] && [ -z "$GR_DENY_ID" ] && exit 10
+[ "$rc" = 0 ] || [ "$rc" = 1 ] || exit 13
+exit 14
 '''
 
 JSON_WORKER = r'''export LC_ALL=C LANG=C
@@ -158,15 +157,6 @@ MUTANT_JSON_BRANCH = '      if false; then'
 
 
 class BudgetError(Exception):
-    pass
-
-
-class Inconclusive(Exception):
-    def __init__(self, load=None):
-        self.load = load
-
-
-class SampleDeadline(Exception):
     pass
 
 
@@ -454,28 +444,34 @@ def select_bash(system=None, environ=None):
     return _probe_bash3(shell)
 
 
-def checked_load(sampler):
-    load = sampler()
-    if load is None or not math.isfinite(load) or load < 0 or load >= MAX_LOAD:
-        raise Inconclusive(load)
-    return load
+def cap_cpu():
+    # The soft limit delivers SIGXCPU; the hard one is a second later.
+    resource.setrlimit(resource.RLIMIT_CPU, (DEADLINE, DEADLINE + 1))
 
 
-def child(argv, payload, timeout):
-    start = time.monotonic()
+def children_cpu_ms():
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (used.ru_utime + used.ru_stime) * 1000.0
+
+
+def child(argv, payload, wall=WALL_BACKSTOP):
+    """Run one worker; return (rc, cpu_ms), with rc None when over budget."""
+    before = children_cpu_ms()
     try:
-        proc = subprocess.run(argv, input=payload, env=worker_env(),
-                              capture_output=True, timeout=timeout)
-        elapsed_ms = (time.monotonic() - start) * 1000.0
-        return proc.returncode, elapsed_ms
+        proc = subprocess.run(argv, input=payload, env=worker_env(), capture_output=True,
+                              timeout=wall, preexec_fn=cap_cpu)
     except subprocess.TimeoutExpired:
-        return None, timeout * 1000.0
+        return None, DEADLINE * 1000.0
+    cpu_ms = children_cpu_ms() - before
+    if proc.returncode in (-signal.SIGXCPU, -signal.SIGKILL) or cpu_ms > DEADLINE * 1000.0:
+        return None, cpu_ms
+    return proc.returncode, cpu_ms
 
 
-def invoke_regex(shell, pattern, fixture, timeout=DEADLINE):
+def invoke_regex(shell, pattern, fixture):
     payload = (pattern.value + "\0" + fixture + "\0").encode("ascii")
     rc, elapsed_ms = child([shell, "-c", REGEX_WORKER, "_", "1" if pattern.ignore_case else "0"],
-                           payload, timeout)
+                           payload)
     if rc is None:
         return "timeout", elapsed_ms
     if rc in (10, 11):
@@ -485,10 +481,10 @@ def invoke_regex(shell, pattern, fixture, timeout=DEADLINE):
     return "worker-error", elapsed_ms
 
 
-def invoke_route(shell, include, engine, expected, fixture, timeout=DEADLINE):
+def invoke_route(shell, include, engine, expected, fixture):
     payload = (fixture + "\0").encode("ascii")
     rc, elapsed_ms = child([shell, "-c", ROUTE_WORKER, "_", str(include), engine, expected],
-                           payload, timeout)
+                           payload)
     if rc is None:
         return "timeout", elapsed_ms
     if rc == 10:
@@ -498,10 +494,10 @@ def invoke_route(shell, include, engine, expected, fixture, timeout=DEADLINE):
     return "worker-error", elapsed_ms
 
 
-def invoke_json(shell, include, fixture, expected_len, timeout=DEADLINE):
+def invoke_json(shell, include, fixture, expected_len):
     payload = (fixture + "\0").encode("ascii")
     rc, elapsed_ms = child([shell, "-c", JSON_WORKER, "_", str(include), str(expected_len)],
-                           payload, timeout)
+                           payload)
     if rc is None:
         return "timeout", elapsed_ms
     if rc == 10:
@@ -509,71 +505,18 @@ def invoke_json(shell, include, fixture, expected_len, timeout=DEADLINE):
     if rc == 14:
         return "wrong-decision", elapsed_ms
     return "worker-error", elapsed_ms
-
-
-def fd_ready(fd, writing, deadline):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise SampleDeadline()
-    rlist, wlist, _ = select.select([] if writing else [fd], [fd] if writing else [], [], remaining)
-    if not (wlist if writing else rlist):
-        raise SampleDeadline()
-
-
-def write_until(fd, data, deadline):
-    view = memoryview(data)
-    written = 0
-    while written < len(view):
-        fd_ready(fd, True, deadline)
-        step = os.write(fd, view[written:])
-        if step <= 0:
-            raise OSError("short write to worker")
-        written += step
-
-
-def read_byte_until(fd, deadline):
-    fd_ready(fd, False, deadline)
-    data = os.read(fd, 1)
-    return data
 
 
 def invoke_dense_sample(shell, include, engine, fixture):
-    deadline = time.monotonic() + DEADLINE
-    proc = subprocess.Popen(
-        [shell, "-c", DENSE_WORKER, "_", str(include), engine],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env=worker_env(),
-    )
-    try:
-        write_until(proc.stdin.fileno(), (fixture + "\0").encode("ascii"), deadline)
-        ready = read_byte_until(proc.stdout.fileno(), deadline)
-        if ready != b"R":
-            return "worker-error", 0.0
-        t0 = time.monotonic()
-        write_until(proc.stdin.fileno(), b"G", deadline)
-        verdict = read_byte_until(proc.stdout.fileno(), deadline)
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
-        remaining = max(0.01, deadline - time.monotonic())
-        proc.wait(timeout=remaining)
-        if verdict == b"P" and proc.returncode == 0:
-            return "ok", elapsed_ms
-        if verdict == b"F":
-            return "wrong-decision", elapsed_ms
-        return "worker-error", elapsed_ms
-    except (SampleDeadline, subprocess.TimeoutExpired):
-        proc.kill()
-        proc.wait()
-        return "timeout", DEADLINE * 1000.0
-    finally:
-        if proc.stdin and not proc.stdin.closed:
-            proc.stdin.close()
-        if proc.stdout and not proc.stdout.closed:
-            proc.stdout.close()
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+    rc, elapsed_ms = child([shell, "-c", DENSE_WORKER, "_", str(include), engine],
+                           (fixture + "\0").encode("ascii"))
+    if rc is None:
+        return "timeout", elapsed_ms
+    if rc == 10:
+        return "ok", elapsed_ms
+    if rc == 14:
+        return "wrong-decision", elapsed_ms
+    return "worker-error", elapsed_ms
 
 
 def percentile95(samples):
@@ -582,10 +525,9 @@ def percentile95(samples):
     return ordered[index]
 
 
-def run_case(label, sampler, runner):
+def run_case(label, runner):
     statuses = []
     for _ in range(MAX_ATTEMPTS):
-        checked_load(sampler)
         status, elapsed_ms = runner()
         statuses.append(status)
         if status == "ok":
@@ -625,7 +567,6 @@ def timed():
     matrix_values = {name: route_values[name] for name in fixtures()}
     dense_values = dense_fixtures()
     mutant_text = make_json_mutant(include_text)
-    sampler = lambda: os.getloadavg()[0]  # noqa: E731
 
     failures = []
     with tempfile.TemporaryDirectory(prefix="regex-budget-") as directory:
@@ -640,7 +581,6 @@ def timed():
             for fname, fval in matrix_values.items():
                 ok, statuses, ms = run_case(
                     f"regex:{pat.origin}:{pat.form}:{fname}",
-                    sampler,
                     lambda p=pat, v=fval: invoke_regex(shell, p, v),
                 )
                 regex_max_ms = max(regex_max_ms, ms)
@@ -653,7 +593,6 @@ def timed():
             for engine in ("claude", "codex"):
                 ok, statuses, _ = run_case(
                     f"route:{engine}:{fname}",
-                    sampler,
                     lambda e=engine, ex=expected, v=fval: invoke_route(shell, include, e, ex, v),
                 )
                 if not ok:
@@ -671,7 +610,6 @@ def timed():
                     row_ok = False
                     last_status = "unknown"
                     for _ in range(MAX_ATTEMPTS):
-                        checked_load(sampler)
                         samples = []
                         aborted = False
                         for _ in range(DENSE_SAMPLES):
@@ -696,7 +634,6 @@ def timed():
             payload = ch * 16384
             ok, statuses, ms = run_case(
                 label,
-                sampler,
                 lambda v=payload: invoke_json(shell, include, v, 32770),
             )
             if not ok:
@@ -705,7 +642,6 @@ def timed():
         mutant_payload = '"' * 16384
         m_ok, m_statuses, _ = run_case(
             "json-mutant-kill",
-            sampler,
             lambda: invoke_json(shell, mutant, mutant_payload, 32770),
         )
         if m_ok or m_statuses != ["timeout"] * MAX_ATTEMPTS:
@@ -714,9 +650,9 @@ def timed():
     summary = {
         "patterns": len(patterns),
         "regex_cases": len(patterns) * len(matrix_values),
-        "regex_max_ms": round(regex_max_ms, 1),
+        "regex_max_cpu_ms": round(regex_max_ms, 1),
         "dense_rows": len(dense_rows),
-        "dense_max_p95_ms": max((r[2] for r in dense_rows), default=0.0),
+        "dense_max_p95_cpu_ms": max((r[2] for r in dense_rows), default=0.0),
         "mutant": "killed-by-timeout" if not any("mutant" in f for f in failures) else "not-killed",
         "failures": failures,
     }
@@ -765,20 +701,21 @@ def self_test():
     # select_bash returns None on non-Darwin without explicit GUARD_REGEX_BASH3.
     require(select_bash(system="Linux", environ={}) is None, "Linux without GUARD_REGEX_BASH3 must skip")
 
-    # Load guard raises Inconclusive at >= MAX_LOAD.
-    for bad in (None, float("nan"), -1.0, MAX_LOAD, MAX_LOAD + 5.0):
-        try:
-            checked_load(lambda b=bad: b)
-        except Inconclusive:
-            pass
-        else:
-            raise BudgetError(f"load {bad!r} was not rejected")
+    # The meter: a CPU burner is over budget, a sleeper is not, and a worker
+    # that blocks without using CPU is stopped by the wall backstop.
+    shell = "/bin/bash"
+    require(child([shell, "-c", "while :; do :; done"], b"")[0] is None, "a CPU burner stayed under budget")
+    require(child([shell, "-c", "( while :; do :; done ); exit 0"], b"")[1] > 900.0,
+            "CPU used by a worker's child was not charged")
+    rc, cpu_ms = child([shell, "-c", "sleep 1.5; exit 10"], b"")
+    require(rc == 10 and cpu_ms < 500.0, f"waiting was charged as CPU: rc={rc} cpu_ms={cpu_ms:.0f}")
+    require(child([shell, "-c", "exec sleep 30"], b"", wall=0.5)[0] is None, "a blocked worker was not stopped")
 
     # Retry semantics: 2 transient timeouts + 1 ok passes; 3 timeouts fails.
     seq = iter([("timeout", 1000.0), ("timeout", 1000.0), ("ok", 5.0)])
-    ok, statuses, _ = run_case("mock-retry", lambda: 1.0, lambda: next(seq))
+    ok, statuses, _ = run_case("mock-retry", lambda: next(seq))
     require(ok and statuses == ["timeout", "timeout", "ok"], f"unexpected retry result: {ok} {statuses}")
-    ok, statuses, _ = run_case("mock-fail", lambda: 1.0, lambda: ("timeout", 1000.0))
+    ok, statuses, _ = run_case("mock-fail", lambda: ("timeout", 1000.0))
     require(not ok and statuses == ["timeout"] * MAX_ATTEMPTS, f"unexpected fail result: {ok} {statuses}")
 
     print(f"self-test OK: patterns={len(patterns)} calls={len(calls)} runtime_sites={len(CORE_SITES)} fixtures={len(routes) + len(dense)}")
@@ -796,9 +733,6 @@ def main():
             return timed()
         print("usage: guard-regex-budget.py --self-test|--inventory|--timed", file=sys.stderr)
         return 2
-    except Inconclusive as exc:
-        print(f"INCONCLUSIVE: host load {exc.load!r} >= {MAX_LOAD}", file=sys.stderr)
-        return 75
     except BudgetError as exc:
         print(f"guard-regex-budget: {exc}", file=sys.stderr)
         return 1

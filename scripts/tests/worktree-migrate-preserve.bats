@@ -43,7 +43,7 @@ wip_wt() {
   [ -z "$(git -C "$target" status --porcelain)" ]
   [ "$(git -C "$target" symbolic-ref --short HEAD)" = feat/wip ]
   [ "$(git -C "$target" log -1 --format=%s)" = "chore: wip: preserve $wt before worktree migration" ]
-  [ "$(cat "$target/new.py")" = new ] && [ "$(cat "$target/.env.local")" = "TOKEN=1" ]
+  [ "$(cat "$target/new.py")" = new ] && [ "$(cat "$target/.env.local")" = "TOKEN=1" ] || false
   sha="$(git -C "$target" rev-parse HEAD)"
   # Pushed to a preserve/ ref only, never over the feature branch itself.
   [ "$(git --git-dir="$SANDBOX/remotes/Zireael26/alpha.git" rev-parse refs/heads/preserve/feat-wip)" = "$sha" ]

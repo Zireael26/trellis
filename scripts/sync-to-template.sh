@@ -655,6 +655,10 @@ payload_no_publish=(
   # runner without its data would break its own committed-set test.
   'scripts/collect-reviewer-cases.py'
   'scripts/run-reviewer-eval.py'
+  'scripts/reviewer-eval-set.py'
+  'scripts/reviewer-eval-grade.py'
+  'scripts/reviewer-eval-host.py'
+  'scripts/reviewer-eval-drive.py'
   'scripts/reviewer_eval_common.py'
   'scripts/tests/reviewer-eval.bats'
 )
@@ -675,6 +679,10 @@ delist_prune=(
   'scripts/tests/skill-selection.bats'
   'scripts/collect-reviewer-cases.py'
   'scripts/run-reviewer-eval.py'
+  'scripts/reviewer-eval-set.py'
+  'scripts/reviewer-eval-grade.py'
+  'scripts/reviewer-eval-host.py'
+  'scripts/reviewer-eval-drive.py'
   'scripts/reviewer_eval_common.py'
   'scripts/tests/reviewer-eval.bats'
   'scripts/tests/fixtures/qualification'

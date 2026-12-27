@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Validate decision-log entries against the canonical spec-042 grammar.
+# Validate decision-log entries against the grammar used through 1.10.0
+# (spec 042). No gate runs this, and it rejects the kinds added in 1.11.0.
 #
 # Python's standard-library regular-expression engine is used so the supplied
 # expressions remain unchanged while the shell entrypoint preserves filenames

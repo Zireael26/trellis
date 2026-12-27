@@ -22,3 +22,10 @@ PATTERN='dod''-receipt|dod'' receipt|follow''-ups:|<!-- follow''-ups|follow''-up
   [ "$status" -eq 1 ]
   [ -z "$output" ]
 }
+
+@test "no shipped script names the reviewer set that a release leaves out" {
+  # payload-exclude.txt drops core-rules/evals/reviewer/v2/, with or without
+  # the last slash. This suite is in CORE, so a push editing any script runs it.
+  run grep -nE 'evals/reviewer/v2|reviewer" */ *"v2' "$REPO_ROOT"/scripts/*.py "$REPO_ROOT"/scripts/*.sh
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+}

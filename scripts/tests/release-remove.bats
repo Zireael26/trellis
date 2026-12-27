@@ -921,16 +921,16 @@ zombie_fixture() {
   [ "$status" -eq 137 ] || { echo "$output"; false; }
   assert_gone 1.0.0
   stage="$(find "$RELEASES" -maxdepth 1 -type d -name '.tmp.remove.1.0.0.*')"
-  [ -f "$stage/payload/scripts/blob" ] && [ -f "$stage.owner.json" ]
+  [ -f "$stage/payload/scripts/blob" ] && [ -f "$stage.owner.json" ] || false
   run trellis release remove 1.0.0 --dry-run
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"would remove remove-stage $stage"* ]] || { echo "$output"; false; }
-  [ -f "$stage/payload/scripts/blob" ] && [ -f "$stage.owner.json" ]
+  [ -f "$stage/payload/scripts/blob" ] && [ -f "$stage.owner.json" ] || false
   # No backdating and no reap-tmp: a validated dead owner is enough.
   run trellis release remove 1.0.0 --apply
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"removed remove-stage $stage"* ]] || { echo "$output"; false; }
-  [ ! -e "$stage" ] && [ ! -e "$stage.owner.json" ]
+  [ ! -e "$stage" ] && [ ! -e "$stage.owner.json" ] || false
   [ ! -e "$RELEASES/1.0.0.lock" ]
 }
 
@@ -943,13 +943,13 @@ zombie_fixture() {
   printf '{"release":"1.0.0"}\n' > "$TRELLIS_HOME/state/attachments/checkout/worktree.json"
   run trellis release remove 1.0.0 --apply
   [ "$status" -eq 3 ] || { echo "$output"; false; }
-  [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ]
+  [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ] || false
   rm "${TRELLIS_HOME:?}/state/attachments/checkout/worktree.json"
   chmod 000 "$TRELLIS_HOME/state/attachments/checkout"
   run sourced 'remove_release "$TRELLIS_HOME" 1.0.0 apply'
   chmod 700 "$TRELLIS_HOME/state/attachments/checkout"
   [ "$status" -eq 4 ] || { echo "$output"; false; }
-  [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ]
+  [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ] || false
   (cd "$stage/payload" && exec sleep 600) >/dev/null 2>&1 3>&- &
   LIVE_PID=$!
   run trellis release remove 1.0.0 --apply
@@ -974,7 +974,7 @@ zombie_fixture() {
     remove_release "$TRELLIS_HOME" 1.0.0 apply'
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [[ "$output" == *"removal stage owner is still live: $stage.owner.json"* ]] || { echo "$output"; false; }
-  [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ]
+  [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ] || false
   [ -d "$RELEASES/.exec/1.0.0-$HASH" ]
 }
 
@@ -1011,7 +1011,7 @@ zombie_fixture() {
     expected=4; [ "$kind" != live ] || expected=3
     [ "$status" -eq "$expected" ] || { echo "$kind: $output"; false; }
     [[ "$output" == *"$stage"* ]] || { echo "$output"; false; }
-    [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ]
+    [ -f "$stage/payload/scripts/blob" ] && [ ! -e "$RELEASES/1.0.0" ] || false
     while IFS= read -r entry; do
       [ "$entry" = "$RELEASES/1.0.0" ] || [ -e "$entry" ] || { echo "missing: $entry"; false; }
     done < <(entries 1.0.0)
@@ -1400,7 +1400,7 @@ zombie_fixture() {
   run trellis release remove 1.0.2 --apply
   [ "$status" -eq 4 ] || { echo "$output"; false; }
   [[ "$output" == *"refusing to remove 1.0.2: release is a symlink or not a directory: $RELEASES/1.0.2"* ]] || { echo "$output"; false; }
-  [ -L "$RELEASES/1.0.2" ] && [ -f "$outside/payload/file" ]
+  [ -L "$RELEASES/1.0.2" ] && [ -f "$outside/payload/file" ] || false
 
   find "$RELEASES/.exec/1.0.0-$HASH" -depth -type d -exec chmod u+w {} +
   rm -rf "$RELEASES/.exec/1.0.0-$HASH"
@@ -1408,7 +1408,7 @@ zombie_fixture() {
   run trellis release remove 1.0.0 --apply
   [ "$status" -eq 4 ] || { echo "$output"; false; }
   [[ "$output" == *"execution snapshot is a symlink or not a directory: $RELEASES/.exec/1.0.0-$HASH"* ]] || { echo "$output"; false; }
-  [ -L "$RELEASES/.exec/1.0.0-$HASH" ] && [ -f "$outside/payload/file" ] && [ -d "$RELEASES/1.0.0/payload" ]
+  [ -L "$RELEASES/.exec/1.0.0-$HASH" ] && [ -f "$outside/payload/file" ] && [ -d "$RELEASES/1.0.0/payload" ] || false
 
   rm "$RELEASES/.exec/1.0.0-$HASH"
   stamp="$TRELLIS_HOME/state/release-stamps/1.0.0-$HASH.json"
@@ -1445,14 +1445,14 @@ zombie_fixture() {
   [ ! -e "$RELEASES/1.0.0" ]
   stage="$(cd "$RELEASES" && find . -maxdepth 1 -type d -name '.tmp.remove.1.0.0.*')"
   stage="$RELEASES/${stage#./}"
-  [ -f "$stage/payload/scripts/blob" ] && [ -f "$stage.owner.json" ]
+  [ -f "$stage/payload/scripts/blob" ] && [ -f "$stage.owner.json" ] || false
   [ -f "$RELEASES/1.0.0.lock/remove.owner.json" ]
 
   backdate 7200 "$stage" "$stage.owner.json"
   run trellis release reap-tmp --fix
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"removed dir ${stage##*/} "*"owner=dead"* ]] || { echo "$output"; false; }
-  [ ! -e "$stage" ] && [ ! -e "$stage.owner.json" ]
+  [ ! -e "$stage" ] && [ ! -e "$stage.owner.json" ] || false
 
   run trellis release remove 1.0.0 --apply
   [ "$status" -eq 0 ] || { echo "$output"; false; }

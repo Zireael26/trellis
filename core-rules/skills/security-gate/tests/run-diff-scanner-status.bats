@@ -45,7 +45,12 @@ case "$engine" in
       printf '%s\n' "$@" > "$SCANNER_FIXTURES/semgrep.base.args"
       mode="${SEMGREP_BASE_MODE:-$SEMGREP_MODE}"
       [ ! -f "$SCANNER_FIXTURES/semgrep.base.json" ] || fixture="$SCANNER_FIXTURES/semgrep.base.json"
-    fi ;;
+    fi
+    case " $* " in *" --timeout-threshold 1 "*)
+      printf '%s\n' "$@" > "$SCANNER_FIXTURES/semgrep.rescan.args"
+      echo once >> "$SCANNER_FIXTURES/semgrep.rescan.count"
+      [ ! -f "$SCANNER_FIXTURES/semgrep.rescan.json" ] || fixture="$SCANNER_FIXTURES/semgrep.rescan.json" ;;
+    esac ;;
   gitleaks) mode="$GITLEAKS_MODE"; fixture="$SCANNER_FIXTURES/$engine.json" ;;
   osv-scanner) mode="$OSV_MODE"; fixture="$SCANNER_FIXTURES/$engine.json" ;;
   shellcheck) mode="$SHELLCHECK_MODE"; fixture="$SCANNER_FIXTURES/$engine.json" ;;
@@ -1463,7 +1468,7 @@ record_semgrep_args() {
   ln -s ../scanner "$BIN/.inner/semgrep"
   cat > "$BIN/semgrep" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$@" > "$SCANNER_FIXTURES/semgrep.args"
+[ "${PWD##*/}" = base-tree ] || printf '%s\n' "$@" > "$SCANNER_FIXTURES/semgrep.args"
 exec "$(dirname "$0")/.inner/semgrep" "$@"
 SH
   chmod +x "$BIN/semgrep"
@@ -1505,6 +1510,174 @@ semgrep_timeout_arg() {
   commit_change
   run_diff SECURITY_GATE_SEMGREP_TIMEOUT=90
   assert_blocked semgrep SAST
+}
+
+@test "the verdict records what the scan cost" {
+  commit_change
+  run_diff
+  assert_mergeable
+  [ "$(printf '%s\n' "$output" | grep -c '^Scan cost: ')" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep files still timed out: 0, completed on rescan: 0"* ]] || { echo "$output"; false; }
+  printf '%s\n' '{"results":[],"errors":[{"type":"Timeout","path":"changed.ts"},{"type":"Timeout","path":"changed.ts"}],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.json"
+  run_diff
+  assert_blocked semgrep SAST
+  [[ "$output" == *"semgrep files still timed out: 1, completed on rescan: 0"* ]] || { echo "$output"; false; }
+
+  # "-" means the scanner did not run; gitleaks runs even with nothing to lint.
+  commit_change docs
+  run_diff
+  assert_mergeable
+  [[ "$output" == *"semgrep -s (jobs 2), rescan -s, base -s, shellcheck -s, osv -s, gitleaks "[0-9]*"s;"* ]] || { echo "$output"; false; }
+}
+
+seed_touched_python() {
+  printf 'curve = 1\n' > "$PROJECT/app.py"
+  printf 'other = 1\n' > "$PROJECT/other.py"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "seed base files"
+  printf 'curve = 1\n# touched\n' > "$PROJECT/app.py"
+  printf 'other = 1\n# touched\n' > "$PROJECT/other.py"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "touch files"
+  rm -f "$TEST_ROOT/semgrep.base.args"
+}
+
+@test "semgrep does not scan the base when the head has nothing to compare" {
+  seed_touched_python_n 9
+  write_n_semgrep_json 9 "$TEST_ROOT/semgrep.json" clean
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ ! -f "$TEST_ROOT/semgrep.base.args" ] || { echo "base was scanned"; false; }
+
+  # A Timeout is never compared with the base, so it does not start a base scan.
+  write_n_semgrep_json 9 "$TEST_ROOT/semgrep.json" timeout
+  write_n_semgrep_json 9 "$TEST_ROOT/semgrep.rescan.json" timeout
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [ ! -f "$TEST_ROOT/semgrep.base.args" ] || { echo "base was scanned"; false; }
+}
+
+@test "semgrep scans every touched file at the base when one file has a head finding" {
+  seed_touched_python
+  printf '%s\n' '{"results":[{"check_id":"r.x","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak"}}],"errors":[],"paths":{"scanned":["app.py","other.py"]}}' > "$TEST_ROOT/semgrep.json"
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  grep -Fxq app.py "$TEST_ROOT/semgrep.base.args" && grep -Fxq other.py "$TEST_ROOT/semgrep.base.args" \
+    || { cat "$TEST_ROOT/semgrep.base.args"; false; }
+
+  # A base failure in a file without a head finding still drops the comparison.
+  printf '%s\n' '{"results":[{"check_id":"r.x","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak"}}],"errors":[{"type":"Timeout","path":"other.py"}],"paths":{"scanned":["app.py","other.py"]}}' > "$TEST_ROOT/semgrep.base.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"semgrep/r.x"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"base comparison unavailable"* ]] || { echo "$output"; false; }
+}
+
+@test "semgrep head and base scans run with two workers" {
+  record_semgrep_args
+  seed_touched_python
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["app.py","other.py"]}}' > "$TEST_ROOT/semgrep.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  printf '%s\n' '{"results":[{"check_id":"r.x","path":"app.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak"}}],"errors":[],"paths":{"scanned":["app.py","other.py"]}}' > "$TEST_ROOT/semgrep.json"
+  mv "$TEST_ROOT/semgrep.args" "$TEST_ROOT/semgrep.head.args"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  for scan in head base; do
+    [ "$(awk 'prev == "--jobs" { print; exit } { prev = $0 }' "$TEST_ROOT/semgrep.$scan.args")" = 2 ] \
+      || { echo "$scan:"; cat "$TEST_ROOT/semgrep.$scan.args"; false; }
+  done
+}
+
+@test "a timed-out file is rescanned once, alone, and nothing it reports is lost" {
+  commit_change
+  printf '%s\n' '{"results":[],"errors":[{"type":"Timeout","path":"changed.ts"}],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.json"
+
+  # Completed and clean: the scan is complete.
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.rescan.json"
+  run_diff
+  assert_mergeable
+  [ "$(awk 'prev == "--jobs" { print; exit } { prev = $0 }' "$TEST_ROOT/semgrep.rescan.args")" = 1 ] || { cat "$TEST_ROOT/semgrep.rescan.args"; false; }
+  [ "$(wc -l < "$TEST_ROOT/semgrep.rescan.count")" -eq 1 ] || { echo "more than one rescan"; false; }
+  [[ "$output" == *"completed on rescan: 1"* ]] || { echo "$output"; false; }
+
+  # Completed with a finding: the finding blocks.
+  printf '%s\n' '{"results":[{"check_id":"r.late","path":"changed.ts","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"late"}}],"errors":[],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.rescan.json"
+  run_diff
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"semgrep/r.late"* ]] || { echo "$output"; false; }
+
+  # A first-scan finding stays even when the rescan does not repeat it.
+  printf '%s\n' '{"results":[{"check_id":"r.early","path":"changed.ts","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"early"}}],"errors":[{"type":"Timeout","path":"changed.ts"}],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.json"
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.rescan.json"
+  run_diff
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"semgrep/r.early"* ]] || { echo "$output"; false; }
+}
+
+@test "more than eight timed-out files are not rescanned" {
+  local n errors="" names=""
+  for n in 1 2 3 4 5 6 7 8 9; do
+    printf 'export const x = %s;\n' "$n" > "$PROJECT/f$n.ts"
+    errors="$errors${errors:+,}{\"type\":\"Timeout\",\"path\":\"f$n.ts\"}"
+    names="$names${names:+,}\"f$n.ts\""
+  done
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "nine files"
+  printf '{"results":[],"errors":[%s],"paths":{"scanned":[%s]}}\n' "$errors" "$names" > "$TEST_ROOT/semgrep.json"
+  printf '{"results":[],"errors":[],"paths":{"scanned":[%s]}}\n' "$names" > "$TEST_ROOT/semgrep.rescan.json"
+  run_diff
+  assert_blocked semgrep SAST
+  [ ! -f "$TEST_ROOT/semgrep.rescan.count" ] || { echo "rescanned over the cap"; false; }
+  # The cost row must not claim a rescan that did not run.
+  [[ "$output" == *"rescan -s,"*"semgrep files still timed out: 9, completed on rescan: 0"* && "$output" != *"after rescan"* ]] \
+    || { echo "$output"; false; }
+}
+
+@test "a rescan that does not complete the file leaves the Timeout blocking" {
+  commit_change
+  printf '%s\n' '{"results":[],"errors":[{"type":"Timeout","path":"changed.ts"}],"paths":{"scanned":["changed.ts"]}}' > "$TEST_ROOT/semgrep.json"
+  for second in \
+    '{"results":[],"errors":[{"type":"Timeout","path":"changed.ts"}],"paths":{"scanned":["changed.ts"]}}' \
+    '{"results":[],"errors":[{"type":"Timeout"}],"paths":{"scanned":["changed.ts"]}}' \
+    '{"results":[],"errors":[{"type":["FixpointTimeout",1],"path":"changed.ts"}],"paths":{"scanned":["changed.ts"]}}' \
+    '{"results":[],"errors":[],"paths":{"scanned":[]}}' \
+    '{"results":[],"errors":[]}' \
+    '{not-json'; do
+    printf '%s\n' "$second" > "$TEST_ROOT/semgrep.rescan.json"
+    rm -f "$TEST_ROOT/semgrep.rescan.count"
+    run_diff
+    assert_blocked semgrep SAST
+    [ -f "$TEST_ROOT/semgrep.rescan.count" ] || { echo "no rescan was tried: $second"; false; }
+    [[ "$output" == *'Timeout at "changed.ts"'* ]] || { echo "$second: $output"; false; }
+  done
+}
+
+@test "the rescan waits until ShellCheck has finished" {
+  rm -f "$BIN/shellcheck"
+  cat > "$BIN/shellcheck" <<'SH'
+#!/usr/bin/env bash
+/bin/sleep 3
+: > "$SCANNER_FIXTURES/shellcheck.finished"
+printf '[]\n'
+SH
+  record_semgrep_args
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+case " $* " in *" --timeout-threshold 1 "*)
+  [ -f "$SCANNER_FIXTURES/shellcheck.finished" ] || : > "$SCANNER_FIXTURES/rescan.crowded" ;;
+esac
+exec "$(dirname "$0")/.inner/semgrep" "$@"
+SH
+  chmod +x "$BIN/shellcheck"
+  commit_change shell
+  printf '%s\n' '{"results":[],"errors":[{"type":"Timeout","path":"changed.sh"}],"paths":{"scanned":["changed.sh"]}}' > "$TEST_ROOT/semgrep.json"
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["changed.sh"]}}' > "$TEST_ROOT/semgrep.rescan.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ -f "$TEST_ROOT/semgrep.rescan.count" ] || { echo "no rescan: $output"; false; }
+  [ ! -f "$TEST_ROOT/rescan.crowded" ] || { echo "rescan started before ShellCheck ended"; false; }
 }
 
 @test "gitleaks overlaps concurrently with semgrep while keeping deterministic status order" {
@@ -1791,12 +1964,12 @@ PY
     || { echo "$output"; false; }
   [[ "$output" != *"pre-existing parser gap"* ]] || { echo "$output"; false; }
 
-  # Clean head result still stands when base comparison is unavailable.
+  # A clean head has nothing to compare, so a broken base scan leaves it MERGEABLE.
   printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$TEST_ROOT/semgrep.json"
+  rm -f "$TEST_ROOT/semgrep.base.args"
   run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling SEMGREP_BASE_MODE=crash
   assert_mergeable
-  [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
-    || { echo "$output"; false; }
+  [[ "$output" != *"base comparison unavailable"* ]] || { echo "$output"; false; }
 }
 
 @test "semgrep parse-error waiver allows equal-or-smaller sets and blocks a new or grown region" {
@@ -2197,4 +2370,1228 @@ commit_demo_pair() {
   [[ "$output" == *"JSON errors non-empty (Timeout)"* ]] || { echo "$output"; false; }
   [[ "$output" == *'Timeout at "src/slow-one.ts"'* ]] || { echo "$output"; false; }
   [[ "$output" == *'Timeout at "src/slow-two.ts"'* ]] || { echo "$output"; false; }
+}
+
+seed_touched_python_n() {
+  local count="$1" i
+  for ((i = 1; i <= count; i++)); do
+    printf 'curve_%s = 1\n' "$i" > "$PROJECT/f$i.py"
+  done
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "seed $count base files"
+  for ((i = 1; i <= count; i++)); do
+    printf 'curve_%s = 1\n# touched\n' "$i" > "$PROJECT/f$i.py"
+  done
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "touch $count files"
+  rm -f "$TEST_ROOT/semgrep.base.args"
+}
+
+write_n_semgrep_json() {
+  local count="$1" out="$2" mode="${3:-clean}"
+  python3 - "$count" "$out" "$mode" <<'PY'
+import json, sys
+count, out, mode = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+scanned = [f"f{i}.py" for i in range(1, count + 1)]
+results = []
+errors = []
+if mode == "finding":
+    results.append({
+        "check_id": "r.x", "path": "f1.py",
+        "start": {"line": 1}, "end": {"line": 1},
+        "extra": {"severity": "ERROR", "message": "weak"},
+    })
+elif mode == "timeout":
+    errors.append({"type": "Timeout", "path": "f1.py"})
+with open(out, "w") as fh:
+    json.dump({"results": results, "errors": errors, "paths": {"scanned": scanned}}, fh)
+PY
+}
+
+assert_pids_dead() {
+  local pid_file="$1" pid
+  [ -s "$pid_file" ] || { echo "missing pid file: $pid_file"; return 1; }
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "process still alive: $pid"
+      return 1
+    fi
+  done < "$pid_file"
+}
+
+cleanup_recorded_pids() {
+  local f pid
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r pid; do
+      [ -n "$pid" ] || continue
+      kill -KILL "$pid" 2>/dev/null || true
+    done < "$f"
+  done
+}
+
+@test "small range: eight files starts base beside head and stops unused base cleanly" {
+  seed_touched_python_n 8
+  write_n_semgrep_json 8 "$TEST_ROOT/semgrep.json" finding
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+
+  rm -f "$BIN/semgrep"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  : > "$SCANNER_FIXTURES/base.started"
+else
+  python3 - "$SCANNER_FIXTURES/base.started" "$SCANNER_FIXTURES/overlapped" <<'PY'
+import os, sys, time
+marker, out = sys.argv[1:3]
+deadline = time.monotonic() + 3.0
+while time.monotonic() < deadline:
+    if os.path.exists(marker):
+        open(out, "w").close()
+        break
+    time.sleep(0.02)
+PY
+fi
+exec "$(dirname "$0")/.inner/semgrep" "$@"
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ -f "$TEST_ROOT/overlapped" ] || { echo "base did not start beside head on 8 files: $output"; false; }
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+  for i in 1 2 3 4 5 6 7 8; do
+    grep -Fxq "f$i.py" "$TEST_ROOT/semgrep.base.args" || { cat "$TEST_ROOT/semgrep.base.args"; false; }
+  done
+
+  # When the head scan is clean, the running base scan and its children are
+  # stopped cleanly and no temporary work folder is left behind.
+  write_n_semgrep_json 8 "$TEST_ROOT/semgrep.json" clean
+  rm -f "$TEST_ROOT/base.started" "$TEST_ROOT/base.pids" "$TEST_ROOT/base.work"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  printf '%s\n' "$PWD" > "$SCANNER_FIXTURES/base.work"
+  python3 -c 'import signal; signal.alarm(20); signal.pause()' &
+  child=$!
+  printf '%s\n%s\n' "$$" "$child" > "$SCANNER_FIXTURES/base.pids"
+  : > "$SCANNER_FIXTURES/base.started"
+  wait "$child"
+  exit 0
+else
+  python3 - "$SCANNER_FIXTURES/base.started" <<'PY'
+import os, sys, time
+deadline = time.monotonic() + 3.0
+while time.monotonic() < deadline and not os.path.exists(sys.argv[1]):
+    time.sleep(0.02)
+PY
+  exec "$(dirname "$0")/.inner/semgrep" "$@"
+fi
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  local check_rc=0
+  if [ "$status" -ne 0 ] || [[ "$output" != *"Overall: MERGEABLE"* ]] \
+     || [ ! -f "$TEST_ROOT/base.started" ] \
+     || [[ "$output" == *"base comparison unavailable"* ]]; then
+    check_rc=1
+  fi
+  if [ "$check_rc" -eq 0 ] && ! assert_pids_dead "$TEST_ROOT/base.pids"; then
+    check_rc=1
+  fi
+  if [ "$check_rc" -eq 0 ]; then
+    local base_tree work_dir
+    base_tree="$(cat "$TEST_ROOT/base.work")"
+    work_dir="$(dirname "$base_tree")"
+    if [ -e "$base_tree" ] || [ -e "$work_dir" ]; then
+      echo "leftover temp dir: $work_dir"
+      check_rc=1
+    fi
+  fi
+  cleanup_recorded_pids "$TEST_ROOT/base.pids"
+  [ "$check_rc" -eq 0 ] || { echo "rc=$status; $output"; false; }
+}
+
+@test "small range: nine files keeps head-first behaviour" {
+  seed_touched_python_n 9
+  write_n_semgrep_json 9 "$TEST_ROOT/semgrep.json" clean
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ ! -f "$TEST_ROOT/semgrep.base.args" ] || { echo "base started on 9 clean files"; false; }
+  [[ "$output" == *"base -s,"* ]] || { echo "$output"; false; }
+
+  # With a head finding on 9 files, the base scan runs AFTER the head scan, not beside it.
+  write_n_semgrep_json 9 "$TEST_ROOT/semgrep.json" finding
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+  rm -f "$BIN/semgrep"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  [ -f "$SCANNER_FIXTURES/head.done" ] || : > "$SCANNER_FIXTURES/base.ran.early"
+  exec "$(dirname "$0")/.inner/semgrep" "$@"
+else
+  python3 -c 'import time; time.sleep(0.15)'
+  : > "$SCANNER_FIXTURES/head.done"
+  exec "$(dirname "$0")/.inner/semgrep" "$@"
+fi
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ ! -f "$TEST_ROOT/base.ran.early" ] || { echo "base ran beside head on 9 files"; false; }
+  [ -f "$TEST_ROOT/semgrep.base.args" ] || { echo "base did not run for 9-file finding"; false; }
+  for i in 1 2 3 4 5 6 7 8 9; do
+    grep -Fxq "f$i.py" "$TEST_ROOT/semgrep.base.args" || { cat "$TEST_ROOT/semgrep.base.args"; false; }
+  done
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+}
+
+@test "small range: parallel base failure fails closed on findings and stays clean on clean head" {
+  seed_touched_python_n 8
+  write_n_semgrep_json 8 "$TEST_ROOT/semgrep.json" finding
+  cp "$TEST_ROOT/semgrep.json" "$TEST_ROOT/semgrep.base.json"
+
+  local bmode
+  for bmode in crash missing malformed; do
+    run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling SEMGREP_BASE_MODE="$bmode"
+    [ "$status" -eq 1 ] || { echo "$bmode: rc=$status; $output"; false; }
+    [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$bmode: $output"; false; }
+    [[ "$output" == *"semgrep/r.x"* ]] || { echo "$bmode: $output"; false; }
+    [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
+      || { echo "$bmode: $output"; false; }
+  done
+
+  # Clean head with crashing parallel base keeps the 1.10.0 MERGEABLE verdict.
+  write_n_semgrep_json 8 "$TEST_ROOT/semgrep.json" clean
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling SEMGREP_BASE_MODE=crash
+  assert_mergeable
+
+  # Crashing head stops a still-running parallel base scan cleanly.
+  rm -f "$BIN/semgrep"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  printf '%s\n' "$PWD" > "$SCANNER_FIXTURES/base.work"
+  python3 -c 'import signal; signal.alarm(20); signal.pause()' &
+  child=$!
+  printf '%s\n%s\n' "$$" "$child" > "$SCANNER_FIXTURES/base.pids"
+  : > "$SCANNER_FIXTURES/base.started"
+  wait "$child"
+  exit 0
+else
+  python3 - "$SCANNER_FIXTURES/base.started" <<'PY'
+import os, sys, time
+deadline = time.monotonic() + 3.0
+while time.monotonic() < deadline and not os.path.exists(sys.argv[1]):
+    time.sleep(0.02)
+PY
+  exit 2
+fi
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  local check_rc=0
+  if [ "$status" -ne 1 ] || [[ "$output" != *"semgrep did not complete: scanner exit 2"* ]] \
+     || [ ! -f "$TEST_ROOT/base.started" ]; then
+    check_rc=1
+  fi
+  if [ "$check_rc" -eq 0 ] && ! assert_pids_dead "$TEST_ROOT/base.pids"; then
+    check_rc=1
+  fi
+  if [ "$check_rc" -eq 0 ]; then
+    local base_tree work_dir
+    base_tree="$(cat "$TEST_ROOT/base.work")"
+    work_dir="$(dirname "$base_tree")"
+    [ ! -e "$work_dir" ] || { echo "leftover temp dir: $work_dir"; check_rc=1; }
+  fi
+  cleanup_recorded_pids "$TEST_ROOT/base.pids"
+  [ "$check_rc" -eq 0 ] || { echo "rc=$status; $output"; false; }
+}
+
+@test "small range: timeout in head waits for parallel base before rescan, and timeout in base fails closed" {
+  seed_touched_python_n 2
+
+  # Head times out on f1.py; parallel base finishes with a pre-existing finding;
+  # rescan waits for the parallel base scan and finds the same pre-existing finding.
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.json" timeout
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.rescan.json" finding
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.base.json" finding
+
+  rm -f "$BIN/semgrep"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  : > "$SCANNER_FIXTURES/base.started"
+  python3 -c 'import time; time.sleep(0.3)'
+  : > "$SCANNER_FIXTURES/base.finished"
+  exec "$(dirname "$0")/.inner/semgrep" "$@"
+fi
+case " $* " in *" --timeout-threshold 1 "*)
+  [ -f "$SCANNER_FIXTURES/base.finished" ] || : > "$SCANNER_FIXTURES/rescan.crowded"
+  exec "$(dirname "$0")/.inner/semgrep" "$@" ;;
+esac
+python3 - "$SCANNER_FIXTURES/base.started" "$SCANNER_FIXTURES/overlapped" <<'PY'
+import os, sys, time
+deadline = time.monotonic() + 3.0
+while time.monotonic() < deadline:
+    if os.path.exists(sys.argv[1]):
+        open(sys.argv[2], "w").close()
+        break
+    time.sleep(0.02)
+PY
+exec "$(dirname "$0")/.inner/semgrep" "$@"
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+  [ -f "$TEST_ROOT/overlapped" ] || { echo "base did not start beside head: $output"; false; }
+  [ -f "$TEST_ROOT/semgrep.rescan.count" ] || { echo "rescan did not run: $output"; false; }
+  [ ! -f "$TEST_ROOT/rescan.crowded" ] || { echo "rescan started before parallel base finished"; false; }
+  [[ "$output" == *"completed on rescan: 1"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep: 1 finding(s) also present at base, not counted"* ]] || { echo "$output"; false; }
+
+  # Restore standard scanner symlink for the remaining timeout cases.
+  rm -f "$BIN/semgrep"
+  ln -s scanner "$BIN/semgrep"
+
+  # Head timeout + rescan still timing out -> BLOCKED with Timeout.
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.rescan.json" timeout
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *'Timeout at "f1.py"'* ]] || { echo "$output"; false; }
+
+  # Base timeout while head has a finding -> fails closed, finding not suppressed.
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.json" finding
+  printf '%s\n' '{"results":[{"check_id":"r.x","path":"f1.py","start":{"line":1},"end":{"line":1},"extra":{"severity":"ERROR","message":"weak"}}],"errors":[{"type":"Timeout","path":"f2.py"}],"paths":{"scanned":["f1.py","f2.py"]}}' \
+    > "$TEST_ROOT/semgrep.base.json"
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  [ "$status" -eq 1 ] || { echo "rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep/r.x"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep: base comparison unavailable; pre-existing findings not filtered"* ]] \
+    || { echo "$output"; false; }
+
+  # Base timeout while head is clean -> MERGEABLE.
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.json" clean
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_mergeable
+}
+
+@test "small range: interrupt stops head and base scans cleanly and removes temp folder" {
+  seed_touched_python_n 2
+  rm -f "$BIN/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+python3 -c 'import signal; signal.alarm(20); signal.pause()' &
+child=$!
+if [ "${PWD##*/}" = base-tree ]; then
+  printf '%s\n' "$PWD" > "$SCANNER_FIXTURES/base.work"
+  printf '%s\n%s\n' "$$" "$child" > "$SCANNER_FIXTURES/base.pids"
+  : > "$SCANNER_FIXTURES/base.started"
+else
+  printf '%s\n%s\n' "$$" "$child" > "$SCANNER_FIXTURES/head.pids"
+  : > "$SCANNER_FIXTURES/head.started"
+fi
+wait "$child"
+exit 0
+SH
+  chmod +x "$BIN/semgrep"
+
+  local sig
+  for sig in INT TERM; do
+    rm -f "$TEST_ROOT/base.started" "$TEST_ROOT/head.started" \
+          "$TEST_ROOT/base.pids" "$TEST_ROOT/head.pids" "$TEST_ROOT/base.work"
+    local result
+    result="$(python3 - "$sig" "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import os, signal, subprocess, sys, time
+sig_name, bin_dir, project, script, root = sys.argv[1:6]
+sig = getattr(signal, "SIG" + sig_name)
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+head_m = os.path.join(root, "head.started")
+base_m = os.path.join(root, "base.started")
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    if os.path.exists(head_m) and os.path.exists(base_m):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+started = os.path.exists(head_m) and os.path.exists(base_m)
+if not started:
+    p.kill()
+    p.wait()
+    print(f"not-started head={os.path.exists(head_m)} base={os.path.exists(base_m)}")
+    sys.exit(0)
+t0 = time.monotonic()
+p.send_signal(sig)
+try:
+    rc = p.wait(timeout=5.0)
+    dt = time.monotonic() - t0
+    print(f"exited rc={rc} dt={dt:.2f}")
+except subprocess.TimeoutExpired:
+    p.kill()
+    p.wait()
+    print("timeout")
+PY
+)"
+    local check_rc=0
+    case "$result" in
+      exited\ rc=*) ;;
+      *) echo "$sig: $result"; check_rc=1 ;;
+    esac
+    if [ "$check_rc" -eq 0 ]; then
+      assert_pids_dead "$TEST_ROOT/head.pids" || check_rc=1
+      assert_pids_dead "$TEST_ROOT/base.pids" || check_rc=1
+      local base_tree work_dir
+      base_tree="$(cat "$TEST_ROOT/base.work")"
+      work_dir="$(dirname "$base_tree")"
+      if [ -e "$base_tree" ] || [ -e "$work_dir" ]; then
+        echo "$sig: leftover temp dir $work_dir"
+        check_rc=1
+      fi
+    fi
+    cleanup_recorded_pids "$TEST_ROOT/head.pids" "$TEST_ROOT/base.pids"
+    [ -z "${work_dir:-}" ] || [ ! -e "$work_dir" ] || rm -rf "$work_dir"
+    [ "$check_rc" -eq 0 ] || false
+  done
+}
+
+seed_four_live_jobs() {
+  printf 'x = 1\n' > "$PROJECT/f1.py"
+  printf '#!/usr/bin/env bash\necho ok\n' > "$PROJECT/s1.sh"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "seed py and sh base"
+  printf 'x = 1\n# touched\n' > "$PROJECT/f1.py"
+  printf '#!/usr/bin/env bash\necho ok\n# touched\n' > "$PROJECT/s1.sh"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -qm "touch py and sh"
+  rm -f "$TEST_ROOT/semgrep.base.args"
+}
+
+install_four_live_scanners() {
+  cat > "$BIN/live-scanner.py" <<'PY'
+import os, signal, subprocess, sys, time
+
+role = sys.argv[1]
+root = os.environ["SCANNER_FIXTURES"]
+slow_roles = set(os.environ.get("SLOW_TERM_ROLES", "").split())
+ignore_roles = set(os.environ.get("IGNORE_TERM_ROLES", "").split())
+
+if role == "base":
+    with open(os.path.join(root, "base.work"), "w") as fh:
+        fh.write(os.getcwd() + "\n")
+
+started = os.path.join(root, f"{role}.started")
+pids_p = os.path.join(root, f"{role}.pids")
+ready_code = (
+    f"with open({pids_p!r}, 'w') as fh:\n"
+    f"    fh.write(f'{{os.getppid()}}\\n{{os.getpid()}}\\n')\n"
+    f"open({started!r}, 'w').close()\n"
+)
+if role in ignore_roles:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    child_code = (
+        f"import os, signal\n"
+        f"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"{ready_code}"
+        f"signal.alarm(30)\n"
+        f"signal.pause()\n"
+    )
+elif role in slow_roles:
+    term_seen = os.path.join(root, f"{role}.term_seen")
+    term_done = os.path.join(root, f"{role}.term_done")
+    child_code = (
+        f"import os, signal, sys, time\n"
+        f"def h(s, f):\n"
+        f"    open({term_seen!r}, 'w').close()\n"
+        f"    time.sleep(0.35)\n"
+        f"    open({term_done!r}, 'w').close()\n"
+        f"    sys.exit(0)\n"
+        f"signal.signal(signal.SIGTERM, h)\n"
+        f"{ready_code}"
+        f"signal.alarm(30)\n"
+        f"signal.pause()\n"
+    )
+    signal.signal(signal.SIGTERM, lambda s, f: None)
+else:
+    child_code = (
+        f"import os, signal\n"
+        f"{ready_code}"
+        f"signal.alarm(30)\n"
+        f"signal.pause()\n"
+    )
+
+child = subprocess.Popen([sys.executable, "-c", child_code])
+signal.alarm(30)
+child.wait()
+PY
+
+  rm -f "$BIN/semgrep" "$BIN/shellcheck" "$BIN/gitleaks"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+role="head"
+[ "${PWD##*/}" != base-tree ] || role="base"
+exec python3 "$(dirname "$0")/live-scanner.py" "$role"
+SH
+  cat > "$BIN/shellcheck" <<'SH'
+#!/usr/bin/env bash
+exec python3 "$(dirname "$0")/live-scanner.py" shellcheck
+SH
+  cat > "$BIN/gitleaks" <<'SH'
+#!/usr/bin/env bash
+exec python3 "$(dirname "$0")/live-scanner.py" gitleaks
+SH
+  chmod +x "$BIN/semgrep" "$BIN/shellcheck" "$BIN/gitleaks"
+}
+
+cleanup_four_live_jobs() {
+  cleanup_recorded_pids \
+    "$TEST_ROOT/head.pids" "$TEST_ROOT/base.pids" \
+    "$TEST_ROOT/shellcheck.pids" "$TEST_ROOT/gitleaks.pids"
+  if [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ -z "$work_dir" ] || [ ! -e "$work_dir" ] || rm -rf "$work_dir"
+  fi
+}
+
+@test "small range: stopping four live jobs finishes well under one second" {
+  seed_four_live_jobs
+  install_four_live_scanners
+
+  local sig
+  for sig in INT TERM; do
+    rm -f "$TEST_ROOT"/*.started "$TEST_ROOT"/*.pids "$TEST_ROOT/base.work"
+    local result
+    result="$(python3 - "$sig" "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import os, signal, subprocess, sys, time
+sig_name, bin_dir, project, script, root = sys.argv[1:6]
+sig = getattr(signal, "SIG" + sig_name)
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+roles = ("head", "base", "shellcheck", "gitleaks")
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+if not all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+    p.kill()
+    p.wait()
+    seen = {r: os.path.exists(os.path.join(root, f"{r}.started")) for r in roles}
+    print(f"not-started {seen}")
+    sys.exit(0)
+t0 = time.monotonic()
+p.send_signal(sig)
+try:
+    rc = p.wait(timeout=10.0)
+    dt = time.monotonic() - t0
+    print(f"exited rc={rc} expected={-sig} dt={dt:.3f}")
+except subprocess.TimeoutExpired:
+    p.kill()
+    p.wait()
+    print("timeout")
+PY
+)"
+    local check_rc=0
+    case "$result" in
+      exited\ rc=*)
+        local ok
+        ok="$(python3 - "$result" <<'PY'
+import re, sys
+m = re.match(r"exited rc=(-?\d+) expected=(-?\d+) dt=([0-9.]+)", sys.argv[1])
+if not m:
+    print("bad-format")
+else:
+    rc, exp, dt = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    errs = []
+    if rc != exp:
+        errs.append(f"rc={rc}!=expected={exp}")
+    if dt >= 0.8:
+        errs.append(f"dt={dt:.3f}s>=0.8s")
+    print("OK" if not errs else " ".join(errs))
+PY
+)"
+        [ "$ok" = OK ] || { echo "$sig: $ok ($result)"; check_rc=1; } ;;
+      *) echo "$sig: $result"; check_rc=1 ;;
+    esac
+    if [ "$check_rc" -eq 0 ]; then
+      local r
+      for r in head base shellcheck gitleaks; do
+        assert_pids_dead "$TEST_ROOT/$r.pids" || check_rc=1
+      done
+      local work_dir
+      work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+      [ ! -e "$work_dir" ] || { echo "$sig: leftover temp dir $work_dir"; check_rc=1; }
+    fi
+    cleanup_four_live_jobs
+    [ "$check_rc" -eq 0 ] || false
+  done
+}
+
+@test "small range: pressing Ctrl-C twice leaves no process and no temp folder" {
+  seed_four_live_jobs
+  install_four_live_scanners
+
+  local result
+  result="$(python3 - "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import fcntl, os, pty, select, signal, subprocess, sys, termios, time
+bin_dir, project, script, root = sys.argv[1:5]
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+env["SLOW_TERM_ROLES"] = "head"
+master, slave = pty.openpty()
+def setup_ctty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=setup_ctty,
+)
+os.close(slave)
+roles = ("head", "base", "shellcheck", "gitleaks")
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+if not all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+    p.kill()
+    p.wait()
+    os.close(master)
+    print("not-started")
+    sys.exit(0)
+os.write(master, b"\x03")
+seen_path = os.path.join(root, "head.term_seen")
+deadline = time.monotonic() + 2.0
+while time.monotonic() < deadline and not os.path.exists(seen_path):
+    if p.poll() is not None:
+        break
+    time.sleep(0.01)
+os.write(master, b"\x03")
+deadline = time.monotonic() + 6.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            if not os.read(master, 4096):
+                break
+        except OSError:
+            break
+    if p.poll() is not None:
+        break
+os.close(master)
+if p.poll() is None:
+    p.kill()
+    rc = p.wait()
+    print("timeout")
+else:
+    rc = p.wait()
+    print(f"exited rc={rc} seen={os.path.exists(seen_path)} done={os.path.exists(os.path.join(root, 'head.term_done'))}")
+PY
+)"
+  local check_rc=0
+  case "$result" in
+    "exited rc=-2 seen=True done=True") ;;
+    *) echo "double Ctrl-C: $result"; check_rc=1 ;;
+  esac
+  local r
+  for r in head base shellcheck gitleaks; do
+    assert_pids_dead "$TEST_ROOT/$r.pids" || check_rc=1
+  done
+  if [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ ! -e "$work_dir" ] || { echo "leftover temp dir: $work_dir"; check_rc=1; }
+  else
+    echo "missing base.work"
+    check_rc=1
+  fi
+  cleanup_four_live_jobs
+  [ "$check_rc" -eq 0 ] || false
+}
+
+@test "small range: base scan slower than a clean head adds no noticeable time" {
+  seed_touched_python_n 2
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.json" clean
+
+  rm -f "$BIN/semgrep"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  exec python3 - "$SCANNER_FIXTURES" <<'PY'
+import os, signal, subprocess, sys
+root = sys.argv[1]
+with open(os.path.join(root, "base.work"), "w") as fh:
+    fh.write(os.getcwd() + "\n")
+child = subprocess.Popen([sys.executable, "-c", "import signal; signal.alarm(20); signal.pause()"])
+with open(os.path.join(root, "base.pids"), "w") as fh:
+    fh.write(f"{os.getpid()}\n{child.pid}\n")
+open(os.path.join(root, "base.started"), "w").close()
+signal.alarm(20)
+child.wait()
+PY
+fi
+python3 - "$SCANNER_FIXTURES/base.started" "$SCANNER_FIXTURES/head.done_ts" <<'PY'
+import os, sys, time
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline and not os.path.exists(sys.argv[1]):
+    time.sleep(0.02)
+time.sleep(0.2)
+with open(sys.argv[2], "w") as fh:
+    fh.write(f"{time.monotonic():.6f}\n")
+PY
+exec "$(dirname "$0")/.inner/semgrep" "$@"
+SH
+  chmod +x "$BIN/semgrep"
+
+  local result
+  result="$(python3 - "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import os, subprocess, sys, time
+bin_dir, project, script, root = sys.argv[1:5]
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+p = subprocess.run(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, capture_output=True, text=True, timeout=20.0,
+)
+t_end = time.monotonic()
+ts_p = os.path.join(root, "head.done_ts")
+after_head = t_end - float(open(ts_p).read().strip()) if os.path.exists(ts_p) else 999.0
+ok = (p.returncode == 0 and "Overall: MERGEABLE" in p.stdout
+      and "base comparison unavailable" not in p.stdout
+      and os.path.exists(os.path.join(root, "base.started")))
+print(f"ok={ok} rc={p.returncode} after_head={after_head:.3f}")
+if not ok:
+    print(p.stdout)
+    print(p.stderr)
+PY
+)"
+  local check_rc=0
+  local parsed
+  parsed="$(python3 - "$result" <<'PY'
+import re, sys
+m = re.match(r"ok=(True|False) rc=(-?\d+) after_head=([0-9.]+)", sys.argv[1].splitlines()[0])
+if not m:
+    print("bad-format")
+elif m.group(1) != "True":
+    print("gate-failed")
+elif float(m.group(3)) >= 0.8:
+    print(f"slow after_head={float(m.group(3)):.3f}s>=0.8s")
+else:
+    print("OK")
+PY
+)"
+  [ "$parsed" = OK ] || { echo "$parsed ($result)"; check_rc=1; }
+  assert_pids_dead "$TEST_ROOT/base.pids" || check_rc=1
+  if [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ ! -e "$work_dir" ] || { echo "leftover temp dir: $work_dir"; check_rc=1; }
+  else
+    check_rc=1
+  fi
+  cleanup_recorded_pids "$TEST_ROOT/base.pids"
+  [ -z "${work_dir:-}" ] || [ ! -e "$work_dir" ] || rm -rf "$work_dir"
+  [ "$check_rc" -eq 0 ] || false
+}
+
+@test "small range: parent script stops on Ctrl-C through a pty" {
+  seed_four_live_jobs
+  install_four_live_scanners
+
+  local result
+  result="$(python3 - "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import fcntl, os, pty, select, signal, subprocess, sys, termios, time
+bin_dir, project, script, root = sys.argv[1:5]
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+master, slave = pty.openpty()
+def setup_ctty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(
+    ["bash", "-c", '"$1" "$2" --range=HEAD~1..HEAD --no-llm; printf "PARENT_CONTINUED rc=%s\\n" "$?"',
+     "_", script, project],
+    env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=setup_ctty,
+)
+os.close(slave)
+roles = ("head", "base", "shellcheck", "gitleaks")
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+if not all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+    p.kill()
+    p.wait()
+    os.close(master)
+    print("not-started")
+    sys.exit(0)
+t0 = time.monotonic()
+os.write(master, b"\x03")
+out = bytearray()
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            out.extend(chunk)
+        except OSError:
+            break
+    if p.poll() is not None:
+        # Drain any trailing output written right before exit.
+        while True:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if not r:
+                break
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                out.extend(chunk)
+            except OSError:
+                break
+        break
+os.close(master)
+if p.poll() is None:
+    p.kill()
+    p.wait()
+    print("timeout")
+else:
+    rc = p.wait()
+    dt = time.monotonic() - t0
+    txt = out.decode("utf-8", "replace")
+    continued = "PARENT_CONTINUED" in txt
+    print(f"exited rc={rc} continued={continued} dt={dt:.3f}")
+    if continued:
+        print(txt.strip())
+PY
+)"
+  local check_rc=0
+  local parsed
+  parsed="$(python3 - "$result" <<'PY'
+import re, sys
+m = re.match(r"exited rc=(-?\d+) continued=(True|False) dt=([0-9.]+)", sys.argv[1].splitlines()[0])
+if not m:
+    print("bad-format")
+else:
+    rc, cont, dt = int(m.group(1)), m.group(2) == "True", float(m.group(3))
+    errs = []
+    if cont:
+        errs.append("parent-continued")
+    if rc != -2:
+        errs.append(f"parent_rc={rc}!=-2")
+    if dt >= 1.0:
+        errs.append(f"dt={dt:.3f}s>=1.0s")
+    print("OK" if not errs else " ".join(errs))
+PY
+)"
+  [ "$parsed" = OK ] || { echo "$parsed ($result)"; check_rc=1; }
+  local r
+  for r in head base shellcheck gitleaks; do
+    assert_pids_dead "$TEST_ROOT/$r.pids" || check_rc=1
+  done
+  if [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ ! -e "$work_dir" ] || { echo "leftover temp dir: $work_dir"; check_rc=1; }
+  else
+    check_rc=1
+  fi
+  cleanup_four_live_jobs
+  [ "$check_rc" -eq 0 ] || false
+}
+
+@test "small range: scanners that ignore TERM are still killed" {
+  seed_four_live_jobs
+  install_four_live_scanners
+
+  local result
+  result="$(python3 - "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import os, signal, subprocess, sys, time
+bin_dir, project, script, root = sys.argv[1:5]
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+env["IGNORE_TERM_ROLES"] = "head base"
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+roles = ("head", "base", "shellcheck", "gitleaks")
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+if not all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+    p.kill()
+    p.wait()
+    print("not-started")
+    sys.exit(0)
+t0 = time.monotonic()
+p.send_signal(signal.SIGTERM)
+try:
+    rc = p.wait(timeout=10.0)
+    dt = time.monotonic() - t0
+    print(f"exited rc={rc} dt={dt:.3f}")
+except subprocess.TimeoutExpired:
+    p.kill()
+    p.wait()
+    print("timeout")
+PY
+)"
+  local check_rc=0
+  local parsed
+  parsed="$(python3 - "$result" <<'PY'
+import re, sys
+m = re.match(r"exited rc=(-?\d+) dt=([0-9.]+)", sys.argv[1])
+if not m:
+    print("bad-format")
+else:
+    rc, dt = int(m.group(1)), float(m.group(2))
+    errs = []
+    if rc != -15:
+        errs.append(f"rc={rc}!=-15")
+    if dt >= 2.6:
+        errs.append(f"dt={dt:.3f}s>=2.6s")
+    print("OK" if not errs else " ".join(errs))
+PY
+)"
+  [ "$parsed" = OK ] || { echo "$parsed ($result)"; check_rc=1; }
+  local r
+  for r in head base shellcheck gitleaks; do
+    assert_pids_dead "$TEST_ROOT/$r.pids" || check_rc=1
+  done
+  if [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ ! -e "$work_dir" ] || { echo "leftover temp dir: $work_dir"; check_rc=1; }
+  else
+    check_rc=1
+  fi
+  cleanup_four_live_jobs
+  [ "$check_rc" -eq 0 ] || false
+
+  # Clean head also kills a TERM-ignoring parallel base scan via SIGKILL.
+  rm -f "$TEST_ROOT"/*.started "$TEST_ROOT"/*.pids "$TEST_ROOT/base.work"
+  printf '%s\n' '{"results":[],"errors":[],"paths":{"scanned":["f1.py","s1.sh"]}}' > "$TEST_ROOT/semgrep.json"
+  rm -f "$BIN/semgrep" "$BIN/shellcheck" "$BIN/gitleaks"
+  ln -s scanner "$BIN/shellcheck"
+  ln -s scanner "$BIN/gitleaks"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  IGNORE_TERM_ROLES=base exec python3 "$(dirname "$0")/live-scanner.py" base
+fi
+python3 - "$SCANNER_FIXTURES/base.started" <<'PY'
+import os, sys, time
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline and not os.path.exists(sys.argv[1]):
+    time.sleep(0.02)
+PY
+exec "$(dirname "$0")/.inner/semgrep" "$@"
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  check_rc=0
+  if [ "$status" -ne 0 ] || [[ "$output" != *"Overall: MERGEABLE"* ]] \
+     || [ ! -f "$TEST_ROOT/base.started" ]; then
+    check_rc=1
+  fi
+  if [ "$check_rc" -eq 0 ] && ! assert_pids_dead "$TEST_ROOT/base.pids"; then
+    check_rc=1
+  fi
+  if [ "$check_rc" -eq 0 ] && [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ ! -e "$work_dir" ] || { echo "leftover temp dir: $work_dir"; check_rc=1; }
+  fi
+  cleanup_four_live_jobs
+  [ "$check_rc" -eq 0 ] || { echo "rc=$status; $output"; false; }
+}
+
+@test "small range: killing the gate process group with SIGKILL stops all scanners" {
+  seed_four_live_jobs
+  install_four_live_scanners
+
+  local result
+  result="$(python3 - "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import os, signal, subprocess, sys, time
+bin_dir, project, script, root = sys.argv[1:5]
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    preexec_fn=os.setpgrp,
+)
+roles = ("head", "base", "shellcheck", "gitleaks")
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+if not all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+    p.kill()
+    p.wait()
+    print("not-started")
+    sys.exit(0)
+os.killpg(p.pid, signal.SIGKILL)
+p.wait()
+pids = []
+for r in roles:
+    for ln in open(os.path.join(root, f"{r}.pids")):
+        if ln.strip():
+            pids.append(int(ln.strip()))
+deadline = time.monotonic() + 2.5
+while time.monotonic() < deadline:
+    alive = []
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+            alive.append(pid)
+        except OSError:
+            pass
+    if not alive:
+        break
+    time.sleep(0.05)
+print(f"alive={len(alive)}")
+PY
+)"
+  local check_rc=0
+  [ "$result" = "alive=0" ] || { echo "after gate SIGKILL: $result"; check_rc=1; }
+  local r
+  for r in head base shellcheck gitleaks; do
+    assert_pids_dead "$TEST_ROOT/$r.pids" || check_rc=1
+  done
+  cleanup_four_live_jobs
+  [ "$check_rc" -eq 0 ] || false
+}
+
+@test "small range: SIGQUIT stops all four live jobs cleanly and removes temp folder" {
+  seed_four_live_jobs
+  install_four_live_scanners
+
+  local result
+  result="$(python3 - "$BIN" "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import fcntl, os, pty, resource, select, signal, subprocess, sys, termios, time
+bin_dir, project, script, root = sys.argv[1:5]
+env = dict(os.environ)
+env["PATH"] = bin_dir
+env["SECURITY_GATE_STACK_PROFILE"] = "shell-tooling"
+env["SECURITY_GATE_PROJECT_NAME"] = "project"
+master, slave = pty.openpty()
+vquit = termios.tcgetattr(slave)[6][termios.VQUIT]
+if isinstance(vquit, int):
+    vquit = bytes([vquit])
+def setup_ctty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=setup_ctty,
+)
+os.close(slave)
+roles = ("head", "base", "shellcheck", "gitleaks")
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+        break
+    if p.poll() is not None:
+        break
+    time.sleep(0.02)
+if not all(os.path.exists(os.path.join(root, f"{r}.started")) for r in roles):
+    p.kill()
+    p.wait()
+    os.close(master)
+    print("not-started")
+    sys.exit(0)
+t0 = time.monotonic()
+os.write(master, vquit)
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            if not os.read(master, 4096):
+                break
+        except OSError:
+            break
+    if p.poll() is not None:
+        break
+os.close(master)
+if p.poll() is None:
+    p.kill()
+    p.wait()
+    print("timeout")
+else:
+    rc = p.wait()
+    dt = time.monotonic() - t0
+    print(f"exited rc={rc} dt={dt:.3f}")
+PY
+)"
+  local check_rc=0
+  local parsed
+  parsed="$(python3 - "$result" <<'PY'
+import re, sys
+m = re.match(r"exited rc=(-?\d+) dt=([0-9.]+)", sys.argv[1])
+if not m:
+    print("bad-format")
+else:
+    rc, dt = int(m.group(1)), float(m.group(2))
+    errs = []
+    if rc != -3:
+        errs.append(f"rc={rc}!=-3")
+    if dt >= 0.8:
+        errs.append(f"dt={dt:.3f}s>=0.8s")
+    print("OK" if not errs else " ".join(errs))
+PY
+)"
+  [ "$parsed" = OK ] || { echo "SIGQUIT: $parsed ($result)"; check_rc=1; }
+  local r
+  for r in head base shellcheck gitleaks; do
+    assert_pids_dead "$TEST_ROOT/$r.pids" || check_rc=1
+  done
+  if [ -f "$TEST_ROOT/base.work" ]; then
+    local work_dir
+    work_dir="$(dirname "$(cat "$TEST_ROOT/base.work")")"
+    [ ! -e "$work_dir" ] || { echo "SIGQUIT: leftover temp dir $work_dir"; check_rc=1; }
+  else
+    check_rc=1
+  fi
+  cleanup_four_live_jobs
+  [ "$check_rc" -eq 0 ] || false
+}
+
+@test "small range: scanner killed by signal reports 128+signal exit code" {
+  seed_touched_python_n 1
+  rm -f "$BIN/semgrep"
+  mkdir -p "$BIN/.inner"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${PWD##*/}" = base-tree ]; then
+  exec "$(dirname "$0")/.inner/semgrep" "$@"
+fi
+kill -KILL "$$"
+SH
+  chmod +x "$BIN/semgrep"
+
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling
+  assert_blocked semgrep SAST
+  [[ "$output" == *"semgrep: ran=1 exit=137 "* ]] || { echo "$output"; false; }
+  [[ "$output" == *"semgrep did not complete: scanner exit 137"* ]] || { echo "$output"; false; }
+}
+
+@test "small range: a stopped scanner leaves nothing in the caller's TMPDIR" {
+  seed_touched_python_n 2
+  write_n_semgrep_json 2 "$TEST_ROOT/semgrep.json" clean
+  mkdir -p "$BIN/.inner" "$TEST_ROOT/caller-tmp"
+  rm -f "$BIN/semgrep"
+  ln -sf ../scanner "$BIN/.inner/semgrep"
+  # Like semgrep, the mock dies on TERM without removing its temp file.
+  cat > "$BIN/semgrep" <<'SH'
+#!/usr/bin/env bash
+role=head
+[ "${PWD##*/}" != base-tree ] || role=base
+printf 'rules\n' > "$TMPDIR/semgrep-$role.json" || exit 2
+printf '%s\n' "$TMPDIR/semgrep-$role.json" > "$SCANNER_FIXTURES/$role.tmpfile"
+if [ "$role:$HEAD_HANGS" = head:0 ]; then
+  python3 - "$SCANNER_FIXTURES/base.tmpfile" <<'PY'
+import os, sys, time
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline and not os.path.exists(sys.argv[1]):
+    time.sleep(0.02)
+PY
+  rm -f "$TMPDIR/semgrep-head.json"
+  exec "$(dirname "$0")/.inner/semgrep" "$@"
+fi
+exec python3 -c 'import signal; signal.alarm(20); signal.pause()'
+SH
+  chmod +x "$BIN/semgrep"
+
+  # A clean head stops the base scan on an ordinary passing run.
+  run_diff SECURITY_GATE_STACK_PROFILE=shell-tooling HEAD_HANGS=0 TMPDIR="$TEST_ROOT/caller-tmp"
+  assert_mergeable
+  [ -s "$TEST_ROOT/base.tmpfile" ] || { echo "base did not start: $output"; false; }
+  [ ! -e "$(cat "$TEST_ROOT/base.tmpfile")" ] || { echo "clean head left $(cat "$TEST_ROOT/base.tmpfile")"; false; }
+  [ -z "$(ls -A "$TEST_ROOT/caller-tmp")" ] || { ls -A "$TEST_ROOT/caller-tmp"; false; }
+
+  # Ctrl-C stops both scans.
+  rm -f "$TEST_ROOT"/*.tmpfile
+  run env PATH="$BIN" HEAD_HANGS=1 TMPDIR="$TEST_ROOT/caller-tmp" \
+    SECURITY_GATE_STACK_PROFILE=shell-tooling SECURITY_GATE_PROJECT_NAME=project \
+    python3 - "$PROJECT" "$SCRIPT_ROOT/scripts/run-diff.sh" "$TEST_ROOT" <<'PY'
+import os, signal, subprocess, sys, time
+project, script, root = sys.argv[1:4]
+p = subprocess.Popen(
+    ["bash", script, project, "--range=HEAD~1..HEAD", "--no-llm"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+marks = [os.path.join(root, r + ".tmpfile") for r in ("head", "base")]
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline and p.poll() is None and not all(map(os.path.exists, marks)):
+    time.sleep(0.02)
+print("started" if all(map(os.path.exists, marks)) else "not-started")
+p.send_signal(signal.SIGINT)
+print("rc", p.wait(timeout=10.0))
+PY
+  [ "$output" = "started"$'\n'"rc -2" ] || { echo "$output"; false; }
+  [ -z "$(ls -A "$TEST_ROOT/caller-tmp")" ] || { echo "Ctrl-C left:"; ls -A "$TEST_ROOT/caller-tmp"; false; }
 }

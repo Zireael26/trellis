@@ -62,7 +62,7 @@ Automatic detection chooses one test command, not a polyglot dispatcher. Suite i
   1. Base-declared `PROCESS_GATE_FAST_TEST_CMD` (`Tests: affected (fast-push)`).
   2. Base-declared `PROCESS_GATE_TEST_MAP` selector on a clean exact-HEAD checkout (narrows `PROCESS_GATE_TEST_CMD` via `--test-file=...`).
   3. Conservative affected-test derivation on a clean exact-HEAD checkout for single-suite autodetected Go (`go test <touched packages>`), Python (`pytest <matched tests>`) and local Vitest/Jest (`vitest run`/`jest <matched tests>`) when every changed non-config file maps to a tracked test in the pushed commit (`Tests: affected (fast-push)`).
-  4. Otherwise, the declared or autodetected full `PROCESS_GATE_TEST_CMD` bounded by `PROCESS_GATE_PUSH_CAP_SECONDS`; if the cap expires, tests stop cleanly with `Tests: deferred (push-cap)` (push warning, never accepted at merge).
+  4. Otherwise, the declared or autodetected full `PROCESS_GATE_TEST_CMD` bounded by `PROCESS_GATE_PUSH_CAP_SECONDS`; if the cap expires, tests stop cleanly with `Tests: deferred (push-cap)` (push warning, never accepted at merge). When the base config declares `PROCESS_GATE_TEST_MIN_SECONDS` (the least time a full run can take) above the remaining cap, the full command is not started and the same deferral is reported at once.
 - **Queued merge (`trellis merge <pr>` with `PROCESS_GATE_SPLIT=1` and `PROCESS_GATE_STATUS_POSTER` declared at the default tip):** `merge-queue.sh` runs `--mode=review` (`PR hygiene` and `Review` rows only; `Tests: not run`, `Security: not run`) on the PR head, and `merge-check.sh` runs `--mode=checks` on the built merge commit (`Tests: full`, `Security: MERGEABLE`, and all non-review rows, with docs-only narrowing and reuse disabled).
 - **Local merge (`trellis merge <pr>` with `PROCESS_GATE_SPLIT=0` or `PROCESS_GATE_STATUS_POSTER` unset):** runs `--mode=merge --force-full-tests` locally in a clean detached worktree, disabling docs-only narrowing and verdict reuse, and requires a single green summary with `Overall: MERGEABLE`, `Tests: full`, passing `Review`, and `Security: MERGEABLE` before calling the GitHub merge API. Direct pre-PR `--mode=merge` calls without `--force-full-tests` keep legacy docs-only policy and verdict-reuse exemptions separate from the landing boundary.
 - **Opt-out:** commit `PROCESS_GATE_SPLIT=0` in base `process-gate-local/local.config.sh` on the default branch to restore full-battery, non-capped pushes (including `Security (diff)` and the heavy slot) on every feature push.
@@ -87,6 +87,11 @@ file is capped at 5 MiB. The gate prints the path, includes up to 20 buried TAP 
 the finding, and keeps the last 10 lines for context. On a new failure, entries older than seven
 days are pruned and at most eight process-gate failure directories are retained. This storage is
 separate from the local gate's own token-named shard artifacts in the same `failed-shards` parent.
+
+While `scripts/run-tests-local.py` runs, `<TRELLIS_GATE_STATE_DIR>/battery-status.json` lists stages
+done and each failed stage with a copy of its output, within seconds of the failure. It is progress
+only: no gate reads it, and a dead `pid` with `state: running` means the run was killed. A managed
+push gate has a private `HOME`, so its file is inside that run's scratch and is removed with it.
 
 ## Coverage
 

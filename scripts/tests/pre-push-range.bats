@@ -460,7 +460,7 @@ EOF
     run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
       sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]]
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]] || false
   }
   for_each_hook check_p1
 
@@ -472,7 +472,7 @@ EOF
     run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
       sh -c 'cd "$1" && sh "$2" "$3" "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]]
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]] || false
   }
   for_each_hook check_p2
 
@@ -489,7 +489,7 @@ EOF
     run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
       sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]]
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] && [[ "$output" != *'push-check-timing:'* ]] || false
   }
   for_each_hook check_p3
 
@@ -501,7 +501,7 @@ EOF
     run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
       sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$bare" "$BATS_TEST_TMPDIR/refs"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ -f "$fast_mark" ] && [ ! -f "$full_mark" ] && [[ "$output" == *'push-check-timing:'* ]]
+    [ -f "$fast_mark" ] && [ ! -f "$full_mark" ] && [[ "$output" == *'push-check-timing:'* ]] || false
   }
   for_each_hook check_ok
 }
@@ -610,7 +610,7 @@ EOF
       TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE=origin TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH=main TRELLIS_PREPUSH_REMOTE_HEAD_SHA="$main_tip" \
       sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$BATS_TEST_TMPDIR/missing-remote.git" "$BATS_TEST_TMPDIR/refs-181"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] || false
   }
   for_each_hook check_unmanaged_forged
 
@@ -621,7 +621,7 @@ EOF
     PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
     bash -c 'cd "$1" && bash -p "$2" --mode=push --range="$3..$4"' _ "$REPO" "$pg/scripts/run-all.sh" "$main_tip" "$feat_tip"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$fast_mark" ] && [ ! -f "$full_mark" ]
+  [ -f "$fast_mark" ] && [ ! -f "$full_mark" ] || false
 
   # 3. Distinct remote.origin.pushurl disables fast push in both unmanaged pre-push and run-all.
   git -C "$REPO" remote set-url origin "$bare"
@@ -632,7 +632,7 @@ EOF
     run env TRELLIS_HOME="$BATS_TEST_TMPDIR/no-home" PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
       sh -c 'cd "$1" && sh "$2" origin "$3" < "$4"' _ "$REPO" "$1" "$BATS_TEST_TMPDIR/other-push-target.git" "$BATS_TEST_TMPDIR/refs-181"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+    [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] || false
   }
   for_each_hook check_split_pushurl
 
@@ -642,7 +642,7 @@ EOF
     PROCESS_GATE_HEAVY_LAUNCHER="$BATS_TEST_TMPDIR/no-launcher" \
     bash -c 'cd "$1" && bash -p "$2" --mode=push --range="$3..$4"' _ "$REPO" "$pg/scripts/run-all.sh" "$main_tip" "$feat_tip"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+  [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] || false
 
   # 4. Stalled remote transport hits hard timeout (1s), kills child group, and falls back cleanly to full push.
   git -C "$REPO" remote set-url --push origin "$bare"
@@ -665,7 +665,7 @@ EOF
   t1="$(date +%s)"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ $((t1 - t0)) -lt 10 ] || { echo "stalled transport was not bounded: elapsed=$((t1 - t0))s"; false; }
-  [ -f "$full_mark" ] && [ ! -f "$fast_mark" ]
+  [ -f "$full_mark" ] && [ ! -f "$fast_mark" ] || false
   ! pgrep -f "$stall_token" >/dev/null 2>&1 || { pkill -9 -f "$stall_token" 2>/dev/null || true; false; }
 
   # 5. B1/B2/B3 unit checks on pg_run_bounded: 00 cannot disable timeout, TERM kills detached child group,

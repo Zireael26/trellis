@@ -9,8 +9,10 @@ export GIT_OPTIONAL_LOCKS=0
 #   - Carved-out path (test / generated / migration / vendored / lockfile) →
 #     exit 0 silently.
 #   - Otherwise scans ONLY the added lines of that one file and emits
-#     {"additionalContext": "slop-tripwire: <pattern> at <file>:<line> — …"},
-#     one line per finding, capped at 5.
+#     {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+#      "additionalContext": "slop-tripwire: <pattern> at <file>:<line> — …"}},
+#     one line per finding, capped at 5. Claude Code drops a top-level
+#     additionalContext on PostToolUse, so only the nested form reaches Claude.
 #   - Exit 0 on every detection path: a finding is context, never a block
 #     (spec 037 D7 — blocking on slop lives in the gate row alone).
 #
@@ -160,5 +162,6 @@ if [ "$TOTAL" -gt "$SHOWN" ]; then
   MSG="${MSG} (+$((TOTAL - SHOWN)) more)"
 fi
 
-jq -nc --arg msg "${MSG} — evidence doctrine: ${SLOP_DOCTRINE_REF}" '{additionalContext: $msg}'
+jq -nc --arg msg "${MSG} — evidence doctrine: ${SLOP_DOCTRINE_REF}" \
+  '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $msg}}'
 exit 0

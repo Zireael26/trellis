@@ -36,6 +36,13 @@
 #   --test-file=P  select an existing scripts/tests/*.bats or core hook test
 #                  file (repeatable), retaining static stages, recipe lint and
 #                  normal LPT/fencing.
+#   --queue=DIR    pull stages from the shared queue the local runner published in
+#                  DIR instead of running a fixed assignment. I/N of --shard then
+#                  only names this worker. DIR/order lists every registered stage
+#                  once (ordinal<TAB>stage, longest first); creating
+#                  DIR/claim-<ordinal> takes a stage, so exactly one worker runs
+#                  it. Cargo stages lead the order and only workers 1 and 2 may
+#                  take them. Not for --quick, --list or --plan.
 #   --list         print only the stage names this invocation would run, and exit 0.
 #                  Concatenating the four shards' lists must reproduce the 1/1
 #                  list as a set — suite-coverage.bats asserts that.
@@ -137,7 +144,7 @@ if [ "$NATIVE_CARGO_ONLY" -eq 1 ]; then
   _native_plan=0
   for arg in "$@"; do
     case "$arg" in
-      --quick|--changed|--changed=*|--scope|--scope=*|--shard|--shard=*|--test-file|--test-file=*|--base|--base=*|--native-stages|--native-stages=*)
+      --quick|--changed|--changed=*|--scope|--scope=*|--shard|--shard=*|--queue|--queue=*|--test-file|--test-file=*|--base|--base=*|--native-stages|--native-stages=*)
         printf 'run-tests: --native-cargo-only refuses %s\n' "$arg" >&2; exit 64 ;;
       --list) _native_list=1 ;;
       --plan) _native_plan=1 ;;
@@ -173,6 +180,7 @@ PLAN=0
 SCOPE=local
 SHARD_INDEX=1
 SHARD_TOTAL=1
+QUEUE_DIR=''
 SELECTED_TESTS=()
 RANGE_BASE=''
 NATIVE_STAGES=auto
@@ -194,6 +202,12 @@ for arg in "$@"; do
     --scope=*) SCOPE="${arg#--scope=}" ;;
     --base=*) RANGE_BASE="${arg#--base=}" ;;
     --native-stages=*) NATIVE_STAGES="${arg#--native-stages=}" ;;
+    --queue=*)
+      QUEUE_DIR="${arg#--queue=}"
+      if [ -z "$QUEUE_DIR" ] || [ ! -f "$QUEUE_DIR/order" ]; then
+        printf 'run-tests: --queue has no published order: %s\n' "$QUEUE_DIR" >&2; exit 64
+      fi
+      ;;
     --shard=*)
       SHARD_INDEX="${arg#--shard=}"
       SHARD_TOTAL="${SHARD_INDEX#*/}"
@@ -205,6 +219,11 @@ done
 
 if [ "$CHANGED" -eq 1 ] && [ "$QUICK" -eq 1 ]; then
   printf 'run-tests: --changed cannot be combined with --quick\n' >&2
+  exit 64
+fi
+
+if [ -n "$QUEUE_DIR" ] && [ "$((QUICK + LIST + PLAN))" -ne 0 ]; then
+  printf 'run-tests: --queue cannot be combined with --quick, --list or --plan\n' >&2
   exit 64
 fi
 
@@ -779,6 +798,37 @@ run_registered_stage() {
   fi
 }
 
+# Read the published order and refuse to start unless it is exactly this
+# worker's own registration: every ordinal once, each naming the same stage.
+QUEUE_ORDINALS=()
+load_stage_queue() {
+  local ordinal name rest seen=' '
+  while IFS=$'\t' read -r ordinal name rest; do
+    case "$ordinal" in ''|0*|*[!0-9]*) ordinal=0 ;; esac
+    if [ "$ordinal" -eq 0 ] || [ "$ordinal" -gt "$STAGE_ORDINAL" ] || [ -n "$rest" ] ||
+       [ "$name" != "${STAGE_NAMES[$ordinal]}" ] || [[ "$seen" == *" $ordinal "* ]]; then
+      printf 'run-tests: queue order does not match the registered stages: %s\n' "$name" >&2
+      return 1
+    fi
+    seen="$seen$ordinal "
+    QUEUE_ORDINALS+=("$ordinal")
+  done < "$QUEUE_DIR/order"
+  if [ "${#QUEUE_ORDINALS[@]}" -ne "$STAGE_ORDINAL" ]; then
+    printf 'run-tests: queue order lists %s of %s stages\n' "${#QUEUE_ORDINALS[@]}" "$STAGE_ORDINAL" >&2
+    return 1
+  fi
+}
+
+# mkdir is the claim: it succeeds for one worker only. Any other failure stops
+# this worker, and the missing row then fails the aggregate receipt.
+claim_stage() {
+  [ ! -e "$QUEUE_DIR/claim-$1" ] || return 1
+  /bin/mkdir "$QUEUE_DIR/claim-$1" 2>/dev/null && return 0
+  [ ! -d "$QUEUE_DIR/claim-$1" ] || return 1
+  printf 'run-tests: could not claim stage %s in %s\n' "$1" "$QUEUE_DIR" >&2
+  exit 1
+}
+
 print_stage_plan() {
   local _plan_index _plan_shard
   printf 'shard\tstage\tweight\n'
@@ -958,37 +1008,88 @@ for test_file in ${SELECTED_TESTS[@]+"${SELECTED_TESTS[@]}"}; do
   fi
 done
 
-build_stage_plan || exit 1
+if [ -n "$QUEUE_DIR" ]; then
+  load_stage_queue || exit 1
+else
+  build_stage_plan || exit 1
+fi
 
 if [ "$PLAN" -eq 1 ]; then
   print_stage_plan
   exit 0
 fi
 
+# Stages see the same Trellis environment whether CI, a shell or the pre-push
+# hook (which exports TRELLIS_ROOT) started the run. Every exported TRELLIS_*
+# name is dropped unless it is listed here, so a new variable cannot leak in;
+# so are the other names scripts/lib/config-load.sh exports.
+scrub_stage_environment() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      # Set by this runner for its stages.
+      TRELLIS_HOME|TRELLIS_PYTHON|TRELLIS_ATTACH_POSTJOB) ;;
+      TRELLIS_TEST_GIT_FENCE_ROOT|TRELLIS_TEST_REAL_GIT|TRELLIS_TEST_REAL_MKTEMP|TRELLIS_TEST_REAL_PYTHON) ;;
+      TRELLIS_CONFORMANCE_TEST_ROOT|TRELLIS_T9_TEST_ROOT) ;;
+      # Set by run-tests-local.py: process ownership, nested-gate isolation.
+      TRELLIS_GATE_RUN_ID|TRELLIS_GATE_STATE_DIR) ;;
+      # Documented switches: the slow tier, and CI's AJV requirement.
+      TRELLIS_SLOW_TESTS|TRELLIS_REQUIRE_AJV) ;;
+      # Still used by this runner, never by a stage.
+      TRELLIS_TEST_TSV|TRELLIS_TEST_GIT_FENCE_PARENT) export -n "${name?}" ;;
+      *) unset "$name" ;;
+    esac
+  done < <(compgen -A export TRELLIS_ || true)
+  unset PROJECTS_ROOT SHARED_INFRA_ROOT SHARED_INFRA_ROOT_AVAILABLE USER_HOME SYMLINK_STYLE
+}
+scrub_stage_environment
+
 # Only the historical group-plan part consumes this fixture. Do not build it
 # for quick, inventory-only, or unrelated shards. Never trust an inbound cache.
+# A fixed shard builds it up front; a queue worker builds it on taking the stage.
 unset TRELLIS_TEST_HISTORICAL_RELEASES
-if [ "$LIST" -eq 0 ]; then
+prepare_stage_fixture() {
+  [ "$1" = 'bats scripts/tests/release-store-part1.bats' ] || return 0
+  REPO_ROOT="$ROOT"
+  RELEASE_STORE_LIB="$ROOT/scripts/lib/release-store.sh"
+  # shellcheck source=scripts/tests/helpers/payload-fixture.bash
+  . "$ROOT/scripts/tests/helpers/payload-fixture.bash"
+  # shellcheck source=scripts/tests/helpers/group-plan.bash
+  . "$ROOT/scripts/tests/helpers/group-plan.bash"
+  # shellcheck source=scripts/tests/helpers/historical-releases.bash
+  . "$ROOT/scripts/tests/helpers/historical-releases.bash"
+  historical_releases_prepare "$TRELLIS_TEST_GIT_FENCE_ROOT"
+}
+if [ "$LIST" -eq 0 ] && [ -z "${QUEUE_DIR:-}" ]; then
   for ((STAGE_INDEX = 1; STAGE_INDEX <= STAGE_ORDINAL; STAGE_INDEX++)); do
-    if [ "${STAGE_ASSIGNMENTS[$STAGE_INDEX]}" -eq "$SHARD_INDEX" ] &&
-      [ "${STAGE_NAMES[$STAGE_INDEX]}" = 'bats scripts/tests/release-store-part1.bats' ]; then
-      REPO_ROOT="$ROOT"
-      RELEASE_STORE_LIB="$ROOT/scripts/lib/release-store.sh"
-      # shellcheck source=scripts/tests/helpers/payload-fixture.bash
-      . "$ROOT/scripts/tests/helpers/payload-fixture.bash"
-      # shellcheck source=scripts/tests/helpers/group-plan.bash
-      . "$ROOT/scripts/tests/helpers/group-plan.bash"
-      # shellcheck source=scripts/tests/helpers/historical-releases.bash
-      . "$ROOT/scripts/tests/helpers/historical-releases.bash"
-      historical_releases_prepare "$TRELLIS_TEST_GIT_FENCE_ROOT" || exit 1
-      break
-    fi
+    [ "${STAGE_ASSIGNMENTS[$STAGE_INDEX]}" -eq "$SHARD_INDEX" ] || continue
+    prepare_stage_fixture "${STAGE_NAMES[$STAGE_INDEX]}" || exit 1
   done
 fi
 
 for ((STAGE_INDEX = 1; STAGE_INDEX <= STAGE_ORDINAL; STAGE_INDEX++)); do
+  [ -z "${QUEUE_DIR:-}" ] || break
   run_registered_stage "$STAGE_INDEX"
 done
+# One pass is enough: a stage this worker skipped is already claimed, or is a
+# cargo stage it may not take.
+for STAGE_INDEX in ${QUEUE_ORDINALS[@]+"${QUEUE_ORDINALS[@]}"}; do
+  case "${STAGE_NAMES[$STAGE_INDEX]}" in
+    'cargo '*) [ "$SHARD_INDEX" -le 2 ] || continue ;;
+  esac
+  claim_stage "$STAGE_INDEX" || continue
+  STAGE_ASSIGNMENTS[$STAGE_INDEX]="$SHARD_INDEX"
+  if ! prepare_stage_fixture "${STAGE_NAMES[$STAGE_INDEX]}"; then
+    printf '>>> %s: FAILED (fixture preparation)\n' "${STAGE_NAMES[$STAGE_INDEX]}"
+    printf '%s\t%s\t0\t1\n' "$STAGE_INDEX" "${STAGE_NAMES[$STAGE_INDEX]}" >> "$TRELLIS_TEST_TSV"
+    RAN=$((RAN + 1))
+    FAILED=$((FAILED + 1))
+    FAILED_STAGES+=("${STAGE_NAMES[$STAGE_INDEX]}")
+    continue
+  fi
+  run_registered_stage "$STAGE_INDEX"
+done
+[ -z "${QUEUE_DIR:-}" ] || SKIPPED=$((STAGE_ORDINAL - RAN))
 
 if [ "$LIST" -eq 1 ]; then
   exit 0

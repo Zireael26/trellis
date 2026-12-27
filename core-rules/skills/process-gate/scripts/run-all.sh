@@ -1432,9 +1432,10 @@ if [ "${RESULTS[2]}" = pass ]; then
   bypass_coverage="$(printf '%s\n' "${FINDINGS[2]}" | grep -E '^  (Bypass|Husky) coverage:' || true)"
   [ -z "$bypass_coverage" ] || printf '%s\n\n' "$bypass_coverage"
 fi
-# A passing security row would otherwise hide the diff's parse and base-compare notes.
+# A passing security row would otherwise hide the diff's parse and base-compare
+# notes, what the scan cost, and a rescan that cleared a timeout.
 if [ "${RESULTS[6]}" = pass ]; then
-  semgrep_notice="$(printf '%s\n' "${FINDINGS[6]}" | grep -E '^semgrep: (PartialParsing skipped \(minified/generated bundle\): [1-9][0-9]* target\(s\)|[1-9][0-9]* finding\(s\) also present at base, not counted|parse error also present at base \(pre-existing parser gap\): [1-9][0-9]* target\(s\)|base comparison unavailable; pre-existing findings not filtered)$' || true)"
+  semgrep_notice="$(printf '%s\n' "${FINDINGS[6]}" | grep -E '^semgrep: (PartialParsing skipped \(minified/generated bundle\): [1-9][0-9]* target\(s\)|[1-9][0-9]* finding\(s\) also present at base, not counted|parse error also present at base \(pre-existing parser gap\): [1-9][0-9]* target\(s\)|base comparison unavailable; pre-existing findings not filtered|rescanned [1-9][0-9]* timed-out file\(s\) alone; [0-9]+ completed)$|^Scan cost: +semgrep [0-9-]+s \(jobs [0-9]+\), .+$' || true)"
   [ -z "$semgrep_notice" ] || printf '%s\n\n' "$semgrep_notice"
 fi
 # Cache identity and the tag rerun supplement the canonical scope; neither is

@@ -844,6 +844,23 @@ _se_add_roster_pointer_c() {
 $label: $path"
 }
 
+# _se_session_notice CONTEXT: the core.hooksPath drift line in an assembled
+# context, or nothing. The adapters repeat it as systemMessage, because
+# additionalContext is shown to the model only and an ungated checkout is the
+# user's to repair. The user is the operator, so the words that tell an agent to
+# leave the remedy alone are dropped. Only Trellis's own leading lines are read:
+# the branch line and every "--- " header come before any repository text.
+_se_session_notice() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      'Trellis git hooks are not running in this worktree: '*)
+        printf '%s\n' "${line/' (report it; never run it yourself)'/}"; return 0 ;;
+      'Branch: '*|'--- '*) return 0 ;;
+    esac
+  done <<<"$1"
+}
+
 trellis_session_context() (
   local PROJECT_DIR="$1" scripts_lib="$2" task_lib="$3" receipt_lib="$4" hookspath_lib="$5"
   local REPO_ROOT CTX CTX_TAIL TASK_CTX BRANCH DIRTY REVISION HISTORY LATEST
@@ -891,13 +908,23 @@ trellis_session_context() (
 "
   fi
 
+  # A long run's progress note (references/loops.md). Test the file: the
+  # previous log lists files from git status, which leaves ignored ones out.
+  # Name and date only; the agent reads the note itself.
+  NOTE="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PROJECT_DIR")/implementation-notes.md"
+  if [ -s "$NOTE" ] && [ -f "$NOTE" ] && [ ! -L "$NOTE" ]; then
+    CTX="${CTX}Progress note: implementation-notes.md (last changed $(date -r "$NOTE" +%F 2>/dev/null || echo '?')). Read it before continuing a run.
+
+"
+  fi
+
   # History is optional. It must not crowd out task and decision evidence.
   HISTORY=""
   # Paired with post-compact-context.sh's 8000 — see comment there for asymmetry.
   # Per-branch log for this checkout (spec 087 W10), falling back to the
   # legacy root context-log.md once and only on the main checkout.
   _se_ctx_log=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
-  if [ -f "$_se_ctx_log" ]; then
+  if _se_in_repo_file "$REPO_ROOT" "${_se_ctx_log#"$REPO_ROOT"/}"; then
     LOG_CONTENT=$(_se_utf8_head "$(head -c 1200 "$_se_ctx_log")" 1200)
     HISTORY="${HISTORY}--- context-log.md (previous session) ---
 ${LOG_CONTENT}
@@ -908,7 +935,7 @@ ${LOG_CONTENT}
   # --- audit digest (unresolved findings, from daily-project-digest) ---
   # An optional operator digest surfaces unresolved findings as work begins.
   # Limit it to 400 bytes so it cannot crowd out the other context.
-  if [ -f "${REPO_ROOT}/.claude/audit-digest.md" ]; then
+  if _se_in_repo_file "$REPO_ROOT" .claude/audit-digest.md; then
     DIGEST_CONTENT=$(_se_utf8_head "$(head -c 400 "${REPO_ROOT}/.claude/audit-digest.md")" 400)
     HISTORY="${HISTORY}--- audit digest (unresolved findings) ---
 ${DIGEST_CONTENT}
@@ -958,7 +985,7 @@ ${RECENT%$'\n'*}
   # heading (`## Unresolved …`) or a status field (`Status: unresolved`,
   # `**unresolved**`). Free-text mentions of "unresolved" elsewhere are ignored
   # to avoid false positives like "this issue is now resolved (was unresolved …)".
-  if [ -f "${REPO_ROOT}/gotchas.md" ]; then
+  if _se_in_repo_file "$REPO_ROOT" gotchas.md; then
     UNRESOLVED=$(grep -inE '^(#{1,6}[[:space:]]+.*unresolved|[[:space:]]*\*\*unresolved\*\*|[[:space:]]*status:[[:space:]]+unresolved)' "${REPO_ROOT}/gotchas.md" 2>/dev/null | head -10 || true)
     if [ -n "$UNRESOLVED" ]; then
       CTX_TAIL="${CTX_TAIL}--- Unresolved gotchas ---

@@ -2054,6 +2054,13 @@ preflight_target() {
     migrate=true
     if jq -e 'any((.renders // [])[]; .path == ".claude/settings.local.json" or .path == ".codex/hooks.json" or .path == ".agents/hooks.json" or .path == ".gemini/hooks/trellis.json")' "$old_owner" >/dev/null; then
       context="$(attachment_contextual_render_context "$home")" || return "$?"
+      # Adoption runs without the caller's PATH, finds no Claude Code there and
+      # would render without onFailure. Ask the toolchain this worktree recorded
+      # at attach, each its own: doctor judges the render by the same record.
+      local _ATTACHMENT_CLAUDE_DECISION
+      _ATTACHMENT_CLAUDE_DECISION="$(attachment_claude_recorded_decision "$old_owner")" || _ATTACHMENT_CLAUDE_DECISION=unreadable
+      [ "$_ATTACHMENT_CLAUDE_DECISION" != unreadable ] ||
+        release_err "warning: the Claude Code recorded for $root gave no version; its hooks are written without onFailure (adopt again to retry)"
     fi
   fi
   render_lines="$(jq -c '(.renders // [])[]' "$old_owner")" || return "$TRELLIS_EX_STATE"
@@ -3178,6 +3185,35 @@ adoption_path_proven_absent() {
   [ ! -e "$current" ] && [ ! -L "$current" ]
 }
 
+# A deleted worktree leaves its owner record behind, and one such record refuses
+# its whole checkout (adoption_exclude_plan needs every owner to take part).
+# Retire each proven orphan through the same checks, registry update and archive
+# as `trellis recover --discard-orphan-owner`. Run before any group starts: the
+# registry lock must not be contended by sibling workers. A record that fails
+# the proof stays, and adoption of that checkout then refuses as before.
+adoption_retire_orphan_owners() (
+  local home="$1" rows="$2" checkout="$3" owner worktree taking_part root identity=''
+  command -v attach_retire_orphan_owner >/dev/null 2>&1 || return 0
+  taking_part="$(jq -r '.worktree_id' "$rows")" || return "$TRELLIS_EX_STATE"
+  for owner in "$home/state/attachments/$checkout"/*.json; do
+    [ -f "$owner" ] && [ ! -L "$owner" ] || continue
+    worktree="${owner##*/}"; worktree="${worktree%.json}"
+    case $'\n'"$taking_part"$'\n' in *$'\n'"$worktree"$'\n'*) continue ;; esac
+    [ "$(attachment_owner_orphan_reason "$owner")" = missing ] || continue
+    if [ -z "$identity" ]; then
+      root="$(jq -rs --arg id "$checkout" '[.[] | select(.checkout_id == $id)][0].root' "$rows")" || return "$TRELLIS_EX_STATE"
+      identity="$(local_registry_identity_for_root "$root")" || return "$?"
+      [ "$(printf '%s\n' "$identity" | jq -r '.checkout_id')" = "$checkout" ] || return "$TRELLIS_EX_CONFLICT"
+      adoption_checkout_lock_wait "$home" "$checkout" "$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" || return "$?"
+      _attachment_install_checkout_lock_traps
+      # An unfinished adoption still names its owner records; recovery needs them.
+      [ ! -e "$home/state/release-adoptions/$checkout" ] && [ ! -L "$home/state/release-adoptions/$checkout" ] ||
+        return "$TRELLIS_EX_CONFLICT"
+    fi
+    attach_retire_orphan_owner "$home" "$identity" "$worktree" || release_err "orphan owner record kept: $owner"
+  done
+)
+
 adopt_registry() (
   local queue=''
   local version="$1" selector="$2" fleet="$3" project="$4" home release payload inventory selected rejected eligible groups group_rows work row label kind availability status excluded rc=0 one
@@ -3328,6 +3364,10 @@ adopt_registry() (
   # Darwin aliases both /tmp and /var. Resolve all parents and trailing
   # slashes before creating snapshots for the no-follow walk.
   scratch_root="$(CDPATH='' cd "${TMPDIR:-/tmp}" && pwd -P)" || return "$TRELLIS_EX_UNAVAILABLE"
+  while IFS=$'\t' read -r _ _ row_checkout; do
+    adoption_retire_orphan_owners "$home" "$eligible" "$row_checkout" </dev/null ||
+      release_err "orphan owner records of checkout $row_checkout were not retired"
+  done < "$groups"
   # Stop dispatching on interruption. Drain admitted transactions before
   # removing scratch; a wait interrupted by a trap is not a child exit.
   trap 'interrupted=1' HUP INT TERM

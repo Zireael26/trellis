@@ -187,8 +187,9 @@ fan-out is not complete while any teammate it spawned is still live (`core-rules
 § Definition of done, teammate clause).
 
 Synthesis also **collects what the units wrote down**. A unit may have produced
-`implementation-notes.md`; copy its contents into the PR
-description or another durable receipt before any cleanup owner removes it.
+`implementation-notes.md`, which holds run status and departures from the plan.
+Fold the departures into the PR description, and put anything else worth keeping
+in another durable receipt, before any cleanup owner removes it.
 
 For a `fanout-verify`-provisioned tree, the unit must return required notes in its
 structured verdict before the recipe-owned Teardown; callers must not depend on
@@ -196,10 +197,14 @@ reading the tree afterward. For any other worktree, preserve the notes and leave
 tree removal to an attended disk-janitor/operator cleanup path. This section does
 not authorize automatic caller-provisioned main-loop reaping.
 
-Untracked notes remain protected data: cleanup refuses a dirty tree. After a
-durable copy is verified, the applicable cleanup owner may remove the note before
-its own clean-tree check. Do not hide it with `.gitignore`; collect first, then
-let the owning cleanup path decide.
+Untracked notes remain protected data: cleanup refuses a dirty tree. A note that
+git ignores (via `.gitignore` or `.git/info/exclude`) has no such protection: a
+plain `git worktree remove` deletes it without a word, and no hook blocks it.
+Always check for `implementation-notes.md` by name and collect anything
+unfinished into a durable record before removing a worktree. After a durable
+copy is verified, the applicable cleanup owner may remove that run's part (and
+delete the file only when no other run's part is left) before its own clean-tree
+check.
 
 ## Pattern catalog
 

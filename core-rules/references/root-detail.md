@@ -43,6 +43,7 @@ The always-loaded root (`core-rules/AGENTS.md`) points here. Read the section th
 
 ## Definition of done
 
+- `stop-verify`, the turn-end check, is a hook the harness runs when the main turn ends. It runs typecheck and lint and leaves tests to the push gate, so run the tests your change needs. A subagent gets no turn-end check of its own. Where hooks are not loaded (OpenCode, or hooks off), run the project's lint and typecheck yourself and report that the turn-end check did not run.
 - Open todos mean not done: complete `in_progress`/`pending` `TodoWrite` items or defer/abandon with a reason. The Stop hook enforces this.
 - Live teammates mean not done. A named teammate you spawned is a held resource: engine-run workflow agents auto-terminate, named teammates do not — call `TaskStop` in the same turn that accepts, supersedes, fails, or abandons the work; never defer teardown, never originate `shutdown_request`. Naming, flat roster, teardown: `core-rules/references/delegation.md`.
 - For UI-visible changes, verify visually: run the dev server, take a headless Playwright screenshot (fallback: computer-use), attach it — logically verified is not visually verified.

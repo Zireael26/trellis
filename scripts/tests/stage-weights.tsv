@@ -11,6 +11,7 @@ bats core-rules/codex/hooks/tests/stop-verify-receipts.bats	22
 bats core-rules/hooks/tests/aeo-gate-warn.bats	14
 bats core-rules/hooks/tests/block-destructive.bats	11
 bats core-rules/hooks/tests/code-reviewer-ladder.bats	6
+bats core-rules/hooks/tests/decision-log-worktree.bats	2
 bats core-rules/hooks/tests/fail-counter.bats	12
 bats core-rules/hooks/tests/guard-regex-budget.bats	16
 bats core-rules/hooks/tests/guard-rules.bats	7
@@ -25,6 +26,7 @@ bats core-rules/hooks/tests/pi-review-route.bats	55
 bats core-rules/hooks/tests/post-compact-task.bats	4
 bats core-rules/hooks/tests/post-edit-verify-eslint.bats	9
 bats core-rules/hooks/tests/pr-gate-shiftleft.bats	9
+bats core-rules/hooks/tests/progress-note-pointer.bats	9
 bats core-rules/hooks/tests/reread-guard.bats	17
 bats core-rules/hooks/tests/save-context-log.bats	17
 bats core-rules/hooks/tests/session-context-autonomy.bats	33
@@ -108,6 +110,7 @@ bats scripts/tests/attach-verdict-stat-dialect.bats	2
 bats scripts/tests/attachment-contracts-integration.bats	1181
 bats scripts/tests/attachment-fs-controls.bats	0
 bats scripts/tests/attachment-journal-v2.bats	701
+bats scripts/tests/attachment-lock-races.bats	135
 bats scripts/tests/attachment.bats	283
 bats scripts/tests/autonomy-sc4-grep.bats	2
 bats scripts/tests/autonomy-shim-compat.bats	1
@@ -277,6 +280,7 @@ bats scripts/tests/pi-dispatch-parity.bats	33
 bats scripts/tests/pi-guide-parity.bats	18
 bats scripts/tests/pi-spill-watchdog.bats	4
 bats scripts/tests/pi-version.bats	8
+bats scripts/tests/pid-dir-lock-races.bats	65
 bats scripts/tests/portable-home-registry-release.bats	252
 bats scripts/tests/portable-policy.bats	8
 bats scripts/tests/post-checkout-fastpath-state.bats	247
@@ -322,11 +326,12 @@ bats scripts/tests/release-tag-consumers.bats	99
 bats scripts/tests/reread-override.bats	18
 bats scripts/tests/resource-signals.bats	7
 bats scripts/tests/revert-rate.bats	5
-bats scripts/tests/reviewer-eval.bats	71
+bats scripts/tests/reviewer-eval.bats	403
 bats scripts/tests/root-rules-pruned.bats	1
 bats scripts/tests/ruff-rule-pin.bats	1
 bats scripts/tests/run-evals-check.bats	18
 bats scripts/tests/run-state.bats	3
+bats scripts/tests/run-tests-environment.bats	0
 bats scripts/tests/run-tests-local.bats	224
 bats scripts/tests/run-tests-python.bats	2
 bats scripts/tests/schedule-freshness.bats	1
@@ -346,6 +351,7 @@ bats scripts/tests/skill-selection.bats	10
 bats scripts/tests/skill-size.bats	34
 bats scripts/tests/skills-command.bats	8
 bats scripts/tests/spec-skill.bats	4
+bats scripts/tests/stage-queue.bats	10
 bats scripts/tests/stage-weights.bats	1
 bats scripts/tests/stop-checks-fast-host.bats	2
 bats scripts/tests/suite-coverage.bats	22

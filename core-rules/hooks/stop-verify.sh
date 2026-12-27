@@ -88,9 +88,17 @@ sys.exit(0 if active is True else 1)
     { [ "$_sv_protocol" = codex ] && [ "$1" = '{"continuationActive":true}' ]; }
 }
 
+# Outside a native Stop bundle the caller may be an agent running this file by
+# hand, so say how the check really runs. Same text in both wrappers.
+_sv_by_hand="This check is a hook: it runs by itself when your turn ends. If you ran this script by hand, stop here and do not look for another way to run it: it checked nothing and says nothing about your change. If hooks are not loaded, run the project's own lint, typecheck and tests, and report that the turn-end check did not run."
+
 _sv_infrastructure_block() {
   _stop_active_raw "$INPUT" && exit 0
   printf 'stop-verify: %s\n' "$1" >&2
+  case "$__sv_dir" in
+    */state/native-stop-bundles/*) ;;
+    *) printf 'stop-verify: %s\n' "$_sv_by_hand" >&2 ;;
+  esac
   exit 2
 }
 

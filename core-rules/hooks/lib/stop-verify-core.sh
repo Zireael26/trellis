@@ -1267,6 +1267,11 @@ elif [ "$JS_LINT" = eslint ]; then
     _se_plan_check lint.eslint argv "lint (eslint)" eslint "$PWD" "$__se_bin" . --quiet
   elif ESLINT_VERSION=$(npx --no-install eslint --version 2>/dev/null); then
     _se_plan_check lint.eslint argv "lint (eslint)" eslint "$PWD" npx --no-install eslint . --quiet
+  else
+    # Configured, dependencies installed, and no eslint: name it, as oxlint
+    # and biome do. Silence here read as "no lint configured".
+    ESLINT_VERSION=""
+    _se_tool_missing "lint (eslint)" eslint
   fi
 fi
 

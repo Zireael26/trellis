@@ -76,16 +76,33 @@ transaction_lock_path() {
   _attachment_lock_path "$TRELLIS_HOME" "$CHECKOUT_ID" "$WORKTREE_ID"
 }
 
+# Start a commit that holds the transaction lock until it is signaled. A short
+# fixed hold races the kill on a busy host; the 60 s limit only makes a commit
+# that ignores the signal fail its test instead of hanging it.
+start_held_commit() {
+  (
+    sleep() {
+      local deadline=$((SECONDS + 60))
+      : > "$ROOT/lock-held"
+      while [ -d "$ROOT" ] && [ "$SECONDS" -lt "$deadline" ]; do command sleep 0.05; done
+      exit 1
+    }
+    ATTACHMENT_TEST_HOLD_LOCK=until-signaled attachment_commit "$TRELLIS_HOME" "$JOURNAL"
+  ) &
+  background_pid=$!
+}
+
+# A commit that exits without the lock fails at once; a live one gets 60 s.
 wait_for_transaction_lock() {
-  local path attempt
+  local path deadline
   path=$(transaction_lock_path)
-  attempt=0
-  while [ "$attempt" -lt 200 ]; do
-    [ -L "$path" ] && return 0
-    sleep 0.01
-    attempt=$((attempt + 1))
+  deadline=$((SECONDS + 60))
+  until [ -e "$ROOT/lock-held" ]; do
+    kill -0 "$background_pid" 2>/dev/null || { echo "the commit exited without taking the lock"; return 1; }
+    [ "$SECONDS" -lt "$deadline" ] || { echo "no transaction lock after 60 s"; return 1; }
+    sleep 0.05
   done
-  return 1
+  [ -L "$path" ] || { echo "the commit reached its hold without the lock"; return 1; }
 }
 
 transaction_lock_pid() {
@@ -475,6 +492,40 @@ sys.exit("this volume can hard-link symlinks; the fallback is not exercised")' "
   [ "$status" -eq 1 ]
   [[ "$output" != *"core.hooksPath matches the Trellis managed dispatcher"* ]] || { echo "$output"; false; }
   [[ "$output" == *"multiple local core.hooksPath values in "*"; the Trellis managed dispatcher is $managed — restore with: git config --replace-all core.hooksPath $managed"* ]] || { echo "$output"; false; }
+}
+
+@test "HC-17: a hooks-disabled record is operator-owned only when its checkout has no managed dispatcher" {
+  prepare_plan all
+  attachment_commit "$TRELLIS_HOME" "$JOURNAL"
+  source "$BATS_TEST_DIRNAME/../lib/health-checks.sh"
+  local managed="$TRELLIS_HOME/state/git-hooks/$CHECKOUT_ID" linked="$TRELLIS_HOME/linked.json"
+  # What attach records for a linked worktree of a hook-owning checkout.
+  jq '.git_hooks = {enabled: false}' "$OWNER" > "$linked"
+  git -C "$PROJECT" config --local core.hooksPath .husky/_
+
+  # The dispatcher directory is gone but a sibling record still owns the hooks:
+  # session start calls this drift, so doctor does too.
+  rm -rf "$managed"
+  run hc_portable_hooks_path "$TRELLIS_HOME" "$PROJECT" "$CHECKOUT_ID" "$linked"
+  [ "$status" -eq 1 ] || { echo "$status $output"; false; }
+  [[ "$output" == "git hook authority: core.hooksPath is .husky/_ in $PROJECT; the Trellis managed dispatcher is $managed;"* ]] || { echo "$output"; false; }
+
+  # No record and no dispatcher: the operator's own setting.
+  cp "$linked" "$OWNER"
+  run hc_portable_hooks_path "$TRELLIS_HOME" "$PROJECT" "$CHECKOUT_ID" "$linked"
+  [ "$status" -eq 3 ] || { echo "$status $output"; false; }
+  [[ "$output" == *"operator-owned"* ]] || { echo "$output"; false; }
+
+  mkdir -p "$managed"
+  run hc_portable_hooks_path "$TRELLIS_HOME" "$PROJECT" "$CHECKOUT_ID" "$linked"
+  [ "$status" -eq 1 ] || { echo "$status $output"; false; }
+  [ "$output" = "git hook authority: core.hooksPath is .husky/_ in $PROJECT; the Trellis managed dispatcher is $managed; run trellis doctor --fix, which repairs it only when it is safe (likely cause: Husky prepare after a package install)" ] || { echo "$output"; false; }
+  [ "$(git -C "$PROJECT" config --local core.hooksPath)" = .husky/_ ]
+
+  # The dispatcher in place is healthy: no drift from a linked worktree.
+  git -C "$PROJECT" config --local core.hooksPath "$managed"
+  run hc_portable_hooks_path "$TRELLIS_HOME" "$PROJECT" "$CHECKOUT_ID" "$linked"
+  [ "$status" -eq 0 ] || { echo "$status $output"; false; }
 }
 
 @test "verification accepts authentic dispatchers from an older payload and rejects tampered bytes" {
@@ -969,6 +1020,47 @@ EOF
   [ ! -e "$JOURNAL" ]
 }
 
+@test "recovery keeps the journal while its published pending file holds a project edit" {
+  prepare_plan file
+  stage=$(pending_stage_path)
+  stage_pending_file "$stage"
+  cp "$SOURCE_FILE" "$stage"
+  record_stage_identity "$stage"
+  ln -P -- "$stage" "$PROJECT/attached.txt"
+  printf 'project edit\n' >> "$PROJECT/attached.txt"
+
+  run attachment_recover "$TRELLIS_HOME" "$JOURNAL"
+
+  [ "$status" -eq 3 ]
+  grep -qx 'project edit' "$PROJECT/attached.txt"
+  [ -f "$JOURNAL" ]
+}
+
+# Most editors save by writing a new file and renaming it over the old one, so
+# the published file no longer has the staged identity.
+@test "recovery keeps the journal while its published pending file was saved by rename" {
+  prepare_plan file
+  stage=$(pending_stage_path)
+  stage_pending_file "$stage"
+  cp "$SOURCE_FILE" "$stage"
+  record_stage_identity "$stage"
+  ln -P -- "$stage" "$PROJECT/attached.txt"
+  { cat "$SOURCE_FILE"; printf 'project edit\n'; } > "$PROJECT/attached.txt.save"
+  mv -f "$PROJECT/attached.txt.save" "$PROJECT/attached.txt"
+
+  run attachment_recover "$TRELLIS_HOME" "$JOURNAL"
+
+  [ "$status" -eq 3 ]
+  grep -qx 'project edit' "$PROJECT/attached.txt"
+  [ -f "$JOURNAL" ]
+
+  # Moving the edited file aside lets recovery finish.
+  mv "$PROJECT/attached.txt" "$ROOT/edited.txt"
+  run attachment_recover "$TRELLIS_HOME" "$JOURNAL"
+  [ "$status" -eq 0 ]
+  [ ! -e "$JOURNAL" ]
+}
+
 # Inversion: the pending artifact carries ~1.3 MB of content_base64. Passed as
 # `jq --argjson pending`, exec fails E2BIG on macOS; the failed substitution
 # reads as "no journaled stage removal" and recovery only reaches the same end
@@ -1092,8 +1184,7 @@ EOF
 
 @test "recovery reclaims the lock left by a killed real transaction process" {
   prepare_plan file
-  ATTACHMENT_TEST_HOLD_LOCK=2 attachment_commit "$TRELLIS_HOME" "$JOURNAL" &
-  background_pid=$!
+  start_held_commit
   wait_for_transaction_lock
   transaction_pid=$(transaction_lock_pid)
 
@@ -1111,8 +1202,7 @@ EOF
 
 @test "a terminating signal releases the lock and stops publication" {
   prepare_plan file
-  ATTACHMENT_TEST_HOLD_LOCK=2 attachment_commit "$TRELLIS_HOME" "$JOURNAL" &
-  background_pid=$!
+  start_held_commit
   wait_for_transaction_lock
   transaction_pid=$(transaction_lock_pid)
 
@@ -1415,8 +1505,10 @@ assert_one_lock_winner() {
 
 t56_native_render_fixture() {
   local repo="$(CDPATH='' cd "$BATS_TEST_DIRNAME/../.." && pwd -P)" digest target=aarch64-apple-darwin
-  export HOME="$BATS_TEST_TMPDIR/context user 'quoted;value"
-  export TRELLIS_HOME="$BATS_TEST_TMPDIR/context-trellis"
+  # A rendered command holds physical paths; the default macOS TMPDIR is a link.
+  local tmp="$(canonical_dir "$BATS_TEST_TMPDIR")"
+  export HOME="$tmp/context user 'quoted;value"
+  export TRELLIS_HOME="$tmp/context-trellis"
   T56_PAYLOAD="$BATS_TEST_TMPDIR/render-payload"
   mkdir -p "$HOME/.local/bin" "$TRELLIS_HOME" "$T56_PAYLOAD/core-rules/templates"
   chmod 700 "$HOME" "$TRELLIS_HOME"
@@ -1854,7 +1946,7 @@ seed_private_dir_mode() {
   home_before="$(ctime_of "$home")"
   dir_before="$(ctime_of "$dir")"
   generic_before="$(ctime_of "$generic")"
-  [ -n "$home_before" ] && [ -n "$dir_before" ] && [ -n "$generic_before" ]
+  [ -n "$home_before" ] && [ -n "$dir_before" ] && [ -n "$generic_before" ] || false
   # Let a coarse timestamp clock tick, so a chmod could not hide in the same tick.
   sleep 0.1
   _attachment_prepare_state "$home"

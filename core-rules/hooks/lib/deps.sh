@@ -70,6 +70,43 @@ _se_repo_root() {
   ( cd "${common}/.." 2>/dev/null && pwd ) || printf '%s' "$dir"
 }
 
+# _se_in_repo_file <root> <relative-path>
+#   - succeeds for a regular file when neither it nor any directory between it
+#     and <root> is a symlink. A repository can carry a link to any file this
+#     user can read, and SessionStart shows the model what it reads.
+_se_in_repo_file() {
+  local at="$1" rest="$2/"
+  while [ -n "$rest" ]; do
+    at="$at/${rest%%/*}"
+    rest="${rest#*/}"
+    [ ! -L "$at" ] || return 1
+  done
+  [ -f "$at" ]
+}
+
+# --- Context-log redaction ---
+# _SCL_REDACT
+#   - the one list of secret shapes hidden from saved session text, as a jq
+#     `def redact` to put before a program. Both deps.sh files hold it unchanged
+#     (save-context-log.bats compares them), and native save.rs holds the same
+#     rows (REDACTIONS); its unit test compares them with these.
+#   - a private key goes from its BEGIN line to its END line, to the end of the
+#     text when END is missing, and from the start when only END is there.
+# shellcheck disable=SC2034  # Read by the cores that source this file.
+_SCL_REDACT='def redact:
+  gsub("AKIA[0-9A-Z]{16}"; "[REDACTED]")
+  | gsub("sk-ant-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
+  | gsub("sk-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
+  | gsub("gh[pousr]_[A-Za-z0-9]{20,}"; "[REDACTED]")
+  | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED]")
+  | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
+  | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
+  | gsub("X-(Goog|Amz)-Signature(=|%3[Dd])[0-9A-Fa-f]{64,}"; "[REDACTED]")
+  | gsub("([?&;]|u0026|%26|%3[Ff])sig(=|%3[Dd])([A-Za-z0-9+/]|%(25)?2[BbFf]){43}(=|%(25)?3[Dd])"; "[REDACTED]")
+  | gsub("([?&;]|u0026|%26|%3[Ff])Signature(=|%3[Dd])([A-Za-z0-9~_+/=-]|%(25)?(2[BbFf]|3[Dd]|7[Ee])){64,}"; "[REDACTED]")
+  | gsub("-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?s:.)*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\\z)"; "[REDACTED PRIVATE KEY]")
+  | gsub("\\A(?s:.)*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"; "[REDACTED PRIVATE KEY]");'
+
 # --- Per-branch context log (spec 087 W10/T35) ---
 # _se_context_log_hash8 <raw-name>
 #   - first 8 hex of SHA-256 of the UNSANITISED name (no trailing newline),

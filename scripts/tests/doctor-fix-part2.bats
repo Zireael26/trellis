@@ -84,6 +84,25 @@ load doctor-fix-common
   [ "$(shasum -a 256 "$PORTABLE_PROJECT/.trellis.json" | awk '{print $1}')" = "$before" ]
 }
 
+# An empty listing once reached the row loop as one blank line, which it reported
+# as a broken registered row.
+@test "portable doctor --fix on a registry or fleet with no rows checks none and reports no error" {
+  local args
+  build_portable_doctor_fix_home
+  install_portable_doctor_release
+  jq --arg root "$SANDBOX/spare" '.fleets.spare = {"discovery_roots":[$root]}' "$PORTABLE_HOME/config.json" > "$PORTABLE_HOME/config.next"
+  cat "$PORTABLE_HOME/config.next" > "$PORTABLE_HOME/config.json"
+  rm "$PORTABLE_HOME/config.next"
+  for args in '--fix --fleet spare' '--fix --dry-run' '--fix'; do
+    [ "$args" = '--fix --fleet spare' ] ||
+      printf '{"schema_version":1,"projects":{},"discovery_ignores":{}}\n' > "$PORTABLE_HOME/registry.json"
+    # shellcheck disable=SC2086 # the words are separate arguments
+    run_portable_doctor_fix $args
+    [ "$status" -eq 0 ] || { echo "$args: $status $output"; false; }
+    [[ "$output" == *"0 local row(s) checked"* && "$output" != *"failed to decode"* ]] || { echo "$args: $output"; false; }
+  done
+}
+
 @test "portable doctor --fix --dry-run preserves harnesses and quotes attachment arguments" {
   build_portable_doctor_fix_home
   install_portable_doctor_release

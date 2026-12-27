@@ -85,9 +85,9 @@ cheapest *before* the work rather than after it.
   which verifies claims *about* a dependency rather than borrowing its shape.
 - **Implementation notes, during the work.** For any run long enough to drift
   from its plan, keep a temporary `implementation-notes.md` — untracked, at the
-  repo root of the active checkout, deleted once folded — logging each
-  deviation and the conservative choice taken at that fork. It is the cheapest
-  possible record of where the map and the territory disagreed — and every entry
+  repo root of the active checkout, deleted once folded — logging run status,
+  each deviation and the conservative choice taken at that fork. It is the
+  cheapest possible record of where the map and the territory disagreed — and every entry
   is a claim, which makes it the natural input to the next DDD pass.
 
 **Instructional balance.** Too specific and the agent follows the instruction

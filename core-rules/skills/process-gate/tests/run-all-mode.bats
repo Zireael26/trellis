@@ -147,6 +147,27 @@ teardown() {
   [ "$(grep -Fxc "$n3" <<< "$output")" -eq 1 ]
 }
 
+@test "render: the scan cost and a timeout rescan stay visible on pass and failure" {
+  # Both lines as run-diff.sh prints them. Only a passing row can hide them, and
+  # a rescan is what turned a blocked push into that pass.
+  local cost='Scan cost:         semgrep 51s (jobs 2), rescan 16s, base -s, shellcheck 2s, osv -s, gitleaks 1s; load 63.1/14 to unknown cpus; semgrep files still timed out: 0, completed on rescan: 2'
+  local rescan='semgrep: rescanned 2 timed-out file(s) alone; 2 completed'
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q %q "Scan cost: not from the scanner"\nexit "${STUB_RC_6:-0}"\n' "$rescan" "$cost" \
+    > "$STUB/scripts/check-security-diff.sh"
+  run_all merge
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+  [ "$(grep -Fxc "$cost" <<< "$output")" -eq 1 ] || { echo "$output"; false; }
+  [ "$(grep -Fxc "$rescan" <<< "$output")" -eq 1 ] || { echo "$output"; false; }
+  [ "$(grep -c '^Scan cost:' <<< "$output")" -eq 1 ] || { echo "$output"; false; }
+
+  export STUB_RC_6=1
+  run_all merge
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ "$(grep -Fxc "$cost" <<< "$output")" -eq 1 ] || { echo "$output"; false; }
+  [ "$(grep -Fxc "$rescan" <<< "$output")" -eq 1 ] || { echo "$output"; false; }
+}
+
 @test "render: metadata selection and exact-input reuse receipts stay visible" {
   local receipt
   for receipt in 'Tests: narrowed (release-metadata: 3 files)' \
@@ -752,7 +773,7 @@ EOF
   # Row 8 (enforced anti-slop failure): blocks merge and checks.
   STUB_RC_8=1 STUB_LEVEL_8="fail Anti-slop: enforced violation" run_all merge;  m_rc=$status
   STUB_RC_8=1 STUB_LEVEL_8="fail Anti-slop: enforced violation" run_all checks; c_rc=$status
-  [ "$m_rc" -eq 1 ] && [ "$c_rc" -eq 1 ]
+  [ "$m_rc" -eq 1 ] && [ "$c_rc" -eq 1 ] || false
 
   # Row 5 (stack validator failure): blocks merge and checks.
   mkdir -p "$PROJECT_DIR/.claude/skills/process-gate-local"
@@ -770,7 +791,7 @@ EOF
   unset PROCESS_GATE_STACK_PROFILE
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range='$vbase..$vhead'";  m_rc=$status
   run bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=checks --range='$vbase..$vhead'"; c_rc=$status
-  [ "$m_rc" -eq 1 ] && [ "$c_rc" -eq 1 ]
+  [ "$m_rc" -eq 1 ] && [ "$c_rc" -eq 1 ] || false
 
   # Gate-config change without approval: blocks merge and review, while checks runs suites unblocked!
   git -C "$PROJECT_DIR" reset --hard "$vbase"
@@ -889,17 +910,17 @@ EOF
   rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
   run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --range='$b1..$h1'"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ]
+  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ] || false
 
   rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
   run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --tag-push --range='$b1..$h1'"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ]
+  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ] || false
 
   rm -f "$full_mark" "$fast_mark" "$heavy_mark" "$sec_mark"
   run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --target=main --range='$b1..$h1'"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ]
+  [ -f "$full_mark" ] && [ -f "$sec_mark" ] && [ ! -f "$fast_mark" ] || false
 
   # 4. At the cap: slow fast test is stopped and recorded as deferred (push-cap), push goes through (warn rc 2),
   #    while deferred (push-cap) is rejected as invalid in merge and checks modes!
@@ -1492,7 +1513,7 @@ EOF
   rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
   run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=merge --range='$b0..$h0'"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$full_mark" ] && [ -f "$heavy_mark" ] && [ -f "$sec_mark" ]
+  [ -f "$full_mark" ] && [ -f "$heavy_mark" ] && [ -f "$sec_mark" ] || false
   [[ "$output" != *'push-check-timing:'* ]] || { echo "$output"; false; }
 
   # 3. Slow declared full test cmd without FAST_TEST_CMD stops cleanly at push cap (warn rc 2, deferred (push-cap)),
@@ -1513,8 +1534,39 @@ EOF
 
   run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
   [ "$status" -eq 2 ] || { echo "expected rc 2 (warn), got $status: $output"; false; }
-  [ -f "$tc_mark" ] && [ -f "$lint_mark" ]
+  [ -f "$tc_mark" ] && [ -f "$lint_mark" ] || false
   [[ "$output" == *'Tests: deferred (push-cap)'* ]] || { echo "$output"; false; }
+
+  # 3b. A base-declared floor above the cap defers the full command without starting it, typecheck and lint
+  #     still run, a caller-exported floor counts for nothing, and merge still runs the full command.
+  rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
+  cat > "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh" <<EOF
+PROCESS_GATE_STACK_PROFILE=n-a
+PROCESS_GATE_TYPECHECK_CMD="touch '$tc_mark'"
+PROCESS_GATE_LINT_CMD="touch '$lint_mark'"
+PROCESS_GATE_TEST_CMD="touch '$full_mark'"
+EOF
+  git -C "$PROJECT_DIR" commit -qam "chore: full cmd, no floor"
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: push without a floor"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  run bash -c "cd '$PROJECT_DIR' && PROCESS_GATE_TEST_MIN_SECONDS=1800 TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 0 ] && [ -f "$full_mark" ] || { echo "ambient floor was honoured: $output"; false; }
+
+  rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
+  printf 'PROCESS_GATE_TEST_MIN_SECONDS=1800\n' >> "$PROJECT_DIR/.claude/skills/process-gate-local/local.config.sh"
+  git -C "$PROJECT_DIR" commit -qam "chore: declare the floor"
+  b0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  git -C "$PROJECT_DIR" push -q -f origin main
+  git -C "$PROJECT_DIR" commit --allow-empty -qm "feat: push under a floor"
+  h0="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
+  [ "$status" -eq 2 ] || { echo "expected rc 2 (warn), got $status: $output"; false; }
+  [ ! -f "$full_mark" ] && [ -f "$tc_mark" ] && [ -f "$lint_mark" ] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: deferred (push-cap)'* && "$output" == *'needs at least 1800s'* ]] || { echo "$output"; false; }
+  run bash -c "cd '$PROJECT_DIR' && TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=merge --range='$b0..$h0'"
+  [ "$status" -eq 0 ] && [ -f "$full_mark" ] || { echo "merge skipped the full command: $output"; false; }
 
   # 4. Opt-out PROCESS_GATE_SPLIT=0 in base config disables fast push (runs full push gate).
   rm -f "$tc_mark" "$lint_mark" "$full_mark" "$heavy_mark" "$sec_mark"
@@ -1533,7 +1585,7 @@ EOF
 
   run bash -c "cd '$PROJECT_DIR' && PROCESS_GATE_SPLIT=1 TRELLIS_HOME='$BATS_TEST_TMPDIR/no-home' PROCESS_GATE_HEAVY_LAUNCHER='$BATS_TEST_TMPDIR/heavy-launcher' '$STUB/scripts/run-all.sh' --mode=push --fast-eligible=origin --range='$b0..$h0'"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$full_mark" ] && [ -f "$heavy_mark" ] && [ -f "$sec_mark" ]
+  [ -f "$full_mark" ] && [ -f "$heavy_mark" ] && [ -f "$sec_mark" ] || false
   [[ "$output" != *'push-check-timing:'* ]] || { echo "$output"; false; }
 }
 

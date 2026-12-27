@@ -441,15 +441,21 @@ EOF
 # reader without -I would import a repo-root json.py as the user.
 # =========================================================================
 @test "python isolation: repo-root json.py shadow does not run in deciding readers" {
-  local repo="$BATS_TEST_TMPDIR/pyiso-repo" home="$BATS_TEST_TMPDIR/pyiso-home"
+  local repo="$BATS_TEST_TMPDIR/pyiso-repo" home="$BATS_TEST_TMPDIR/pyiso-home" ran="$BATS_TEST_TMPDIR/shadow-ran"
   mkdir -p "$repo" "$home/releases/rel-1/payload/core-rules/skills/herdr-foreman"
-  printf '%s\n' 'raise SystemExit(99)' > "$repo/json.py"
+  # The shadow leaves a file, so its run cannot hide behind a handled error or
+  # be mistaken for text in a random temporary path.
+  printf 'open(%s, "w").close()\nraise SystemExit(99)\n' "'$ran'" > "$repo/json.py"
   printf '{"active_cli_release":"rel-1"}\n' > "$home/config.json"
   printf '{}\n' > "$home/releases/rel-1/payload/core-rules/skills/herdr-foreman/roles.json"
   run bash -c 'cd "$0" && unset PYTHONPATH && export TRELLIS_HOME="$1" && source "$2" && reviewer_roles_config' "$repo" "$home" "$LIB"
   [ "$status" -eq 0 ] || { echo "status=$status output=$output"; false; }
-  [[ "$output" == *"roles.json" ]] || { echo "$output"; false; }
-  [[ "$output" != *"99"* ]] || { echo "$output"; false; }
+  home="$(cd "$home" && pwd -P)"
+  [ "$output" = "$home/releases/rel-1/payload/core-rules/skills/herdr-foreman/roles.json" ] || { echo "$output"; false; }
+  [ ! -e "$ran" ] || { echo "the repo-root json.py shadow ran"; false; }
+  # Not vacuous: the same shadow does run for a reader without -I.
+  run bash -c 'cd "$1" && printf "import json\n" | python3 -' _ "$repo"
+  [ -e "$ran" ] || { echo "control reader did not import the shadow: $output"; false; }
 }
 
 # =========================================================================
@@ -500,7 +506,7 @@ EOF
   chmod +x "$dir/claude"
   export CLAUDE_ARGS="$BATS_TEST_TMPDIR/claude.args"
   PATH="$dir:$PATH" run_reviewer "$(make_envelope "$(make_sized_diff 3 10)")"
-  [ "$status" -eq 0 ] && [ "$output" = '{"status":"completed","findings":[]}' ]
+  [ "$status" -eq 0 ] && [ "$output" = '{"status":"completed","findings":[]}' ] || false
   args="$(cat "$CLAUDE_ARGS")"
   [[ "$args" == *"--model haiku --effort xhigh "* ]] || { echo "$args"; false; }
   [[ "$args" == *"--max-budget-usd 0.50 "* ]] || { echo "$args"; false; }

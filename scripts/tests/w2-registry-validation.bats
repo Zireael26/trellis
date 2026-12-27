@@ -101,7 +101,7 @@ setup() {
   done
   printf '{"schema_version":1,"project_id":"pev-empty","post_edit":{}}\n' > "$manifest"
   run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"
-  [ "$status" -eq 0 ] && [ "$output" = "pev-empty" ]
+  [ "$status" -eq 0 ] && [ "$output" = "pev-empty" ] || false
   for value in '"true"' 1 null '[]'; do
     printf '{"schema_version":1,"project_id":"pev-bad","post_edit":{"format_on_save":%s}}\n' "$value" > "$manifest"
     run bash -c '. "$1"; local_registry_manifest_project_id "$2"' _ "$REGISTRY_LIB" "$manifest"

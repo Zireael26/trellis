@@ -559,59 +559,48 @@ EOF
   skip "known gap: argv-parse backlog (N2)"
 }
 
-@test "N2 known gap: force flag closes the quote" {
-  # bash -c 'git push origin main --force'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: force flag closes the quote" {
+  assert_both_deny 'bash -c '\''git push origin main --force'\'''
 }
 
-@test "N2 known gap: short force flag closes the quote" {
-  # sh -c 'git push origin main -f'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: short force flag closes the quote" {
+  assert_both_deny 'sh -c '\''git push origin main -f'\'''
 }
 
-@test "N2 known gap: force flag inside eval quotes" {
-  # eval "git push origin main --force"
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: force flag inside eval quotes" {
+  assert_both_deny 'eval "git push origin main --force"'
 }
 
-@test "N2 known gap: quoted force flag" {
-  # bash -c 'git push origin main "--force"'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: quoted force flag" {
+  assert_both_deny 'bash -c '\''git push origin main "--force"'\'''
 }
 
-@test "N2 known gap: force flag before a statement terminator" {
-  # bash -c 'git push origin main --force;'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: force flag before a statement terminator" {
+  assert_both_deny 'bash -c '\''git push origin main --force;'\'''
 }
 
-@test "N2 known gap: long-option wrapper, flag closes the quote" {
-  # bash --noprofile -c 'git push origin main --force'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: long-option wrapper, flag closes the quote" {
+  assert_both_deny 'bash --noprofile -c '\''git push origin main --force'\'''
 }
 
-@test "N2 known gap: ANSI-C quoted body" {
-  # bash -c $'git push origin main --force'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: ANSI-C quoted body" {
+  assert_both_deny 'bash -c $'\''git push origin main --force'\'''
 }
 
-@test "N2 known gap: bare hard reset closes the quote" {
-  # bash -c 'git reset --hard'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: bare hard reset closes the quote" {
+  assert_both_deny 'bash -c '\''git reset --hard'\'''
 }
 
-@test "N2 known gap: HEAD~N closes the quote" {
-  # sh -c 'git reset --hard HEAD~1'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: HEAD~N closes the quote" {
+  assert_both_deny 'sh -c '\''git reset --hard HEAD~1'\'''
 }
 
-@test "N2 known gap: HEAD inside eval quotes" {
-  # eval "git reset --hard HEAD"
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: HEAD inside eval quotes" {
+  assert_both_deny 'eval "git reset --hard HEAD"'
 }
 
-@test "N2 known gap: quoted HEAD" {
-  # bash -c 'git reset --hard "HEAD"'
-  skip "known gap: argv-parse backlog (N2)"
+@test "N2: quoted HEAD" {
+  assert_both_deny 'bash -c '\''git reset --hard "HEAD"'\'''
 }
 
 @test "N6: wrapped and chained single-incident Git commands are denied by both hooks" {

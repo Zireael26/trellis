@@ -264,6 +264,22 @@ check_dispatched_roster() {
   done
 }
 
+@test "HC-17: a hook's systemMessage reaches the client beside the joined context" {
+  local harness_dir out
+  stub_context_hooks
+  for harness_dir in core-rules/hooks core-rules/codex/hooks; do
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$OUT"\n' > "$PAYLOAD/$harness_dir/session-context.sh"
+    out="$(dispatch "$harness_dir" startup OUT='{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"ctx"},"systemMessage":"pushes are \"ungated\""}')"
+    [ "$out" = '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"ctx"},"systemMessage":"pushes are \"ungated\""}' ] ||
+      { echo "$harness_dir: $out"; false; }
+    # No message, a non-string one or a quoted one adds no key.
+    for doc in '{"hookSpecificOutput":{"additionalContext":"ctx"}}' '{"hookSpecificOutput":{"additionalContext":"ctx"},"systemMessage":7}'; do
+      out="$(dispatch "$harness_dir" startup OUT="$doc")"
+      [ "$out" = '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"ctx"}}' ] || { echo "$harness_dir: $out"; false; }
+    done
+  done
+}
+
 @test "a failing or malformed hook is named in additionalContext" {
   local harness_dir ctx
   stub_context_hooks

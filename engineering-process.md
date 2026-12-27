@@ -1089,9 +1089,11 @@ Bright-line guardrails apply regardless of which list a call falls under: one
 fresh-context review per change before merge; `stop-verify` plus the push
 gate; `ui-verify` kept on UI-visible changes; destructive operations and
 external messages confirmed; secrets never disclosed; the untrusted-content
-boundary. Decisions agents take on the owner's behalf that are not routine go
-to the project's `decisions-log.md`, and session context injects the last 10
-entries at session start. Legacy `autonomy` / `autonomy_default` config keys
+boundary. Owner rulings, accepted exceptions, deferred gaps, production or
+account actions, and rejected options that change later work go to
+`decisions-log.md` in the main checkout, as does a lasting choice that no
+commit, spec, ADR or PR will hold; session start usually shows one entry only.
+Legacy `autonomy` / `autonomy_default` config keys
 remain valid in `.trellis.json` and `trellis.config.json` for 1.6.x
 compatibility and are ignored.
 

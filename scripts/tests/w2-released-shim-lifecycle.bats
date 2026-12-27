@@ -63,7 +63,7 @@ assert_strict_released() {
   install_release 1.6.0 "$repo"
   project="$SANDBOX/no-previous-hooks"
   make_portable_project "$project" no-previous-hooks
-  [ ! -e "$project/.husky" ] && [ ! -e "$project/.githooks" ]
+  [ ! -e "$project/.husky" ] && [ ! -e "$project/.githooks" ] || false
   run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$ATTACH" \
     attach --home "$TRELLIS_HOME_FIX" --fleet personal --release 1.6.0 "$project"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -73,12 +73,12 @@ assert_strict_released() {
   [ -f "$managed/previous-hooks-path" ]
   [ "$(wc -l < "$managed/previous-hooks-path" | tr -d '[:space:]')" -eq 1 ]
   [ -z "$(< "$managed/previous-hooks-path")" ]
-  [ ! -e "$project/.husky" ] && [ ! -e "$project/.githooks" ]
+  [ ! -e "$project/.husky" ] && [ ! -e "$project/.githooks" ] || false
   run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$ATTACH" relink --home "$TRELLIS_HOME_FIX" "$project"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '.git_hooks.previous_hooks_path' "$owner")" = null ]
   [ -z "$(< "$managed/previous-hooks-path")" ]
-  [ ! -e "$project/.husky" ] && [ ! -e "$project/.githooks" ]
+  [ ! -e "$project/.husky" ] && [ ! -e "$project/.githooks" ] || false
 
   # A configured empty directory is operator-owned, not one Trellis created.
   project="$SANDBOX/empty-previous-hooks"
@@ -90,7 +90,7 @@ assert_strict_released() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   owner="$(owner_for_root "$project")"
   [ "$(jq -r '.git_hooks.previous_hooks_path' "$owner")" = .custom-hooks ]
-  [ -d "$project/.custom-hooks" ] && [ -z "$(ls -A "$project/.custom-hooks")" ]
+  [ -d "$project/.custom-hooks" ] && [ -z "$(ls -A "$project/.custom-hooks")" ] || false
   run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$ATTACH" relink --home "$TRELLIS_HOME_FIX" "$project"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -d "$project/.custom-hooks" ] && [ -z "$(ls -A "$project/.custom-hooks")" ]

@@ -2408,6 +2408,33 @@ if [ "$DO_FIX" -eq 0 ]; then
     fi
   fi
 fi
+# The registry rows, in listing order. With --fix, a checkout's hook-owning
+# worktree is moved ahead of its linked ones: its row makes the core.hooksPath
+# repair that their authority check and relink depend on, and the listing sorts
+# worktrees by a hash of their path.
+doctor_rows() {
+  local record hook_owners='' ordered
+  if [ "$DO_FIX" -eq 1 ]; then
+    for record in "$HOME_PATH"/state/attachments/*/*.json; do
+      [ -f "$record" ] && [ ! -L "$record" ] || continue
+      jq -e '.git_hooks.enabled == true' "$record" >/dev/null 2>&1 || continue
+      record="${record#"$HOME_PATH/state/attachments/"}"
+      hook_owners="$hook_owners${record%.json} "
+    done
+    if ordered="$(trellis_jq -c --arg owners "$hook_owners" '
+      def key(f): if type == "object" and (f | type) == "string" then f else "" end;
+      ($owners | split(" ")) as $owners
+      | .entries | to_entries | map(. + {checkout: (.value | key(.checkout_id)), worktree: (.value | key(.worktree_id))})
+      | (reduce .[] as $row ({}; .[$row.checkout] //= $row.key)) as $first
+      | sort_by([(if .worktree == "" then .key else $first[.checkout] end),
+          (if .worktree == "" then 0 elif (.checkout + "/" + .worktree) | IN($owners[]) then 1 else 2 end), .key])
+      | .[].value' "$SNAPSHOT" 2>/dev/null)"; then
+      [ -z "$ordered" ] || printf '%s\n' "$ordered"
+      return 0
+    fi
+  fi
+  jq -c '.entries[]' "$SNAPSHOT"
+}
 while IFS= read -r row; do
   row_fields_file=""
   row_extra=""
@@ -2681,7 +2708,7 @@ while IFS= read -r row; do
   elif [ "$layout" = compatibility-legacy ] || [ "$layout" = mixed/conflict ] || [ "$layout" = corrupt ]; then
     report '  ' "$HC_INFO" 'repair boundary: no automatic mutation; review migration/ownership conflict without deleting project-owned files'
   fi
-done < <(jq -c '.entries[]' "$SNAPSHOT")
+done < <(doctor_rows)
 # Owner records are read straight from state, not through registry rows: a
 # record whose row was dropped is invisible above and still blocks attach.
 for orphan_owner in "$HOME_PATH"/state/attachments/*/*.json; do

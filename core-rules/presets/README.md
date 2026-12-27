@@ -36,7 +36,7 @@ More presets land here over time as different projects' needs surface. Two-proje
 
    ```json
    {
-     "trellis_root": "/abs/path/to/trellis-instance",
+     "trellis_root": "/abs/path/to/trellis-source",
      "projects_root": "/abs/path/to/projects",
      "...": "...",
      "presets": ["compliance-strict"]

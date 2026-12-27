@@ -20,7 +20,7 @@ absent() { # <phrase> <file>...
 references() { ls "$REPO_ROOT"/core-rules/references/*.md; }
 
 @test "the parent root and its detail exist" {
-  [ -f "$ROOT" ] && [ ! -L "$ROOT" ]
+  [ -f "$ROOT" ] && [ ! -L "$ROOT" ] || false
   [ -f "$DETAIL" ]
   [ "$(readlink "$REPO_ROOT/core-rules/CLAUDE.md")" = AGENTS.md ]
 }

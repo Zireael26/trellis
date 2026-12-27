@@ -217,7 +217,7 @@ seed_docs_push() {
   gate
   [ "$status" -eq 0 ]
   assert_receipt 'no-tests: docs-only'
-  [ ! -e "$SEEN" ] && [ ! -e "$HEAVY_SEEN" ] && [ -f "$STATIC_SEEN" ]
+  [ ! -e "$SEEN" ] && [ ! -e "$HEAVY_SEEN" ] && [ -f "$STATIC_SEEN" ] || false
   [ "$(grep -c '^Tests: ' <<< "$output")" -eq 1 ]
   [ "$(grep -Fxc "tests: docs-policy v1 base=$BASE head=$HEAD_SHA policy=$POLICY paths=1 battery=not-required" <<< "$output")" -eq 1 ]
   [[ "$output" != *'tests: reused verdict'* ]] || false

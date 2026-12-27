@@ -24,6 +24,17 @@ this document is the reference it cites.
 
 Do not equate a passing `trellis doctor` with live hook execution: `doctor` verifies installation and surfaces reload/trust status, while live loading and event delivery stay `unknown` until the first event in a reloaded/new session runs against the attached release.
 
+## `1.10.0` → `1.11.0` (safer locks, faster lint, stricter command guard)
+
+Install, verify, configure and adopt as usual with `TARGET_RELEASE=1.11.0`, then reload sessions as described above.
+
+1. **Let running Trellis commands finish before you switch, then adopt.** A `1.10.0` command and a `1.11.0` command that use the same lock at the same time are not protected from each other.
+2. **The Trellis home needs a disk whose folders can be locked.** Some network disks do not allow this. There, a command that needs a lock stops and names the folder.
+3. **The guard newly refuses some harmless commands** because their text looks like the real thing, such as `rg "git push --force" docs` or `git commit -m "disallow rm -rf .."`. Put such text in a file, for example with `git commit -F FILE`.
+4. **`stop-verify` blocks when a configured ESLint is not installed.** Install the project's dependencies, or remove the configuration.
+
+To roll back, adopt `1.10.0` again before you switch the CLI back.
+
 ## Preparing for 1.10.0
 
 Keep existing releases installed. Verify both native targets before publication.
@@ -120,7 +131,7 @@ TARGET_RELEASE=1.7.0
 ### What changes for agents
 
 - **Specs are one file.** `spec` writes `specs/<NNN>-<slug>/spec.md` with checkbox tasks ticked in place. `brainstorming`, `clarify`, `plan`, `tasks`, `analyze` and `execute` (with `tick.sh`) are gone, as are `/surgical`, `/autonomy`, the spec gate, the pre-push spec step and the process-gate Analyze row. No hook asks for a spec, and `mandatory_pipeline` no longer blocks a push. Prompts, scripts or scheduled tasks that call the removed skills or `tick.sh` must be updated.
-- **Autonomy is two lists.** `core-rules/autonomy.md` lists what agents decide alone and what always goes to the owner, plus the bright lines; there is no level to set or read. Decisions taken on the owner's behalf still go to `decisions-log.md`, now without `[L<n>]` (old entries still validate), and session start always injects the last 10. Run reports use `## Decisions made`.
+- **Autonomy is two lists.** `core-rules/autonomy.md` lists what agents decide alone and what always goes to the owner, plus the bright lines; there is no level to set or read. Decisions taken on the owner's behalf still go to `decisions-log.md`, now without `[L<n>]` (old entries still validate), and session start usually shows one entry only. Run reports use `## Decisions made`.
 - **Stop keys on `last-verified.json`.** There is no prompt baseline: Stop compares HEAD and the tree with its last record. A read-only Stop after a verified, deferred, no-checks or escaped record passes (the unverified ones repeat their advisory). A commit that leaves the tree clean is still checked. With no record, or a record whose HEAD is not an ancestor of HEAD, committed paths count as unknown and their checks are deferred to the push gate; expect one checked Stop in each worktree after adopting. A corrupt or symlinked record is never read as absent.
 - **The two-block escape is refused at push.** The second consecutive block on the same file set lets the Stop through, marked `escaped after 2 blocks`; every push of that head is refused (`tests: stop escape: …`) until a Stop verifies it. Fix what blocked, let Stop pass, then push.
 - **Claude can edit without reading first.** Claude's reread-guard and track-read are replaced by `state-guard`, which only protects `$TRELLIS_HOME/state`. Codex, antigravity and Pi keep reread-guard, now with a flat budget (warn, warn, block) whatever an old autonomy setting says.
@@ -971,6 +982,11 @@ Fleet adoption reports each local registry row. It does not silently erase or
 retarget an unavailable row. Resolve an unavailable checkout through the
 migration/rebuild procedure when it is reachable again, then adopt it
 explicitly.
+
+Adoption archives the owner record of a worktree that Git has removed and whose
+folder is gone, as `trellis recover --discard-orphan-owner` does. A worktree
+moved with `git worktree move` counts as gone at its old path. Adopt prints the
+archive path. The registry row stays.
 
 ### Reviewed all-fleet adoption
 

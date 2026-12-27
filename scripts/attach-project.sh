@@ -5389,7 +5389,7 @@ attach_refresh_gate_resolves() (
   trellis_gate_toolchain_path >/dev/null
 )
 
-# Spec 055 R2.6 post-checks: everything but toolchain_path is byte-identical to
+# Spec 055 R2.6 post-checks: everything but toolchain_path is equal to
 # the original, the record validates, and gate resolution succeeds.
 attach_refresh_post_check() {
   local home="$1" root="$2" owner="$3" original="$4" rebuilt=""
@@ -5402,16 +5402,17 @@ attach_refresh_post_check() {
     return "$TRELLIS_EX_STATE"
   }
   rebuilt="$(mktemp "${TMPDIR:-/tmp}/trellis.refresh.rebuilt.XXXXXX")" || return "$TRELLIS_EX_UNAVAILABLE"
-  # Put the original toolchain (or its absence) back and serialize the way
-  # owner records are written; the result must be the original bytes.
+  # Put the original toolchain (or its absence) back; the result must be the
+  # original record. Compare canonical forms: release adopt writes the same
+  # record with other spacing.
   if ! jq -cS --slurpfile original "$original" '
          if ($original[0] | has("toolchain_path"))
          then .toolchain_path = $original[0].toolchain_path
          else del(.toolchain_path)
          end' "$owner" > "$rebuilt" 2>/dev/null ||
-     ! cmp -s "$rebuilt" "$original"; then
+     ! jq -cS . "$original" 2>/dev/null | cmp -s - "$rebuilt"; then
     rm -f "$rebuilt"
-    attach_err 'refreshed record changed bytes outside toolchain_path'
+    attach_err 'refreshed record changed outside toolchain_path'
     return "$TRELLIS_EX_STATE"
   fi
   rm -f "$rebuilt"
@@ -5736,6 +5737,27 @@ attach_donor_select_canonical() {
   done < <(printf '%s\n' "$candidates" | jq -r '.[] | [.worktree_id, .root, .attachment_id] | @tsv')
   printf 'trellis worktree: invalid donor ownership in %s/state/attachments/%s for %s; remedy: restore a verified committed sibling before sync/add\n' "$home" "$checkout" "$target" >&2
   return "$TRELLIS_EX_STATE"
+}
+
+# A new worktree is often attached without the user's PATH (the post-checkout
+# hook has only the system one), where no Claude Code is found. It inherits its
+# donor's toolchain, so look for Claude Code there too: otherwise it gets the
+# older hook form, without onFailure, and the donor's own render never matches.
+# DONOR is an expected donor or the seed's {candidates}, whose first recorded
+# owner decides. Sets _ATTACHMENT_CLAUDE_DECISION and _ATTACH_CLAUDE_DONOR.
+_ATTACH_CLAUDE_DONOR=""
+attach_claude_decide_from_donor() {
+  local home="$1" checkout="$2" donor="$3" worktree owner
+  [ -n "$donor" ] || return 0
+  [ "$_ATTACHMENT_CLAUDE_DECISION" = absent ] || [ -n "$_ATTACH_CLAUDE_DONOR" ] || return 0
+  while IFS= read -r worktree; do
+    owner="$(_attachment_ownership_path "$home" "$checkout" "$worktree")"
+    [ -f "$owner" ] && [ ! -L "$owner" ] || continue
+    [ "$worktree" != "$_ATTACH_CLAUDE_DONOR" ] || return 0
+    _ATTACH_CLAUDE_DONOR="$worktree"
+    _ATTACHMENT_CLAUDE_DECISION="$(attachment_claude_recorded_decision "$owner")" || _ATTACHMENT_CLAUDE_DECISION=unreadable
+    return 0
+  done < <(printf '%s\n' "$donor" | jq -r '(.candidates // [.])[].worktree_id' 2>/dev/null)
 }
 
 # Internal miss = 10. All misses occur before artifact/state publication and
@@ -6103,6 +6125,7 @@ attach_cmd_attach() (
   # unreadable) for this whole attach; the fast path and any full attach
   # after a miss render with it, so Claude Code is probed once here.
   attachment_claude_decide_boundary
+  attach_claude_decide_from_donor "$home" "$checkout" "$binding_donor"
   fast_donor="$binding_donor"
   if fast_owner="$(attach_try_donor_fastpath "$home" "$root" "$fleet" "$project_id" "$identity" "$release" \
     "$requested_harnesses" "$fast_donor" "$locked_root_dev_ino" "$locked_common_dev_ino" "$expected_binding")"; then
@@ -6132,6 +6155,8 @@ attach_cmd_attach() (
     # lock. Its complete verify repeats the admission's only on this route.
     expected_donor_binding="$(attach_donor_select_canonical "$home" "$checkout" "$common" "$expected_fleet" \
       "$expected_project_id" "$expected_release" "$payload" "$expected_harnesses_json" "$root" "$donor_candidates")" || return "$?"
+    # Only another donor than the one asked above changes the decision.
+    attach_claude_decide_from_donor "$home" "$checkout" "$expected_donor_binding"
   fi
   if [ "${#harnesses[@]}" -eq 0 ]; then
     surfaces="$(surface_plan_emit "$payload")" || return "$?"
@@ -7356,7 +7381,7 @@ attach_user_configure_lock_valid() {
   kill -0 "$pid" 2>/dev/null || return "$TRELLIS_EX_STATE"
   recorded_birth="$(jq -r '.process_birth' "$metadata")" || return "$TRELLIS_EX_STATE"
   current_birth="$(_attachment_process_birth "$pid")" || return "$TRELLIS_EX_STATE"
-  [ -n "$current_birth" ] && [ "$current_birth" = "$recorded_birth" ] ||
+  [ -n "$current_birth" ] && ! trellis_birth_differs "$recorded_birth" "$current_birth" ||
     return "$TRELLIS_EX_STATE"
 }
 

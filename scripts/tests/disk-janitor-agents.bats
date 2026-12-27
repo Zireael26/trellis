@@ -172,7 +172,7 @@ assert_flagged() {
   local apply="$AGENTS/$APPLY_LABEL.plist" report="$AGENTS/$REPORT_LABEL.plist"
   FIXTURE_JANITOR_OK=1 run_installer --with-apply
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$apply" ] && [ -f "$report" ]
+  [ -f "$apply" ] && [ -f "$report" ] || false
 
   FIXTURE_JANITOR_OK=1 run_agent_rows
   [ "$status" -eq 0 ]
@@ -354,7 +354,7 @@ run_remedy() {
   [ ! -e "$plist" ]
   [ -f "$plist.disabled-$(date +%Y%m%d)" ]
   [ "$(cat "$SANDBOX/remedy.launchctl")" = "$(printf 'bootout\ngui/%s\n%s' "$(id -u)" "$plist")" ]
-  [ ! -e "$AGENTS/PWNED" ] && [ ! -e "$SANDBOX/PWNED" ]
+  [ ! -e "$AGENTS/PWNED" ] && [ ! -e "$SANDBOX/PWNED" ] || false
 
   run_agent_rows
   [[ "$output" == $'3\t'*"is disabled"* ]] || { echo "$output"; false; }

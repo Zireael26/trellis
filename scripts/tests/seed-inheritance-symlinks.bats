@@ -461,6 +461,8 @@ t14_add_broken_sibling_row() {
   t14_setup_sandbox
   t14_make_runtime_release
   t14_make_project
+  # A sibling's detached job could stamp the release again after the rm below.
+  export TRELLIS_ATTACH_POSTJOB=off
   t14_attach
   for idx in 1 2 3; do
     sibling="$T14_SANDBOX/sibling $idx"

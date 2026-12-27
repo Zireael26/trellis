@@ -186,7 +186,7 @@ attach_project() {
     preflight_target() { return 0; }
     rc=0
     adoption_check_rows prepare "$work/rows" "$TRELLIS_HOME" 9.9.9 "$PAYLOAD" "$work" "$work/empty" || rc=$?
-    [ "$rc" = 4 ] && [ ! -s "$work/empty" ]
+    [ "$rc" = 4 ] && [ ! -s "$work/empty" ] || false
   )
 }
 

@@ -674,7 +674,9 @@ strict_attachment_check() {
     | {fleet:($key | split("/")[0]), project:($key | split("/")[1]), checkout:$checkout.key,
        worktree:.key, attachment:.value.attachment_id, release:$checkout.value.release,
        harnesses:($checkout.value.harnesses // [])}' "$TRELLIS_HOME_FIX/registry.json")" || return 1
-  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash -c '
+  # STRICT_CHECK_ENV_HOME: check TRELLIS_HOME_FIX while the environment names
+  # another home, as `show-config --home` does.
+  run env TRELLIS_HOME="${STRICT_CHECK_ENV_HOME:-$TRELLIS_HOME_FIX}" bash -c '
     lib="$1"; shift
     . "$lib/trellis-home.sh"; . "$lib/release-store.sh"; . "$lib/local-registry.sh"
     . "$lib/attachment.sh"; . "$lib/health-checks.sh"

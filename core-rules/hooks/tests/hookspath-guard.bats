@@ -43,7 +43,19 @@ run_guard() {
   run bash -c 'printf "%s" "$1" | PATH="$2:$PATH" "$3"' _ "$(event "$1")" "$SHIM" "$HOOK"
 }
 
-ctx() { printf '%s' "$output" | jq -r '.hookSpecificOutput.additionalContext // .additionalContext // empty'; }
+# Only the field Claude Code reads: a top-level additionalContext is dropped.
+ctx() { printf '%s' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty'; }
+
+@test "the drift advisory is one PostToolUse context document, byte for byte" {
+  local expected
+  git -C "$PROJECT" config --local core.hooksPath .husky/_
+  run_guard 'pnpm install'
+  [ "$status" -eq 0 ]
+  expected="$(jq -nc --arg line "$(bash -c '. "$1/lib/hookspath-check.sh"; trellis_hookspath_drift_line "$2"' _ "${HOOK%/*}" "$PROJECT")" \
+    '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $line}}')"
+  [[ "$expected" == *'core.hooksPath is \".husky/_\"'* ]] || { echo "$expected"; false; }
+  [ "$output" = "$expected" ] || { printf 'got:  %s\nwant: %s\n' "$output" "$expected"; false; }
+}
 
 @test "a pnpm install that let husky reset core.hooksPath gets the doctor --fix advisory" {
   # What husky's prepare does during the install.

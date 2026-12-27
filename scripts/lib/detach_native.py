@@ -1735,6 +1735,8 @@ def worktree_lock_acquire(home, checkout, worktree, attachment):
     link = worktree_lock_path(home, checkout, worktree)
     if exists(link):
         return 3, None
+    if not lock_drop_ready(home + "/state/locks"):
+        return 1, None
     pid = os.getpid()
     birth = process_birth(pid)
     if not birth:
@@ -1764,6 +1766,8 @@ def checkout_lock_acquire(home, checkout, common):
     link = checkout_lock_path(home, checkout)
     if exists(link):
         return 3, None
+    if not lock_drop_ready(home + "/state/locks"):
+        return 1, None
     pid = os.getpid()
     birth = process_birth(pid)
     if not birth:
@@ -1803,6 +1807,22 @@ def read_holder(home, link, prefix):
     return None, holder, record
 
 
+def birth_differs(recorded, current):
+    # trellis_birth_differs: a gap of whole quarter hours (another TZ) or of up
+    # to 2 seconds (ps on Linux) does not prove two processes.
+    import calendar
+    import time
+    if recorded == current:
+        return False
+    try:
+        recorded, current = (calendar.timegm(time.strptime(text.rstrip(" "), "%a %b %d %H:%M:%S %Y"))
+                             for text in (recorded, current))
+    except ValueError:
+        return True
+    gap = abs(recorded - current)
+    return gap > 26 * 3600 + 2 or 2 < gap % 900 < 898
+
+
 def stale(record):
     # The recorded process is gone, or its pid now names another process.
     pid = record["pid"]
@@ -1811,7 +1831,7 @@ def stale(record):
     birth = process_birth(pid)
     if not birth:
         return 4
-    return 3 if birth == record["process_birth"] else 0
+    return 0 if birth_differs(record["process_birth"], birth) else 3
 
 
 def publisher_idle(path):
@@ -1839,6 +1859,65 @@ def valid_lock_record(record, keys):
             and isinstance(record.get("process_birth"), str) and len(record["process_birth"]) > 0)
 
 
+def lock_folder(folder, path, tries):
+    # The kernel lock on the open locks folder: 0 locked, 3 busy, 1 refused by
+    # the system, as a network file system may.
+    import fcntl
+    import time
+    for attempt in range(tries):
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return 0
+        except BlockingIOError:
+            time.sleep(0.01)
+        except OSError as error:
+            sys.stderr.write("trellis: cannot lock the folder %s (%s); a Trellis home needs a disk whose folders can be locked, usually a local one\n"
+                             % (path, error.strerror))
+            return 1
+    return 3
+
+
+def lock_drop_ready(locks):
+    # _attachment_lock_drop_ready: a lock that no clean-up could remove is not taken.
+    folder = os.open(locks, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return lock_folder(folder, locks, 1) != 1
+    finally:
+        os.close(folder)
+
+
+def drop_lock(link, holder):
+    # _attachment_lock_drop reclaim, in this process: the kernel lock on the
+    # locks folder, the comparison and the removals. HeldLock.release needs no
+    # kernel lock: it removes its own link itself, and while it lives nobody
+    # may reclaim it.
+    locks = os.path.dirname(link)
+    folder = os.open(locks, os.O_RDONLY | os.O_DIRECTORY)
+    link, holder = os.path.basename(link), os.path.basename(holder)
+    try:
+        status = lock_folder(folder, locks, 100)
+        if status:
+            return status
+        try:
+            target = os.readlink(link, dir_fd=folder)
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return 4
+        if target != holder:
+            return 3
+        os.unlink(link, dir_fd=folder)
+        for name in ("owner.json", "publisher.lock"):
+            try:
+                os.unlink(holder + "/" + name, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+        os.rmdir(holder, dir_fd=folder)
+        return 0
+    finally:
+        os.close(folder)
+
+
 def worktree_lock_reclaim(home, checkout, worktree, attachment):
     # _attachment_lock_reclaim
     link = worktree_lock_path(home, checkout, worktree)
@@ -1861,14 +1940,7 @@ def worktree_lock_reclaim(home, checkout, worktree, attachment):
         status = publisher_idle(publisher)
         if status:
             return status
-    os.unlink(link)
-    os.unlink(holder + "/owner.json")
-    try:
-        os.unlink(publisher)
-    except FileNotFoundError:
-        pass
-    os.rmdir(holder)
-    return 0
+    return drop_lock(link, holder)
 
 
 def checkout_lock_reclaim(home, checkout, common):
@@ -1885,10 +1957,7 @@ def checkout_lock_reclaim(home, checkout, common):
     status = stale(record)
     if status:
         return status
-    os.unlink(link)
-    os.unlink(holder + "/owner.json")
-    os.rmdir(holder)
-    return 0
+    return drop_lock(link, holder)
 
 
 def checkout_lock_wait(home, checkout, common, sleep=None, tries=3600):

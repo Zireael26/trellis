@@ -191,6 +191,76 @@ default_hook_shimmed() {
   [ "$(config_digest)" = "$config_before" ]
 }
 
+# Attach records a linked worktree as {"enabled":false}. Its pushes read the
+# same core.hooksPath as the hook-owning worktree's, so the drift is the same.
+@test "HC-17: read-only doctor fails the linked worktree of a drifted checkout, not only the hook owner" {
+  local root before
+  adopt_husky_fixture sibling
+  before="$(shasum -a 256 < "$PORTABLE_PROJECT/.git/config")"
+  run_portable_doctor_fix --project portable-fixture
+  [ "$status" -eq 3 ] || { echo "$status $output"; false; }
+  for root in "$PORTABLE_PROJECT" "$HF_SIBLING"; do
+    root="$(printf '%q' "$root")"
+    [[ "$output" == *"✗ git hook authority: core.hooksPath is .husky/_ in $root; the Trellis managed dispatcher is $HF_MANAGED"*"likely cause: Husky prepare after a package install)"* ]] || { echo "$root: $output"; false; }
+  done
+  [[ "$output" != *"operator-owned"* ]] || { echo "$output"; false; }
+  [ "$(shasum -a 256 < "$PORTABLE_PROJECT/.git/config")" = "$before" ]
+}
+
+# Rows are listed by worktree id, a hash of the path: the linked worktree can be
+# checked before the hook owner's row makes the repair it is waiting for.
+@test "HC-17: --fix judges a linked worktree after the hook owner's repair, whichever is listed first" {
+  local base main i=0
+  base="$(cd "$SANDBOX" && pwd -P)"
+  main="$(printf '%s' "$base/portable project" | shasum -a 256)"
+  while HF_SIBLING_NAME="sibling-$i"; [[ ! "$(printf '%s' "$base/$HF_SIBLING_NAME" | shasum -a 256)" < "$main" ]]; do i=$((i + 1)); done
+  adopt_husky_fixture sibling
+  run_portable_doctor_fix --fix --adopt-husky
+  [ "$status" -eq 0 ] || { echo "$status $output"; false; }
+  [[ "$output" != *"✗ git hook authority"* ]] || { echo "$output"; false; }
+  # Each verdict stands on its own project's row, never after the last row.
+  [ "$(printf '%s\n' "$output" | sed -n '/^personal\/portable-fixture (worktree)$/,/^== /p' | grep -c '✓ git hook authority')" -eq 2 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | awk '/^personal\/portable-fixture \(worktree\)$/ {n = 0} /git hook authority/ && ++n > 1 {bad = 1} END {print bad + 0}')" -eq 0 ] || { echo "$output"; false; }
+  assert_adopted
+}
+
+@test "HC-17: --fix relinks a linked worktree that waits for the hook owner's repair, listed first" {
+  local base main i=0
+  base="$(cd "$SANDBOX" && pwd -P)"
+  main="$(printf '%s' "$base/portable project" | shasum -a 256)"
+  while HF_SIBLING_NAME="sibling-$i"; [[ ! "$(printf '%s' "$base/$HF_SIBLING_NAME" | shasum -a 256)" < "$main" ]]; do i=$((i + 1)); done
+  adopt_husky_fixture sibling
+  rm "$HF_SIBLING/.trellis/runtime"
+  run_portable_doctor_fix --fix --adopt-husky
+  [ "$status" -eq 0 ] || { echo "$status $output"; false; }
+  [[ "$output" == *"safe repair delegated through trellis relink and passed strict post-repair verification"* ]] || { echo "$output"; false; }
+  [ -L "$HF_SIBLING/.trellis/runtime" ]
+  [ "$(git -C "$PORTABLE_PROJECT" config --local --get-all core.hooksPath)" = "$HF_MANAGED" ]
+}
+
+# Linux refuses one argument of 128 KiB or more; the listing order would then be
+# used without a word. The jq stand-in applies that limit on every platform.
+@test "HC-17: --fix puts the hook owner first however many hook owners the state holds" {
+  local dir="$SANDBOX/rows/state/attachments" long i=0
+  long="$(printf '%0200d' 0)"
+  while [ "$i" -lt 330 ]; do
+    mkdir -p "$dir/$long$i"
+    printf '{"git_hooks":{"enabled":true}}' > "$dir/$long$i/$long.json"
+    i=$((i + 1))
+  done
+  mkdir "$dir/c" "$SANDBOX/rows/bin"
+  printf '{"git_hooks":{"enabled":true}}' > "$dir/c/owner.json"
+  printf '{"entries":[{"checkout_id":"c","worktree_id":"linked"},{"checkout_id":"c","worktree_id":"owner"}]}' > "$SANDBOX/rows/snap.json"
+  printf '#!/bin/bash\nfor a in "$@"; do [ "${#a}" -lt 131072 ] || exit 126; done\nexec "%s" "$@"\n' "$(command -v jq)" > "$SANDBOX/rows/bin/jq"
+  chmod +x "$SANDBOX/rows/bin/jq"
+  run env PATH="$SANDBOX/rows/bin:$PATH" DO_FIX=1 HOME_PATH="$SANDBOX/rows" SNAPSHOT="$SANDBOX/rows/snap.json" bash -c '
+    . "$1/lib/trellis-home.sh"
+    eval "$(sed -n "/^doctor_rows() {/,/^}/p" "$1/doctor.sh")"
+    doctor_rows | jq -r .worktree_id' _ "$REPO_ROOT/scripts"
+  [ "$status" -eq 0 ] || { echo "$status $output"; false; }
+  [ "$output" = $'owner\nlinked' ] || { echo "$output"; false; }
+}
+
 @test "A4.4 (c''''s): R4.6 refuses two hooks-enabled records, or none, naming the detach-all remedy" {
   local before config_before
   adopt_husky_fixture sibling

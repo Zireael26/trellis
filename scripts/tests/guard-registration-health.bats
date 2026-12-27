@@ -10,7 +10,9 @@ export TRELLIS_TEST_REAL_HOME="${HOME:-}"
 . "$BATS_TEST_DIRNAME/helpers/trusted-stub-bin.bash"
 
 setup() {
-  SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/guard-health.XXXXXX")"
+  # The native renderer refuses a project root reached through a symlink, and
+  # macOS TMPDIR (/var/folders) is one.
+  SANDBOX="$(cd "$(mktemp -d "$BATS_TEST_TMPDIR/guard-health.XXXXXX")" && pwd -P)"
   ROOT="$SANDBOX/project"
   mkdir -p "$ROOT/.claude" "$ROOT/.codex" "$SANDBOX/bin"
   # The claude stub dir must be trusted (see the helper): a stub under the
@@ -529,7 +531,7 @@ native_health_acl_clear() {
   local owner companion path digest_dir target_dir version_dir
   owner="$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json')"
   companion="$(find "$TRELLIS_HOME/bin/native" -type f -name trellis-hooks)"
-  [ -n "$owner" ] && [ -n "$companion" ]
+  [ -n "$owner" ] && [ -n "$companion" ] || false
   digest_dir="${companion%/*}"; target_dir="${digest_dir%/*}"; version_dir="${target_dir%/*}"
   if [ "$(uname -s)" = Darwin ] && command -v xattr >/dev/null 2>&1; then
     xattr -w com.trellis.test 'fixture' "$TRELLIS_HOME/bin/native" || skip 'xattrs unavailable'
@@ -887,10 +889,11 @@ PY
   [ "$status" -eq "$HC_ERROR" ] || { echo "missing companion: $status $output"; return 1; }
 }
 
-# 1.5.1: `release adopt` renders without the caller's PATH, so it finds no
-# claude and writes the adapter (R2) form; doctor runs with the caller's PATH,
-# finds a supporting claude and expected the direct (R1) form: a false ERROR on
-# every correctly adopted checkout. R2 is a valid render of the same release.
+# 1.5.1: `release adopt` writes the adapter (R2) form when it finds no claude in
+# the toolchains recorded at attach (before 1.11.0: always). Doctor runs with the
+# caller's PATH, finds a supporting claude and expected the direct (R1) form: a
+# false ERROR on a correctly adopted checkout. R2 is a valid render of the same
+# release.
 @test "native guard health accepts the R2 render when doctor sees an onFailure-capable claude" {
   native_health_fixture
   local f="$ROOT/.claude/settings.local.json" source context original="$SANDBOX/r2.json"
@@ -909,4 +912,30 @@ PY
   run hc_guard_registrations "$ROOT"
   [ "$status" -eq "$HC_ERROR" ] || { echo "tampered R2: $status $output"; false; }
   [[ "$output" == *"native member coverage or wiring differs"* ]] || { echo "$output"; false; }
+}
+
+# Adopt keeps the direct (R1) form it finds a claude for in the recorded
+# toolchain, so a doctor started without claude on PATH (a scheduled run) used
+# to call every such render damaged.
+@test "native guard health accepts the R1 render when claude is only in the recorded toolchain" {
+  native_health_fixture
+  local f="$ROOT/.claude/settings.local.json" owner original="$SANDBOX/r1.json"
+  jq -e 'all(.hooks.PreToolUse[].hooks[]; .onFailure == "block")' "$f" >/dev/null || { cat "$f"; false; }
+  PATH=/usr/bin:/bin
+  owner="$(find "$TRELLIS_HOME/state/attachments" -name '*.json')"
+  run hc_guard_registrations "$ROOT"
+  [ "$status" -eq "$HC_ERROR" ] || { echo "no recorded toolchain: $status $output"; false; }
+  jq --arg bin "$TRUSTED_BIN" '.toolchain_path = [$bin, "/usr/bin", "/bin"]' "$owner" > "$owner.next"
+  mv "$owner.next" "$owner"; chmod 600 "$owner"
+  run hc_guard_registrations "$ROOT"
+  [ "$status" -eq "$HC_OK" ] || { echo "recorded claude: $status $output"; false; }
+  # Still exact, and an old recorded claude does not vouch for the direct form.
+  cp "$f" "$original"
+  jq '.hooks.PreToolUse[0].hooks[0].args[0] = "tampered"' "$original" > "$f"
+  run hc_guard_registrations "$ROOT"
+  [ "$status" -eq "$HC_ERROR" ] || { echo "tampered R1: $status $output"; false; }
+  cp "$original" "$f"
+  stub_claude 2.1.200
+  run hc_guard_registrations "$ROOT"
+  [ "$status" -eq "$HC_ERROR" ] || { echo "old recorded claude: $status $output"; false; }
 }

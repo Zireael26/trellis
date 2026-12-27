@@ -352,7 +352,7 @@ prepare_fixture() {
   attach_project
   make_movable_runner
   OWNER="$(owner_path)"
-  [ -n "$OWNER" ] && [ -f "$OWNER" ]
+  [ -n "$OWNER" ] && [ -f "$OWNER" ] || false
   MANAGED_HOOKS="$(jq -r '.git_hooks.managed_hooks_path' "$OWNER")"
   [ -n "$MANAGED_HOOKS" ] && [ "$MANAGED_HOOKS" != null ]
 }

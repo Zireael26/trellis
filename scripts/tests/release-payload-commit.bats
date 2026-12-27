@@ -127,7 +127,7 @@ scripts/trellis" ] || { echo "$output"; false; }
   before_status="$(g status --porcelain=v1 --untracked-files=all)"
   first="$(tool "$PAYLOAD_FIXTURE_RELEASE")"
   second="$(tool "$PAYLOAD_FIXTURE_RELEASE")"
-  [ -n "$first" ] && [ "$first" = "$second" ]
+  [ -n "$first" ] && [ "$first" = "$second" ] || false
 
   [ "$(g show -s --format='%an <%ae> %ad|%cn <%ce> %cd' --date=raw "$first")" = \
     "$(g show -s --format='%an <%ae> %ad|%cn <%ce> %cd' --date=raw "$PAYLOAD_FIXTURE_RELEASE")" ]

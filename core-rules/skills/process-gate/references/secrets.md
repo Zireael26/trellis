@@ -26,6 +26,9 @@ The `check-secrets.sh` script greps the diff for these patterns. False positives
 | Stripe live key | `sk_live_[A-Za-z0-9]{24,}` |
 | Anthropic key | `sk-ant-[A-Za-z0-9_\-]{40,}` |
 | OpenAI key | `sk-[A-Za-z0-9]{48}` |
+| Signed Google or AWS storage URL | `X-(Goog\|Amz)-Signature(=\|%3[Dd])[0-9A-Fa-f]{64,}` |
+| Azure signed URL | `([?&;]\|u0026\|%26\|%3[Ff])sig(=\|%3[Dd])([A-Za-z0-9+/]\|%(25)?2[BbFf]){43}(=\|%(25)?3[Dd])` |
+| Signed CDN URL (CloudFront, older Google) | `([?&;]\|u0026\|%26\|%3[Ff])Signature(=\|%3[Dd])([A-Za-z0-9~_+/=-]\|%(25)?(2[BbFf]\|3[Dd]\|7[Ee])){64,}` |
 | Connection string with password | `(postgres\|postgresql\|mysql\|mongodb\|redis)://[^:@/]+:[^@/]+@` |
 
 A match: **fail** with the file:line and the pattern name. The contributor is expected to remove the file from the diff and rotate the secret immediately. Added, modified or type-changed paths that Git classifies as binary have no text hunks: the gate scans the complete new Git blob as bytes with the same patterns, reports matching files as `file:binary`, and fails as incomplete if it cannot read or scan the blob. A clean binary passes. This byte scan detects contiguous pattern bytes, not compressed, encrypted or UTF-16-encoded secrets; it may report a pre-existing match in a modified binary because it scans the whole new blob.

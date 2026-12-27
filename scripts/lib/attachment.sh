@@ -1316,6 +1316,18 @@ attachment_claude_decide_boundary() {
   _ATTACHMENT_CLAUDE_DECISION="$(attachment_claude_decision)" || _ATTACHMENT_CLAUDE_DECISION=unreadable
 }
 
+# The decision for one attachment, from the toolchain its OWNER record stored
+# at attach (then PATH), under the same trusted-directory rules. For callers
+# that run without the user's PATH: adopt, a new worktree's attach and doctor
+# all ask this, so what the first two write, doctor accepts.
+attachment_claude_recorded_decision() {
+  local owner="$1" recorded=""
+  if [ -f "$owner" ] && [ ! -L "$owner" ]; then
+    recorded="$(jq -r '(.toolchain_path // []) | join(":")' "$owner" 2>/dev/null)" || recorded=""
+  fi
+  TRELLIS_ATTACH_CALLER_PATH="$recorded" attachment_claude_decision
+}
+
 # 0: supported. 1: absent or older. 2: present but unreadable (the canonical
 # render still takes the shell form; callers that must not guess, like the
 # donor fast path, treat 2 as undecided).
@@ -7010,16 +7022,71 @@ _attachment_lock_holder_prefix() {
   printf '.attachment-%s-%s.holder-' "$1" "$2"
 }
 
+# Removes one lock: LINK while it still names HOLDER, then HOLDER itself. This
+# one process takes the kernel lock on the locks folder, compares and removes.
+# A path cannot be removed "only if it still names X", and a shell and its rm
+# are two processes: an rm that outlives its killed shell would remove the next
+# owner's link. The kernel frees the lock when this process ends. It is taken
+# on the folder, so there is no lock file to create, count or clean up.
+# probe only tries the kernel lock: 0 also when it is busy, 1 when it is refused.
+# Status: 0 done, or reclaim found no link; 1 I/O, or release found another
+# owner's link; 3 reclaim lost to another owner, or the folder stayed busy;
+# 4 reclaim found something that is not a link.
+_attachment_lock_drop() {
+  local mode=$1 link=$2 holder=$3 perl_bin=/usr/bin/perl
+  [ -x "$perl_bin" ] || perl_bin=$(command -v perl) || return 1
+  # shellcheck disable=SC2016 # perl source
+  /usr/bin/env PERL5OPT= PERL_UNICODE=0 LC_ALL=C "$perl_bin" -e '
+    my ($mode, $locks, $link, $holder) = @ARGV;
+    sub refused { print STDERR "trellis: cannot lock the folder $locks ($!); a Trellis home needs a disk whose folders can be locked, usually a local one\n"; exit 1 }
+    sysopen(my $folder, $locks, 0) or refused();
+    my $tries = $mode eq "release" ? 500 : 100;       # 10 ms each
+    until (flock($folder, 2 | 4)) {                   # LOCK_EX | LOCK_NB
+      refused() unless $! == 35 || $! == 11 || $! == 4;  # EWOULDBLOCK (macOS, Linux), EINTR
+      exit 0 if $mode eq "probe" && $! != 4;
+      exit 3 if --$tries < 1;
+      select(undef, undef, undef, 0.01);
+    }
+    exit 0 if $mode eq "probe";
+    chdir($folder) or exit 1;   # every name below is in the folder that is locked
+    my $target = readlink($link);
+    if (defined $target) {
+      exit($mode eq "release" ? 1 : 3) if $target ne $holder;
+      unlink($link) or exit 1;
+    } elsif ($mode eq "reclaim") {
+      exit(lstat($link) ? 4 : 0);
+    }
+    for my $name ("owner.json", "publisher.lock") {
+      unlink("$holder/$name") or $! == 2 or exit 1;   # ENOENT
+    }
+    rmdir($holder) or exit 1;
+  ' "$mode" "$(dirname "$link")" "$(basename "$link")" "$(basename "$holder")"
+  # A killed or broken helper is an I/O failure (1), not a malformed lock.
+  case $? in 0) return 0 ;; 3) return 3 ;; 4) return 4 ;; *) return 1 ;; esac
+}
+
+# Makes the lock LINK name the caller's own holder folder TARGET. An ln that was
+# killed just after it made the link has still taken the lock: leaving then would
+# leave a link to a removed folder, which no clean-up accepts.
+_attachment_lock_link() {
+  ln -sn -- "$1" "$2" 2>/dev/null || [ "$(readlink "$2" 2>/dev/null)" = "$1" ]
+}
+
+# Without perl, or on a file system that will not lock a folder, a lock could be
+# taken but never given back, and no later command could take it: refuse first.
+_attachment_lock_drop_ready() {
+  local locks=$1
+  [ -x /usr/bin/perl ] || command -v perl >/dev/null 2>&1 || {
+    _attachment_diag 'perl was not found; it is needed to give an attachment lock back, so none is taken'
+    return 1
+  }
+  _attachment_lock_drop probe "$locks/probe" probe
+}
+
 _attachment_lock_release() {
-  local link=${_ATTACHMENT_LOCK_LINK:-} holder=${_ATTACHMENT_LOCK_HOLDER:-} target
+  local link=${_ATTACHMENT_LOCK_LINK:-} holder=${_ATTACHMENT_LOCK_HOLDER:-}
   [ -n "$link" ] && [ -n "$holder" ] || return 0
-  if [ -L "$link" ]; then
-    target=$(readlink "$link") || return 1
-    [ "$(dirname "$holder")/$(basename "$target")" = "$holder" ] || return 1
-    rm "$link" || return 1
-  fi
-  rm -f "$holder/owner.json" "$holder/publisher.lock" || return 1
-  rmdir "$holder" 2>/dev/null || return 1
+  _attachment_lock_drop release "$link" "$holder" || return 1
   _ATTACHMENT_LOCK_LINK=
   _ATTACHMENT_LOCK_HOLDER=
 }
@@ -7029,6 +7096,7 @@ _attachment_lock_acquire() {
   locks="$home/state/locks"
   link=$(_attachment_lock_path "$home" "$checkout" "$worktree")
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 3
+  _attachment_lock_drop_ready "$locks" || return 1
   _attachment_capture_current_pid "$locks" || return 1
   pid=$_ATTACHMENT_PROCESS_PID
   _attachment_capture_self_birth "$pid" || return 1
@@ -7041,7 +7109,7 @@ _attachment_lock_acquire() {
     '{checkout_id:$checkout,worktree_id:$worktree,attachment_id:$attachment,pid:$pid,process_birth:$birth}') || { rmdir "$holder"; return 1; }
   _attachment_write_json "$holder/owner.json" "$metadata" || { rmdir "$holder" 2>/dev/null; return 1; }
   target=$(basename "$holder")
-  if ! ln -sn -- "$target" "$link" 2>/dev/null; then
+  if ! _attachment_lock_link "$target" "$link"; then
     rm -f "$holder/owner.json"
     rmdir "$holder" 2>/dev/null
     return 3
@@ -7081,16 +7149,13 @@ _attachment_lock_reclaim() {
   if kill -0 "$pid" 2>/dev/null; then
     current_birth=$(_attachment_process_birth "$pid") || return 4
     [ -n "$current_birth" ] || return 4
-    [ "$current_birth" != "$recorded_birth" ] || return 3
+    trellis_birth_differs "$recorded_birth" "$current_birth" || return 3
   fi
   if [ -e "$holder/publisher.lock" ] || [ -L "$holder/publisher.lock" ]; then
     [ -f "$holder/publisher.lock" ] && [ ! -L "$holder/publisher.lock" ] || return 4
     _attachment_publisher_idle "$holder/publisher.lock" || return $?
   fi
-  rm "$link" || return 1
-  rm "$metadata" || return 1
-  rm -f "$holder/publisher.lock" || return 1
-  rmdir "$holder" || return 1
+  _attachment_lock_drop reclaim "$link" "$holder"
 }
 
 # A commit's publisher holds this flock until it exits, even when the shell
@@ -7134,15 +7199,9 @@ _attachment_checkout_lock_holder_prefix() {
 }
 
 _attachment_checkout_lock_release() {
-  local link=${_ATTACHMENT_CHECKOUT_LOCK_LINK:-} holder=${_ATTACHMENT_CHECKOUT_LOCK_HOLDER:-} target
+  local link=${_ATTACHMENT_CHECKOUT_LOCK_LINK:-} holder=${_ATTACHMENT_CHECKOUT_LOCK_HOLDER:-}
   [ -n "$link" ] && [ -n "$holder" ] || return 0
-  if [ -L "$link" ]; then
-    target=$(readlink "$link") || return 1
-    [ "$(dirname "$holder")/$(basename "$target")" = "$holder" ] || return 1
-    rm "$link" || return 1
-  fi
-  rm -f "$holder/owner.json" || return 1
-  rmdir "$holder" 2>/dev/null || return 1
+  _attachment_lock_drop release "$link" "$holder" || return 1
   _ATTACHMENT_CHECKOUT_LOCK_LINK=
   _ATTACHMENT_CHECKOUT_LOCK_HOLDER=
 }
@@ -7154,6 +7213,7 @@ _attachment_checkout_lock_acquire() {
   locks="$home/state/locks"
   link=$(_attachment_checkout_lock_path "$home" "$checkout")
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 3
+  _attachment_lock_drop_ready "$locks" || return 1
   _attachment_capture_current_pid "$locks" || return 1
   pid=$_ATTACHMENT_PROCESS_PID
   _attachment_capture_self_birth "$pid" || return 1
@@ -7166,7 +7226,7 @@ _attachment_checkout_lock_acquire() {
     '{checkout_id:$checkout,git_common_dir:$common,pid:$pid,process_birth:$birth}') || { rmdir "$holder"; return 1; }
   _attachment_write_json "$holder/owner.json" "$metadata" || { rmdir "$holder" 2>/dev/null; return 1; }
   target=$(basename "$holder")
-  if ! ln -sn -- "$target" "$link" 2>/dev/null; then
+  if ! _attachment_lock_link "$target" "$link"; then
     rm -f "$holder/owner.json"
     rmdir "$holder" 2>/dev/null
     return 3
@@ -7206,11 +7266,9 @@ _attachment_checkout_lock_reclaim() {
   if kill -0 "$pid" 2>/dev/null; then
     current_birth=$(_attachment_process_birth "$pid") || return 4
     [ -n "$current_birth" ] || return 4
-    [ "$current_birth" != "$recorded_birth" ] || return 3
+    trellis_birth_differs "$recorded_birth" "$current_birth" || return 3
   fi
-  rm "$link" || return 1
-  rm "$metadata" || return 1
-  rmdir "$holder" || return 1
+  _attachment_lock_drop reclaim "$link" "$holder"
 }
 
 _attachment_test_stage_checkout_lock() {
@@ -7791,8 +7849,38 @@ _attachment_remove_artifact_exact_or_absent() {
   _attachment_remove_pinned "$journal" "$destination" "$artifact" "" 0 1
 }
 
+# True when the file at the destination of a refused publication is not this
+# transaction's. The publisher records a stage's identity before it publishes
+# from it, so with none recorded it published nothing. With the recorded stage
+# still in place and a different file at the destination, either another writer
+# took the destination first, or an editor saved the published file by renaming
+# a new one over it; the two look the same. A replacement's stage becomes the
+# destination, so while the stage is there the project's file was not replaced.
+_attachment_pending_destination_foreign() {
+  local root=$1 pending=$2 journal=$3 kind stage identity relative destination
+  [ "$(jq -r '.removal == null' "$journal")" = true ] || return 1
+  [ "$(printf '%s\n' "$pending" | jq -r '.destination_identity == null')" = true ] || return 1
+  kind=$(printf '%s\n' "$pending" | jq -r '.artifact.kind') || return 1
+  stage=$(printf '%s\n' "$pending" | jq -r '.staging_path // empty') || return 1
+  identity=$(printf '%s\n' "$pending" | jq -r '.staging_identity // empty') || return 1
+  relative=$(printf '%s\n' "$pending" | jq -r '.artifact.path') || return 1
+  [ -n "$stage" ] || return 1
+  _attachment_parent_safe "$root" "$relative" || return 1
+  destination=$(_attachment_destination "$root" "$relative")
+  _attachment_claim_namespace_valid "$journal" "$destination" || return 1
+  [ -n "$identity" ] || return 0
+  _attachment_identity_matches "$stage" "$identity" "$kind" || return 1
+  ! _attachment_identity_matches "$destination" "$identity" "$kind"
+}
+
+# COMMIT_RC is the publisher's status when a failed commit undoes itself. Its
+# caller still holds the plan and restores the exclude block and the registry
+# row from it, so once the stage and the applied prefix are gone a foreign
+# destination no longer needs the journal, and the folders around it stay.
+# Recovery has only the journal to restore the block and the row from: it
+# passes no COMMIT_RC and keeps it on any conflict.
 _attachment_rollback_locked() {
-  local journal=$1 root pending artifact stage_rc=0 destination_rc=0 conflict=0
+  local journal=$1 commit_rc=${2:-} root pending artifact stage_rc=0 destination_rc=0 conflict=0 foreign=false taken=
   root=$(jq -r '.worktree_root' "$journal") || return 2
   pending=$(jq -c '.pending' "$journal") || return 2
   if [ "$pending" != null ]; then
@@ -7803,6 +7891,8 @@ _attachment_rollback_locked() {
     else
       _attachment_pending_destination_owned "$root" "$pending" "$journal" || destination_rc=$?
     fi
+    [ "$commit_rc:$stage_rc:$destination_rc" != 3:0:3 ] ||
+      ! _attachment_pending_destination_foreign "$root" "$pending" "$journal" || foreign=true
     [ "$stage_rc" -eq 0 ] || conflict=3
     [ "$destination_rc" -eq 0 ] || conflict=3
   fi
@@ -7825,16 +7915,22 @@ _attachment_rollback_locked() {
     [ "$destination_rc" -ne 0 ] || _attachment_remove_pending_destination "$root" "$pending" "$journal" || return $?
     [ "$stage_rc" -ne 0 ] || _attachment_remove_pending_stage "$root" "$pending" "$journal" || return $?
   fi
+  # A folder this commit made around a foreign destination is in use: leave it.
+  [ "$foreign" = false ] || taken=$(printf '%s\n' "$pending" | jq -r '.artifact.path') || return 2
   while IFS= read -r artifact; do
+    if [ -n "$taken" ] && printf '%s\n' "$artifact" |
+      jq -e --arg taken "$taken" '.kind == "parent" and ((.path + "/") as $folder | $taken | startswith($folder))' >/dev/null; then
+      continue
+    fi
     if printf '%s\n' "$artifact" | jq -e 'has("replace")' >/dev/null 2>&1; then
       _attachment_restore_replaced_file "$root" "$artifact" || return $?
     else
       _attachment_remove_artifact_exact_or_absent "$root" "$artifact" "$journal" || return $?
     fi
   done < <(jq -c '.applied | reverse[]' "$journal")
-  [ "$conflict" -eq 0 ] || return "$conflict"
+  [ "$conflict" -eq 0 ] || [ "$foreign" = true ] || return "$conflict"
   rm "$journal" || return 1
-  return 0
+  return "$conflict"
 }
 
 _attachment_signal_exit() {
@@ -8428,7 +8524,7 @@ _attachment_commit_impl() (
     [ "$(jq -r '.journal_version // 1' "$journal")" = 2 ] || return "$rc"
     _attachment_fold_progress_log "$home" "$journal" || return $?
     rollback_rc=0
-    _attachment_rollback_locked "$journal" || rollback_rc=$?
+    _attachment_rollback_locked "$journal" "$rc" || rollback_rc=$?
     [ "$rollback_rc" -eq 0 ] || return "$rollback_rc"
     [ "$rc" -ne 75 ] || return 5
     return "$rc"
@@ -9703,17 +9799,10 @@ _attachment_user_prepare_state() {
 }
 
 _attachment_user_lock_release() {
-  local link=${_ATTACHMENT_USER_LOCK_LINK:-} holder=${_ATTACHMENT_USER_LOCK_HOLDER:-} target
+  local link=${_ATTACHMENT_USER_LOCK_LINK:-} holder=${_ATTACHMENT_USER_LOCK_HOLDER:-}
   [ -n "$link" ] && [ -n "$holder" ] || return 0
-  if [ -L "$link" ]; then
-    target=$(readlink "$link") || return 1
-    [ "$(dirname "$holder")/$(basename "$target")" = "$holder" ] || return 1
-    rm "$link" || return 1
-  elif [ -e "$link" ]; then
-    return 1
-  fi
-  rm -f "$holder/owner.json" || return 1
-  rmdir "$holder" 2>/dev/null || return 1
+  [ -L "$link" ] || [ ! -e "$link" ] || return 1
+  _attachment_lock_drop release "$link" "$holder" || return 1
   _ATTACHMENT_USER_LOCK_LINK=
   _ATTACHMENT_USER_LOCK_HOLDER=
 }
@@ -9723,6 +9812,7 @@ _attachment_user_lock_acquire() {
   locks="$home/state/locks"
   link=$(_attachment_user_lock_path "$home")
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 3
+  _attachment_lock_drop_ready "$locks" || return 1
   _attachment_capture_current_pid "$locks" || return 1
   pid=$_ATTACHMENT_PROCESS_PID
   _attachment_capture_self_birth "$pid" || return 1
@@ -9741,7 +9831,7 @@ _attachment_user_lock_acquire() {
     return 1
   }
   target=$(basename "$holder")
-  if ! ln -sn -- "$target" "$link" 2>/dev/null; then
+  if ! _attachment_lock_link "$target" "$link"; then
     rm -f "$holder/owner.json"
     rmdir "$holder" 2>/dev/null
     return 3
@@ -9779,11 +9869,9 @@ _attachment_user_lock_reclaim() {
   if kill -0 "$pid" 2>/dev/null; then
     current_birth=$(_attachment_process_birth "$pid") || return 4
     [ -n "$current_birth" ] || return 4
-    [ "$current_birth" != "$recorded_birth" ] || return 3
+    trellis_birth_differs "$recorded_birth" "$current_birth" || return 3
   fi
-  rm "$link" || return 1
-  rm "$metadata" || return 1
-  rmdir "$holder" || return 1
+  _attachment_lock_drop reclaim "$link" "$holder"
 }
 
 _attachment_install_user_lock_traps() {

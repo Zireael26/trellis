@@ -350,7 +350,7 @@ gate_bg() {
   gate_bg third third -- touch "$SANDBOX/c"
   local third="$BG_PID"
   wait_for_grep 'reason=gate-full' "$SANDBOX/third.out"
-  [ ! -e "$SANDBOX/ordinary" ] && [ ! -e "$SANDBOX/c" ]
+  [ ! -e "$SANDBOX/ordinary" ] && [ ! -e "$SANDBOX/c" ] || false
   printf 'memory\n' > "$TRELLIS_HEAVY_TEST_PRESSURE"
   kill -TERM "$primary"
   wait "$primary" || [ "$?" -eq 143 ]
@@ -383,11 +383,11 @@ gate_bg() {
   gate_bg second overflow -- touch "$SANDBOX/second-ran"
   local overflow="$BG_PID"
   wait_for_grep 'reason=ordinary-full' "$SANDBOX/overflow.out"
-  [ ! -e "$SANDBOX/sibling" ] && [ ! -e "$SANDBOX/second-ran" ]
+  [ ! -e "$SANDBOX/sibling" ] && [ ! -e "$SANDBOX/second-ran" ] || false
   kill -TERM "$ordinary"
   wait "$ordinary" || [ "$?" -eq 143 ]
   wait "$overflow"
-  [ -e "$SANDBOX/second-ran" ] && [ ! -e "$SANDBOX/sibling" ]
+  [ -e "$SANDBOX/second-ran" ] && [ ! -e "$SANDBOX/sibling" ] || false
   kill -TERM "$primary"
   wait "$primary" || [ "$?" -eq 143 ]
   wait "$sibling"

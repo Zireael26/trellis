@@ -403,7 +403,7 @@ setup() {
     detach --home "$TRELLIS_HOME_FIX" "$linked"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -d "$linked" ]
-  [ ! -e "$linked/.trellis/runtime" ] && [ ! -L "$linked/.trellis/runtime" ]
+  [ ! -e "$linked/.trellis/runtime" ] && [ ! -L "$linked/.trellis/runtime" ] || false
   jq -e --arg main "$main" --arg linked "$linked" '
     .projects["personal/multi-detached"] as $p
     | $p.status == "active"
@@ -420,7 +420,7 @@ setup() {
   [ "$(readlink "$main/.trellis/runtime")" = "$ADOPTION_PAYLOAD_B" ]
   [ "$(jq -r '.release' "$main_owner")" = "$ADOPTION_VERSION_B" ]
   [ "$(registry_release_for_root "$main")" = "$ADOPTION_VERSION_B" ]
-  [ ! -e "$linked/.trellis/runtime" ] && [ ! -L "$linked/.trellis/runtime" ]
+  [ ! -e "$linked/.trellis/runtime" ] && [ ! -L "$linked/.trellis/runtime" ] || false
   ! owner_for_root "$linked"
 
   # Bulk `--all` follows the same contract on the active multi-worktree project.

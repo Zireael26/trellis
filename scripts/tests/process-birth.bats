@@ -521,7 +521,7 @@ SH
   run call_sink
   printf 'unmodified orphan sink: exit=%s stdout/stderr=%s\n' "$status" "$output" >&3
   [ "$status" -eq 0 ]
-  [ ! -e "$TARGET" ] && [ ! -e "$TARGET.owner.json" ]
+  [ ! -e "$TARGET" ] && [ ! -e "$TARGET.owner.json" ] || false
   TARGET="$RELEASES/.tmp.1.2.3.exec.neighbor"
   sink_preserved neighbor
 }

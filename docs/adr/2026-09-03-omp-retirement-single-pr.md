@@ -5,7 +5,7 @@
 
 ## Context
 
-`trellis-instance` retires the `omp` harness entirely and promotes `pi` to the sole foreman/worker harness alongside `claude` and `codex`. The change touches **15,521 lines across ~40 files**: `core-rules/omp` (1,603-line adapter + global agents/skills), `core-rules/hooks` review/session routing (`code-reviewer.sh` 597-line pi ladder, `herdr-foreman-session.sh` pi wording, `propose-rules`/`decision-receipt`/`env-echo`/`session-context`), `core-rules/usage-federation` lane catalog + `config.py` + 8 transcript adapters/fixtures, `scripts/materialize-scheduled-task.sh` harness validators, 5 `rollout-*` scripts, `conductor.wf.js` roster, `herdr`/`usage-federation` fixtures, and `lane-freshness` poller + `scheduled-tasks/lane-freshness`.
+The Trellis source repository retires the `omp` harness entirely and promotes `pi` to the sole foreman/worker harness alongside `claude` and `codex`. The change touches **15,521 lines across ~40 files**: `core-rules/omp` (1,603-line adapter + global agents/skills), `core-rules/hooks` review/session routing (`code-reviewer.sh` 597-line pi ladder, `herdr-foreman-session.sh` pi wording, `propose-rules`/`decision-receipt`/`env-echo`/`session-context`), `core-rules/usage-federation` lane catalog + `config.py` + 8 transcript adapters/fixtures, `scripts/materialize-scheduled-task.sh` harness validators, 5 `rollout-*` scripts, `conductor.wf.js` roster, `herdr`/`usage-federation` fixtures, and `lane-freshness` poller + `scheduled-tasks/lane-freshness`.
 
 The breakdown is the reason for this ADR.
 

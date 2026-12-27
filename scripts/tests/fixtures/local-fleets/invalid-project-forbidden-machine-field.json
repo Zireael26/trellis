@@ -5,7 +5,7 @@
   "presets": [],
   "autonomy": 3,
   "package_manager": "auto",
-  "trellis_root": "/Users/alex/src/trellis-instance",
+  "trellis_root": "/Users/alex/src/trellis-source",
   "fleet": "personal",
   "installed_release": "1.0.0-rc.24"
 }

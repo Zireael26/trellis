@@ -368,7 +368,7 @@ STUB
   unset FAIL_AFTER_ADD
   local path="$ROOT/_unregistered/myrepo/cc-feat1" marker
   marker="$TRELLIS_HOME/state/worktree-hooks/populate-$(printf '%s' "$path" | git hash-object --stdin)"
-  [ -d "$path" ] && [ -d "$marker" ]
+  [ -d "$path" ] && [ -d "$marker" ] || false
   printf 'user work\n' > "$path/wip.txt"
   run bash "$CREATE_HOOK" <<< "$(create_input feat1)"
   [ "$status" -ne 0 ]
@@ -518,11 +518,11 @@ STUB
   # Release and observe the stub before asserting, even on a timeout.
   touch "$HOLD_EXIT"
   wait_for "$HOLD_EXITED" || exit_rc=$?
-  [ "$done_rc" -eq 0 ] && [ "$exit_rc" -eq 0 ]
+  [ "$done_rc" -eq 0 ] && [ "$exit_rc" -eq 0 ] || false
   [ "$second_rc" -ne 124 ] || { echo 'second create timed out'; false; }
   [ "$second_rc" -ne 0 ]
   [[ "$second_output" == *"creation already in progress"* ]] || false
-  [ -d "$path" ] && [ -d "$marker" ]
+  [ -d "$path" ] && [ -d "$marker" ] || false
   [ "$final_rc" -ne 124 ] || { echo 'final create timed out'; false; }
   [ "$final_rc" -ne 0 ]
   [[ "$final_output" == *"interrupted population marker"* ]] || false

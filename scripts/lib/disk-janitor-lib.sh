@@ -946,7 +946,7 @@ EOF
 #
 #   * `gh` resolves its target repo from the working directory, so we `cd`
 #     into <repo> first. A bare `gh pr list` would query whatever repo the
-#     operator's cwd happens to be (a different project, or trellis-instance
+#     operator's cwd happens to be (a different project, or the Trellis source
 #     itself) — and a branch-name collision there could falsely read as merged.
 #   * We do NOT treat a deleted remote branch ("[gone]") as merged. A
 #     force-pushed-away / abandoned / admin-deleted branch shows "[gone]" too

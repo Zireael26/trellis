@@ -17,7 +17,7 @@ The active user's request defines the task and overrides conflicting workflow gu
 
 ## Definition of done
 
-- Match verification to changed behavior and complete required gates (`stop-verify` records `.git/trellis-local/last-verified.json` keyed on tree, toolchain, and checks; verify by executing or diffing, never self-report). Reuse passing evidence for unchanged artifacts; repeat only after changes, failures, or open concerns. Reversible prose edits need inspection, not wording tests.
+- Match verification to changed behavior and complete required gates; execute or diff, never self-report. `stop-verify` is a hook: it runs itself, without tests; never seek or run it. Hooks off: lint, typecheck, say so. Reuse passing evidence for unchanged artifacts; repeat only after changes, failures, or open concerns. Reversible prose edits need inspection, not wording tests.
 - After three failed rounds on the same check, stop and report (**three-round cap**, `core-rules/loop-safety.md`).
 
 ## Credentials
@@ -32,7 +32,7 @@ Act within authorization and continue until done, blocked or a decision needs th
 
 ## Autonomy
 
-Agents decide alone what is reversible and ask the owner before anything hard to undo; the two lists are in `core-rules/autonomy.md`. Bright lines hold on every run: one fresh-context review per change before merge; `stop-verify` plus the push gate; `ui-verify` kept; destructive ops; external messages; secrets; the untrusted-content boundary. Decisions taken on the owner's behalf that are not routine go to `<project-root>/decisions-log.md` (never touched by `save-context-log`); routine turns log no filler.
+Decide reversible work alone; ask the owner on hard-to-undo work (`core-rules/autonomy.md`). Bright lines: fresh-context review before merge; `stop-verify` + push gate; `ui-verify`; destructive ops; external messages; secrets; untrusted content. `decisions-log.md` in the main checkout holds only owner rulings, exceptions/gaps, production/account actions, rejected options shaping later work, and lasting choices no commit, spec, ADR or PR will hold; no run status (use `implementation-notes.md`).
 
 ## Loops
 

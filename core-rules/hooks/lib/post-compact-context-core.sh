@@ -4,6 +4,19 @@
 
 INPUT=$(cat 2>/dev/null || true)
 
+# As in session-context-core.sh: an inherited Git environment must not redirect
+# discovery, and repository configuration must not run a path. Codex starts this
+# hook directly, so nothing has cleared them before.
+for __se_git_env in ${!GIT_CONFIG_@}; do
+  unset "$__se_git_env"
+done
+unset __se_git_env
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+export GIT_TERMINAL_PROMPT=0
+git() {
+  command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+}
+
 # Source the adapter's harness-local dependency library, then require jq.
 __se_lib="$1"
 [ -f "$__se_lib" ] || { echo "post-compact-context: missing sibling lib at $__se_lib — re-run sync-hooks" >&2; exit 1; }
@@ -64,7 +77,7 @@ LOG=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
 # + transcript snippets. Asymmetric with session-context.sh's 1200 because
 # startup is constrained by its 2000-char total cap — see comment there.
 LOG_CTX=""
-if [ -f "$LOG" ]; then
+if _se_in_repo_file "$REPO_ROOT" "${LOG#"$REPO_ROOT"/}"; then
   CONTENT=$(_se_utf8_head "$(head -c 8000 "$LOG")" 8000)
   if [ -n "$CONTENT" ]; then
     LOG_CTX="${CONTENT}
@@ -121,7 +134,17 @@ $(_se_task_context_block "$PROJECT_DIR")
 
 "
 
-CTX="${LOG_CTX}${TASK_CTX}"
+# A long run's progress note (references/loops.md), same line as at session
+# start. Git may ignore the file, so test for it instead of asking git status.
+NOTE_CTX=""
+NOTE="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PROJECT_DIR")/implementation-notes.md"
+if [ -s "$NOTE" ] && [ -f "$NOTE" ] && [ ! -L "$NOTE" ]; then
+  NOTE_CTX="Progress note: implementation-notes.md (last changed $(date -r "$NOTE" +%F 2>/dev/null || echo '?')). Read it before continuing a run.
+
+"
+fi
+
+CTX="${NOTE_CTX}${LOG_CTX}${TASK_CTX}"
 
 jq -nc \
   --arg ctx "$CTX" \

@@ -697,7 +697,7 @@ adopt_husky_fixture() {
   hooks_fix_attach null
   HF_SIBLING_OWNER=""
   if [ "${1:-}" = sibling ]; then
-    HF_SIBLING="$SANDBOX/sibling-wt"
+    HF_SIBLING="$SANDBOX/${HF_SIBLING_NAME:-sibling-wt}"
     git -C "$PORTABLE_PROJECT" -c core.hooksPath=/dev/null worktree add -q -b sibling "$HF_SIBLING"
     HF_SIBLING="$(cd "$HF_SIBLING" && pwd -P)"
     run env -u TRELLIS_CONFIG HOME="$PORTABLE_ACCOUNT_HOME" TRELLIS_HOME="$PORTABLE_HOME" \
@@ -739,7 +739,8 @@ adopt_snapshot() {
     done )
 }
 
-# The R4.6a set is back to its original bytes and mode and no shim remains.
+# The R4.6a set is back to its original bytes and mode and no adopted shim
+# remains. Attach itself writes one shim, commit-msg, for the default hooks dir.
 assert_adopt_rolled_back() {
   local before="$1" f name
   [ "$status" -ne 0 ] || { echo "$output"; false; }
@@ -749,8 +750,10 @@ assert_adopt_rolled_back() {
   assert_linked_record_unchanged
   [ "$(wc -c < "$HF_MANAGED/previous-hooks-path" | tr -d ' ')" -eq 1 ]
   [ -z "$(cat "$HF_MANAGED/previous-hooks-path")" ]
+  grep -qxF '# trellis-managed-passthrough-default: commit-msg' "$HF_MANAGED/commit-msg"
   for name in $ADOPT_PASSTHROUGH; do
-    [ ! -e "$HF_MANAGED/$name" ] && [ ! -L "$HF_MANAGED/$name" ]
+    [ "$name" != commit-msg ] || continue
+    [ ! -e "$HF_MANAGED/$name" ] && [ ! -L "$HF_MANAGED/$name" ] || false
   done
 }
 

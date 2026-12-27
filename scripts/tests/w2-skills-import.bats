@@ -22,8 +22,8 @@ make_skill() {
   cp -R "$src" "$copy"
   run "$SKILLS" import "$src"
   [ "$status" -eq 2 ] || { echo "$output"; false; }
-  [ -f "$src/SKILL.md" ] && [ -f "$src/trellis-skill.json" ]
-  [ -f "$copy/SKILL.md" ] && [ ! -L "$copy" ]
+  [ -f "$src/SKILL.md" ] && [ -f "$src/trellis-skill.json" ] || false
+  [ -f "$copy/SKILL.md" ] && [ ! -L "$copy" ] || false
   [ ! -e "$TRELLIS_HOME/skills/broken" ]
   [ ! -e "$TRELLIS_HOME/state/user-skills.json" ]
 }
@@ -34,7 +34,7 @@ make_skill() {
   printf '%s\n' '{"harnesses":["claude"]}' > "$src/trellis-skill.json"
   run "$SKILLS" import "$src"
   [ "$status" -eq 3 ] || { echo "$output"; false; }
-  [ -f "$src/SKILL.md" ] && [ ! -e "$TRELLIS_HOME/skills/trellis-computer-use" ]
+  [ -f "$src/SKILL.md" ] && [ ! -e "$TRELLIS_HOME/skills/trellis-computer-use" ] || false
   [ ! -e "$HOME/.claude/skills/trellis-computer-use" ]
 }
 
@@ -44,7 +44,7 @@ make_skill() {
   make_skill "$second"
   run "$SKILLS" import "$first" "$second"
   [ "$status" -eq 3 ] || { echo "$output"; false; }
-  [ -f "$first/SKILL.md" ] && [ -f "$second/SKILL.md" ]
+  [ -f "$first/SKILL.md" ] && [ -f "$second/SKILL.md" ] || false
   [ ! -e "$TRELLIS_HOME/skills/repeat" ]
   [ ! -e "$TRELLIS_HOME/state/user-skills.json" ]
 }
@@ -57,6 +57,6 @@ make_skill() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -f "$TRELLIS_HOME/skills/alpha/SKILL.md" ]
   [ -f "$TRELLIS_HOME/skills/beta/SKILL.md" ]
-  [ -L "$HOME/.claude/skills/alpha" ] && [ -L "$HOME/.claude/skills/beta" ]
+  [ -L "$HOME/.claude/skills/alpha" ] && [ -L "$HOME/.claude/skills/beta" ] || false
   [ -L "$HOME/.agents/skills/alpha" ] && [ ! -e "$HOME/.agents/skills/beta" ]
 }

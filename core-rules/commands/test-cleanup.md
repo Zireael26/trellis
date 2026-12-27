@@ -44,7 +44,7 @@ Deletion heuristics:
 - Apply consolidations and deletions in small, reviewable hunks matching neighbor idioms.
 - **Trellis repository invariants (non-negotiable when running inside Trellis):**
   - `scripts/tests/suite-coverage.bats`: every `scripts/tests/*.bats`, `core-rules/hooks/tests/*.bats`, `core-rules/skills/*/tests/*.bats`, `core-rules/pi/tests/*.test.mjs`, and `native/trellis-hooks/tests/*.rs` file is inventoried automatically. Prefer consolidating `@test` blocks *inside* an existing suite; if retiring an entire `.bats` file, verify nothing references it (`scripts/lib/test-suites.sh`, `scripts/lib/push-test-map.py`, `scripts/tests/stage-weights.tsv`) and run `bats scripts/tests/suite-coverage.bats`.
-  - `scripts/tests/bats-conditionals-lint.bats`: never write a bare `[[ ... ]]` statement inside Bats `@test` or helper functions on Bash 3.2 — guard with `|| false`.
+  - `scripts/tests/bats-conditionals-lint.bats`: inside Bats `@test` or helper functions, end a bare `[[ ... ]]` and a one-line list of tests such as `[ a ] && [ b ]` with `|| false`. Bash 3.2 ignores a false `[[ ]]`, and every Bash ignores a false test before the last one in an `&&` list. `python3 -I scripts/lint-bats-conditionals.py --fix` adds it. If a test then fails, that is a real finding: fix the code or the test, never remove the guard. Split lists that span several lines yourself; the lint does not read them.
   - A cleanup pass should produce a **negative** test-LOC diff.
 
 ### 4. Prove discriminating power (invert-to-verify)

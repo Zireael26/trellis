@@ -92,7 +92,7 @@ teardown() {
   # The existing journal schema records completion, not write-ahead intent;
   # the first move may already have happened, but repair and entry two must not.
   [ -d "$first" ] || [ -d "$target1" ]
-  [ -d "$second" ] && [ ! -e "$target2" ]
+  [ -d "$second" ] && [ ! -e "$target2" ] || false
   [ ! -e "$SANDBOX/deregister-called" ]
   ! grep -q 'worktree repair' "$SANDBOX/git-calls"
   [ ! -e "$SANDBOX/no-such-directory/journal" ]
@@ -173,14 +173,14 @@ teardown() {
   migrate --apply --yes --only "$missing"
   [ "$status" -eq 4 ] || { echo "$output"; false; }
   [[ "$output" == *'unplanned worktree admin'* ]] || { echo "$output"; false; }
-  [ -d "$missing_admin" ] && [ -d "$live_admin" ] && [ -f "$live/staged.txt" ]
+  [ -d "$missing_admin" ] && [ -d "$live_admin" ] && [ -f "$live/staged.txt" ] || false
 
   # Once the live admin's backlink is repaired, the expired missing worktree
   # is the only Git dry-run removal and remains safe to prune.
   printf '%s/.git\n' "$live" > "$live_admin/gitdir"
   migrate --apply --yes --only "$missing"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ ! -e "$missing_admin" ] && [ -d "$live_admin" ]
+  [ ! -e "$missing_admin" ] && [ -d "$live_admin" ] || false
   [ "$(git -C "$live" diff --cached --name-only)" = staged.txt ]
 }
 
@@ -270,8 +270,8 @@ teardown() {
   git_fail_move "$HOME/projects/alpha-wt/b2"
   migrate --apply --yes
   [ "$status" -eq 4 ] || { echo "$output"; return 1; }
-  [ -d "$WT_ROOT/alpha/b1" ] && [ -d "$WT_ROOT/alpha/b3" ]
-  [ -d "$HOME/projects/alpha-wt/b2" ] && [ ! -e "$WT_ROOT/alpha/b2" ]
+  [ -d "$WT_ROOT/alpha/b1" ] && [ -d "$WT_ROOT/alpha/b3" ] || false
+  [ -d "$HOME/projects/alpha-wt/b2" ] && [ ! -e "$WT_ROOT/alpha/b2" ] || false
   [ "$(git -C "$HOME/projects/alpha-wt/b2" symbolic-ref --short HEAD)" = b2 ]
   [[ "$output" == *"HELD   move $HOME/projects/alpha-wt/b2"*"injected move failure"* ]] || { echo "$output"; return 1; }
 }
@@ -310,7 +310,7 @@ teardown() {
   [ ! -e "$HOME/projects/fixture-wt/att" ]
   owner="$(t14_owner_for_root "$target")"
   jq -e '.status == "committed" and .release == "1.2.3"' "$owner"
-  [ -L "$target/.trellis/runtime" ] && [ -e "$target/.trellis/runtime" ]
+  [ -L "$target/.trellis/runtime" ] && [ -e "$target/.trellis/runtime" ] || false
   ! t14_owner_for_root "$HOME/projects/fixture-wt/att"
   j="$(journal)"
   jq -se '[.[] | .step] == ["detached", "moved", "repaired", "attached", "deregistered", "done"]' "$j"
@@ -520,7 +520,7 @@ layout() {
   row "$wt" | jq -e '.class == "hold" and (.reasons | index("outside the sanctioned roots"))'
   migrate --apply --yes
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ -d "$wt" ] && [ ! -e "$SANDBOX/escaped/topic" ]
+  [ -d "$wt" ] && [ ! -e "$SANDBOX/escaped/topic" ] || false
   # The apply-time guard stays load-bearing: it refuses the escape directly.
   run bash -c '. "$1/scripts/lib/hygiene-common.sh"; . "$1/scripts/lib/worktree-migrate-apply.sh"; wm_canonical_move_target "$2"' _ "$REPO_ROOT" "$WT_ROOT/alpha/topic"
   [ "$status" -ne 0 ] || { echo "$output"; return 1; }

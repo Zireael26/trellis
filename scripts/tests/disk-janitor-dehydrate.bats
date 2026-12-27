@@ -397,7 +397,7 @@ apply_dehydrate() {
   [[ "$output" == *"removed: $WT/node_modules"* ]] || { echo "$output"; false; }
   [ ! -e "$WT/node_modules" ]
   [ "$(cat "$WT/.env")" = "TOKEN=secret" ]
-  [ -f "$WT/package.json" ] && [ -f "$WT/pnpm-lock.yaml" ]
+  [ -f "$WT/package.json" ] && [ -f "$WT/pnpm-lock.yaml" ] || false
   [ -z "$(git -C "$WT" status --porcelain)" ]
   [[ "$output" == *"dehydrated: 16.0 KB removed"* ]] || { echo "$output"; false; }
 }
@@ -445,7 +445,7 @@ apply_dehydrate() {
   apply_dehydrate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"unlinked: $WT/node_modules"* ]] || { echo "$output"; false; }
-  [ ! -e "$WT/node_modules" ] && [ ! -L "$WT/node_modules" ]
+  [ ! -e "$WT/node_modules" ] && [ ! -L "$WT/node_modules" ] || false
   [ -f "$OUTSIDE/store/node_modules/pkg/blob" ]
 }
 
@@ -554,7 +554,7 @@ apply_dehydrate() {
   backdate "$WT"
   apply_dehydrate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ ! -e "$SANDBOX/PWNED" ] && [ ! -e "$SANDBOX/PWNED2" ]
+  [ ! -e "$SANDBOX/PWNED" ] && [ ! -e "$SANDBOX/PWNED2" ] || false
   [ -f "$evil/node_modules/blob" ]
   [ -f "$WT/node_modules/pkg/blob" ]
   [ -f "$WT/a[\$(touch $SANDBOX/PWNED2)]/node_modules/blob" ]
@@ -567,7 +567,7 @@ apply_dehydrate() {
   backdate "$WT"
   apply_dehydrate
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ ! -e "$SANDBOX/PWNED" ] && [ ! -e "$SANDBOX/PWNED2" ]
+  [ ! -e "$SANDBOX/PWNED" ] && [ ! -e "$SANDBOX/PWNED2" ] || false
   [ ! -e "$WT/a[\$(touch $SANDBOX/PWNED2)]/node_modules" ]
   [ ! -e "$WT/node_modules" ]
   [ -f "$WT/.env" ]

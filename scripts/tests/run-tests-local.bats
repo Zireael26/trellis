@@ -127,6 +127,32 @@ shard="${shard_arg%%/*}"
 printf '%s %s %s\n' "$$" "$1" "$2" >> "$FAKE_INVOCATIONS"
 printf '%s\n' "$TRELLIS_TEST_TSV" >> "$FAKE_SANDBOX/receipts"
 ps -o ni= -p $$ | tr -d ' ' >> "$FAKE_SANDBOX/shard-nice"
+printf '%s\n' "${3:-}" >> "$FAKE_SANDBOX/queues"
+case "$FAKE_MODE" in
+  take-all|take-all-lose)
+    queue="${3#--queue=}"
+    while IFS=$'\t' read -r ordinal stage; do
+      mkdir "$queue/claim-$ordinal" || exit 81
+      if [ "$FAKE_MODE" = take-all-lose ] && [ "$ordinal" -eq 5 ]; then continue; fi
+      printf '%s\t%s\t1\t0\n' "$ordinal" "$stage" >> "$TRELLIS_TEST_TSV"
+    done < "$queue/order"
+    exit 0 ;;
+  fail-then-wait)
+    # Shard 1 ends only after the live status names shard 3's failed stage.
+    if [ "$shard" -eq 1 ]; then
+      for ((i=0; i<400; i++)); do
+        if grep -q '"stage": "fake-stage-3"' "$FAKE_SANDBOX/state/battery-status.json" 2>/dev/null; then
+          cp "$FAKE_SANDBOX/state/battery-status.json" "$FAKE_SANDBOX/seen-live"; break
+        fi
+        sleep 0.1
+      done
+    fi
+    if [ "$shard" -eq 3 ]; then
+      printf '\n=== fake-stage-3 ===\nwhy it failed\n>>> fake-stage-3: FAILED (exit 7)\n'
+      printf '3\tfake-stage-3\t1\t7\n' >> "$TRELLIS_TEST_TSV"
+      exit 1
+    fi ;;
+esac
 ordinal="$shard"; stage="fake-stage-$shard"; row_exit=0
 if [ "$shard" -eq 3 ]; then
   case "$FAKE_MODE" in
@@ -1315,6 +1341,69 @@ for _at, delta in sorted(events, key=lambda e: (e[0], -e[1])):
     peak = max(peak, running)
 assert peak == 1, f"peak concurrent shards={peak}"
 PY
+}
+
+@test "every worker is handed the one published queue" {
+  # Inversion: dropping --queue falls back to fixed shards, still green and
+  # still complete, so nothing else here would notice.
+  run_wrapper
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(wc -l < "$SANDBOX/queues" | tr -d ' ')" -eq 8 ]
+  [ "$(sort -u "$SANDBOX/queues" | wc -l | tr -d ' ')" -eq 1 ]
+  grep -qE '^--queue=/.*/queue$' "$SANDBOX/queues" || { cat "$SANDBOX/queues"; false; }
+  assert_empty
+}
+
+@test "no worker starts once every stage is taken, and a taken stage without a row stays red" {
+  # Inversion: late workers start with nothing to pull, or a claim counts as
+  # proof that the stage ran. Fake load admits one worker at a time.
+  printf '39.0 39.0 39.0\n' > "$SANDBOX/loadavg"
+  export TRELLIS_LOAD_GUARD=40 TRELLIS_LOAD_GUARD_TEST_LOADAVG="$SANDBOX/loadavg"
+  FAKE_MODE=take-all run_wrapper
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(wc -l < "$FAKE_INVOCATIONS" | tr -d ' ')" -eq 1 ] || { cat "$FAKE_INVOCATIONS"; false; }
+  [ "$(awk 'END {print NR-1}' "$TRELLIS_LOCAL_GATE_RECEIPT")" -eq 8 ]
+  assert_empty
+  : > "$FAKE_INVOCATIONS"
+  FAKE_MODE=take-all-lose run_wrapper
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"incomplete receipt: missing/duplicate ordinal or stage"* ]] || { echo "$output"; false; }
+  [ "$(wc -l < "$FAKE_INVOCATIONS" | tr -d ' ')" -eq 1 ]
+  assert_empty
+}
+
+@test "a failing stage is named, with its output, while the other workers still run" {
+  # Inversion: the failure is known only when the whole battery ends.
+  # Shard 1 waits for shard 3, so they must run together: a busy Mac would
+  # start them one at a time. The fake load is idle; a pass ends at once.
+  export TRELLIS_LOCAL_GATE_DEADLINE=60 TRELLIS_LOCAL_GATE_RESERVE=8
+  printf '0.0 0.0 0.0\n' > "$SANDBOX/loadavg"
+  export TRELLIS_LOAD_GUARD=40 TRELLIS_LOAD_GUARD_TEST_LOADAVG="$SANDBOX/loadavg"
+  FAKE_MODE=fail-then-wait run_wrapper
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [ -s "$SANDBOX/seen-live" ] || { echo "not shown while running: $output"; false; }
+  [[ "$output" == *"FAILED so far: fake-stage-3 (exit 7, 1s, shard 3) output: "* ]] || { echo "$output"; false; }
+  python3 -I - "$SANDBOX/seen-live" "$SANDBOX/state/battery-status.json" <<'PY'
+import json, os, stat, sys
+live, last = (json.load(open(path)) for path in sys.argv[1:])
+assert live['state'] == 'running' and live['note'] == 'progress only, not a receipt', live
+assert (last['state'], last['exit'], last['done'], last['stages']) == ('failed', 1, 8, 8), last
+assert [row['stage'] for row in last['failed']] == ['fake-stage-3'], last
+kept = last['failed'][0]['output']
+assert 'why it failed' in open(kept).read(), kept
+assert stat.S_IMODE(os.stat(sys.argv[2]).st_mode) == 0o600
+PY
+  assert_empty
+}
+
+@test "a green run's status says passed and keeps no output" {
+  run_wrapper
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -c '[.state, .exit, .done, .failed]' "$SANDBOX/state/battery-status.json")" = '["passed",0,8,[]]' ] ||
+    { cat "$SANDBOX/state/battery-status.json"; false; }
+  [ ! -e "$SANDBOX/state/failed-shards" ]
+  [[ "$output" != *"FAILED so far"* ]] || { echo "$output"; false; }
+  assert_empty
 }
 
 @test "shard CPU derivation override validation and historical record paths" {

@@ -244,7 +244,7 @@ check_autosquash() {
   h72="fix: $(printf '%67s' '' | tr ' ' 'a')"
   h73="${h72}a"
   bad73="not conventional $(printf '%56s' '' | tr ' ' 'a')"
-  [ "${#h72}" -eq 72 ] && [ "${#h73}" -eq 73 ]
+  [ "${#h72}" -eq 72 ] && [ "${#h73}" -eq 73 ] || false
   printf '%s\n' "$h72" > "$MESSAGE"
   check_all 0
   printf '%s\n' "$h73" > "$MESSAGE"

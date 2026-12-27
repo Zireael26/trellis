@@ -33,7 +33,7 @@ setup_file() {
   owner_dir="$(dirname "$(find "$TRELLIS_HOME/state/attachments" -name '*.json' -type f | head -1)")"
   export MAIN_OWNER="$owner_dir/$(printf '%s' "$PROJECT" | shasum -a 256 | cut -d' ' -f1).json"
   export LINKED_OWNER="$owner_dir/$(printf '%s' "$LINKED" | shasum -a 256 | cut -d' ' -f1).json"
-  [ -f "$MAIN_OWNER" ] && [ -f "$LINKED_OWNER" ]
+  [ -f "$MAIN_OWNER" ] && [ -f "$LINKED_OWNER" ] || false
   cp -p "$LINKED_OWNER" "$BASE/linked-owner.original"
   relative="$(jq -r '[.artifacts[] | select(.kind == "symlink" and .path != ".trellis/runtime")][0].path' "$LINKED_OWNER")"
   export ARTIFACT="$LINKED/$relative" ARTIFACT_TARGET

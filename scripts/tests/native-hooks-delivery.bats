@@ -22,7 +22,7 @@ setup() {
     and (.assets | has("x86_64-apple-darwin") | not)
     and (.assets | has("aarch64-unknown-linux-musl") | not)' "$ASSETS/artifacts.json"
   [ "$status" -eq 0 ] || { jq -c '.assets | keys' "$ASSETS/artifacts.json"; return 1; }
-  [ ! -e "$ASSETS/aarch64-unknown-linux-musl" ] && [ ! -e "$ASSETS/x86_64-apple-darwin" ]
+  [ ! -e "$ASSETS/aarch64-unknown-linux-musl" ] && [ ! -e "$ASSETS/x86_64-apple-darwin" ] || false
   run python3 -I - "$ASSETS" <<'PY'
 import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1]); manifest = json.loads((root / 'artifacts.json').read_text())
@@ -1423,7 +1423,7 @@ b1_install_candidate_release() {
     bash "$ROOT/scripts/configure.sh" --source "$B1_REPO" --active-cli-release 1.5.0 \
     --launcher-template "$B1_PAYLOAD/scripts/trellis-launcher.sh"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ -f "$companion" ] && [ ! -L "$companion" ]
+  [ -f "$companion" ] && [ ! -L "$companion" ] || false
   cmp -s "$source" "$companion"
   [ "$(b1_mode "$companion")" = 500 ]
   [ "$(b1_inode "$source")" != "$(b1_inode "$companion")" ]
@@ -1878,7 +1878,7 @@ PY
   local asset="$ASSETS/aarch64-apple-darwin/trellis-hooks" declared minos
   [ "$(lipo -archs "$asset")" = arm64 ]
   declared="$(jq -r '.assets["aarch64-apple-darwin"] | select(.format == "mach-o") | .minimum_os' "$ASSETS/artifacts.json")"
-  [ -n "$declared" ] && [ "$declared" != null ]
+  [ -n "$declared" ] && [ "$declared" != null ] || false
   minos="$(otool -l "$asset" | awk '/cmd LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; exit }')"
   [ "$minos" = "$declared" ] || { echo "minos=$minos declared=$declared"; return 1; }
   run otool -L "$asset"
@@ -1920,7 +1920,7 @@ PY
   run "$old" contract
   [ "$status" -eq 0 ]
   new="$(find "$BATS_TEST_TMPDIR/trellis/bin/native/1.5.1" -type f -name trellis-hooks)"
-  [ -n "$new" ] && [ "$new" != "$old" ]
+  [ -n "$new" ] && [ "$new" != "$old" ] || false
   [ "$(stat -f '%i' "$new")" != "$old_inode" ]
 }
 # END C1 Darwin arm64 T35

@@ -118,7 +118,7 @@ Commit the campaign directory with the code it describes.
 ## Self-dogfood guardrails (climbing Trellis itself)
 
 **Acceptance gate:** after `1.9.0` is installed, Campaign 1 runs on
-`trellis-instance` against exactly four designated surfaces —
+the Trellis source repository against exactly four designated surfaces —
 `prepush.battery`, `hooks.dispatch`, `fleet.doctor_adopt` and
 `runtime.disk_temp` — and must close with a passing `validate`. It is the
 `1.9.0` ship gate, and the evidence for promoting `validate-pr.sh` from

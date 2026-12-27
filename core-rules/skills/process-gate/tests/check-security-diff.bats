@@ -449,14 +449,14 @@ SH
   stub_run_diff 0
   run_check
   [ "$status" -eq 0 ]
-  [[ "$output" == *"STUB-RUN-DIFF"* ]]
+  [[ "$output" == *"STUB-RUN-DIFF"* ]] || false
 }
 
 @test "passthrough: run-diff rc 2 -> warn (exit 2)" {
   stub_run_diff 2
   run_check
   [ "$status" -eq 2 ]
-  [[ "$output" == *"STUB-RUN-DIFF"* ]]
+  [[ "$output" == *"STUB-RUN-DIFF"* ]] || false
 }
 
 @test "passthrough: run-diff rc 1 -> fail (exit 1) and output echoed" {
@@ -465,7 +465,7 @@ SH
   [ "$status" -eq 1 ]
   # Critical: a fail must still echo run-diff's output (set -e must not have
   # swallowed it on the non-zero capture).
-  [[ "$output" == *"STUB-RUN-DIFF"* ]]
+  [[ "$output" == *"STUB-RUN-DIFF"* ]] || false
 }
 
 # --- fail closed when absent (adapter has no sibling payload in this fixture) ---
@@ -473,8 +473,8 @@ SH
 @test "missing security-gate payload fails and names the path" {
   run_check
   [ "$status" -eq 1 ]
-  [[ "$output" == *"security-gate payload unavailable"*"$BATS_TEST_TMPDIR/security-gate/scripts/run-diff.sh"* ]]
-  [[ "$output" != *"skipped"* ]]
+  [[ "$output" == *"security-gate payload unavailable"*"$BATS_TEST_TMPDIR/security-gate/scripts/run-diff.sh"* ]] || false
+  [[ "$output" != *"skipped"* ]] || false
 }
 
 # --- HIGH-1/HIGH-3 regression: located-but-non-executable run-diff.sh ---
@@ -507,7 +507,7 @@ SH
   [ "$status" -eq 1 ]                                  # the gate's own rc, passed through
   [[ "$output" == *"STUB-RUN-DIFF"* ]] || { echo "$output"; false; }  # the 644 script was actually invoked
   [[ "$output" != *"not installed"* ]] || { echo "$output"; false; }  # NOT downgraded to a warn-skip
-  [[ "$output" != *"skipped"* ]]
+  [[ "$output" != *"skipped"* ]] || false
 }
 
 # --- SECURITY_GATE_SKIP ---
@@ -517,7 +517,7 @@ SH
   run bash -c "cd '$PROJECT_DIR' && PG_MODE=push SECURITY_GATE_SKIP=1 '$SCRIPT' --range=HEAD~1..HEAD"
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
-  [[ "$output" != *"STUB-RUN-DIFF"* ]]
+  [[ "$output" != *"STUB-RUN-DIFF"* ]] || false
 }
 
 @test "merge mode SECURITY_GATE_SKIP=1 -> BLOCKED (exit 1), run-diff not invoked" {
@@ -525,7 +525,7 @@ SH
   run bash -c "cd '$PROJECT_DIR' && PG_MODE=merge SECURITY_GATE_SKIP=1 '$SCRIPT' --range=HEAD~1..HEAD"
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
-  [[ "$output" != *"STUB-RUN-DIFF"* ]]
+  [[ "$output" != *"STUB-RUN-DIFF"* ]] || false
 }
 
 @test "SECURITY_GATE_SKIP=1 with PG_MODE unset is merge mode -> BLOCKED" {
@@ -793,8 +793,8 @@ SH
   stub_run_diff 0 ".agents"
   run_check
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"security-gate payload unavailable"* ]]
-  [[ "$output" != *"STUB-RUN-DIFF"* ]]
+  [[ "$output" == *"security-gate payload unavailable"* ]] || false
+  [[ "$output" != *"STUB-RUN-DIFF"* ]] || false
 }
 
 @test "a project in-tree gate is refused when the payload is absent" {
@@ -804,8 +804,8 @@ SH
   chmod 755 "$d/run-diff.sh"
   run_check
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"security-gate payload unavailable"* ]]
-  [[ "$output" != *"STUB-CORE-RULES"* ]]
+  [[ "$output" == *"security-gate payload unavailable"* ]] || false
+  [[ "$output" != *"STUB-CORE-RULES"* ]] || false
 }
 
 @test "neither .claude nor an in-tree project gate may replace an absent payload" {
@@ -816,8 +816,8 @@ SH
   chmod 755 "$d/run-diff.sh"
   run_check
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"security-gate payload unavailable"* ]]
-  [[ "$output" != *"STUB-RUN-DIFF"* && "$output" != *"STUB-CORE-RULES"* ]]
+  [[ "$output" == *"security-gate payload unavailable"* ]] || false
+  [[ "$output" != *"STUB-RUN-DIFF"* && "$output" != *"STUB-CORE-RULES"* ]] || false
 }
 
 # --- --no-llm keyed on PG_MODE ---
@@ -826,14 +826,14 @@ SH
   stub_run_diff 0
   run bash -c "cd '$PROJECT_DIR' && PG_MODE=push '$SCRIPT' --range=HEAD~1..HEAD"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"--no-llm"* ]]
+  [[ "$output" == *"--no-llm"* ]] || false
 }
 
 @test "PG_MODE=merge (or unset) -> --no-llm NOT passed" {
   stub_run_diff 0
   run bash -c "cd '$PROJECT_DIR' && PG_MODE=merge '$SCRIPT' --range=HEAD~1..HEAD"
   [ "$status" -eq 0 ]
-  [[ "$output" != *"--no-llm"* ]]
+  [[ "$output" != *"--no-llm"* ]] || false
 }
 
 @test "the adapter forwards merge mode and the exact requested range" {
@@ -899,9 +899,9 @@ SH
 
   # The locator mutation loses the scan, but cannot reopen a warn-skip path.
   [ "$status" -eq 1 ]
-  [[ "$output" == *"security-gate payload unavailable"* ]]
-  [[ "$output" != *"skipped"* ]]
-  [[ "$output" != *"STUB-RUN-DIFF"* ]]
+  [[ "$output" == *"security-gate payload unavailable"* ]] || false
+  [[ "$output" != *"skipped"* ]] || false
+  [[ "$output" != *"STUB-RUN-DIFF"* ]] || false
 
   # Glob-free cleanup on a verified-nonempty full path (mirrors teardown; never a
   # glob on a possibly-empty var, which would trip the rm safety prompt).

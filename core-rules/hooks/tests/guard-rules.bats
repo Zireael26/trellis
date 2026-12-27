@@ -104,6 +104,8 @@ x**	quantifier must follow
 (*x)	quantifier must follow
 []x]	may not start with ]
 [x\]]y	backslash inside brackets
+[x\d]y	backslash inside brackets
+[x\\\d]y	backslash inside brackets
 x{,3}	{ must open
 x{3,1}	out of order
 x{256}	above 255
@@ -135,6 +137,7 @@ EOF
 (^|[ |;&(])x{2,}y?[^a-z0-9_./~-]+(z|w)*$
 \.\$\(\)\*\+\?\|\^\\\[\{x
 [-x][x-][x^]
+x[^"\\]
 EOF
 }
 
@@ -255,6 +258,12 @@ PY
       }' "$T/patterns" "$T/lines")"
     [ "$got" = "$want" ] || { echo "node disagrees with Python re"; diff <(echo "$want") <(echo "$got"); return 1; }
   fi
+}
+
+@test "wrapping: a refused command stays refused when something precedes or follows it" {
+  run python3 -I -B "$HOOKS_DIR/tests/guard-wrap-check.py" "$INCLUDE" "$HOOKS_DIR/tests/parity-cases.json"
+  echo "$output"
+  [ "$status" -eq 0 ]
 }
 
 @test "runtime: the JSON escaper prints what jq prints" {

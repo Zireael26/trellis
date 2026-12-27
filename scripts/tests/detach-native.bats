@@ -233,7 +233,7 @@ RENDER_STEPS="attachment_detach_render_stage attachment_detach_render_claim atta
     journal="$(detach_journal_path)"
     first="$PROJECT/$(jq -r '.remove[0].path' "$journal")"
     jq -e '.phase == 0 and .removal == null and .owner_committed == false' "$journal" >/dev/null
-    [ ! -e "$first" ] && [ ! -L "$first" ]
+    [ ! -e "$first" ] && [ ! -L "$first" ] || false
     run --separate-stderr "$BASE_ATTACH" recover --home "$TRELLIS_HOME" "$PROJECT"
     [ "$status" -eq 3 ]
     [ "$stderr" = "trellis recover: refused (artifact-changed): $first" ]

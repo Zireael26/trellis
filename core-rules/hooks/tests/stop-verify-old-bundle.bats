@@ -54,6 +54,7 @@ assert_transport() {
     [[ "$STDERR" == *'restart the session'* ]] || return 1
     [[ "$STDERR" == *'deps-heavy.sh'* ]] || return 1
     [[ "$STDERR$STDOUT" != *'re-run sync'* ]] || return 1
+    [[ "$STDERR$STDOUT" != *'This check is a hook'* ]] || return 1
     if [ "$harness" = codex ]; then
       printf '%s' "$STDOUT" | jq -e '.reason | contains("restart the session")' >/dev/null || return 1
     fi
@@ -98,6 +99,12 @@ assert_transport() {
     assert_transport "$harness" || return 1
     [[ "$STDERR" == *'unable to load sibling lib deps-heavy.sh'* ]] || return 1
     [[ "$STDERR" != *'restart the session'* ]] || return 1
+    # A real turn-end block must not read like the answer to a call by hand.
+    [[ "$STDERR$STDOUT" != *'This check is a hook'* ]] || return 1
+    if [ "$harness" = codex ]; then
+      printf '%s' "$STDOUT" | jq -e '.reason
+        | contains("nothing was checked") and (contains("jq") | not)' >/dev/null || return 1
+    fi
   done
 }
 
@@ -114,6 +121,63 @@ assert_transport() {
     [[ "$STDERR" == *'re-run sync'* ]] || return 1
     [[ "$STDERR" != *'restart the session'* ]] || return 1
   done
+}
+
+# The installed layout: every leaf is a link, and deps.sh refuses a linked
+# deps-heavy.sh, so a call by hand can never run the check.
+@test "a call by hand from the installed links blocks, explains the hook and does not blame jq" {
+  local harness dir tree said
+  for harness in claude codex; do
+    tree="$REPO_ROOT/core-rules/hooks"
+    [ "$harness" != codex ] || tree="$REPO_ROOT/core-rules/codex/hooks"
+    dir="$BATS_TEST_TMPDIR/installed-$harness"
+    mkdir -p "$dir/lib"
+    ln -s "$tree/stop-verify.sh" "$dir/stop-verify.sh"
+    ln -s "$tree/lib/deps.sh" "$tree/lib/deps-heavy.sh" "$REPO_ROOT/core-rules/hooks/lib/stop-verify-core.sh" "$dir/lib/"
+    BUNDLE="$dir"
+    run_bundle '{"hook_event_name":"Stop","stop_hook_active":false}'
+    assert_transport "$harness" || return 1
+    said="$STDERR"
+    [ "$harness" != codex ] || said="$(printf '%s' "$STDOUT" | jq -r .reason)"
+    [[ "$said" == *'runs by itself when your turn ends'* ]] || return 1
+    [[ "$said" == *'it checked nothing'* ]] || return 1
+    [[ "$said" == *'If hooks are not loaded'* ]] || return 1
+    [[ "$STDERR$STDOUT" != *'install jq'* && "$STDERR$STDOUT" != *'jq is not installed'* ]] || return 1
+  done
+}
+
+@test "a missing jq is still named, by both wrappers" {
+  local harness source tool ordinary tools="$BATS_TEST_TMPDIR/no-jq-hand"
+  mkdir -p "$tools"
+  for tool in bash cat dirname; do ln -s "$(command -v "$tool")" "$tools/$tool"; done
+  ! PATH="$tools" command -v jq >/dev/null 2>&1 || return 1
+  for harness in claude codex; do
+    source="$REPO_ROOT/core-rules/hooks"
+    [ "$harness" != codex ] || source="$REPO_ROOT/core-rules/codex/hooks"
+    make_bundle "$harness"
+    ordinary="$BATS_TEST_TMPDIR/no-jq-$harness"
+    cp -R "$BUNDLE" "$ordinary"
+    cp "$source/lib/deps-heavy.sh" "$ordinary/lib/"
+    BUNDLE="$ordinary"
+    PATH="$tools" run_bundle '{"stop_hook_active":false}'
+    assert_transport "$harness" || return 1
+    [[ "$STDERR" == *'jq required but not found'* ]] || return 1
+    [ "$harness" != codex ] || printf '%s' "$STDOUT" | jq -e '.reason | contains("jq is not installed")' >/dev/null || return 1
+  done
+}
+
+@test "a missing library is not blamed on jq, even where jq is absent too" {
+  local tool tools="$BATS_TEST_TMPDIR/no-jq-no-core"
+  mkdir -p "$tools"
+  for tool in bash cat dirname; do ln -s "$(command -v "$tool")" "$tools/$tool"; done
+  BUNDLE="$BATS_TEST_TMPDIR/no-core"
+  mkdir -p "$BUNDLE"
+  cp "$REPO_ROOT/core-rules/codex/hooks/stop-verify.sh" "$BUNDLE/"
+  PATH="$tools" run_bundle '{"stop_hook_active":false}'
+  assert_transport codex || return 1
+  [[ "$STDERR" == *'missing sibling lib at '* ]] || return 1
+  printf '%s' "$STDOUT" | jq -e '.reason
+    | contains("the check could not start") and (contains("jq") | not)' >/dev/null || return 1
 }
 
 @test "a dangling heavy sibling is corruption rather than an old bundle file list" {

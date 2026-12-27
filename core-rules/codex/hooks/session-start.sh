@@ -19,6 +19,8 @@ export GIT_OPTIONAL_LOCKS=0
 #     a blank line. A hook that fails or prints a malformed envelope is named
 #     in a one-line notice in its place; the others keep their context. Hook
 #     stderr passes through. Never blocks; exit 0 unless jq is missing.
+#   - A hook's systemMessage (session-context: git hooks not running) is passed
+#     on beside the context: the client shows it to the user, not the model.
 #
 # Attached projects reach it through the stable launcher's `hook session-start`
 # route under `env -i` with the attach-time HOME and TRELLIS_HOME, so it runs
@@ -61,6 +63,7 @@ esac
 # one SessionStart envelope contributes a one-line notice instead of its
 # context, and never costs another hook its context.
 __ss_contexts=()
+__ss_notice=""
 for __ss_hook in $__ss_hooks; do
   __ss_out="$(printf '%s' "$INPUT" | "$__ss_dir/$__ss_hook")"
   __ss_rc=$?
@@ -68,9 +71,18 @@ for __ss_hook in $__ss_hooks; do
     __ss_contexts+=("$(jq -n --arg hook "$__ss_hook" --arg rc "$__ss_rc" \
       '"Trellis SessionStart: \($hook) exited \($rc); its context is missing."')")
   elif [ -n "$__ss_out" ]; then
-    __ss_ctx="$(printf '%s' "$__ss_out" | jq -ce '.hookSpecificOutput.additionalContext | strings' 2>/dev/null)" ||
+    if __ss_ctx="$(printf '%s' "$__ss_out" | jq -ce '.hookSpecificOutput.additionalContext | strings' 2>/dev/null)"; then
+      # Inside a JSON string these quotes are escaped, so this is the key.
+      case "$__ss_out" in
+        *'"systemMessage"'*)
+          __ss_note="$(printf '%s' "$__ss_out" | jq -r '.systemMessage | strings' 2>/dev/null)"
+          __ss_notice="${__ss_notice}${__ss_notice:+${__ss_note:+$'\n'}}${__ss_note}"
+          ;;
+      esac
+    else
       __ss_ctx="$(jq -n --arg hook "$__ss_hook" \
         '"Trellis SessionStart: \($hook) returned malformed output; its context is missing."')"
+    fi
     __ss_contexts+=("$__ss_ctx")
   fi
 done
@@ -103,6 +115,7 @@ if [ -n "$__ss_signals_lib" ] && command -v trellis_resource_signals_line >/dev/
 fi
 
 [ "${#__ss_contexts[@]}" -gt 0 ] || exit 0
-printf '%s\n' "${__ss_contexts[@]}" | jq -cs '
-  {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: join("\n\n")}}'
+printf '%s\n' "${__ss_contexts[@]}" | jq -cs --arg notice "$__ss_notice" '
+  {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: join("\n\n")}}
+  + (if $notice == "" then {} else {systemMessage: $notice} end)'
 exit 0

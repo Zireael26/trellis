@@ -56,7 +56,7 @@ A change (including deletion) to any ADR-trigger path without:
 
 ## gotchas.md
 
-Required at project root. Authors and reviewers maintain `gotchas.md` for surprising discoveries, hidden invariants, and postmortems; `check-docs.sh` does not grep commit messages for gotcha keywords.
+Optional: no gate checks that it exists or was updated. Authors and reviewers maintain `gotchas.md` for surprising discoveries, hidden invariants, and postmortems, plus the records that `bypass.md`, `secrets.md` and `stack-profiles.md` ask for.
 
 ## EPM / engineering-process.md changes
 
@@ -81,7 +81,7 @@ Testing evidence must come from executing or diffing the artifact, never agent s
 
 This gate's PR-description check (in `pr-hygiene.md`) covers presence; the contributor is responsible for content fidelity.
 
-If an untracked `implementation-notes.md` sits at the repo root, the run deviated from its plan (for multi-change work, the task list in `specs/<NNN>-<slug>/spec.md`). Read it — each line names a fork and the branch taken — and fold the substantive entries into the PR description before the file is deleted. It is temporary and untracked by design; `check-docs.sh` does not look for it and its absence means nothing went off-plan.
+If an untracked or ignored `implementation-notes.md` sits at the repo root, it holds the run's status and its departures from the plan (for multi-change work, the task list in `specs/<NNN>-<slug>/spec.md`). Read it and fold the departures into the PR description, then remove that run's part; delete the file only when no other run's part is left. It is temporary and untracked by design; `check-docs.sh` does not look for it.
 
 ## Project README
 
@@ -94,7 +94,7 @@ Don't gate on `README.md` content quality (out of scope), but **fail** if any of
 
 Default project file templates live in `$TRELLIS_ROOT/core-rules/templates/`:
 
-- `gotchas.md` — seed format for new projects.
+- `gotchas.md` — starting format.
 - `context-log.md` — hook-managed; gitignored.
 
-Onboarding (see `engineering-process.md` §10) seeds these via `onboard-project.sh`.
+Nothing copies these automatically; `onboard-project.sh` writes only `.trellis.json`.

@@ -939,7 +939,7 @@ b1_setup_migration() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   local selected render manifest source_hash memo
   for selected in "$B1_ROOT/.claude/settings.local.json" "$B1_ROOT/.codex/hooks.json"; do
-    jq -e '.project.keep == true and (.hooks.PreToolUse[0].hooks | length) == 1 and (.hooks.PreToolUse[0].hooks[0].command | contains("/bin/native/")) and [.hooks.PreToolUse[1].hooks[].command] == ["project-owned-hook"] and (.hooks | has("UserPromptExpansion") | not)' "$selected" >/dev/null
+    jq -e '.project.keep == true and (.hooks.PreToolUse[0].hooks | length) == 1 and (.hooks.PreToolUse[0].hooks[0] | [.command, .args[]?] | any(contains("/bin/native/"))) and [.hooks.PreToolUse[1].hooks[].command] == ["project-owned-hook"] and (.hooks | has("UserPromptExpansion") | not)' "$selected" >/dev/null
   done
   jq -e '.release == "1.5.0" and all(.renders[]; (.owned_keys | length) > 0 and .after_sha256 != null)' "$B1_OWNER" >/dev/null
   while IFS= read -r render; do
@@ -1069,7 +1069,7 @@ PY
   run env TRELLIS_HOME="$TRELLIS_HOME_FIX" "$HOME/.local/bin/trellis" release adopt 1.5.0 --fleet personal --project b1-owned-arrays
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   for settings in "$B1_ROOT/.claude/settings.local.json" "$B1_ROOT/.codex/hooks.json"; do
-    jq -e '(.hooks.PreToolUse[0].hooks[0].command | contains("/bin/native/")) and [.hooks.PreToolUse[1].hooks[].command] == ["project-rollout-hook"]' "$settings" >/dev/null
+    jq -e '(.hooks.PreToolUse[0].hooks[0] | [.command, .args[]?] | any(contains("/bin/native/"))) and [.hooks.PreToolUse[1].hooks[].command] == ["project-rollout-hook"]' "$settings" >/dev/null
   done
   strict_attachment_check "$B1_ROOT"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -1456,3 +1456,46 @@ PY
 
 # BEGIN LANE serial-tail
 # END LANE serial-tail
+
+@test "adopt retires a deleted worktree's record, and keeps one whose folder is still there" {
+  local version_a=1.9.30 version_b=1.9.31 repo project gone kept owner archived pending
+  repo="$(build_pi_release_repo "$version_a" current)"; install_release "$version_a" "$repo"
+  repo="$(build_pi_release_repo "$version_b" current)"; install_release "$version_b" "$repo"
+  project="$SANDBOX/orphan-main" gone="$SANDBOX/orphan-gone" kept="$SANDBOX/orphan-kept"
+  make_portable_project "$project" orphan-adopt
+  attach_pi_project "$project" "$version_a"
+  payload_fixture_git -C "$project" worktree add --detach "$gone"
+  attach_pi_project "$gone" "$version_a"
+  payload_fixture_git -C "$project" worktree add --detach "$kept"
+  attach_pi_project "$kept" "$version_a"
+  wait_for_attachment_statuses 3
+
+  # Unlisted by Git but still on disk: not proven, so adoption still refuses.
+  mv "$kept" "$kept.parked"; git -C "$project" worktree prune; mv "$kept.parked" "$kept"
+  owner="$(owner_for_root "$kept")"
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$RELEASE" adopt "$version_b" --project orphan-adopt
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [ -f "$owner" ]
+  [ "$(registry_release_for_root "$project")" = "$version_a" ]
+
+  # Both folders gone: one command retires both records and adopts.
+  rm -rf "$kept"
+  git -C "$project" worktree remove --force "$gone"
+  owner="$(owner_for_root "$gone")"
+  # An unfinished adoption, even one left as a dangling link, needs the records.
+  pending="$TRELLIS_HOME_FIX/state/release-adoptions/$(basename "$(dirname "$owner")")"
+  mkdir -p -m 700 "$(dirname "$pending")"; ln -s "$SANDBOX/no-journal" "$pending"
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$RELEASE" adopt "$version_b" --project orphan-adopt
+  [ "$status" -ne 0 ] && [ -f "$owner" ] || { echo "$status $output"; false; }
+  rm -f "$pending"
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$RELEASE" adopt "$version_b" --project orphan-adopt
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | grep -c '^archived orphan owner record: ')" -eq 2 ] || { echo "$output"; false; }
+  [ ! -e "$owner" ]
+  archived="$(find "$TRELLIS_HOME_FIX/backups" -name "$(basename "$owner")")"
+  [ -f "$archived" ]
+  [ "$(registry_release_for_root "$project")" = "$version_b" ]
+  strict_attachment_check "$project"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  group_plan_assert_no_journal
+}

@@ -1168,7 +1168,7 @@ BASH
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *'donor fast-path miss:'* ]] || { echo 'the complete attach did not demonstrate a fast-path miss'; echo "$output"; return 1; }
   [[ "$output" != *'donor fast path'* ]] || { echo 'hardlinked donor used the fast path'; return 1; }
-  [ -L "$TARGET/.trellis/runtime" ] && [ -f "$TARGET/.claude/settings.local.json" ]
+  [ -L "$TARGET/.trellis/runtime" ] && [ -f "$TARGET/.claude/settings.local.json" ] || false
   [ "$donor_file" -ef "$SANDBOX/donor-hardlink" ] || { echo 'donor hardlink was changed'; return 1; }
 }
 
@@ -2069,7 +2069,7 @@ PY
     [[ "$output" == *'full-path'* ]] || false
     [[ "$output" == *"trellis attach: donor not reused ($label"* ]] || false
     [[ "$output" != *'attached (donor fast path)'* ]] || false
-    [ ! -e "$TARGET/.trellis/runtime" ] && [ ! -L "$TARGET/.trellis/runtime" ]
+    [ ! -e "$TARGET/.trellis/runtime" ] && [ ! -L "$TARGET/.trellis/runtime" ] || false
     [ ! -e "$TARGET/.claude" ]
     [ "$(find "$TRELLIS_HOME/state/attachment-journals" -name '*.json' | wc -l | tr -d ' ')" -eq 0 ]
     if [ "$case" = missing-companion ]; then
@@ -2204,7 +2204,7 @@ t2a_attach() {
     [[ "$output" == *'donor proof not shared'* ]] || false
     [ "$(grep -Fxc "$DONOR all" "$T2A_TRACE")" -eq 1 ]
     [ "$(grep -Fxc "$DONOR proven-leaves" "$T2A_TRACE")" -eq 0 ]
-    [ ! -e "$TARGET/.trellis/runtime" ] && [ ! -L "$TARGET/.trellis/runtime" ]
+    [ ! -e "$TARGET/.trellis/runtime" ] && [ ! -L "$TARGET/.trellis/runtime" ] || false
   done
 }
 

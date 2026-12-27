@@ -248,7 +248,7 @@ report_dj() {
     [[ "$output" == *"[delete] $root/pi-bash-0000000000000003.log "*"over 1 GiB"* ]] || { echo "$output"; false; }
     [[ "$output" == *"[skip] $root/pi-bash-0000000000000002.log "* ]] || { echo "$output"; false; }
     [[ "$output" == *"[skip] $root/pi-share-0001 "* ]] || { echo "$output"; false; }
-    [ -f "$root/pi-bash-0000000000000001.log" ] && [ -f "$root/pi-bash-0000000000000003.log" ]
+    [ -f "$root/pi-bash-0000000000000001.log" ] && [ -f "$root/pi-bash-0000000000000003.log" ] || false
   done
 }
 

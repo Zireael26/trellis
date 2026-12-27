@@ -1493,6 +1493,119 @@ reconcile_inventory_check() {
   [ ! -e "$PROJECT/.trellis/runtime" ]
 }
 
+registered_attachments() {
+  jq '[.. | objects | select(has("attachment_id"))] | length' "$TRELLIS_HOME/registry.json"
+}
+
+@test "recover after a kill keeps its journal while another writer holds the destination" {
+  local journal path stage
+  printf 'project-owned\n' > "$PROJECT/.git/info/exclude"
+  ATTACHMENT_FAULT_PHASE=prepared run_attach
+  [ "$status" -eq 5 ]
+  journal="$(find "$TRELLIS_HOME/state/attachment-journals" -name '*.json' -print)"
+  # The kill came after the first artifact was staged and before it was
+  # published; then another writer created that artifact's destination.
+  . "$ATTACH"
+  path="$(jq -r '.artifacts[0] | select(.kind == "parent") | .path' "$journal")"
+  [ -n "$path" ] && [ "$path" = "${path##*/}" ] || false
+  stage="$PROJECT/.$path.attachment-stage-$(jq -r '.attachment_id' "$journal").abc123"
+  mkdir -m 700 "$stage"
+  jq -cS --arg stage "$stage" --arg staged "$(fixture_dev_ino "$stage")" --arg parent "$(fixture_dev_ino "$PROJECT")" \
+    '.pending = {artifact: .artifacts[0], staging_path: $stage, staging_identity: $staged,
+      destination_identity: null, parent_identity: $parent}' "$journal" > "$journal.next"
+  chmod 600 "$journal.next"
+  mv "$journal.next" "$journal"
+  mkdir "$PROJECT/$path"
+
+  run "$ATTACH" recover --home "$TRELLIS_HOME" "$PROJECT"
+  [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+  [ -d "$PROJECT/$path" ]
+  # The exclude block and the registry row are still there, so the journal that
+  # says how to undo them must be too.
+  grep -qF '# --- Trellis local attachment exclude block ---' "$PROJECT/.git/info/exclude"
+  [ "$(registered_attachments)" -eq 1 ]
+  [ -f "$journal" ]
+
+  rmdir "$PROJECT/$path"
+  run "$ATTACH" recover --home "$TRELLIS_HOME" "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(cat "$PROJECT/.git/info/exclude")" = 'project-owned' ]
+  [ "$(registered_attachments)" -eq 0 ]
+  [ ! -e "$journal" ]
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+# Attach while another writer acts on DESTINATION as the publisher reaches LABEL
+# for it: "pending" comes before that artifact's stage exists, "staging_identity"
+# after. The writer creates a folder with a file in it.
+run_raced_attach() {
+  run env RACE_LABEL="$1" RACE_DESTINATION="$PROJECT/$2" bash -c '
+    . "$1"
+    set +u
+    program=$(_attachment_commit_program) || exit 99
+    racing=${program/"    return None  # crash-test seam"/"    if label == \"pending\":
+        checkpoint.stage = sys._getframe(1).f_locals[\"record\"][\"staging_path\"]
+    if label == os.environ[\"RACE_LABEL\"]:
+        parent, name = os.path.split(checkpoint.stage)
+        destination = parent + \"/\" + name[1:name.index(\".attachment-stage-\")]
+        if destination == os.environ[\"RACE_DESTINATION\"]:
+            os.mkdir(destination)
+            with open(destination + \"/note\", \"w\") as handle:
+                handle.write(\"theirs\")
+    return None"}
+    [ "$racing" != "$program" ] || exit 99
+    _attachment_commit_program() { printf "%s\n" "$racing"; }
+    attach_cmd_attach --home "$2" --fleet personal --release 1.2.3 "$3"
+  ' _ "$ATTACH" "$TRELLIS_HOME" "$PROJECT"
+}
+
+# A refused attach keeps the other writer's folder and the folders above it, and
+# nothing else; with that folder gone, attach and detach work.
+raced_attach_undoes_itself() {
+  local label=$1 destination=$2 entry expected=""
+  printf 'project-owned\n' > "$PROJECT/.git/info/exclude"
+  run_raced_attach "$label" "$destination"
+  [ "$status" -eq 3 ] || { echo "$label $destination: attach exited $status: $output"; return 1; }
+  [ "$(cat "$PROJECT/$destination/note")" = theirs ] || { echo "$label $destination: the other folder changed"; return 1; }
+  entry=$(find "$TRELLIS_HOME/state" -type f \( -path '*/attachment-journals/*' -o -path '*/attachment-progress/*' \) -print)
+  [ -z "$entry" ] || { echo "$label $destination: left $entry"; return 1; }
+  [ "$(cat "$PROJECT/.git/info/exclude")" = project-owned ] || { echo "$label $destination: exclude block left"; return 1; }
+  [ "$(registered_attachments)" -eq 0 ] || { echo "$label $destination: registry row left"; return 1; }
+  entry=$destination
+  while [ "$entry" != . ]; do
+    expected="$expected./$entry"$'\n'
+    entry=$(dirname "$entry")
+  done
+  expected=$(printf '%s./%s/note\n./.trellis.json\n' "$expected" "$destination" | LC_ALL=C sort)
+  entry=$(cd "$PROJECT" && find . -path ./.git -prune -o ! -path . -print | LC_ALL=C sort)
+  [ "$entry" = "$expected" ] || { echo "$label $destination: project now holds $entry"; return 1; }
+
+  rm "$PROJECT/$destination/note"
+  rmdir "$PROJECT/$destination"
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$label $destination: second attach exited $status: $output"; return 1; }
+  run "$ATTACH" detach --home "$TRELLIS_HOME" "$PROJECT"
+  [ "$status" -eq 0 ] || { echo "$label $destination: detach exited $status: $output"; return 1; }
+}
+
+@test "attach that loses a top-level path after staging it leaves nothing behind and can run again" {
+  # The third artifact, so there is an applied prefix to undo as well.
+  raced_attach_undoes_itself staging_identity .trellis
+}
+
+@test "attach that finds a top-level path taken before staging it leaves nothing behind and can run again" {
+  raced_attach_undoes_itself pending .trellis
+}
+
+@test "attach that finds a path taken in a folder it just made keeps only that folder and can run again" {
+  raced_attach_undoes_itself pending .trellis/runtime
+}
+
+@test "attach that loses a staged path in a folder it just made keeps only that folder and can run again" {
+  raced_attach_undoes_itself staging_identity .claude/rules
+}
+
 @test "relink repairs a missing owned anchor but refuses wrong immutable release" {
   run_attach
   [ "$status" -eq 0 ]
@@ -2097,7 +2210,7 @@ SH
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     observed="$(printf '%s\n' "$output" | sed -n 's/^scratch-observed://p')"
     [[ "$observed" == "$TRELLIS_HOME/state/scratch/.cmd."* ]] || { echo "$output"; false; }
-    [ ! -e "$observed" ] && [ ! -L "$observed" ]
+    [ ! -e "$observed" ] && [ ! -L "$observed" ] || false
     [ -z "$(command_scratch)" ] || { command_scratch; false; }
     [ -z "$(release_verify_scratch)" ] || { release_verify_scratch; false; }
     [ -z "$(ambient_verify_scratch)" ] || { ambient_verify_scratch; false; }
@@ -2575,7 +2688,7 @@ deferral_owner() {
   run_deferral_attach --harness codex
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 
-  [ -f "$PROJECT/AGENTS.md" ] && [ ! -L "$PROJECT/AGENTS.md" ]
+  [ -f "$PROJECT/AGENTS.md" ] && [ ! -L "$PROJECT/AGENTS.md" ] || false
   owner="$(deferral_owner)"
   jq -e '
     ([.pre_existing[] | select(.path == "AGENTS.md")]
@@ -2590,7 +2703,7 @@ deferral_owner() {
 
   run "$ATTACH" detach --home "$TRELLIS_HOME" "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -f "$PROJECT/AGENTS.md" ] && [ ! -L "$PROJECT/AGENTS.md" ]
+  [ -f "$PROJECT/AGENTS.md" ] && [ ! -L "$PROJECT/AGENTS.md" ] || false
   after="$(shasum -a 256 "$PROJECT/AGENTS.md" | awk '{print $1}')"
   [ "$after" = "$before" ] || { echo "AGENTS.md changed: $before -> $after"; false; }
   [ -z "$(git -C "$PROJECT" status --porcelain)" ]
@@ -2813,6 +2926,38 @@ assert_refresh_changed_nothing() {
   printf '%s\n' 'refs/heads/x deadbeef refs/heads/x abcdef' > "$SANDBOX/refs"
   run_managed_pre_push "$REFRESH_MANAGED" "$SANDBOX/refs" 0 0
   [ "$status" -eq 0 ] || { printf 'status=%s\n%s\n' "$status" "$output"; false; }
+}
+
+@test "refresh-toolchain accepts a record that release adopt wrote with other spacing" {
+  local form
+  refresh_fixture
+  for form in 'json.dumps(d, sort_keys=True)' 'json.dumps(d, indent=2, ensure_ascii=False)'; do
+    python3 -I -c "import json, sys; d = json.load(open(sys.argv[1])); print($form)" "$SANDBOX/owner.before" > "$REFRESH_OWNER"
+    run_refresh "$NEW_BIN:/usr/bin:/bin"
+    [ "$status" -eq 0 ] || { printf '%s\n%s\n' "$form" "$output"; false; }
+    jq -e --arg new "$NEW_BIN" '.toolchain_path[0] == $new' "$REFRESH_OWNER" >/dev/null
+    jq -cS --slurpfile before "$SANDBOX/owner.before" '.toolchain_path = $before[0].toolchain_path' \
+      "$REFRESH_OWNER" | cmp - "$SANDBOX/owner.before"
+  done
+}
+
+@test "refresh-toolchain refuses a change outside toolchain_path and restores a spaced record" {
+  local change
+  refresh_fixture
+  python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' \
+    "$SANDBOX/owner.before" > "$SANDBOX/owner.spaced"
+  cp "$SANDBOX/owner.spaced" "$SANDBOX/owner.before"
+  for change in '.release = "9.9.9"' '.extra = 1' 'del(.fleet)'; do
+    cat "$SANDBOX/owner.spaced" > "$REFRESH_OWNER"
+    run env "TRELLIS_ATTACH_CALLER_PATH=$NEW_BIN:/usr/bin:/bin" CHANGE="$change" bash -c '
+      . "$1" || exit 90
+      _attachment_write_json() { printf "%s\n" "$2" | jq -cS "$CHANGE" > "$1"; }
+      attach_refresh_toolchain "$2" "$3"
+    ' refresh "$ATTACH" "$TRELLIS_HOME" "$PROJECT"
+    [ "$status" -eq 4 ] || { printf '%s: %s\n%s\n' "$change" "$status" "$output"; false; }
+    [[ "$output" == *'changed outside toolchain_path'* ]] || { echo "$output"; false; }
+    assert_refresh_changed_nothing
+  done
 }
 
 @test "refresh-toolchain refuses a local core.hooksPath other than the managed path and changes nothing" {

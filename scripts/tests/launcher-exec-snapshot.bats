@@ -857,7 +857,7 @@ for sig in [signal.SIGHUP,signal.SIGINT,signal.SIGTERM]:
   run_launcher doctor
   [ "$status" -eq 3 ] || { echo "$output"; false; }
   [[ "$output" == *"failed verification and is rebuilt"* ]] || { echo "$output"; false; }
-  [ ! -L "$SNAPSHOT" ] && [ -d "$SNAPSHOT" ]
+  [ ! -L "$SNAPSHOT" ] && [ -d "$SNAPSHOT" ] || false
   assert_one_snapshot_no_work
 }
 
@@ -895,7 +895,7 @@ for sig in [signal.SIGHUP,signal.SIGINT,signal.SIGTERM]:
     supervisor="$(TRELLIS_HOME="$TRELLIS_HOME" perl "$REPO_ROOT/scripts/lib/heavy-supervisor.pl" "$mode" 2>&1)"
     [ "$output" = "$supervisor" ] || { printf 'launcher:\n%s\nsupervisor:\n%s\n' "$output" "$supervisor"; false; }
   done
-  [ ! -e "$TRELLIS_HOME/state" ] && [ ! -e "$EXEC_STORE" ]
+  [ ! -e "$TRELLIS_HOME/state" ] && [ ! -e "$EXEC_STORE" ] || false
 
   # Any other shape is an ordinary route and meets the broken release.
   run_launcher heavy --status --light

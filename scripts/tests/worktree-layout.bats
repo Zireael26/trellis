@@ -50,7 +50,7 @@ rows() {
 @test "root-init creates the root with its marker and a Time Machine exclusion, idempotently" {
   run bash "$SCRIPT" root-init
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ -d "$ROOT" ] && [ -e "$ROOT/.metadata_never_index" ]
+  [ -d "$ROOT" ] && [ -e "$ROOT/.metadata_never_index" ] || false
   local mode
   mode="$(stat -f %Lp "$ROOT" 2>/dev/null)" || mode="$(stat -c %a "$ROOT")"
   [ "$mode" = 755 ]

@@ -458,10 +458,14 @@ t61_fixture() {
 @test "P43 + AGY: redacts secrets and extracts AGY USER_INPUT / PLANNER_RESPONSE records" {
   local hook tx="$PROJECT_DIR/agy-t.jsonl" sk_pfx="sk-ant-api03-" ghp_pfx="ghp_"
   local sk="${sk_pfx}abcdefghijklmnopqrstuvwxyz012345"
-  local ghp="${ghp_pfx}ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+  local ghp="${ghp_pfx}ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" goog azure sig
+  # Built here so the secrets scan does not flag this file.
+  goog="X-Goog-Signature=$(printf '0a%.0s' {1..256})"
+  azure="$(printf 'aB3%%2F%.0s' {1..10})xY9%3D"
+  sig="$(printf 'aB3~-%.0s' {1..20})__"
   cat > "$tx" <<EOF
 {"type":"USER_INPUT","content":"Deploy using $sk please"}
-{"type":"PLANNER_RESPONSE","content":"Confirmed token $ghp and updated config."}
+{"type":"PLANNER_RESPONSE","content":"Confirmed token $ghp and updated config. See $goog, https://blob.example/a?sv=1&sig=$azure and https://cdn.example/a?Expires=1700000000&Signature=$sig&Key-Pair-Id=KEXAMPLE for X-Amz-Signature= docs; nested https://app.example/open?u=https%3A%2F%2Fl.example%2Fo%3FSignature%3D$sig%26file%3Dreport.pdf%26page%3D7 and https%3A%2F%2Fb.example%2Fo%3Fsig%3D${azure//%/%25}%26sp%3Dr%26se%3D2026"}
 EOF
   for hook in "$HOOK" "$CODEX_HOOK"; do
     rm -f "$CTX_LOG"
@@ -471,9 +475,51 @@ EOF
     [ "$status" -eq 0 ] || { echo "$hook: $status $output"; false; }
     grep -q 'Deploy using \[REDACTED\] please' "$CTX_LOG" || { cat "$CTX_LOG"; false; }
     grep -q 'Confirmed token \[REDACTED\] and updated config.' "$CTX_LOG" || { cat "$CTX_LOG"; false; }
+    # The signature goes; the rest of the link, also of a link encoded inside
+    # another, and a bare parameter name stay.
+    grep -qF 'See [REDACTED], https://blob.example/a?sv=1[REDACTED] and https://cdn.example/a?Expires=1700000000[REDACTED]&Key-Pair-Id=KEXAMPLE for X-Amz-Signature= docs; nested https://app.example/open?u=https%3A%2F%2Fl.example%2Fo[REDACTED]%26file%3Dreport.pdf%26page%3D7 and https%3A%2F%2Fb.example%2Fo[REDACTED]%26sp%3Dr%26se%3D2026' "$CTX_LOG" || { cat "$CTX_LOG"; false; }
     [ "$(grep -cF "$sk" "$CTX_LOG")" -eq 0 ]
     [ "$(grep -cF "$ghp" "$CTX_LOG")" -eq 0 ]
   done
+}
+
+# The begin marker alone was hidden and the key body stayed. The fake key is
+# assembled here so no scanner reads this file as holding one.
+@test "a private key never reaches the log, whole or cut, and the log is private (both twins)" {
+  local hook kind msg bad d=----- k='PRIVATE KEY' body tx="$PROJECT_DIR/key-t.jsonl"
+  body="$(printf 'FAKEKEYBODY%.0s' 1 2 3 4 5 6)"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    for kind in whole pgp no-end no-begin; do
+      case "$kind" in
+        whole) msg="ask $d""BEGIN RSA $k$d"$'\n'"$body"$'\n'"$d""END RSA $k$d done" ;;
+        pgp) msg="ask $d""BEGIN PGP $k BLOCK$d"$'\n'"$body"$'\n'"$d""END PGP $k BLOCK$d done" ;;
+        no-end) msg="ask $d""BEGIN $k$d"$'\n'"$body" ;;
+        no-begin) msg="$body"$'\n'"$d""END $k$d done" ;;
+      esac
+      rm -rf "$PROJECT_DIR/.claude"; mkdir "$PROJECT_DIR/.claude"
+      jq -nc --arg m "$msg" '[{status:"pending",content:$m}]' > "$PROJECT_DIR/.claude/todos.json"
+      jq -nc --arg m "$msg" '{type:"user",message:{content:$m}},{type:"assistant",message:{content:[{type:"text",text:$m}]}}' > "$tx"
+      # Once through the combined filter, once through each fallback filter.
+      for bad in '' '{"type":"assistant","message":{"content":[5]}}' '{"type":"user","message":5}'; do
+        printf '%s\n' "$bad" >> "$tx"
+        run env TRELLIS_HOME="$BATS_TEST_TMPDIR/th-$RANDOM" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" <<<"{\"transcript_path\":\"$tx\"}"
+        [ "$status" -eq 0 ] || { echo "$hook $kind: $output"; return 1; }
+        [ "$(grep -cF FAKEKEYBODY "$CTX_LOG")" -eq 0 ] || { echo "$hook $kind"; cat "$CTX_LOG"; return 1; }
+        grep -qF '[REDACTED PRIVATE KEY]' "$CTX_LOG" || { echo "$hook $kind"; cat "$CTX_LOG"; return 1; }
+        [ "$(find "$CTX_LOG" -perm 600)" = "$CTX_LOG" ] || { ls -l "$CTX_LOG"; return 1; }
+      done
+    done
+  done
+}
+
+@test "the redaction list is one block, equal in both deps.sh files and written nowhere else" {
+  local claude codex
+  claude="$(sed -n "/^_SCL_REDACT='/,/;'\$/p" "$HOOKS_DIR/lib/deps.sh")"
+  codex="$(sed -n "/^_SCL_REDACT='/,/;'\$/p" "$CODEX_HOOKS_DIR/lib/deps.sh")"
+  [ "$(printf '%s\n' "$claude" | grep -c 'gsub(')" -eq 12 ]
+  [ "$claude" = "$codex" ]
+  run grep -rl 'def redact:' "$HOOKS_DIR" "$CODEX_HOOKS_DIR" --include='*.sh'
+  [ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh" | sort)" ] || { echo "$output"; false; }
 }
 
 @test "G8: Codex rollout JSONL extracts asks and decisions, deduplicates equivalent events, redacts secrets, excludes tool output" {

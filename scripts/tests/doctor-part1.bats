@@ -1614,7 +1614,7 @@ PY
 
   journal="$PORTABLE_HOME/state/user-attachment-journals/attach.json"
   owner="$PORTABLE_HOME/attachments/user.json"
-  [ -f "$journal" ] && [ -f "$owner" ]
+  [ -f "$journal" ] && [ -f "$owner" ] || false
   journal_before="$(shasum -a 256 "$journal" | awk '{print $1}')"
   owner_before="$(shasum -a 256 "$owner" | awk '{print $1}')"
 
@@ -1623,7 +1623,7 @@ PY
   [ "$status" -ne 0 ] || { echo "$output"; false; }
   [[ "$output" == *"user attachment transaction journal is pending; no recovery or cleanup was attempted"* ]] ||
     { echo "$output"; false; }
-  [ -f "$journal" ] && [ -f "$owner" ]
+  [ -f "$journal" ] && [ -f "$owner" ] || false
   [ "$(shasum -a 256 "$journal" | awk '{print $1}')" = "$journal_before" ]
   [ "$(shasum -a 256 "$owner" | awk '{print $1}')" = "$owner_before" ]
   [ -L "$PORTABLE_ACCOUNT_HOME/.claude/skills/herdr-foreman" ]
@@ -1648,7 +1648,7 @@ PY
   [ "$status" -ne 0 ] || { echo "$output"; false; }
   [[ "$output" == *"user surface: committed owner does not match the immutable user-surface manifest"* ]] ||
     { echo "$output"; false; }
-  [ -d "$unrelated" ] && [ ! -L "$unrelated" ]
+  [ -d "$unrelated" ] && [ ! -L "$unrelated" ] || false
   [ "$(shasum -a 256 "$PORTABLE_USER_OWNER" | awk '{print $1}')" = "$owner_before" ]
 }
 

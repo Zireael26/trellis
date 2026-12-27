@@ -188,7 +188,7 @@ teardown() {
   [ "$step" -gt 20 ] || { echo "only $step steps: the seam did not engage"; return 1; }
   # The uninterrupted publisher run that ended the loop published every
   # artifact, the symlink by exclusive rename, with no stage left behind.
-  [ -L "$PROJECT/tools/link.md" ] && [ "$(readlink "$PROJECT/tools/link.md")" = attached.txt ]
+  [ -L "$PROJECT/tools/link.md" ] && [ "$(readlink "$PROJECT/tools/link.md")" = attached.txt ] || false
   [ -z "$(find "$PROJECT" -name '.*attachment-stage-*')" ]
 }
 
@@ -469,7 +469,7 @@ import time"}
   # stage behind.
   run attachment_recover "$TRELLIS_HOME" "$JOURNAL"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ ! -e "$JOURNAL" ] && [ ! -e "$LOG" ]
+  [ ! -e "$JOURNAL" ] && [ ! -e "$LOG" ] || false
   [ "$(snapshot "$PROJECT")" = "$before" ] || { diff <(printf '%s\n' "$before") <(snapshot "$PROJECT"); return 1; }
   [ -z "$(find "$PROJECT" -name '.*attachment-stage-*' -o -name '.trellis-attachment-remove-*')" ]
   [ ! -e "$link" ] && [ ! -L "$link" ]
@@ -500,12 +500,93 @@ import time"}
   [ "$status" -eq 3 ] || { echo "commit exited $status: $output"; return 1; }
   [ -s "$A3_RACE_INODE" ]
   # The writer's directory is still there, and is still the writer's.
-  [ -d "$PROJECT/empty" ] && [ ! -L "$PROJECT/empty" ]
+  [ -d "$PROJECT/empty" ] && [ ! -L "$PROJECT/empty" ] || false
   # GNU stat -f can emit filesystem data even when it fails; discard it.
   inode="$(stat -f %i "$PROJECT/empty" 2>/dev/null)" || inode="$(stat -c %i "$PROJECT/empty")"
   [ "$inode" = "$(cat "$A3_RACE_INODE")" ]
-  [ ! -e "$JOURNAL" ] && [ ! -e "$LOG" ] && [ ! -e "$OWNER" ]
+  [ ! -e "$JOURNAL" ] && [ ! -e "$LOG" ] && [ ! -e "$OWNER" ] || false
   [ -z "$(find "$PROJECT" -name '.*attachment-stage-*' -o -name '.trellis-attachment-remove-*')" ]
+
+  # The refusal is not a dead end: with the directory gone, attach works.
+  rmdir "$PROJECT/empty"
+  unset RACING A3_RACE_DIR
+  source "$BATS_TEST_DIRNAME/../lib/attachment.sh"
+  attachment_prepare "$TRELLIS_HOME" "$PLAN" "$JOURNAL"
+  attachment_commit "$TRELLIS_HOME" "$JOURNAL"
+  [ -f "$OWNER" ]
+}
+
+@test "a file saved by rename just after its publication survives the refused commit" {
+  # Two artifacts are published before rendered.json; the save lands between
+  # its publication and the publisher's own check of it.
+  SAVING=$(seamed_program '    if label == "published" and os.path.exists("rendered.json"):
+        with open("rendered.json.save", "w") as handle:
+            handle.write("project edit\n")
+        os.rename("rendered.json.save", "rendered.json")
+    return None')
+  _attachment_commit_program() { printf '%s\n' "$SAVING"; }
+
+  attachment_prepare "$TRELLIS_HOME" "$PLAN" "$JOURNAL"
+  run attachment_commit "$TRELLIS_HOME" "$JOURNAL"
+
+  [ "$status" -eq 3 ] || { echo "commit exited $status: $output"; return 1; }
+  [ "$(cat "$PROJECT/rendered.json")" = "project edit" ]
+  [ ! -e "$PROJECT/tools" ]
+  [ ! -e "$JOURNAL" ] && [ ! -e "$LOG" ] && [ ! -e "$OWNER" ] || false
+  [ -z "$(find "$PROJECT" -name '.*attachment-stage-*' -o -name '.trellis-attachment-remove-*')" ]
+}
+
+@test "a project save of a file attach is about to replace survives the refused commit" {
+  # The save, or a delete, lands before the replacement's stage exists, then
+  # after it.
+  SAVING=$(seamed_program '    if label == "pending":
+        checkpoint.path = sys._getframe(1).f_locals["record"]["staging_path"]
+    if label == os.environ["A3_SAVE_AT"] and "/.replaced.md.attachment-stage-" in checkpoint.path:
+        with open("replaced.md.save", "w") as handle:
+            handle.write("project edit\n")
+        os.rename("replaced.md.save", "replaced.md")
+        if "A3_DELETE" in os.environ: os.unlink("replaced.md")
+    return None')
+  _attachment_commit_program() { printf '%s\n' "$SAVING"; }
+  local at
+  for at in pending staging_identity delete; do
+    printf 'project bytes\n' > "$PROJECT/replaced.md"
+    chmod 644 "$PROJECT/replaced.md"
+    attachment_prepare "$TRELLIS_HOME" "$PLAN" "$JOURNAL"
+    export A3_SAVE_AT=$at
+    [ "$at" != delete ] || export A3_SAVE_AT=pending A3_DELETE=1
+    run attachment_commit "$TRELLIS_HOME" "$JOURNAL"
+    [ "$status" -eq 3 ] || { echo "$at: commit exited $status: $output"; return 1; }
+    if [ "$at" = delete ]; then
+      [ ! -e "$PROJECT/replaced.md" ]
+    else
+      [ "$(cat "$PROJECT/replaced.md")" = "project edit" ]
+    fi
+    [ ! -e "$PROJECT/tools" ] && [ ! -e "$PROJECT/rendered.json" ] || false
+    [ ! -e "$JOURNAL" ] || { echo "$at: the journal is still there"; return 1; }
+    [ ! -e "$LOG" ] && [ ! -e "$OWNER" ] || false
+    [ -z "$(find "$PROJECT" -name '.*attachment-stage-*' -o -name '.trellis-attachment-remove-*')" ]
+  done
+}
+
+@test "a project save just after attach replaced the file keeps the journal" {
+  # The journal is the only record of the bytes attach replaced.
+  SAVING=$(seamed_program '    if label == "pending":
+        checkpoint.path = sys._getframe(1).f_locals["record"]["staging_path"]
+    if label == "published" and "/.replaced.md.attachment-stage-" in checkpoint.path:
+        with open("replaced.md.save", "w") as handle:
+            handle.write("project edit\n")
+        os.rename("replaced.md.save", "replaced.md")
+    return None')
+  _attachment_commit_program() { printf '%s\n' "$SAVING"; }
+
+  attachment_prepare "$TRELLIS_HOME" "$PLAN" "$JOURNAL"
+  run attachment_commit "$TRELLIS_HOME" "$JOURNAL"
+
+  [ "$status" -eq 3 ] || { echo "commit exited $status: $output"; return 1; }
+  [ "$(cat "$PROJECT/replaced.md")" = "project edit" ]
+  [ -f "$JOURNAL" ]
+  [ "$(jq -r '.pending.artifact.replace.before_base64' "$JOURNAL" | base64 -d)" = "project bytes" ]
 }
 
 @test "a publisher whose lock owner is already gone stops before any write" {

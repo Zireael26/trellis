@@ -167,14 +167,14 @@ registry_harnesses() {
   local owner
   owner="$(owner_file)"
   jq -e '.schema_version == 2 and .harnesses == ["antigravity"] and .render_context != null' "$owner" >/dev/null
-  [ -f "$PROJECT/AGENTS.md" ] && [ ! -L "$PROJECT/AGENTS.md" ]
+  [ -f "$PROJECT/AGENTS.md" ] && [ ! -L "$PROJECT/AGENTS.md" ] || false
   [ "$(cat "$PROJECT/AGENTS.md")" = '# Project-owned instructions' ]
   [ -L "$PROJECT/.agents/AGENTS.md" ]
   [ "$(readlink "$PROJECT/.agents/AGENTS.md")" = "../.trellis/runtime/core-rules/AGENTS.md" ]
   [ -L "$PROJECT/.agents/workflows/explore.md" ]
   [ -L "$PROJECT/.agents/skills/process-gate" ]
   [ -f "$PROJECT/.agents/primers/INDEX.md" ]
-  [ -f "$PROJECT/.agents/hooks.json" ] && [ ! -L "$PROJECT/.agents/hooks.json" ]
+  [ -f "$PROJECT/.agents/hooks.json" ] && [ ! -L "$PROJECT/.agents/hooks.json" ] || false
   [ ! -e "$PROJECT/.agents/rules/trellis.md" ]
   [ ! -e "$PROJECT/.agents/commands" ]
   [ ! -e "$PROJECT/.agents/agents" ]
@@ -450,7 +450,7 @@ SH
     --harness antigravity --harness opencode --project-id fresh-onboard "$fresh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ -f "$fresh/.trellis.json" ]
-  [ -f "$fresh/AGENTS.md" ] && [ ! -L "$fresh/AGENTS.md" ]
+  [ -f "$fresh/AGENTS.md" ] && [ ! -L "$fresh/AGENTS.md" ] || false
   [ -L "$fresh/.agents/AGENTS.md" ]
   [ -f "$fresh/.agents/hooks.json" ]
   [ -f "$fresh/.opencode/opencode.json" ]

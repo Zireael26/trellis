@@ -73,6 +73,7 @@ for arg in "$@"; do
 done
 
 VERDICT_MODE="diff"
+SCAN_COST=""
 print_verdict() {
   local sast="$1" deps="$2" secrets="$3" overall="$4" stack="${5:-➖ n/a}"
   printf "## security-gate verdict (%s)\n\n" "$VERDICT_MODE"
@@ -84,6 +85,8 @@ print_verdict() {
   printf "%-18s %s\n" "Deps:"            "$deps"
   printf "%-18s %s\n" "Secrets:"         "$secrets"
   printf "%-18s %s\n" "Stack-specific:"  "$stack"
+  # What the scan cost. Set once the scanners have run; a refusal has none.
+  [ -z "${SCAN_COST:-}" ] || printf "%-18s %s\n" "Scan cost:" "$SCAN_COST"
   printf "\nOverall: %s\n\n" "$overall"
 }
 
@@ -179,7 +182,50 @@ else
 fi
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+SC_PID=""
+GL_PID=""
+SG_HEAD_PID=""
+SG_RESCAN_PID=""
+SG_BASE_PID=""
+stop_bg_jobs() {
+  local pid
+  # Signal every live job before waiting so multi-job shutdown runs in parallel.
+  for pid in "$@"; do
+    [ -n "$pid" ] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for pid in "$@"; do
+    [ -n "$pid" ] || continue
+    wait "$pid" 2>/dev/null || true
+  done
+}
+cleanup_work() {
+  stop_bg_jobs "$SG_HEAD_PID" "$SG_RESCAN_PID" "$SG_BASE_PID" "$SC_PID" "$GL_PID"
+  SG_HEAD_PID=""; SG_RESCAN_PID=""; SG_BASE_PID=""; SC_PID=""; GL_PID=""
+  [ -z "${WORK:-}" ] || rm -rf "$WORK"
+}
+cleanup_signal() {
+  local sig="$1" code="$2"
+  # Ignore further signals while stopping jobs and removing $WORK so a second
+  # Ctrl-C cannot abandon scanners or leave the temp folder behind.
+  trap '' INT TERM HUP QUIT
+  trap - EXIT
+  cleanup_work
+  trap - INT TERM HUP QUIT
+  kill "-$sig" "$$" 2>/dev/null || true
+  # Bash 3.2 runs wait-interrupted traps with the signal blocked in the signal
+  # mask, and non-interactive bash 5.3 leaves QUIT ignored on reset; execing
+  # python3 keeps $$ and unblocks, resets, and re-raises the signal directly.
+  if [ -n "${PYTHON3_BIN:-}" ] && [ -x "${PYTHON3_BIN:-}" ]; then
+    exec "$PYTHON3_BIN" -I -c 'import os, signal, sys; s = getattr(signal, "SIG" + sys.argv[1]); signal.signal(s, signal.SIG_DFL); signal.pthread_sigmask(signal.SIG_UNBLOCK, {s}); os.kill(os.getpid(), s)' "$sig"
+  fi
+  exit "$code"
+}
+trap 'cleanup_work' EXIT
+trap 'cleanup_signal INT 130' INT
+trap 'cleanup_signal TERM 143' TERM
+trap 'cleanup_signal HUP 129' HUP
+trap 'cleanup_signal QUIT 131' QUIT
 WORK="$(builtin cd -- "$WORK" && builtin pwd)" || config_refuse "could not resolve the scratch directory"
 
 # --- range base and head --------------------------------------------------
@@ -302,7 +348,7 @@ done
 # basename, found no baseline and skipped the whole diff scan (2026-09-07: the
 # clone reported "no baseline JSON found for project
 # 'spec047-gate-clone.XXXXXX'" while the tracked config pinned
-# trellis-instance). Re-apply after the load so the file's own intent holds; an
+# the real project). Re-apply after the load so the file's own intent holds; an
 # inherited environment value still wins when the file uses the
 # default-preserving form.
 PROJECT_NAME="${SECURITY_GATE_PROJECT_NAME:-$PROJECT_NAME}"
@@ -2355,6 +2401,35 @@ scanner_status() {
   esac
 }
 
+# Without a limit semgrep starts 0.85 workers per processor, next to the four
+# ShellChecks here and whatever else the machine runs. Its per-rule limit
+# is wall time, so crowded workers time out on rules that take seconds alone.
+# 138 files, 14 processors, load 42 to 98, three runs each: 2 workers took a
+# median 43 s with no timeout, 4 took 50 s with none, 12 took 110 s and timed
+# out in all three runs.
+SEMGREP_JOBS=2
+# On small ranges (at most this many in-scope head files), start the base scan
+# beside the head scan, as 1.10.0 did. Running them one after the other roughly
+# doubles wall time when the head needs the base, while skipping the base on
+# small ranges saves very few file scans. Larger ranges stay head-first.
+SEMGREP_PARALLEL_BASE_MAX=8
+
+# Whole seconds per scanner, load and processor count, for the "Scan cost:" row.
+# Information only: nothing below reads them to decide a verdict. A stage that
+# did not run stays "-". The 1-minute load comes from the vetted python3.
+COST_SEMGREP=-; COST_RESCAN=-; COST_BASE=-; COST_SHELLCHECK=-; COST_OSV=-; COST_GITLEAKS=-
+SEMGREP_TIMED_OUT=0; SEMGREP_RESCUED=0
+machine_load() {
+  "$PYTHON3_BIN" -I -c 'import os; print("%.1f/%d" % (os.getloadavg()[0], os.cpu_count() or 1))' 2>/dev/null \
+    || printf 'unknown'
+}
+read_cost() {
+  local value=-
+  [ ! -f "$2" ] || IFS= read -r value < "$2" || value=-
+  builtin printf -v "$1" '%s' "$value"
+}
+LOAD_START="$(machine_load)"
+
 # A shell script does not have to carry a suffix. `pre-push`, `commit-msg`,
 # `pre-commit` and a CLI entrypoint conventionally carry none, so a suffix-only
 # filter drops the highest-value scripts in a repository out of *every* arm at
@@ -2459,6 +2534,151 @@ while IFS= read -r -d '' f; do
   [ "$shell_excluded" = true ] || SHELL_SCOPE_FILES+=("$PROJECT_DIR/$f")
 done < "$CHANGED_LIST"
 
+# Helper that runs a scanner command in its own process group so stopping an
+# unnecessary base scan, handling a signal, or losing the gate to SIGKILL
+# terminates the scanner's entire process tree cleanly before exit.
+cat > "$WORK/run-pgrp.py" <<'PY'
+import os, select, signal, subprocess, sys, time
+
+
+def pgrp_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def drain(fd):
+    try:
+        while os.read(fd, 64):
+            pass
+    except OSError:
+        pass
+
+
+def main():
+    ppid = int(sys.argv[1])
+    work_dir, out_p, rc_p, sec_p = sys.argv[2:6]
+    cmd = sys.argv[6:]
+    os.setpgrp()
+    t0 = time.monotonic()
+    env = dict(os.environ)
+    # A stopped scanner leaves its own temp files behind; keep them in $WORK.
+    env["TMPDIR"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan-tmp")
+    os.makedirs(env["TMPDIR"], exist_ok=True)
+    if work_dir:
+        os.chdir(work_dir)
+        env["PWD"] = os.path.abspath(work_dir)
+
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    os.set_blocking(w_fd, False)
+    signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
+
+    stop_sig = 0
+
+    def on_stop(signum, _frame):
+        nonlocal stop_sig
+        if not stop_sig:
+            stop_sig = signum
+
+    stop_sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
+    for sig in stop_sigs:
+        signal.signal(sig, on_stop)
+    signal.signal(signal.SIGCHLD, lambda *_: None)
+
+    if stop_sig or os.getppid() != ppid:
+        os._exit(128 + (stop_sig or signal.SIGTERM))
+
+    out_fh = open(out_p, "wb") if out_p else open(os.devnull, "wb")
+    err_fh = open(os.devnull, "wb")
+    try:
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=out_fh, stderr=err_fh, env=env, preexec_fn=os.setpgrp,
+            )
+        except PermissionError:
+            rc = 126
+        except OSError:
+            rc = 127
+        else:
+            cpgid = proc.pid
+            reaped = False
+
+            def wait_gone(timeout):
+                nonlocal reaped
+                deadline = time.monotonic() + timeout
+                while True:
+                    if not reaped:
+                        try:
+                            pid, _ = os.waitpid(proc.pid, os.WNOHANG)
+                            if pid:
+                                reaped = True
+                        except ChildProcessError:
+                            reaped = True
+                    if reaped and not pgrp_alive(cpgid):
+                        return True
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return False
+                    try:
+                        select.select([r_fd], [], [], min(0.01, rem))
+                    except InterruptedError:
+                        pass
+                    drain(r_fd)
+
+            while True:
+                pid, status = os.waitpid(proc.pid, os.WNOHANG)
+                if pid:
+                    reaped = True
+                    if os.WIFSIGNALED(status):
+                        rc = 128 + os.WTERMSIG(status)
+                    elif os.WIFEXITED(status):
+                        rc = os.WEXITSTATUS(status)
+                    else:
+                        rc = 1
+                    proc.returncode = rc
+                    break
+                if stop_sig or os.getppid() != ppid:
+                    for sig in stop_sigs:
+                        signal.signal(sig, signal.SIG_IGN)
+                    try:
+                        os.killpg(cpgid, signal.SIGTERM)
+                    except OSError:
+                        pass
+                    if not wait_gone(1.5):
+                        try:
+                            os.killpg(cpgid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        wait_gone(1.0)
+                    os._exit(128 + (stop_sig or signal.SIGTERM))
+                try:
+                    select.select([r_fd], [], [], 0.1)
+                except InterruptedError:
+                    pass
+                drain(r_fd)
+    finally:
+        out_fh.close()
+        err_fh.close()
+        signal.set_wakeup_fd(-1)
+        os.close(r_fd)
+        os.close(w_fd)
+
+    if rc_p:
+        with open(rc_p, "w") as fh:
+            fh.write(f"{rc}\n")
+    if sec_p:
+        with open(sec_p, "w") as fh:
+            fh.write(f"{int(time.monotonic() - t0)}\n")
+
+
+main()
+PY
+
 # ShellCheck starts here, before semgrep, so the two engines overlap. It runs
 # once per file, at most SC_PARALLEL at a time, each writing its own JSON and
 # exit status. ShellCheck analyses every file on its own (a sourced file is
@@ -2470,29 +2690,34 @@ SC_PID=""
 GL_PID=""
 SC_PARALLEL=4
 if [ "$SHELLCHECK_ENABLED" = true ] && [ "${#SHELL_SCOPE_FILES[@]}" -gt 0 ] && [ -n "$SHELLCHECK_BIN" ]; then
+  cat > "$WORK/run-shellcheck.sh" <<'SC_SH'
+set -u
+sc_bin="$1"; sc_work="$2"; sc_parallel="$3"; shift 3
+sc_index=0
+sc_pids=()
+for f in "$@"; do
+  if [ "${#sc_pids[@]}" -ge "$sc_parallel" ]; then
+    wait "${sc_pids[0]}"
+    sc_pids=(${sc_pids[@]+"${sc_pids[@]:1}"})
+  fi
   (
-    sc_index=0
-    sc_pids=()
-    for f in "${SHELL_SCOPE_FILES[@]}"; do
-      if [ "${#sc_pids[@]}" -ge "$SC_PARALLEL" ]; then
-        wait "${sc_pids[0]}"
-        sc_pids=(${sc_pids[@]+"${sc_pids[@]:1}"})
-      fi
-      (
-        "$SHELLCHECK_BIN" --severity=warning --format=json "$f" >"$WORK/shellcheck.raw.$sc_index.json" 2>/dev/null
-        printf '%s\n' "$?" >"$WORK/shellcheck.rc.$sc_index"
-      ) &
-      sc_pids+=("$!")
-      sc_index=$((sc_index + 1))
-    done
-    wait
+    "$sc_bin" --severity=warning --format=json "$f" >"$sc_work/shellcheck.raw.$sc_index.json" 2>/dev/null
+    printf '%s\n' "$?" >"$sc_work/shellcheck.rc.$sc_index"
   ) &
+  sc_pids+=("$!")
+  sc_index=$((sc_index + 1))
+done
+wait
+SC_SH
+  "$PYTHON3_BIN" -I "$WORK/run-pgrp.py" "$$" "" "" "" "$WORK/shellcheck.seconds" \
+    "$SG_BASH" -p "$WORK/run-shellcheck.sh" "$SHELLCHECK_BIN" "$WORK" "$SC_PARALLEL" "${SHELL_SCOPE_FILES[@]}" \
+    </dev/null >/dev/null 2>&1 &
   SC_PID=$!
 fi
 # Gitleaks writes only to $WORK/gitleaks.raw.json and reads the immutable base
 # config + git dir, so overlap it with semgrep whenever SAST files will run.
 if [ "${#SCOPE_FILES[@]}" -gt 0 ] && [ -n "$SEMGREP_BIN" ] && [ -n "$GITLEAKS_BIN" ]; then
-  (
+  "$PYTHON3_BIN" -I "$WORK/run-pgrp.py" "$$" "" "" "$WORK/gitleaks.rc" "$WORK/gitleaks.seconds" \
     "$GITLEAKS_BIN" detect \
       --source "$GL_SOURCE" \
       --config "$GL_CONFIG_FILE" \
@@ -2502,13 +2727,8 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ] && [ -n "$SEMGREP_BIN" ] && [ -n "$GITLEAKS_BI
       --report-path "$WORK/gitleaks.raw.json" \
       --redact \
       --no-banner \
-      >/dev/null 2>&1
-    printf '%s\n' "$?" >"$WORK/gitleaks.rc"
-  ) &
+    </dev/null >/dev/null 2>&1 &
   GL_PID=$!
-fi
-if [ -n "$SC_PID" ] || [ -n "$GL_PID" ]; then
-  trap '[ -z "$SC_PID" ] || kill "$SC_PID" 2>/dev/null; [ -z "$GL_PID" ] || kill "$GL_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 fi
 
 RAN=0; RC=not-run; PARSED=0; SCANNED=0; REASON=""
@@ -2535,8 +2755,9 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
   : > "$BASE_SCOPE_FILE"
   BASE_STATE="empty"
   BASE_RC="not-run"
-  SG_BASE_PID=""
-  if [ "$RAN" -eq 1 ]; then
+  BASE_PARALLEL=0
+  _sg_base_begin=""
+  stage_base() {
     # Stage regular blobs (100644/100755) from RANGE_BASE so pre-existing findings
     # and parser gaps on touched files can be compared without following symlinks.
     mkdir -p "$BASE_TREE" || BASE_STATE="unavailable"
@@ -2582,27 +2803,173 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
     else
       BASE_STATE="unavailable"
     fi
+  }
+  start_base_scan() {
+    stage_base
     if [ "$BASE_STATE" != unavailable ] && [ "${#BASE_TARGETS[@]}" -gt 0 ]; then
       BASE_STATE="scanned"
-      (
-        builtin cd "$BASE_TREE" || exit 2
-        "$SEMGREP_BIN" scan --json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT" \
-          "${CONFIGS[@]}" "${EXCLUDES[@]}" "${BASE_TARGETS[@]}" >"$BASE_RAW" 2>/dev/null
-        printf '%s\n' "$?" >"$WORK/semgrep.base.rc"
-      ) &
+      _sg_base_begin=$SECONDS
+      rm -f "$WORK/semgrep.base.rc" "$WORK/semgrep.base.seconds"
+      "$PYTHON3_BIN" -I "$WORK/run-pgrp.py" "$$" "$BASE_TREE" "$BASE_RAW" "$WORK/semgrep.base.rc" "$WORK/semgrep.base.seconds" \
+        "$SEMGREP_BIN" scan --json --metrics=off --quiet --jobs "$SEMGREP_JOBS" --timeout "$SEMGREP_RULE_TIMEOUT" \
+        "${CONFIGS[@]}" "${EXCLUDES[@]}" "${BASE_TARGETS[@]}" </dev/null >/dev/null 2>&1 &
       SG_BASE_PID=$!
-      trap '[ -z "$SC_PID" ] || kill "$SC_PID" 2>/dev/null; [ -z "$GL_PID" ] || kill "$GL_PID" 2>/dev/null; [ -z "$SG_BASE_PID" ] || kill "$SG_BASE_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
     fi
-  fi
-  # Without --error, semgrep scan returns 0 even with findings (see
-  # lib/semgrep.sh). Exit 1 is findings only WITH --error, not in this mode.
-  "$SEMGREP_BIN" scan --json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT" "${CONFIGS[@]}" "${EXCLUDES[@]}" "${SCOPE_FILES[@]}" >"$RAW" 2>/dev/null
-  RC=$?
-  if [ -n "$SG_BASE_PID" ]; then
+  }
+  wait_base_scan() {
+    [ -n "$SG_BASE_PID" ] || return 0
     wait "$SG_BASE_PID"
     SG_BASE_PID=""
     BASE_RC=missing
     [ ! -f "$WORK/semgrep.base.rc" ] || IFS= read -r BASE_RC < "$WORK/semgrep.base.rc" || BASE_RC=missing
+    read_cost COST_BASE "$WORK/semgrep.base.seconds"
+  }
+  stop_base_scan() {
+    [ -n "$SG_BASE_PID" ] || return 0
+    stop_bg_jobs "$SG_BASE_PID"
+    SG_BASE_PID=""
+    if [ -f "$WORK/semgrep.base.seconds" ]; then
+      read_cost COST_BASE "$WORK/semgrep.base.seconds"
+    elif [ -n "${_sg_base_begin:-}" ]; then
+      COST_BASE=$((SECONDS - _sg_base_begin))
+    fi
+  }
+  build_base_diffs() {
+    rm -rf "$WORK/semgrep.diffs"
+    mkdir -p "$WORK/semgrep.diffs"
+    : > "$WORK/semgrep.diffs.index"
+    if [ "$BASE_STATE" = scanned ] && [ -n "$GIT_BIN" ] && [ -n "$RANGE_BASE" ] && [ -n "$RANGE_HEAD" ]; then
+      _sg_di=0
+      for f in ${SCOPE_REL_FILES[@]+"${SCOPE_REL_FILES[@]}"}; do
+        _sg_di=$((_sg_di + 1))
+        _sg_df="$WORK/semgrep.diffs/$_sg_di.diff"
+        _sg_drc=0
+        "$GIT_BIN" -C "$PROJECT_DIR" --literal-pathspecs diff -U0 \
+          --no-ext-diff --no-textconv --no-color --no-renames \
+          "$RANGE_BASE..$RANGE_HEAD" -- "$f" > "$_sg_df" 2>/dev/null || _sg_drc=$?
+        printf '%s\0%s\0%s\0' "$f" "$_sg_drc" "$_sg_df" >> "$WORK/semgrep.diffs.index"
+      done
+    fi
+  }
+  if [ "$RAN" -eq 1 ] && [ "${#SCOPE_FILES[@]}" -le "$SEMGREP_PARALLEL_BASE_MAX" ]; then
+    BASE_PARALLEL=1
+    start_base_scan
+  fi
+  # Without --error, semgrep scan returns 0 even with findings (see
+  # lib/semgrep.sh). Exit 1 is findings only WITH --error, not in this mode.
+  if [ "$RAN" -eq 1 ]; then
+    rm -f "$WORK/semgrep.head.rc" "$WORK/semgrep.head.seconds"
+    "$PYTHON3_BIN" -I "$WORK/run-pgrp.py" "$$" "" "$RAW" "$WORK/semgrep.head.rc" "$WORK/semgrep.head.seconds" \
+      "$SEMGREP_BIN" scan --json --metrics=off --quiet --jobs "$SEMGREP_JOBS" --timeout "$SEMGREP_RULE_TIMEOUT" \
+      "${CONFIGS[@]}" "${EXCLUDES[@]}" "${SCOPE_FILES[@]}" </dev/null >/dev/null 2>&1 &
+    SG_HEAD_PID=$!
+    wait "$SG_HEAD_PID"
+    SG_HEAD_PID=""
+    RC=2
+    [ ! -f "$WORK/semgrep.head.rc" ] || IFS= read -r RC < "$WORK/semgrep.head.rc" || RC=2
+    read_cost COST_SEMGREP "$WORK/semgrep.head.seconds"
+  else
+    RC=127
+  fi
+  # Rescan the files on which a rule timed out, once, without the crowd:
+  # ShellCheck and any parallel base scan are waited for first and semgrep gets
+  # one worker (gitleaks is not waited for: usually about a second, 6 to 9 at
+  # load near 200). The rules and the per-rule limit are the same. A file is
+  # given up at its first timeout, but the rules before that add up and there
+  # is no limit on the whole rescan: 4 files took 242 s at load near 200 with a
+  # 30 s limit. A file that the rescan covers with no error but a parse error
+  # loses its Timeout entries; every finding and every other error of BOTH
+  # scans is kept. Anything else (too many files, a failed or malformed rescan,
+  # a second timeout) leaves the Timeout, and it still blocks.
+  if [ "$RAN" -eq 1 ] && [ "$RC" -eq 0 ]; then
+    RESCAN_FILES=()
+    "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "${SCOPE_FILES[@]}" >"$WORK/semgrep.rescan-files" 2>/dev/null <<'PY'
+import json, os, sys
+raw, root = sys.argv[1], os.path.abspath(sys.argv[2])
+targets = {os.path.abspath(path): path for path in sys.argv[3:]}
+with open(raw) as fh: data = json.load(fh)
+slow = set()
+for error in data["errors"]:
+    if error.get("type") == "Timeout":
+        path = error.get("path")
+        if isinstance(path, str) and path and "\0" not in path:
+            slow.add(os.path.abspath(os.path.join(root, path)))
+for path in sorted(slow & set(targets)):
+    sys.stdout.buffer.write(os.fsencode(targets[path]) + b"\0")
+PY
+    while IFS= builtin read -r -d '' f; do RESCAN_FILES+=("$f"); done < "$WORK/semgrep.rescan-files"
+    # More files than this means the machine is overloaded, not the files.
+    if [ "${#RESCAN_FILES[@]}" -gt 0 ] && [ "${#RESCAN_FILES[@]}" -le 8 ]; then
+      [ -z "$SC_PID" ] || wait "$SC_PID"
+      SC_PID=""
+      wait_base_scan
+      COST_RESCAN=$SECONDS
+      rm -f "$WORK/semgrep.rescan.rc" "$WORK/semgrep.rescan.seconds"
+      "$PYTHON3_BIN" -I "$WORK/run-pgrp.py" "$$" "" "$WORK/semgrep.rescan.json" "$WORK/semgrep.rescan.rc" "$WORK/semgrep.rescan.seconds" \
+        "$SEMGREP_BIN" scan --json --metrics=off --quiet --jobs 1 --timeout "$SEMGREP_RULE_TIMEOUT" --timeout-threshold 1 \
+        "${CONFIGS[@]}" "${EXCLUDES[@]}" "${RESCAN_FILES[@]}" </dev/null >/dev/null 2>&1 &
+      SG_RESCAN_PID=$!
+      wait "$SG_RESCAN_PID"
+      SG_RESCAN_PID=""
+      _sg_rescan_rc=2
+      [ ! -f "$WORK/semgrep.rescan.rc" ] || IFS= read -r _sg_rescan_rc < "$WORK/semgrep.rescan.rc" || _sg_rescan_rc=2
+      if [ "$_sg_rescan_rc" -eq 0 ] \
+         && "$PYTHON3_BIN" -I - "$RAW" "$WORK/semgrep.rescan.json" "$WORK/semgrep.merged.json" "$PROJECT_DIR" "${RESCAN_FILES[@]}" >"$WORK/semgrep.rescued" 2>/dev/null <<'PY'
+from collections import Counter
+import json, os, sys
+first_p, second_p, out_p, root = sys.argv[1:4] + [os.path.abspath(sys.argv[4])]
+retried = {os.path.abspath(path) for path in sys.argv[5:]}
+
+def load(path):
+    with open(path) as fh: data = json.load(fh)
+    assert isinstance(data, dict)
+    assert isinstance(data["paths"], dict) and isinstance(data["paths"]["scanned"], list)
+    for key in ("results", "errors"):
+        assert isinstance(data[key], list) and all(isinstance(x, dict) for x in data[key])
+    assert all(isinstance(p, str) for p in data["paths"]["scanned"])
+    return data
+
+def where(path):
+    ok = isinstance(path, str) and path and "\0" not in path
+    return os.path.abspath(os.path.join(root, path)) if ok else None
+
+def union(first, second, key):
+    # Multiset union: an item both scans report counts once, and a repeat that
+    # either scan reports stays a repeat.
+    have = Counter(key(x) for x in first)
+    out = list(first)
+    for x in second:
+        if have[key(x)] > 0: have[key(x)] -= 1
+        else: out.append(x)
+    return out
+
+first, second = load(first_p), load(second_p)
+cleared = retried & {where(p) for p in second["paths"]["scanned"]}
+for error in second["errors"]:
+    kind = error.get("type")
+    kind = kind[0] if isinstance(kind, list) and kind else kind
+    if kind not in ("PartialParsing", "Syntax error", "Lexical error"):
+        path = where(error.get("path"))
+        # An error that names no file could be about any of them.
+        cleared = cleared - {path} if path else set()
+kept = [e for e in first["errors"]
+        if not (e.get("type") == "Timeout" and where(e.get("path")) in cleared)]
+def finding(r):
+    x = r.get("extra") or {}
+    return json.dumps([r.get("check_id"), where(r.get("path")), r.get("start"), r.get("end"),
+                       x.get("severity"), x.get("message")], sort_keys=True)
+first["results"] = union(first["results"], second["results"], finding)
+first["errors"] = union(kept, second["errors"], lambda e: json.dumps(e, sort_keys=True))
+with open(out_p, "w") as fh: json.dump(first, fh)
+print(len(cleared))
+PY
+      then
+        RAW="$WORK/semgrep.merged.json"
+        read_cost SEMGREP_RESCUED "$WORK/semgrep.rescued"
+        printf 'semgrep: rescanned %s timed-out file(s) alone; %s completed\n' "${#RESCAN_FILES[@]}" "$SEMGREP_RESCUED"
+      fi
+      COST_RESCAN=$((SECONDS - COST_RESCAN))
+    fi
   fi
   [ "$RC" -eq 0 ] || REASON="scanner exit $RC"
   [ "$RAN" -eq 1 ] || REASON="binary not installed"
@@ -2624,25 +2991,19 @@ if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
       printf '%s\0' "$f" >> "$WORK/semgrep.shell-scope"
     done
   fi
-  rm -rf "$WORK/semgrep.diffs"
-  mkdir -p "$WORK/semgrep.diffs"
-  : > "$WORK/semgrep.diffs.index"
-  if [ "$BASE_STATE" = scanned ] && [ -n "$GIT_BIN" ] && [ -n "$RANGE_BASE" ] && [ -n "$RANGE_HEAD" ]; then
-    _sg_di=0
-    for f in ${SCOPE_REL_FILES[@]+"${SCOPE_REL_FILES[@]}"}; do
-      _sg_di=$((_sg_di + 1))
-      _sg_df="$WORK/semgrep.diffs/$_sg_di.diff"
-      _sg_drc=0
-      "$GIT_BIN" -C "$PROJECT_DIR" --literal-pathspecs diff -U0 \
-        --no-ext-diff --no-textconv --no-color --no-renames \
-        "$RANGE_BASE..$RANGE_HEAD" -- "$f" > "$_sg_df" 2>/dev/null || _sg_drc=$?
-      printf '%s\0%s\0%s\0' "$f" "$_sg_drc" "$_sg_df" >> "$WORK/semgrep.diffs.index"
-    done
-  fi
-  SG_SHELL_SCOPE="$WORK/semgrep.shell-scope" SG_PARSE_NOTICE="$WORK/semgrep.parse-notice" \
-    SG_BASE_STATE="$BASE_STATE" SG_BASE_RC="$BASE_RC" SG_BASE_RAW="$BASE_RAW" \
+  # The head is parsed first, without base data. Base data has one use: to drop a
+  # head finding or head parse error that the base already had. When the head has
+  # neither, no base result can change this stage, so on large ranges the base is
+  # never scanned and on small ranges any parallel base scan is stopped cleanly.
+  # Otherwise the first pass is thrown away and the head is parsed again against
+  # a scan of every touched file at the base, exactly as before.
+  parse_semgrep() {
+    local parse_base_state="$1"
+    rm -f "$WORK/semgrep.done" "$WORK/semgrep.parse-notice" "$WORK/semgrep.reason" "$WORK/semgrep.scanned" "$WORK/semgrep.scanned.timed-out"
+    SG_SHELL_SCOPE="$WORK/semgrep.shell-scope" SG_PARSE_NOTICE="$WORK/semgrep.parse-notice" \
+    SG_BASE_STATE="$parse_base_state" SG_BASE_RC="$BASE_RC" SG_BASE_RAW="$BASE_RAW" \
     SG_BASE_TREE="$BASE_TREE" SG_BASE_SCOPE="$BASE_SCOPE_FILE" \
-    SG_DIFF_INDEX="$WORK/semgrep.diffs.index" \
+    SG_DIFF_INDEX="$WORK/semgrep.diffs.index" SG_BASE_NEED="$WORK/semgrep.base-need" \
     SG_PARSE_DONE="$WORK/semgrep.done" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$WORK/semgrep.scanned" "$COVERED_EXTENSIONS" "$WORK/semgrep.reason" "${SCOPE_FILES[@]}" >"$SEMGREP_OUT" 2>/dev/null <<'PY'
 from collections import Counter
 import json, os, re, sys
@@ -3034,6 +3395,15 @@ for target in targets & scanned:
         for spelling in (target, rel, "./" + rel):
             bundle_paths[spelling] = target
 
+def note_base_need():
+    # Written at once, not at the end: a crash later in this pass must not hide
+    # that the base could have changed the outcome.
+    with open(os.environ["SG_BASE_NEED"], "w") as fh: fh.write("1\n")
+
+# These two loops are the only readers of base data. Everything that can reach
+# a base lookup calls note_base_need() first.
+if data["results"]:
+    note_base_need()
 suppressed_findings = 0
 emitted = 0
 for r in data["results"]:
@@ -3074,6 +3444,7 @@ base_parse_paths = set()
 unmatched_parse_paths = set()
 types = set()
 diagnostics = set()
+timed_out = set()
 
 def diagnostic_display_paths(err_obj, raw_kind):
     candidates = []
@@ -3160,6 +3531,8 @@ for error in data.get("errors", []):
     if kind in parse_types and error_in_shell_scope(path, raw_kind):
         shell_parse_errors += 1
         continue
+    if kind in parse_types:
+        note_base_need()
     if base_errors:
         parsed = scoped_parse_error(root, error, base_rel_set, scanned)
         if parsed is not None:
@@ -3170,6 +3543,8 @@ for error in data.get("errors", []):
     kind = kind[:64] if kind and kind.isprintable() else "unknown"
     types.add(kind)
     err_disp_paths = diagnostic_display_paths(error, raw_kind)
+    if kind == "Timeout":
+        timed_out.update(err_disp_paths or ["(path unavailable)"])
     if err_disp_paths:
         diagnostics.update(f"{kind} at {dp}" for dp in err_disp_paths)
     elif kind == "Timeout":
@@ -3194,12 +3569,30 @@ if types:
     reasons.extend(sorted(diagnostics))
 for path in missing:
     reasons.append("target not scanned: " + json.dumps(path, ensure_ascii=False))
+with open(sys.argv[3] + ".timed-out", "w") as fh: fh.write(str(len(timed_out)) + "\n")
 open(__import__("os").environ["SG_PARSE_DONE"], "w").close()
 if reasons:
     with open(sys.argv[5], "w") as fh: fh.write("partial scan: " + "; ".join(reasons) + "\n")
     sys.exit(3)
 PY
+  }
+  : > "$WORK/semgrep.diffs.index"
+  : > "$WORK/semgrep.base-need"
+  parse_semgrep empty
   PARSE_RC=$?
+  if [ -s "$WORK/semgrep.base-need" ]; then
+    if [ "$BASE_PARALLEL" -eq 1 ]; then
+      wait_base_scan
+    else
+      start_base_scan
+      wait_base_scan
+    fi
+    build_base_diffs
+    parse_semgrep "$BASE_STATE"
+    PARSE_RC=$?
+  else
+    stop_base_scan
+  fi
   if [ -f "$WORK/semgrep.done" ] && [ -f "$WORK/semgrep.parse-notice" ]; then
     while IFS= read -r line; do printf '%s\n' "$line"; done < "$WORK/semgrep.parse-notice"
   fi
@@ -3211,6 +3604,7 @@ PY
     *) [ -n "$REASON" ] || REASON="missing or malformed JSON" ;;
   esac
   [ "$PARSED" -eq 0 ] || read -r SCANNED < "$WORK/semgrep.scanned"
+  read_cost SEMGREP_TIMED_OUT "$WORK/semgrep.scanned.timed-out"
 fi
 scanner_status semgrep "$RAN" "$RC" "$PARSED" "$SCANNED" "$REASON"
 
@@ -3305,6 +3699,7 @@ while IFS= read -r -d '' f; do
       ;;
   esac
 done < "$CHANGED_LIST"
+_sg_begin=$SECONDS
 if [ "$DEPS_CHANGED" = "1" ]; then
   TRACKED_LIST="$WORK/tracked.list"
   if git -C "$PROJECT_DIR" ls-files -z --recurse-submodules > "$TRACKED_LIST" 2>/dev/null; then
@@ -3319,6 +3714,7 @@ if [ "$DEPS_CHANGED" = "1" ]; then
 else
   scanner_status osv-scanner 0 not-run 0 0 ""
 fi
+[ "$DEPS_CHANGED" != 1 ] || COST_OSV=$((SECONDS - _sg_begin))
 
 # Gitleaks — scoped to the diff range via --log-opts. Every non-empty range
 # requires this engine, even if no changed file is in the SAST or deps scopes.
@@ -3334,6 +3730,7 @@ if [ -n "$GITLEAKS_BIN" ]; then
     RC=2
     [ ! -f "$WORK/gitleaks.rc" ] || IFS= read -r RC < "$WORK/gitleaks.rc" || RC=2
   else
+    gl_begin=$SECONDS
     "$GITLEAKS_BIN" detect \
       --source "$GL_SOURCE" \
       --config "$GL_CONFIG_FILE" \
@@ -3345,6 +3742,7 @@ if [ -n "$GITLEAKS_BIN" ]; then
       --no-banner \
       >/dev/null 2>&1
     RC=$?
+    printf '%s\n' "$((SECONDS - gl_begin))" >"$WORK/gitleaks.seconds"
   fi
   # Gitleaks uses 1 for leaks found (lib/gitleaks.sh), not a scanner failure.
   case "$RC" in 0|1) ;; *) REASON="scanner exit $RC" ;; esac
@@ -3383,6 +3781,10 @@ else
   REASON="binary not installed"
 fi
 scanner_status gitleaks "$RAN" "$RC" "$PARSED" "$SCANNED" "$REASON"
+
+read_cost COST_SHELLCHECK "$WORK/shellcheck.seconds"
+read_cost COST_GITLEAKS "$WORK/gitleaks.seconds"
+SCAN_COST="semgrep ${COST_SEMGREP}s (jobs $SEMGREP_JOBS), rescan ${COST_RESCAN}s, base ${COST_BASE}s, shellcheck ${COST_SHELLCHECK}s, osv ${COST_OSV}s, gitleaks ${COST_GITLEAKS}s; load ${LOAD_START} to $(machine_load) cpus; semgrep files still timed out: $SEMGREP_TIMED_OUT, completed on rescan: $SEMGREP_RESCUED"
 
 # --- dedupe vs baseline ---------------------------------------------------
 NEW_FINDINGS="$WORK/new.jsonl"

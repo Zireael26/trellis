@@ -89,7 +89,7 @@ caveats included.
 
 - These rules shape the reply a human sees, never the reasoning behind it.
   Think at whatever length the problem requires.
-- Structured blocks checked by hooks (such as the `## Decisions made` block)
+- Required blocks (such as the `## Decisions made` block, which no hook checks)
   are exempt from compression and emitted complete and exact. (`stop-verify`
   records executed verification evidence into `<git-dir>/trellis-local/last-verified.json`
   automatically; state command, exit code, and diff summary concisely in prose.)

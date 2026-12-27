@@ -208,7 +208,7 @@ run_hook() {
   make_named_skill "$project_skill" foo 128
   for hooks in "$HOOKS_DIR" "$HOOKS_DIR/../codex/hooks"; do
     run_hook "$hooks/skill-preload-guard.sh" '{"hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"foo"}}'
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
   done
 }
 
@@ -235,9 +235,9 @@ run_hook() {
       done
     done
     run_hook "$hooks/skill-preload-guard.sh" '{"hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"ordinary"}}'
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
     run_hook "$hooks/skill-slash-guard.sh" '{"hook_event_name":"UserPromptExpansion","expansion_type":"slash_command","command_name":"unknown"}'
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
   done
   for lib in "$HOOKS_DIR/lib/skill-size.sh" "$HOOKS_DIR/../codex/hooks/lib/skill-size.sh" "$HOOKS_DIR/../../scripts/lib/skill-size.sh"; do
     run bash -c '. "$1"; skill_size_discover_roots "$2" "$3"' _ "$lib" "$PROJECT" "$USER_HOME"
@@ -278,12 +278,12 @@ PY
       done
     done
     run_hook "$hooks/skill-preload-guard.sh" '{"hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"small-declared"}}'
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
   done
   # The canonical size library must resolve the same frontmatter as both twins.
   for lib in "$HOOKS_DIR/lib/skill-size.sh" "$HOOKS_DIR/../codex/hooks/lib/skill-size.sh" "$HOOKS_DIR/../../scripts/lib/skill-size.sh"; do
     run bash -c '. "$1"; skill_size_resolve_root big-bom-crlf "$2" "$3"' _ "$lib" "$PROJECT" "$USER_HOME"
-    [ "$status" -eq 0 ] && [[ "$output" == *'/dir-bom-crlf' ]]
+    [ "$status" -eq 0 ] && [[ "$output" == *'/dir-bom-crlf' ]] || false
   done
 }
 
@@ -306,7 +306,7 @@ PY
     # An unrelated event must still pass even when discovery is unavailable.
     run env HOME="$SANDBOX/absent" CLAUDE_PROJECT_DIR="$PROJECT" bash -c \
       'printf "%s" '\''{"hook_event_name":"PreToolUse","tool_name":"Bash"}'\'' | bash "$1"' _ "$hooks/skill-preload-guard.sh"
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
   done
 }
 
@@ -399,7 +399,7 @@ PY
   local profile='(version 1)(allow default)(deny file-write-create)' tree hook input
   run /usr/bin/sandbox-exec -p "$profile" /bin/bash -c 'cat <<< probe'
   [ "$status" -ne 0 ]
-  [[ "$output" == *"cannot create temp file"* ]]
+  [[ "$output" == *"cannot create temp file"* ]] || false
   for tree in "$HOOKS_DIR" "$HOOKS_DIR/../codex/hooks"; do
     for hook in skill-preload-guard.sh skill-slash-guard.sh; do
       if [ "$hook" = skill-preload-guard.sh ]; then
@@ -447,7 +447,7 @@ PY
     run env HOME="$USER_HOME" CLAUDE_PROJECT_DIR="$PROJECT" PATH="$jq_free" TRELLIS_NO_JQ_DEGRADE=1 \
       /bin/bash "$tree/skill-preload-guard.sh" <<< '{}'
     [ "$status" -eq 2 ] || { echo "$tree missing jq allowed: $output"; false; }
-    [[ "$output" == *"jq required but not found; refusing"* ]]
+    [[ "$output" == *"jq required but not found; refusing"* ]] || false
   done
 }
 

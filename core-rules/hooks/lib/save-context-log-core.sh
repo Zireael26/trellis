@@ -117,6 +117,8 @@ _user_err="${TMPDIR}/user_err.tmp"
 _assist_out="${TMPDIR}/assist_out.tmp"
 _assist_err="${TMPDIR}/assist_err.tmp"
 
+# Private from the first byte: the log quotes the user's own words. mv keeps the mode.
+( umask 077; : > "$TMP_OUT" ) 2>/dev/null
 _WRITE_FAILED=0
 {
   printf '# Context log\n' || _WRITE_FAILED=1
@@ -216,16 +218,7 @@ _WRITE_FAILED=0
     fi
   fi
   if [ -f "$todos" ]; then
-    if jq -r '
-      def redact:
-        gsub("AKIA[0-9A-Z]{16}"; "[REDACTED]")
-        | gsub("sk-ant-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-        | gsub("sk-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-        | gsub("gh[pousr]_[A-Za-z0-9]{20,}"; "[REDACTED]")
-        | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED]")
-        | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
-        | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
-        | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
+    if jq -r "$_SCL_REDACT"'
       (.. | objects | select(.status? == "in_progress" or .status? == "pending"))
       | ("- [\(.status)] \(.content // .task // "?")" | redact)
     ' "$todos" >"$_todos_out" 2>"$_todos_err"; then
@@ -253,16 +246,7 @@ _WRITE_FAILED=0
     # them; any jq failure re-runs the two original filters so the
     # malformed-transcript output and write-failure classing are unchanged.
     _scl_tok="__trellis_scl_${TMPDIR##*.}_$$__"
-    if jq -s -r --arg tok "$_scl_tok" '
-      def redact:
-        gsub("AKIA[0-9A-Z]{16}"; "[REDACTED]")
-        | gsub("sk-ant-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-        | gsub("sk-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-        | gsub("gh[pousr]_[A-Za-z0-9]{20,}"; "[REDACTED]")
-        | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED]")
-        | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
-        | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
-        | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
+    if jq -s -r --arg tok "$_scl_tok" "$_SCL_REDACT"'
       def dedup_consec:
         reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
       def rollout_text($kinds):
@@ -299,16 +283,7 @@ _WRITE_FAILED=0
         printf '## Last assistant decisions\n%s\n\n' "$ASSISTANT_MSGS" || _WRITE_FAILED=1
       fi
     else
-      if jq -s -r '
-        def redact:
-          gsub("AKIA[0-9A-Z]{16}"; "[REDACTED]")
-          | gsub("sk-ant-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-          | gsub("sk-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-          | gsub("gh[pousr]_[A-Za-z0-9]{20,}"; "[REDACTED]")
-          | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED]")
-          | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
-          | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
-          | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
+      if jq -s -r "$_SCL_REDACT"'
         def dedup_consec:
           reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
         def rollout_text($kinds):
@@ -329,16 +304,7 @@ _WRITE_FAILED=0
         echo "save-context-log: transcript malformed — $_user_err_msg" >&2
       fi
       rm -f "$_user_out" "$_user_err"
-      if jq -s -r '
-        def redact:
-          gsub("AKIA[0-9A-Z]{16}"; "[REDACTED]")
-          | gsub("sk-ant-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-          | gsub("sk-[A-Za-z0-9_-]{20,}"; "[REDACTED]")
-          | gsub("gh[pousr]_[A-Za-z0-9]{20,}"; "[REDACTED]")
-          | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED]")
-          | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
-          | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
-          | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]");
+      if jq -s -r "$_SCL_REDACT"'
         def dedup_consec:
           reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
         def rollout_text($kinds):

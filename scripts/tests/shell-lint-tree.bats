@@ -245,3 +245,60 @@ plant_stat() {
   run bash -c "cd '$SANDBOX' && bash scripts/lint-shell-tree.sh"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "every rule family still reports its planted fault, whole and in inventory order" {
+  local i expected
+  # ShellCheck: parser errors, warnings, sh portability, and a fault seen
+  # only by following a sourced file (the project's external-sources setting).
+  printf 'external-sources=true\n' > "$SANDBOX/.shellcheckrc"
+  printf '#!/usr/bin/env bash\nif true; then\n  echo open\n' > "$SANDBOX/scripts/a-parse.sh"
+  printf '#!/usr/bin/env bash\nunused_here="v"\ntrue\n' > "$SANDBOX/scripts/b-unused.sh"
+  printf '#!/bin/sh\n[[ -n "$1" ]]\n' > "$SANDBOX/scripts/c-posix"
+  printf '#!/usr/bin/env bash\n. scripts/a-parse.sh\n' > "$SANDBOX/scripts/d-source.sh"
+  # The assignment scanner: a redirected substitution and a locale declaration.
+  printf '#!/usr/bin/env bash\nv="$(NAME=value cat 2>/dev/null)"\necho "$v"\n' > "$SANDBOX/scripts/e-assign.sh"
+  printf '#!/usr/bin/env bash\nf() { local LC_ALL=C; echo "$LC_ALL"; }\nf\n' > "$SANDBOX/scripts/f-locale.sh"
+  # The stat dialect check.
+  plant_stat scripts/g-stat.sh '#!/usr/bin/env bash' 'echo "$(STATF %Lp "$1" 2>/dev/null || stat -c %a "$1")"'
+  # Enough ordinary findings to run several at once.
+  for i in 1 2 3 4 5 6 7 8 9; do
+    printf '#!/usr/bin/env bash\nunused_%s="v"\ntrue\n' "$i" > "$SANDBOX/scripts/many$i.sh"
+  done
+  sandbox_list
+  expected="$(printf '%s\n' "$output" | grep '^scripts/many')"
+  run bash -c "cd '$SANDBOX' && bash scripts/lint-shell-tree.sh"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  for i in 'In scripts/a-parse.sh line 2:' SC1046 'In scripts/b-unused.sh line 2:' SC2034 \
+    'In scripts/c-posix line 2:' SC3010 'In scripts/d-source.sh line 2:' SC1094 \
+    'scripts/e-assign.sh:2:' 'scripts/f-locale.sh:2:' 'scripts/g-stat.sh:2:'; do
+    [[ "$output" == *"$i"* ]] || { echo "not reported: $i"; echo "$output"; false; }
+  done
+  [ "$(printf '%s\n' "$output" | sed -n 's/^In \(scripts\/many.*\) line 2:$/\1/p')" = "$expected" ] || { echo "$output"; false; }
+}
+
+@test "the lint says how many files ShellCheck read and how many failed" {
+  plant "scripts/fine.sh" "#!/usr/bin/env bash"
+  printf '#!/usr/bin/env bash\nunused_here="v"\ntrue\n' > "$SANDBOX/scripts/bad.sh"
+  sandbox_list
+  local files="${#lines[@]}"
+  run bash -c "cd '$SANDBOX' && bash scripts/lint-shell-tree.sh"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"shellcheck files=$files failed=1 "* ]] || { echo "$output"; false; }
+}
+
+@test "a ShellCheck that is killed or missing fails the lint and names the file" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  plant "scripts/fine.sh" "#!/usr/bin/env bash"
+  printf '#!/bin/sh\nkill -9 $$\n' > "$BATS_TEST_TMPDIR/bin/shellcheck"
+  chmod +x "$BATS_TEST_TMPDIR/bin/shellcheck"
+  run bash -c "cd '$SANDBOX' && PATH='$BATS_TEST_TMPDIR/bin:$PATH' bash scripts/lint-shell-tree.sh"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"shellcheck exited -9 on scripts/fine.sh"* ]] || { echo "$output"; false; }
+  # Absent from PATH.
+  rm "$BATS_TEST_TMPDIR/bin/shellcheck"
+  ln -s "$(command -v python3)" "$BATS_TEST_TMPDIR/bin/python3"
+  [ ! -x /usr/bin/shellcheck ] && [ ! -x /bin/shellcheck ] || skip "shellcheck is in a system folder here"
+  run bash -c "cd '$SANDBOX' && PATH='$BATS_TEST_TMPDIR/bin:/usr/bin:/bin' bash scripts/lint-shell-tree.sh"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"cannot run shellcheck"* ]] || { echo "$output"; false; }
+}

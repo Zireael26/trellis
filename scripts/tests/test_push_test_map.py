@@ -134,6 +134,7 @@ class PushTestMapTests(unittest.TestCase):
             "pi-guide-parity": "recursive greps cover docs, core-rules/pi and foreman; those paths force full tests",
             "attachment": "grep -R reads ROOT, a per-test mktemp scratch directory",
             "trellis-latency-bench-repeat": "find reads ROOT/tmp, the per-test BATS_TEST_TMPDIR scratch",
+            "reviewer-eval": "recursive greps read test scratch and core-rules/evals; those paths force full tests",
         }
         scanners = set()
         for suite in (ROOT / "scripts/tests").glob("*.bats"):

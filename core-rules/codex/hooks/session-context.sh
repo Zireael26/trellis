@@ -50,5 +50,7 @@ project_dir="${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 # The sentinel preserves trailing newlines through command substitution.
 ctx="$(trellis_session_context "$project_dir" "$scripts_lib" "$task_lib" "$receipt_lib" "$hookspath_lib" && printf '.')" || exit 0
 [ -n "${ctx%.}" ] || exit 0
-_se_emit_hook_context SessionStart "${ctx%.}"
+jq -nc --arg ctx "${ctx%.}" --arg notice "$(_se_session_notice "${ctx%.}")" '
+  {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}
+  + (if $notice == "" then {} else {systemMessage: $notice} end)'
 exit 0

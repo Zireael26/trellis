@@ -302,7 +302,7 @@ EOF
   } > "$PROJECT_DIR/context-log.md"
   run bash "$CLAUDE_HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ]
+  [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ] || false
   replacement="$(printf '\357\277\275')"
   [[ "$(ctx)" != *"$replacement"* ]] || { ctx | od -c | tail -20; false; }
   [ "$(ctx | grep -c 'Level: L')" -eq 0 ] || { ctx; false; }
@@ -323,7 +323,7 @@ EOF
   } > "$PROJECT_DIR/context-log.md"
   run bash "$CODEX_HOOK" <<<'{"source":"resume"}'
   [ "$status" -eq 0 ]
-  [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ]
+  [ "$(capped_bytes)" -le 2000 ] && [ "$(roster_bytes)" -le 700 ] || false
   replacement="$(printf '\357\277\275')"
   [[ "$(ctx)" != *"$replacement"* ]] || { ctx | od -c | tail -20; false; }
   ctx | grep -qE '^- "?tasks\.md"?: current checked=2 pending=3$'

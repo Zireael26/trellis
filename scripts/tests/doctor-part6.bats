@@ -755,7 +755,7 @@ copy_show_config_into() {
 
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"attachment:            valid strict local attachment"* ]] || { echo "$output"; false; }
-  [ -f "$PORTABLE_PROJECT/AGENTS.md" ] && [ ! -L "$PORTABLE_PROJECT/AGENTS.md" ]
+  [ -f "$PORTABLE_PROJECT/AGENTS.md" ] && [ ! -L "$PORTABLE_PROJECT/AGENTS.md" ] || false
   [ -z "$(git -C "$PORTABLE_PROJECT" status --porcelain)" ]
 }
 

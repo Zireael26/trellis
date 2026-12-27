@@ -181,6 +181,9 @@ case "\$(cat '$SANDBOX/member-mode' 2>/dev/null)/$hook" in
   junk/session-context) printf 'not json\n'; exit 0 ;;
   two/session-context) printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"one"}} null {"hookSpecificOutput":{"additionalContext":"two"}}' ;;
   controls/*) printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"tab\\t del\\u007f \\u0001 \\"q\\" \\u00e9 \\ud83d\\ude00"}}' ;;
+  notice/session-context) printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"ctx"},"systemMessage":"pushes are \"ungated\" \u00e9"}' ;;
+  badnotice/session-context) printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"ctx"},"systemMessage":7}' ;;
+  lostnotice/session-context) printf '%s\n' '{"hookSpecificOutput":{},"systemMessage":"dropped with its malformed envelope"}' ;;
   silent/*) printf '\n' ;;
   sleep/session-context) echo \$\$ > '$SANDBOX/member-pid'; exec sleep 30 ;;
   *) printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$hook" ;;
@@ -410,7 +413,7 @@ PY
     [ "$status" -eq 0 ] || { echo "$route: $status: $output"; false; }
     [ "$(cat "$SANDBOX/metadata-starts")" = perl ] || { echo "$route starts: $(cat "$SANDBOX/metadata-starts")"; false; }
     if [ "$route" = version ]; then [ "$output" = 'trellis 1.2.3 (configured; not verified)' ]; fi
-    [ ! -e "$TRELLIS_HOME/state" ] && [ ! -e "$TRELLIS_HOME/releases" ] && [ ! -e "$SOURCE_POISON_MARKER" ]
+    [ ! -e "$TRELLIS_HOME/state" ] && [ ! -e "$TRELLIS_HOME/releases" ] && [ ! -e "$SOURCE_POISON_MARKER" ] || false
   done
 }
 
@@ -451,7 +454,7 @@ PY
     [ "$status" -eq "$expected" ] || { echo "${candidate##*/}: jq=$expected metadata=$status: $output"; false; }
     run_launcher help
     [ "$status" -eq "$expected" ] || { echo "help ${candidate##*/}: jq=$expected metadata=$status: $output"; false; }
-    [ ! -e "$TRELLIS_HOME/state" ] && [ ! -e "$SOURCE_POISON_MARKER" ]
+    [ ! -e "$TRELLIS_HOME/state" ] && [ ! -e "$SOURCE_POISON_MARKER" ] || false
   done
 }
 
@@ -1865,7 +1868,7 @@ EOF
   [ "$status" -eq 5 ] || { echo "status=$status"; echo "$output"; false; }
   [[ "$output" == *'could not clean command scratch directory'* ]] || { echo "$output"; false; }
   replaced="$(cat "$SANDBOX/scratch-tmpdir.log")"
-  [ -d "$replaced" ] && [ ! -L "$replaced" ]
+  [ -d "$replaced" ] && [ ! -L "$replaced" ] || false
   [ "$(cat "$replaced/replacement")" = replacement ]
   [ "$(cat "$TRELLIS_HOME/state/scratch/neighbour")" = 'neighbour bytes' ]
 }
@@ -1890,8 +1893,8 @@ EOF
     'trellis: the command scratch root changed since it was recorded' \
     "trellis: could not clean command scratch directory: $observed")"
   [ "$output" = "$expected" ] || { echo "parent-identity refusal mismatch: $output"; false; }
-  [ -d "$observed" ] && [ ! -L "$observed" ]
-  [ -d "$retained" ] && [ ! -L "$retained" ]
+  [ -d "$observed" ] && [ ! -L "$observed" ] || false
+  [ -d "$retained" ] && [ ! -L "$retained" ] || false
   printf 'replacement scratch bytes\n' | cmp - "$observed/replacement"
   printf 'replacement neighbour bytes\n' | cmp - "$TRELLIS_HOME/state/scratch/neighbour"
   printf 'original scratch bytes\n' | cmp - "$retained/original"
@@ -1925,7 +1928,7 @@ for mode in ("create", "remove"):
   [[ "$output" == *'without following links'* ]] || { echo "$output"; false; }
   observed="$(cat "$SANDBOX/scratch-tmpdir.log")"
   retained="$TRELLIS_HOME/state.saved/scratch/${observed##*/}"
-  [ -L "$TRELLIS_HOME/state" ] && [ -d "$retained" ]
+  [ -L "$TRELLIS_HOME/state" ] && [ -d "$retained" ] || false
   printf 'original scratch bytes\n' | cmp - "$retained/original"
   printf 'state sentinel bytes\n' | cmp - "$TRELLIS_HOME/state.saved/sentinel"
   printf 'neighbour bytes\n' | cmp - "$TRELLIS_HOME/state.saved/scratch/neighbour"
@@ -2083,7 +2086,7 @@ for bad in (":", "1::2", "123", "", "١:2"):
   run_launcher doctor
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   observed="$(cat "$SANDBOX/scratch-tmpdir.log")"
-  [ ! -e "$observed" ] && [ ! -L "$observed" ]
+  [ ! -e "$observed" ] && [ ! -L "$observed" ] || false
   [ "$(cat "$SANDBOX/neighbour-target")" = 'target bytes' ]
   assert_no_command_scratch
 
@@ -2535,11 +2538,13 @@ warm_native_session() {
   warm_native_session
   local harness mode event parent
   for harness in claude codex; do
-    for mode in ok fail junk two controls silent; do
+    for mode in ok fail junk two controls silent notice badnotice lostnotice; do
       printf '%s' "$mode" > "$SANDBOX/member-mode"
       for event in '{"source":"startup"}' '{"source":"compact"}'; do
         session_pair "$harness" "$PROJECT" "$event"
         [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "shell parent: $(cat "$SANDBOX/member-parent")"; false; }
+        [ "$mode $event" != 'notice {"source":"startup"}' ] ||
+          grep -qF '"systemMessage":"pushes are \"ungated\" é"}' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
       done
     done
     printf ok > "$SANDBOX/member-mode"

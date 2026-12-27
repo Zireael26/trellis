@@ -669,7 +669,7 @@ hooks_dir_digest() {
   run_attach_v2
   [ "$status" -eq 0 ]
   managed="$(git -C "$PROJECT" config --local --get core.hooksPath)"
-  [ -f "$managed/commit-msg" ] && [ -f "$managed/previous-hooks-path" ]
+  [ -f "$managed/commit-msg" ] && [ -f "$managed/previous-hooks-path" ] || false
   before="$(hooks_dir_digest "$managed")"
 
   pre_v2_cli detach --home "$TRELLIS_HOME" "$PROJECT"

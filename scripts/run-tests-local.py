@@ -26,6 +26,13 @@ Spec 067 P1h: after verified-empty teardown, a failing shard's output and timing
 rows are copied to <state>/failed-shards/<token>/ before the run root is deleted;
 `--runs-reap` prunes those entries after seven days.
 
+Progress: a failing stage is printed when it ends and its output copied to
+<state>/failed-shards/<token>/stage-<ordinal>.out; <state>/battery-status.json is
+the current or last run's small live summary. Both are for people and agents
+waiting on a run. Neither is a receipt: nothing reads them to pass a gate. Do not
+open files under the /tmp/tg-* run root while it runs: an outside reader there
+makes containment ambiguous and fails the run.
+
 Selection: repeated `--test-file=scripts/tests/NAME.bats` arguments are deduplicated
 and carried to the planner and every shard. A successful run then writes
 PG_TESTS_RECEIPT_FILE (one line: `narrowed M`, or `full` without selection) only
@@ -195,6 +202,9 @@ TEARDOWN_RESERVE_SECONDS = 60.0
 TERM_GRACE_SECONDS = 5.0
 RECEIPT_HEADER = "ordinal\tstage\telapsed_seconds\texit"
 FAILED_SHARD_RETENTION_SECONDS = 7 * 24 * 3600.0
+PROGRESS_POLL_SECONDS = 1.0
+PROGRESS_HEARTBEAT_SECONDS = 15.0
+FAILED_STAGE_BYTES = 1024 * 1024
 
 
 class ContainmentError(Exception):
@@ -1408,11 +1418,18 @@ def _remove_run_root(data: Dict[str, Any]) -> None:
     # Tests seal fixtures read-only (0555 release payloads); rmtree cannot
     # unlink inside them. Grant owner write and search on the real directories
     # under the verified root first; symlinks are never followed or changed.
-    for parent, names, _files in os.walk(root, followlinks=False):
-        for name in names:
+    # An interrupted reviewer eval can also leave an append-only session log.
+    user_flags = (stat.UF_APPEND | stat.UF_IMMUTABLE) if hasattr(os, "chflags") else 0
+    uid = os.getuid()
+    for parent, names, files in os.walk(root, followlinks=False):
+        for name in (names + files if user_flags else names):
             path = os.path.join(parent, name)
             info = os.lstat(path)
-            if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid():
+            if info.st_uid != uid or stat.S_ISLNK(info.st_mode):
+                continue
+            if user_flags and info.st_flags & user_flags:
+                os.chflags(path, info.st_flags & ~user_flags, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
                 os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
     shutil.rmtree(root)
 
@@ -1446,6 +1463,80 @@ def _retain_failed_shards(state: RunState, data: Dict[str, Any], shards: Sequenc
         except (ContainmentError, OSError) as exc:
             print("run-tests-local: could not retain failing shard {}/{} output: {}".format(
                 entry["shard"], SHARD_COUNT, exc), file=sys.stderr)
+
+
+class Progress:
+    """Live view of a run, read from the shard receipts. Never affects the verdict."""
+
+    def __init__(self, state: RunState, data: Dict[str, Any], stages: int, workers: int) -> None:
+        self.state = state
+        self.token = data["token"]
+        self.path = state.root / "battery-status.json"
+        self.offsets: Dict[int, int] = {}
+        self.next_poll = 0.0
+        self.saved = 0.0
+        self.record: Dict[str, Any] = {
+            "note": "progress only, not a receipt", "id": self.token, "head": data["head"],
+            "worktree": state.entry.get("worktree", ""), "branch": state.entry.get("branch", ""),
+            "pid": os.getpid(), "started_at": time.time(), "state": "running",
+            "stages": stages, "workers": workers, "done": 0, "failed": []}
+
+    def save(self) -> None:
+        self.record["updated_at"] = time.time()
+        try:
+            save_record(self.path, self.record)
+        except OSError as exc:
+            print("run-tests-local: could not write {}: {}".format(self.path, exc), file=sys.stderr)
+        self.saved = time.monotonic()
+
+    def poll(self, shards: Sequence[Dict[str, Any]], force: bool = False) -> None:
+        now = time.monotonic()
+        if now < self.next_poll and not force:
+            return
+        self.next_poll = now + PROGRESS_POLL_SECONDS
+        before = self.record["done"]
+        for entry in shards:
+            try:
+                self._read(entry)
+            except (OSError, ContainmentError) as exc:
+                print("run-tests-local: progress unavailable for shard {}: {}".format(
+                    entry["shard"], exc), file=sys.stderr)
+        if self.record["done"] != before or now - self.saved >= PROGRESS_HEARTBEAT_SECONDS:
+            self.save()
+
+    def _read(self, entry: Dict[str, Any]) -> None:
+        offset = self.offsets.get(entry["shard"], 0)
+        with entry["receipt"].open("rb") as stream:
+            stream.seek(offset)
+            data = stream.read()
+        end = data.rfind(b"\n") + 1  # A partly written row waits for the next poll.
+        self.offsets[entry["shard"]] = offset + end
+        for row in data[:end].decode("utf-8", errors="replace").splitlines():
+            fields = row.split("\t")
+            if len(fields) != 4 or not fields[0].isdigit():
+                continue  # Header, or a row the aggregate will refuse.
+            self.record["done"] += 1
+            if fields[3] != "0":
+                self._fail(entry, fields)
+
+    def _fail(self, entry: Dict[str, Any], fields: Sequence[str]) -> None:
+        # Report first: a failed copy must not hide the failure itself.
+        kept = self.state.root / "failed-shards" / self.token
+        target = kept / "stage-{}.out".format(fields[0])
+        failure = {"stage": fields[1], "exit": fields[3], "seconds": fields[2],
+                   "shard": entry["shard"], "at": time.time(), "output": str(target)}
+        self.record["failed"].append(failure)
+        try:
+            _private_directory(kept.parent)
+            _private_directory(kept)
+            output = entry["output"].read_bytes()
+            start = max(0, output.find("\n=== {} ===\n".format(fields[1]).encode()))
+            end = output.find("\n>>> {}: ".format(fields[1]).encode(), start)
+            target.write_bytes(output[start:end if end >= 0 else None][-FAILED_STAGE_BYTES:])
+        except (OSError, ContainmentError) as exc:
+            failure["output"] = "unavailable: {}".format(exc)
+        print("run-tests-local: FAILED so far: {} (exit {}, {}s, shard {}) output: {}".format(
+            fields[1], fields[3], fields[2], entry["shard"], failure["output"]), flush=True)
 
 
 def _prune_failed_shards(state: RunState) -> None:
@@ -1807,6 +1898,25 @@ def _write_aggregate(path: Path, records: Sequence[Dict[str, Any]], expected: Op
             raise ValueError("nonzero timing receipt exit: {}".format(row))
 
 
+def _queue_order(stages: Sequence[Tuple[str, float]]) -> List[int]:
+    """Ordinals in pull order: cargo stages first, then heaviest, then registration."""
+    return sorted(range(1, len(stages) + 1), key=lambda ordinal: (
+        not stages[ordinal - 1][0].startswith("cargo "), -stages[ordinal - 1][1], ordinal))
+
+
+def _publish_queue(run_root: Path, stages: Sequence[Tuple[str, float]]) -> Path:
+    """One order file for every worker; run-tests.sh claims stages beside it."""
+    queue = run_root / "queue"
+    queue.mkdir(mode=0o700)
+    (queue / "order").write_text("".join(
+        "{}\t{}\n".format(ordinal, stages[ordinal - 1][0]) for ordinal in _queue_order(stages)), encoding="utf-8")
+    return queue
+
+
+def _claimed(queue: Path) -> int:
+    return sum(1 for _ in queue.glob("claim-*"))
+
+
 def _write_scope_receipt(path: Path, selected: Sequence[str]) -> None:
     # The process-gate PG_TESTS_RECEIPT contract: exactly one newline-terminated line.
     # M counts the unique selected files; an unselected run is the full suite.
@@ -1980,6 +2090,7 @@ def main(argv: Sequence[str]) -> int:
     environment["TRELLIS_GATE_STATE_DIR"] = str(run_root / "state")
     processes: List[subprocess.Popen] = []
     shards: List[Dict[str, Any]] = []
+    progress: Optional[Progress] = None
     interrupt = None
     result = 1
     survivors = 1
@@ -2044,12 +2155,14 @@ def main(argv: Sequence[str]) -> int:
             raise ValueError("shard plan failed with status {}: {}".format(planner_status, plan.strip()))
         totals = {}
         expected = []
+        stages: List[Tuple[str, float]] = []
         for line in plan.splitlines():
             fields = line.split("\t")
             if len(fields) == 3 and fields[0] == "total":
                 totals[int(fields[1])] = fields[2]
             elif len(fields) == 3 and fields[0].isdigit():
                 expected.append(fields[1])
+                stages.append((fields[1], float(fields[2])))
         if not expected:
             raise ValueError("empty shard plan")
         if set(totals) != set(range(1, SHARD_COUNT + 1)):
@@ -2060,11 +2173,19 @@ def main(argv: Sequence[str]) -> int:
                 "run" if any(stage.startswith("cargo ") for stage in expected) else "skip"):
             print("run-tests-local: native-stage decision changed before planning; no verdict", flush=True)
             inputs = None
-        print("run-tests-local: planned shard totals: " + ", ".join(
+        print("run-tests-local: shared queue: {} stages, up to {} workers; weights if fixed: ".format(
+            len(expected), SHARD_COUNT) + ", ".join(
             "shard {}={}".format(i, totals[i]) for i in range(1, SHARD_COUNT + 1)), flush=True)
         # Only shards are niced: the planner above keeps inherited priority.
         shard_prefix, priority = _shard_priority(environment)
         emit({"phase": "shard-priority", "priority": priority}, aggregate)
+        # Workers pull from one queue, so a slow or under-weighted stage delays
+        # only its own worker. The aggregate below still demands every planned
+        # ordinal exactly once, whichever worker ran it.
+        queue = _publish_queue(run_root, stages)
+        progress = Progress(state, data, len(expected), SHARD_COUNT)
+        progress.save()
+        print("run-tests-local: live status: {}".format(progress.path), flush=True)
         pending = list(range(1, SHARD_COUNT + 1))
         while True:
             running = 0
@@ -2075,6 +2196,9 @@ def main(argv: Sequence[str]) -> int:
                     running += 1
                 else:
                     entry["finished"] = time.monotonic()
+            if pending and shards and _claimed(queue) == len(expected):
+                pending.clear()  # Every stage is taken; a late worker has nothing to pull.
+            progress.poll(shards, force=not pending and not running)
             if not pending and not running:
                 break
             # Add shards only as the current load allows under the guard.
@@ -2093,7 +2217,8 @@ def main(argv: Sequence[str]) -> int:
                     shard_environment["TRELLIS_TEST_PROVENANCE_RECEIPT"] = str(aggregate)
                     try:
                         entry["process"] = _spawn(data, record_path, sentinel_fd, processes,
-                            [*shard_prefix, "bash", str(runner), "--scope=local", "--shard={}/{}".format(shard, SHARD_COUNT), *selected],
+                            [*shard_prefix, "bash", str(runner), "--scope=local", "--shard={}/{}".format(shard, SHARD_COUNT),
+                             "--queue={}".format(queue), *selected],
                             root, shard_environment, stream)
                     except OSError as exc:
                         stream.write("run-tests-local: could not start shard {}: {}\n".format(shard, exc).encode())
@@ -2107,7 +2232,7 @@ def main(argv: Sequence[str]) -> int:
                 entry["shard"], SHARD_COUNT, (entry["finished"] or time.monotonic()) - entry["started"], status))
         _write_aggregate(aggregate, shards, expected)
         print("run-tests-local: aggregate receipt: {}".format(aggregate), flush=True)
-        result = 0 if len(shards) == SHARD_COUNT and all(
+        result = 0 if shards and all(
             e["process"] is not None and observe_exit(e["process"]) == 0 for e in shards) else 1
         if result == 0 and inputs is not None:
             after_inputs = None if selected else safe_inputs(root, gated_head, version_probe=contained_probe)
@@ -2201,6 +2326,11 @@ def main(argv: Sequence[str]) -> int:
                         break
                     except _DeadlineExit:
                         continue
+                if progress is not None:
+                    # Still the queue holder, so no later run's status is overwritten.
+                    progress.record["state"] = "passed" if not (result or survivors or interrupt) else "failed"
+                    progress.record["exit"] = 71 if survivors else (128 + interrupt if interrupt else result)
+                    progress.save()
                 try:
                     state.close(deadline_at)
                 except ContainmentError as exc:

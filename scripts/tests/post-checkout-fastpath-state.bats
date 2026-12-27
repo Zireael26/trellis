@@ -781,7 +781,7 @@ edit_owner() {
   stamp_release
   python3 -I "$PAYLOAD/scripts/lib/release_stamp.py" check "$TRELLIS_HOME" "$release" >/dev/null
   run owner_verifier
-  [ "$status" -ne 0 ] && [ "$status" -ne 9 ]
+  [ "$status" -ne 0 ] && [ "$status" -ne 9 ] || false
   assert_missed
 }
 
@@ -841,7 +841,7 @@ hook_memo() {
 @test "the attach records a hook digest memo equal to the generator's output for every hook file" {
   local memo manifest source expected
   memo="$(hook_memo)"
-  [ -n "$memo" ] && [ "$(printf '%s\n' "$memo" | wc -l)" -eq 1 ]
+  [ -n "$memo" ] && [ "$(printf '%s\n' "$memo" | wc -l)" -eq 1 ] || false
   [ "$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "$memo")" = 600 ]
   manifest="$(shasum -a 256 "${PAYLOAD%/payload}/release.json" | cut -c1-64)"
   source="$(jq -r '.git_hooks.pre_push_source' "$OWNER")"
@@ -890,7 +890,7 @@ done' | LC_ALL=C sort)"
   assert_fast
   rm -f "${memo:?}"
   assert_fast
-  [ -f "$memo" ] && [ ! -L "$memo" ]
+  [ -f "$memo" ] && [ ! -L "$memo" ] || false
   [ "$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "$memo")" = 600 ]
   cmp "$memo" "$SANDBOX/memo-before.json"
 }
@@ -927,7 +927,7 @@ done' | LC_ALL=C sort)"
     [ "$switch_status" -ne 0 ] || [ -e "$PROJECT/.reconciled" ] || {
       echo "unsafe directory authorized the fast path: $directory"; return 1;
     }
-    [ ! -e "$memo" ] && [ ! -L "$memo" ]
+    [ ! -e "$memo" ] && [ ! -L "$memo" ] || false
     mode="$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "$directory")"
     [ "$mode" = 755 ] || { echo "unsafe directory was changed: $directory"; return 1; }
     chmod 700 "$directory"
@@ -1092,7 +1092,7 @@ SH
   run_extracted_current "$tools" "$log"
   grep -Fx killed-at-publication "$log"
   [ "$status" -ne 0 ]
-  [ ! -e "$memo" ] && [ ! -L "$memo" ]
+  [ ! -e "$memo" ] && [ ! -L "$memo" ] || false
   shopt -s nullglob
   residues=("${memo%/*}/".memo-*)
   shopt -u nullglob
@@ -1213,7 +1213,7 @@ SH
   run_extracted_current "$tools" "$log"
   grep -Fx injected-at-publication "$log"
   [ "$status" -ne 0 ] || { echo 'competing publication authorized the fast path'; return 1; }
-  [ -f "$memo" ] && [ ! -L "$memo" ]
+  [ -f "$memo" ] && [ ! -L "$memo" ] || false
   [ "$(<"$memo")" = 'competitor at publication' ] || { echo 'competing memo overwritten'; return 1; }
 }
 
@@ -1356,7 +1356,7 @@ done')"
 
   printf '# drift\n' >> "$MANAGED/pre-commit"
   run owner_verifier
-  [ "$status" -ne 0 ] && [ "$status" -ne 9 ]
+  [ "$status" -ne 0 ] && [ "$status" -ne 9 ] || false
   assert_full
   cp -p "$SANDBOX/pre-commit" "$MANAGED/pre-commit"
   assert_fast
@@ -1364,7 +1364,7 @@ done')"
   # A predecessor hook no longer executable: its shim is now unexpected.
   chmod 644 "$prior/pre-commit"
   run owner_verifier
-  [ "$status" -ne 0 ] && [ "$status" -ne 9 ]
+  [ "$status" -ne 0 ] && [ "$status" -ne 9 ] || false
   assert_full
   chmod 755 "$prior/pre-commit"
 
@@ -1372,7 +1372,7 @@ done')"
   printf '#!/bin/sh\nexit 0\n' > "$prior/post-merge"
   chmod 755 "$prior/post-merge"
   run owner_verifier
-  [ "$status" -ne 0 ] && [ "$status" -ne 9 ]
+  [ "$status" -ne 0 ] && [ "$status" -ne 9 ] || false
   assert_full
 }
 
@@ -1397,7 +1397,7 @@ done')"
   cat "$SANDBOX/memo-incomplete.json" > "$memo"
   rm -f "${MANAGED:?}/pre-commit"
   run owner_verifier
-  [ "$status" -ne 0 ] && [ "$status" -ne 9 ]
+  [ "$status" -ne 0 ] && [ "$status" -ne 9 ] || false
   assert_full
 
   cat "$SANDBOX/memo-complete.json" > "$memo"

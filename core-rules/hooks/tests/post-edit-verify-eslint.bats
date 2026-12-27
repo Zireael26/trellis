@@ -273,18 +273,18 @@ EOF
   for runner in run_claude run_codex; do
     : >"$CALLS"
     EDIT_TARGET="src/a.py" "$runner"
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
     grep -q '^ruff format .*src/a\.py$' "$CALLS"
 
     : >"$CALLS"
     EDIT_TARGET="src/a.rs" "$runner"
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
     grep -q '^rustfmt .*src/a\.rs$' "$CALLS"
     ! grep -q '^cargo ' "$CALLS"
 
     : >"$CALLS"
     EDIT_TARGET="src/a.go" "$runner"
-    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] || false
     grep -q '^gofmt -w .*src/a\.go$' "$CALLS"
   done
 }

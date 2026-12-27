@@ -399,7 +399,7 @@ release_process_birth() {
   run_dj --apply --yes --scopes releases </dev/null
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   # Filesystem proof: a real directory with payload content survived.
-  [ -d "$snapshot" ] && [ ! -L "$snapshot" ]
+  [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || false
   [ -f "$snapshot/payload/marker" ]
 }
 
@@ -423,8 +423,8 @@ release_process_birth() {
 
   run_dj --apply --yes --scopes releases </dev/null
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ]
-  [ ! -e "$owner" ] && [ ! -L "$owner" ]
+  [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ] || false
+  [ ! -e "$owner" ] && [ ! -L "$owner" ] || false
   # Both planning and execution must name the actual target, and the summary
   # must report reclaimed work rather than passing on an empty plan.
   [[ "$output" == *"$snapshot"* ]] || { echo "$output"; false; }
@@ -470,7 +470,7 @@ release_process_birth() {
 
   run_dj --apply --yes --scopes releases </dev/null
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -d "$snapshot" ] && [ ! -L "$snapshot" ]
+  [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || false
   [ -f "$owner" ] && [ ! -L "$owner" ]
 }
 
@@ -521,7 +521,7 @@ EOF
   run env PATH="$fake_bin:$PATH" REAL_PS="$real_ps" REAL_PYTHON3="$real_python3" \
     FAIL_PS_PID="$LIVE_PID" bash "$DJ" --apply --yes --scopes releases </dev/null
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -d "$snapshot" ] && [ ! -L "$snapshot" ]
+  [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || false
   [ -f "$owner" ] && [ ! -L "$owner" ]
 }
 
@@ -1085,7 +1085,7 @@ EOF
   # Fixture control: this really does reach the prune boundary. Git reports it
   # as an absent, prunable, non-main registration, so the ONLY thing that may
   # refuse it below is the janitor's ephemeral-namespace gate.
-  [ ! -e "$outside" ] && [ ! -L "$outside" ]
+  [ ! -e "$outside" ] && [ ! -L "$outside" ] || false
   run git -C "$PROJECTS/alpha" worktree list --porcelain
   [ "$status" -eq 0 ]
   [[ "$output" == *"worktree $outside"* ]] || { echo "$output"; false; }
@@ -1138,7 +1138,7 @@ EOF
   # suite's Git fence refuses any further worktree mutation once it exists.
   outside="$(register_absent_outside_worktree "$PROJECTS/alpha" guarded phantom/outside)" ||
     { echo "could not mint the non-ephemeral absent registration"; false; }
-  [ ! -e "$outside" ] && [ ! -L "$outside" ]
+  [ ! -e "$outside" ] && [ ! -L "$outside" ] || false
   printf 'precious WIP\n' > "$dirty/UNCOMMITTED.txt"
   # The post-chdir marker establishes its cwd before it becomes a phantom.
   start_live_cwd "$active"

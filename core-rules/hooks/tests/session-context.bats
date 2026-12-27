@@ -293,6 +293,33 @@ hookspath_ctx() {
   [[ "$ctx" != *'core.hooksPath'* ]] || { echo "$ctx"; false; }
 }
 
+# additionalContext is shown to the model alone, so an ungated checkout went
+# unnoticed for weeks while every session was told. systemMessage is the field
+# both clients print to the user.
+@test "HC-17: hooksPath drift is also a systemMessage for the user, and only drift is" {
+  local hook out line notice
+  hookspath_fixture
+  # A log that quotes an old warning is history, never a live one.
+  printf '# Context log\nTrellis git hooks are not running in this worktree: quoted\n' > "$PROJECT_DIR/context-log.md"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    out="$(printf '%s' '{"source":"startup"}' | TRELLIS_HOME="$HP_HOME" bash "$hook")"
+    jq -e 'keys == ["hookSpecificOutput"]' <<<"$out" >/dev/null || { echo "$hook healthy: $out"; false; }
+  done
+  git -C "$PROJECT_DIR" config --local core.hooksPath .husky/_
+  line="$(TRELLIS_HOME="$HP_HOME" bash -c '. "$1"; trellis_hookspath_drift_line "$2"' _ "$HOOKS_DIR/lib/hookspath-check.sh" "$PROJECT_DIR")"
+  [[ "$line" == 'Trellis git hooks are not running in this worktree: '*'so pushes are ungated. Operator remedy (report it; never run it yourself): '* ]] || { echo "$line"; false; }
+  # The user is the operator: the words that tell an agent to leave the remedy
+  # alone stay out of the user's copy.
+  notice="${line/ (report it; never run it yourself)/}"
+  [[ "$notice" == *'so pushes are ungated. Operator remedy: '* ]] || { echo "$notice"; false; }
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    out="$(printf '%s' '{"source":"startup"}' | TRELLIS_HOME="$HP_HOME" bash "$hook")"
+    jq -e --arg line "$line" --arg notice "$notice" 'keys == ["hookSpecificOutput", "systemMessage"] and .systemMessage == $notice
+      and (.hookSpecificOutput | .hookEventName == "SessionStart" and (.additionalContext | startswith($line)))' <<<"$out" >/dev/null ||
+      { echo "$hook drift: $out"; false; }
+  done
+}
+
 # --- 1.3.12 A4: deferred attachment checks status ------------------------------
 
 # The hookspath fixture's owner gains an attachment ID; the status file is the
@@ -413,4 +440,48 @@ write_session_status() {
   local ctx
   ctx="$(extract_ctx "$(run_hook "$CODEX_HOOK")")"
   [[ "$ctx" != *"External decision"* && "$ctx" == *"task-context v1:"* ]] || return 1
+}
+
+# A repository can carry a link to any file this user can read, and session
+# start shows the model what it reads, before any permission prompt.
+@test "session start and compaction read no context file through a symlink (both hosts)" {
+  local link hooks spec event name leaks="" outside="$BATS_TEST_TMPDIR/outside" log
+  log="$(ctx_log_path "$PROJECT_DIR")"
+  printf '# x\n## Branch\n%s\n## Unresolved OUTSIDE\n' "$(git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD)" > "$outside"
+  mkdir -p "$BATS_TEST_TMPDIR/dir/context-log"
+  cp "$outside" "$BATS_TEST_TMPDIR/dir/audit-digest.md"
+  cp "$outside" "$BATS_TEST_TMPDIR/dir/context-log/${log##*/}"
+  for link in .claude/audit-digest.md "${log#"$PROJECT_DIR"/}" gotchas.md .claude/context-log .claude; do
+    rm -rf "$PROJECT_DIR/.claude" "$PROJECT_DIR/gotchas.md"
+    mkdir -p "$(dirname "$PROJECT_DIR/$link")"
+    case "$link" in
+      .claude) ln -s "$BATS_TEST_TMPDIR/dir" "$PROJECT_DIR/$link" ;;
+      .claude/context-log) ln -s "$BATS_TEST_TMPDIR/dir/context-log" "$PROJECT_DIR/$link" ;;
+      *) ln -s "$outside" "$PROJECT_DIR/$link" ;;
+    esac
+    for hooks in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do
+      for spec in startup:session-context compact:post-compact-context; do
+        event="${spec%%:*}" name="${spec#*:}"
+        run env CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hooks/$name.sh" <<<"{\"source\":\"$event\"}"
+        [ "$status" -eq 0 ] || { echo "$hooks/$name.sh: $output"; return 1; }
+        [[ "$output" != *OUTSIDE* ]] || leaks="$leaks${leaks:+$'\n'}$link ${hooks#"$TRELLIS_ROOT"/} $name"
+      done
+    done
+  done
+  [ -z "$leaks" ] || { printf 'read through a link:\n%s\n' "$leaks"; return 1; }
+}
+
+@test "plain context files are still read at session start and after compaction (both hosts)" {
+  local hooks log
+  log="$(ctx_log_path "$PROJECT_DIR")"
+  mkdir -p "${log%/*}"
+  printf '# Context log\nPLAIN_LOG\n' > "$log"
+  printf 'PLAIN_DIGEST\n' > "$PROJECT_DIR/.claude/audit-digest.md"
+  printf '## Unresolved PLAIN_GOTCHA\n' > "$PROJECT_DIR/gotchas.md"
+  for hooks in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do
+    run env CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hooks/session-context.sh" <<<'{"source":"startup"}'
+    [[ "$output" == *PLAIN_LOG* && "$output" == *PLAIN_DIGEST* && "$output" == *PLAIN_GOTCHA* ]] || { echo "$hooks: $output"; return 1; }
+    run env CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hooks/post-compact-context.sh" <<<'{"source":"compact"}'
+    [[ "$output" == *PLAIN_LOG* ]] || { echo "$hooks: $output"; return 1; }
+  done
 }

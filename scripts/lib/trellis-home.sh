@@ -749,6 +749,91 @@ trellis_process_birth() {
   return 0
 }
 
+# trellis_birth_differs RECORDED CURRENT
+#
+# Success only when two process-birth texts prove two different processes. The
+# text is local time, so one process reads differently under another TZ: a gap
+# of whole quarter hours, at most 26 hours, may be the same process. So may a gap
+# of up to 2 seconds, because ps on Linux derives the start from the boot time.
+# A birth that could not be read, or a comparison that died, proves nothing.
+trellis_birth_differs() {
+  local perl_bin=/usr/bin/perl
+  [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ] || return 1
+  [ -x "$perl_bin" ] || perl_bin="$(command -v perl)" || return 1
+  # shellcheck disable=SC2016 # perl source
+  /usr/bin/env PERL5OPT= PERL_UNICODE=0 LC_ALL=C "$perl_bin" -e '
+    sub seconds {
+      my ($name, $d, $h, $m, $s, $y) = $_[0] =~ /^\w{3} (\w{3}) +(\d+) (\d\d):(\d\d):(\d\d) (\d{4}) *$/ or exit 9;
+      my $mon = index("JanFebMarAprMayJunJulAugSepOctNovDec", $name);
+      exit 9 if $mon < 0 || $mon % 3;
+      $mon = $mon / 3 + 1;
+      $y-- if $mon <= 2;                              # days in a year that starts in March
+      my $days = 365 * $y + int($y / 4) - int($y / 100) + int($y / 400)
+        + int((153 * ($mon + ($mon > 2 ? -3 : 9)) + 2) / 5) + $d;
+      return $days * 86400 + $h * 3600 + $m * 60 + $s;
+    }
+    my $gap = abs(seconds($ARGV[0]) - seconds($ARGV[1]));
+    my $rest = $gap % 900;
+    exit($gap <= 26 * 3600 + 2 && ($rest <= 2 || $rest >= 898) ? 0 : 9);
+  ' "$1" "$2" 2>/dev/null
+  [ "$?" -eq 9 ]
+}
+
+# trellis_pid_dir_lock take LOCK RECORD [STALE] | drop LOCK RECORD
+#
+# A lock that is a directory holding its owner's RECORD in LOCK/pid. One process
+# takes the kernel lock on the parent directory, compares the record and changes
+# it. A shell and its rm or rmdir are two processes, so removing in the shell can
+# hit the next owner's lock. The kernel frees its lock when this process ends.
+#
+# take: LOCK is absent, or names STALE (the caller found that owner dead), or has
+# no record: takers write it under the kernel lock, so one without a record was
+# left by a killed taker. drop: only while LOCK still names RECORD.
+#
+# Status: 0 done; 3 held by another owner, or the directory stayed busy; 1 I/O.
+trellis_pid_dir_lock() {
+  local mode="$1" lock="$2" perl_bin=/usr/bin/perl
+  [ -x "$perl_bin" ] || perl_bin="$(command -v perl)" || {
+    printf 'trellis: perl was not found; it is needed for the lock %s\n' "$lock" >&2
+    return 1
+  }
+  # shellcheck disable=SC2016 # perl source
+  /usr/bin/env PERL5OPT= PERL_UNICODE=0 LC_ALL=C "$perl_bin" -e '
+    my ($mode, $parent, $lock, $record, $stale) = @ARGV;
+    sub refused { print STDERR "trellis: cannot lock the folder $parent ($!); a Trellis home needs a disk whose folders can be locked, usually a local one\n"; exit 1 }
+    sysopen(my $folder, $parent, 0) or refused();
+    my $tries = $mode eq "drop" ? 500 : 100;          # 10 ms each
+    until (flock($folder, 2 | 4)) {                   # LOCK_EX | LOCK_NB
+      refused() unless $! == 35 || $! == 11 || $! == 4;  # EWOULDBLOCK (macOS, Linux), EINTR
+      exit 3 if --$tries < 1;
+      select(undef, undef, undef, 0.01);
+    }
+    chdir($folder) or exit 1;   # every name below is in the folder that is locked
+    umask(077);
+    my $now = "";
+    my $there = lstat($lock);
+    if ($there) {
+      exit 1 if -l _ || !-d _;
+      if (open(my $in, "<", "$lock/pid")) { local $/; $now = <$in> // ""; $now =~ s/\n+\z//; }
+      elsif ($! != 2) { exit 1; }                     # ENOENT
+    }
+    if ($mode eq "drop") {
+      exit 0 if !$there;
+      exit 3 if $now ne $record;
+      for my $name ("pid.new", "pid") { unlink("$lock/$name") or $! == 2 or exit 1; }
+      rmdir($lock) or exit 1;
+      exit 0;
+    }
+    exit 3 if $now ne "" && $now ne $stale;
+    $there or mkdir($lock, 0700) or exit 1;
+    open(my $out, ">", "$lock/pid.new") or exit 1;
+    print $out "$record\n" or exit 1;
+    close($out) or exit 1;
+    rename("$lock/pid.new", "$lock/pid") or exit 1;
+  ' "$mode" "${lock%/*}" "${lock##*/}" "$3" "${4:-}"
+  case $? in 0) return 0 ;; 3) return 3 ;; *) return 1 ;; esac
+}
+
 
 trellis_home_lock_release() {
   local lock_dir pid

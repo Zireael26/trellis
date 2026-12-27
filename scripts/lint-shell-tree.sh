@@ -176,8 +176,46 @@ stat_dialect_check() {
   return 1
 }
 
+# One ShellCheck process per file, at most four at a time and one per 8 GB of
+# memory: the largest took 5.5 GB on 24 Dec 2026. The slow files are test helpers
+# that source big libraries, so helpers start first, then larger files. Each
+# file's output is held and printed whole in inventory order, so the findings read
+# as one sequential run would print them, without its closing wiki links. Any
+# nonzero or signalled exit, or a ShellCheck that cannot start, fails the lint.
+shellcheck_inventory() {
+  python3 -I -c '
+import concurrent.futures, os, subprocess, sys, time
+with open(sys.argv[1], "rb") as stream:
+    paths = [path for path in stream.read().split(b"\0") if path]
+memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+jobs = max(1, min(4, (os.cpu_count() or 2) // 2, memory // (8 << 30)))
+started = time.monotonic()
+def check(path):
+    try:
+        done = subprocess.run(["shellcheck", "--severity=warning", "--wiki-link-count=0", "--", path],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        return 127, "lint-shell-tree: cannot run shellcheck: {}\n".format(exc).encode()
+    return done.returncode, done.stdout
+failed = 0
+with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+    first = sorted(paths, key=lambda path: (not path.startswith(b"scripts/tests/helpers/"), -os.path.getsize(path)))
+    results = {path: pool.submit(check, path) for path in first}
+    for path in paths:
+        status, output = results[path].result()
+        sys.stdout.buffer.write(output)
+        if status not in (0, 1):
+            sys.stdout.buffer.write(b"lint-shell-tree: shellcheck exited %d on %s\n" % (status, path))
+        failed += status != 0
+sys.stdout.flush()
+print("lint-shell-tree: shellcheck files={} failed={} jobs={} seconds={:.1f}".format(
+    len(paths), failed, jobs, time.monotonic() - started))
+sys.exit(1 if failed else 0)
+' "$inventory"
+}
+
 status=0
 "${scanner[@]}" || status=1
-xargs -0 shellcheck --severity=warning < "$inventory" || status=1
+shellcheck_inventory || status=1
 stat_dialect_check || status=1
 exit "$status"

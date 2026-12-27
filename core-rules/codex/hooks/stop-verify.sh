@@ -91,8 +91,15 @@ sys.exit(0 if active is True else 1)
     { [ "$_sv_protocol" = codex ] && [ "$1" = '{"continuationActive":true}' ]; }
 }
 
+# Outside a native Stop bundle the caller may be an agent running this file by
+# hand, so say how the check really runs. Same text in both wrappers.
+_sv_by_hand="This check is a hook: it runs by itself when your turn ends. If you ran this script by hand, stop here and do not look for another way to run it: it checked nothing and says nothing about your change. If hooks are not loaded, run the project's own lint, typecheck and tests, and report that the turn-end check did not run."
+
 # Codex Stop needs stdout JSON and exit 0, including when jq is unavailable.
+# Without jq nothing here can quote $1 as JSON, so the reason is fixed text and
+# the exact cause stays on stderr.
 _sv_infrastructure_block() {
+  local reason
   _stop_active_raw "$INPUT" && exit 0
   printf 'stop-verify: %s\n' "$1" >&2
   case "${2:-}" in
@@ -100,7 +107,13 @@ _sv_infrastructure_block() {
       printf '{"decision":"block","reason":"stop-verify: this session predates the project\\u0027s Trellis release; restart the session to load the current native entry and Stop bundle (missing lib/%s)"}\n' "$2"
       ;;
     *)
-      printf '%s\n' '{"decision":"block","reason":"stop-verify: infrastructure unavailable; install jq or re-run sync-codex-hooks"}'
+      reason="the check could not start, so nothing was checked."
+      case "$1" in 'jq required'*) reason="jq is not installed, so nothing was checked." ;; esac
+      case "$__sv_dir" in
+        */state/native-stop-bundles/*) ;;
+        *) reason="$reason $_sv_by_hand" ;;
+      esac
+      printf '{"decision":"block","reason":"stop-verify: %s If a hook sent this at turn end, tell the user to run trellis doctor."}\n' "$reason"
       ;;
   esac
   exit 0

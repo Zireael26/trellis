@@ -31,6 +31,9 @@ PATTERNS=(
   "Stripe live key|sk_live_[A-Za-z0-9]{24,}"
   "Anthropic key|sk-ant-[A-Za-z0-9_-]{40,}"
   "OpenAI key|sk-[A-Za-z0-9]{48}"
+  "Signed storage URL|X-(Goog|Amz)-Signature(=|%3[Dd])[0-9A-Fa-f]{64,}"
+  "Azure signed URL|([?&;]|u0026|%26|%3[Ff])sig(=|%3[Dd])([A-Za-z0-9+/]|%(25)?2[BbFf]){43}(=|%(25)?3[Dd])"
+  "Signed CDN URL|([?&;]|u0026|%26|%3[Ff])Signature(=|%3[Dd])([A-Za-z0-9~_+/=-]|%(25)?(2[BbFf]|3[Dd]|7[Ee])){64,}"
   "DB connection w/ password|(postgres|postgresql|mysql|mongodb|redis)://[^:@/]+:[^@/]+@"
 )
 _CS_COMBINED_RE=""

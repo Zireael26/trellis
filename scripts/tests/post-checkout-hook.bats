@@ -745,8 +745,8 @@ dispatcher_scripts() {
   notice_count="$(printf '%s\n' "$output" | grep -cF 'checkout has no .trellis.json manifest; skipping attach' || true)"
   [ "$notice_count" -eq 1 ] || { printf 'expected 1 notice, got %s:\n%s\n' "$notice_count" "$output"; false; }
   [ "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" -eq 1 ] || { printf 'expected single-line output:\n%s\n' "$output"; false; }
-  [ ! -e "$wt/.trellis/runtime" ] && [ ! -L "$wt/.trellis/runtime" ]
-  [ ! -e "$wt/.claude" ] && [ ! -e "$wt/.codex" ] && [ ! -e "$wt/.agents" ]
+  [ ! -e "$wt/.trellis/runtime" ] && [ ! -L "$wt/.trellis/runtime" ] || false
+  [ ! -e "$wt/.claude" ] && [ ! -e "$wt/.codex" ] && [ ! -e "$wt/.agents" ] || false
   [ -z "$(git -C "$wt" status --porcelain)" ]
   [ "$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')" = "$owners_before" ]
   [ "$(t14_sha256_text "$(cat "$TRELLIS_HOME/registry.json")")" = "$reg_before" ]
@@ -784,7 +784,7 @@ dispatcher_scripts() {
     [ "$status" -eq 4 ] || { printf '%s: expected status 4, got %s\n%s\n' "$kind" "$status" "$output"; false; }
     [[ "$output" == *'project manifest must be a regular file'* ]] || { printf '%s:\n%s\n' "$kind" "$output"; false; }
     [[ "$output" != *'skipping attach'* ]] || { printf '%s:\n%s\n' "$kind" "$output"; false; }
-    [ ! -e "$wt/.trellis/runtime" ] && [ ! -L "$wt/.trellis/runtime" ]
+    [ ! -e "$wt/.trellis/runtime" ] && [ ! -L "$wt/.trellis/runtime" ] || false
     [ "$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')" = "$owners_before" ]
   done
 }

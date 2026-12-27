@@ -597,7 +597,7 @@ EOF
   # Not labelled: nothing to do.
   fake_pr 9
   run "$MERGE_QUEUE" --no-slot --repo "$CLONE" --pr 9 --state-dir "$SANDBOX/state"
-  [ "$status" -eq 0 ] && [ "$(git -C "$REMOTE" rev-parse main)" = "$tip" ]
+  [ "$status" -eq 0 ] && [ "$(git -C "$REMOTE" rev-parse main)" = "$tip" ] || false
 
   # The head moves while the checks run: nothing lands, the PR stays queued.
   # (Each refusal above spent the request; trellis merge posts a fresh one.)

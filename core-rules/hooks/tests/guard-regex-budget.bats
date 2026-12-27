@@ -24,9 +24,5 @@ setup() {
   if [ "$status" -eq 77 ]; then
     skip "non-macOS without explicit GUARD_REGEX_BASH3"
   fi
-  if [ "$status" -eq 75 ]; then
-    echo "INCONCLUSIVE: load did not permit the next timed attempt"
-    return 1
-  fi
   [ "$status" -eq 0 ]
 }

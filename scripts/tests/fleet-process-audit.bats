@@ -30,3 +30,15 @@ PROMPT="$BATS_TEST_DIRNAME/../../scheduled-tasks/fleet-process-audit/prompt.md"
     grep -Fq -- "- $key" <<< "$stanza" || { echo "missing $key in Loop safety"; false; }
   done
 }
+
+@test "check 4 names all five decision-log kinds and treats choice consistently" {
+  local sec kind
+  sec=$(awk '/^### / { c4 = ($0 == "### 4. Unlogged owner-side decision") } c4' "$PROMPT")
+  run grep -F 'the four kinds' <<< "$sec"
+  [ "$status" -ne 0 ] || { echo "stale four kinds in check 4: $output"; false; }
+  grep -Fq 'the five kinds' <<< "$sec"
+  for kind in '`owner`' '`exception`' '`action`' '`rejected`' '`choice`'; do
+    grep -Fq -- "$kind" <<< "$sec" || { echo "missing $kind in check 4"; false; }
+  done
+  grep -Fq 'For a lasting' <<< "$sec"
+}

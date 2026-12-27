@@ -520,22 +520,24 @@ EOF
 # wm_lock — one migrate (apply or revert) at a time per TRELLIS_HOME.
 # A lock whose recorded pid is gone (a crash) is taken over.
 wm_lock() {
-  local dir pid
+  local dir pid status
   dir="$(wm_state_dir)"
   mkdir -p "$dir" && chmod 700 "$dir" || return 1
-  if ! mkdir "$dir/.lock" 2>/dev/null; then
-    pid="$(cat "$dir/.lock/pid" 2>/dev/null || true)"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      wm_err "another migrate (pid $pid) holds $dir/.lock"
-      return 3
-    fi
+  pid="$(cat "$dir/.lock/pid" 2>/dev/null || true)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    wm_err "another migrate (pid $pid) holds $dir/.lock"
+    return 3
   fi
-  printf '%s\n' "$$" > "$dir/.lock/pid"
+  # Two callers can find the same dead pid; the helper lets one of them have it.
+  trellis_pid_dir_lock take "$dir/.lock" "$$" "$pid" || {
+    status=$?
+    [ "$status" -ne 3 ] || wm_err "another migrate holds $dir/.lock"
+    return "$status"
+  }
 }
 
 wm_unlock() {
-  rm -f "$(wm_state_dir)/.lock/pid"
-  rmdir "$(wm_state_dir)/.lock" 2>/dev/null || true
+  trellis_pid_dir_lock drop "$(wm_state_dir)/.lock" "$$" || true
 }
 
 # wm_confirm WHAT — 0 on an interactive yes. A non-interactive run needs --yes.

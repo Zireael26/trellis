@@ -7,6 +7,15 @@
 # .agents/hooks.json must equal the contextually rendered B templates plus a
 # user-owned key outside the owned set, and a second adopt must be a no-op.
 load release-store-common
+load helpers/trusted-stub-bin
+
+# Before setup replaces HOME: a stub under the sandbox HOME is in a temp folder,
+# where the trusted-directory rules refuse it.
+export TRELLIS_TEST_REAL_HOME="${HOME:-}"
+teardown() {
+  trusted_stub_bin_remove "${A4_CLAUDE_BIN:-}"
+  release_store_fixture_teardown
+}
 
 setup() {
   export TRELLIS_ATTACH_POSTJOB=off
@@ -25,7 +34,7 @@ a4_migration_release() {
   cp -R "$REPO_ROOT/core-rules/legacy-hooks" "$repo/core-rules/legacy-hooks" || return 1
   printf '{}\n' > "$repo/trellis.config.json" || return 1
   cp "$REPO_ROOT/scripts/trellis" "$REPO_ROOT/scripts/configure.sh" \
-    "$REPO_ROOT/scripts/upgrade.sh" "$repo/scripts/" || return 1
+    "$REPO_ROOT/scripts/upgrade.sh" "$REPO_ROOT/scripts/seed-inheritance-symlinks.sh" "$repo/scripts/" || return 1
   cp -R "$REPO_ROOT/core-rules/native" "$repo/core-rules/native" || return 1
   jq --arg version "$version" '.version = $version' \
     "$repo/core-rules/native/artifacts.json" > "$repo/core-rules/native/artifacts.next" || return 1
@@ -92,9 +101,9 @@ a4_assert_render_matches_template() {
   local template_rel="$1" destination="$2" tag="$3" raw expected
   raw="$SANDBOX/a4-expected-$tag.raw.json"
   expected="$SANDBOX/a4-expected-$tag.json"
-  # Adopt renders under release.sh's clean PATH (no `claude` lookup), so the
-  # expected form is the adapter form; render the same way here.
-  env -i HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME_FIX" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -c '
+  # Adopt looks for claude in the toolchain recorded at attach; so does this.
+  env -i HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME_FIX" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    TRELLIS_ATTACH_CALLER_PATH="$(jq -r '.toolchain_path | join(":")' "$(owner_for_root "$A4_PROJECT")")" /bin/bash -c '
     . "$1/attachment.sh"
     context="$(attachment_contextual_render_context "$2")" || exit 1
     attachment_contextual_template_render "$3" "$4" "$context" "$5"
@@ -200,4 +209,111 @@ a4_assert_render_matches_template() {
   run env TRELLIS_HOME="$TRELLIS_HOME_FIX" "$HOME/.local/bin/trellis" detach --home "$TRELLIS_HOME_FIX" "$project"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   jq -e '.unrelated == "keep-me" and (has("effortLevel") | not)' "$claude_dest" >/dev/null || { cat "$claude_dest"; return 1; }
+}
+
+# The Claude events whose hooks block when the hook itself fails.
+a4_blocking() {
+  jq -c '[.hooks | to_entries[] | select(any(.value[].hooks[]; .onFailure == "block")) | .key] | sort' "$1"
+}
+
+# a4_claude VERSION: a trusted stub claude; an empty VERSION answers nothing.
+a4_claude() {
+  [ -n "${A4_CLAUDE_BIN:-}" ] || A4_CLAUDE_BIN="$(trusted_stub_bin_create)"
+  printf '#!/bin/sh\necho "%s"\n' "${1:+$1 (Claude Code)}" > "$A4_CLAUDE_BIN/claude"
+  chmod 755 "$A4_CLAUDE_BIN/claude"
+}
+
+a4_install_and_configure() {
+  local version="$1" repo
+  repo="$(a4_migration_release "$version" a)" && install_release "$version" "$repo" || return 1
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" bash "$REPO_ROOT/scripts/configure.sh" --source "$repo" \
+    --home "$TRELLIS_HOME_FIX" --release "$version" --launcher-template "$RELEASE_DIR/payload/scripts/trellis-launcher.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+# a4_attach_claude PROJECT VERSION TOOLCHAIN: only TOOLCHAIN can hold a claude.
+a4_attach_claude() {
+  make_portable_project "$1" "${1##*/}"
+  run env TRELLIS_HOME="$TRELLIS_HOME_FIX" PATH="$A4_SYSTEM_PATH" TRELLIS_ATTACH_CALLER_PATH="$3" bash "$ATTACH" \
+    attach --home "$TRELLIS_HOME_FIX" --fleet personal --release "$2" --harness claude "$1"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+# release.sh and the hooks run with this PATH, which has no claude.
+A4_SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+a4_adopt() {
+  run env -u TRELLIS_ATTACH_CALLER_PATH TRELLIS_HOME="$TRELLIS_HOME_FIX" PATH="$A4_SYSTEM_PATH" \
+    bash "$RELEASE" adopt "$@"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "adopt and a new worktree keep onFailure block when claude is only in the recorded toolchain" {
+  [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] || skip 'Darwin native candidate fixture'
+  local a=1.7.12 b=1.7.13 project="$SANDBOX/on-failure" settings before wt
+  a4_claude 2.1.300
+  a4_install_and_configure "$a" || return 1
+  a4_attach_claude "$project" "$a" "$A4_CLAUDE_BIN:$A4_SYSTEM_PATH" || return 1
+  settings="$project/.claude/settings.local.json"
+  before="$(a4_blocking "$settings")"
+  [ "$before" != '[]' ] || { echo 'attach wrote no blocking hook'; return 1; }
+
+  a4_install_and_configure "$b" || return 1
+  a4_adopt "$b" --project on-failure || return 1
+  [ "$(a4_blocking "$settings")" = "$before" ] || { a4_blocking "$settings"; return 1; }
+  strict_attachment_check "$project"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+  # The managed post-checkout hook attaches a new worktree without the caller's
+  # PATH; it must read its donor's toolchain as adopt did.
+  wt="$SANDBOX/new-worktree"
+  run git -C "$project" worktree add -b new-worktree "$wt"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(a4_blocking "$wt/.claude/settings.local.json")" = "$before" ] || { echo "$output"; a4_blocking "$wt/.claude/settings.local.json"; return 1; }
+  PATH="$A4_SYSTEM_PATH" strict_attachment_check "$wt"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # The same reconcile, traced: the donor's render is the wanted one, so it is
+  # reused and no full attach runs.
+  wt="$SANDBOX/traced-worktree"
+  git -C "$project" -c core.hooksPath=/dev/null worktree add -q -b traced-worktree "$wt"
+  run /usr/bin/env -i HOME=/dev/null PATH="$A4_SYSTEM_PATH" TMPDIR="$SANDBOX" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null TRELLIS_FASTPATH_TRACE=1 TRELLIS_ATTACH_POSTJOB=off TRELLIS_HOME="$TRELLIS_HOME_FIX" \
+    /bin/bash --noprofile --norc "$RELEASE_DIR/payload/scripts/seed-inheritance-symlinks.sh" --target "$wt"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"attached (donor fast path): $wt"* && "$output" != *'donor not reused'* ]] || { echo "$output"; return 1; }
+  [ "$(a4_blocking "$wt/.claude/settings.local.json")" = "$before" ] || return 1
+}
+
+@test "one adopt decides onFailure per project, and doctor without claude accepts both forms" {
+  [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] || skip 'Darwin native candidate fixture'
+  local a=1.7.14 b=1.7.15 with="$SANDBOX/with-claude" without="$SANDBOX/without-claude" project before
+  a4_claude 2.1.300
+  mkdir "$SANDBOX/tools"
+  a4_install_and_configure "$a" || return 1
+  a4_attach_claude "$with" "$a" "$A4_CLAUDE_BIN:$A4_SYSTEM_PATH" || return 1
+  a4_attach_claude "$without" "$a" "$SANDBOX/tools:$A4_SYSTEM_PATH" || return 1
+  before="$(a4_blocking "$with/.claude/settings.local.json")"
+  [ "$before" != '[]' ] || { echo 'attach wrote no blocking hook'; return 1; }
+  [ "$(a4_blocking "$without/.claude/settings.local.json")" = '[]' ] || return 1
+
+  # A claude that answers nothing leaves the older form, and adopt says so.
+  a4_install_and_configure "$b" || return 1
+  a4_claude ''
+  a4_adopt "$b" --project with-claude || return 1
+  [[ "$output" == *"warning: the Claude Code recorded for $with gave no version"* ]] || { echo "$output"; return 1; }
+  [ "$(a4_blocking "$with/.claude/settings.local.json")" = '[]' ] || return 1
+
+  # The advice in that warning works, and one run serves both projects.
+  a4_claude 2.1.300
+  a4_adopt "$b" --fleet personal || return 1
+  [[ "$output" != *'gave no version'* ]] || { echo "$output"; return 1; }
+  [ "$(a4_blocking "$with/.claude/settings.local.json")" = "$before" ] || { a4_blocking "$with/.claude/settings.local.json"; return 1; }
+  [ "$(a4_blocking "$without/.claude/settings.local.json")" = '[]' ] || { echo 'project without claude got the direct form'; return 1; }
+  for project in "$with" "$without"; do
+    PATH="$A4_SYSTEM_PATH" strict_attachment_check "$project"
+    [ "$status" -eq 0 ] || { echo "$project: $output"; return 1; }
+  done
+  # The home under check is the one named, not the one in the environment.
+  mkdir -m 700 "$SANDBOX/other-home"
+  PATH="$A4_SYSTEM_PATH" STRICT_CHECK_ENV_HOME="$SANDBOX/other-home" strict_attachment_check "$with"
+  [ "$status" -eq 0 ] || { echo "other home: $output"; return 1; }
 }

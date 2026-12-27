@@ -130,9 +130,9 @@ _r2_m3_assert_envelope() {
   local hook="$1" harness="$2" path="$3" envelope="$4" expect="$5"
   run --separate-stderr env PATH="$path" TRELLIS_NO_JQ_DEGRADE=0 /bin/bash "$hook" <<<"$envelope"
   if [ "$expect" = active ]; then
-    [ "$status" -eq 0 ] && [ -z "$output" ] && [ -z "$stderr" ]
+    [ "$status" -eq 0 ] && [ -z "$output" ] && [ -z "$stderr" ] || false
   elif [ "$harness" = claude ]; then
-    [ "$status" -eq 2 ] && [[ "$stderr" == *"required"* || "$stderr" == *"missing"* ]]
+    [ "$status" -eq 2 ] && [[ "$stderr" == *"required"* || "$stderr" == *"missing"* ]] || false
   else
     [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null
   fi

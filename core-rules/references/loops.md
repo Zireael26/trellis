@@ -58,9 +58,20 @@ default recovery.
   the filesystem extremely effectively. A compacted window carries lossy prose
   where a fresh one can read ground truth.
 - **Keep state on disk, in three layers.** Structured machine state in JSON (the
-  work-list, per-item status); freeform progress in a text note (what was tried,
-  what was decided, what is next); and **git as the state log** — commits are the
-  durable, timestamped record of what actually landed.
+  work-list, per-item status); a progress note, `implementation-notes.md` at the
+  checkout root (run status, what was tried, what is next); and **git as the
+  state log** — commits are the durable, timestamped record of what actually
+  landed. On Claude and Codex, session start and compaction name the note when it
+  exists, even where git ignores it. On other harnesses look for it yourself:
+  Pi's compaction never names it, `antigravity` has no compaction hook, and
+  OpenCode runs no session-start hook. Where git does not ignore it, it makes
+  the checkout dirty, so fold what matters into the PR and delete it before the
+  final push. Where git does ignore it, a plain `git worktree remove` deletes it
+  without a word and no hook blocks that removal: always check for it by name
+  and collect anything unfinished into a durable record before removing a worktree.
+  Runs that share a checkout each write under a heading with their own
+  name, remove only their own part, and delete the file only when no other part
+  is left.
 - **The first window builds the framework** — the work-list, the setup script,
   the check that says "still green." Later windows iterate it. Front-loading that
   cost is what makes every later window cheap.

@@ -351,9 +351,16 @@ _attach_postjob_fail() {
 }
 
 _attach_postjob_checkout_lock() {
-  attachment_checkout_lock_reclaim "$_APJ_HOME" "$_APJ_CHECKOUT" "$_APJ_COMMON" >/dev/null 2>&1 &&
-    attachment_checkout_lock_acquire "$_APJ_HOME" "$_APJ_CHECKOUT" "$_APJ_COMMON" >/dev/null 2>&1 && return 0
-  _attach_postjob_log 'another Trellis writer holds the checkout lock; staying pending'
+  local rc
+  # Standard error goes to the job log: it names the cause of a refusal.
+  attachment_checkout_lock_reclaim "$_APJ_HOME" "$_APJ_CHECKOUT" "$_APJ_COMMON" >/dev/null &&
+    attachment_checkout_lock_acquire "$_APJ_HOME" "$_APJ_CHECKOUT" "$_APJ_COMMON" >/dev/null && return 0
+  rc=$?
+  if [ "$rc" -eq "$TRELLIS_EX_CONFLICT" ]; then
+    _attach_postjob_log 'another Trellis writer holds the checkout lock; staying pending'
+  else
+    _attach_postjob_log "the checkout lock could not be taken (status $rc); staying pending"
+  fi
   return 1
 }
 
@@ -522,41 +529,29 @@ EOF
 
 _attach_postjob_job_lock_release() {
   [ -n "${_APJ_JOB_LOCK:-}" ] || return 0
-  rm -f "$_APJ_JOB_LOCK/pid"
-  rmdir "$_APJ_JOB_LOCK" 2>/dev/null
+  trellis_pid_dir_lock drop "$_APJ_JOB_LOCK" "$_APJ_JOB_RECORD"
   _APJ_JOB_LOCK=""
 }
 
-# One job per worktree: a mkdir lock holding "<pid> <process birth>". A holder
-# whose process is gone, or whose pid now names another process, is reclaimed.
+# One job per worktree: a directory lock holding "<pid> <process birth>". A
+# holder whose process is gone, or whose pid now names another process, is
+# replaced, and so is a lock left without a record by a killed taker.
 _attach_postjob_job_lock() {
-  local lock="$1" pid birth recorded attempt=0
+  local lock="$1" pid birth recorded owner
   _attachment_capture_current_pid "${lock%/*}" || return 1
   pid="$_ATTACHMENT_PROCESS_PID"
   _attachment_capture_self_birth "$pid" || return 1
   birth="$_ATTACHMENT_CAPTURED_BIRTH"
-  while [ "$attempt" -lt 2 ]; do
-    attempt=$((attempt + 1))
-    if mkdir -m 700 "$lock" 2>/dev/null; then
-      if ! { printf '%s %s\n' "$pid" "$birth" > "$lock/pid" && chmod 600 "$lock/pid"; }; then
-        rm -f "$lock/pid"
-        rmdir "$lock" 2>/dev/null
-        return 1
-      fi
-      _APJ_JOB_LOCK="$lock"
-      return 0
-    fi
-    [ -d "$lock" ] && [ ! -L "$lock" ] || return 1
-    recorded="$(cut -d ' ' -f 1 "$lock/pid" 2>/dev/null)" || recorded=""
-    [ -n "$recorded" ] || return 3
-    if kill -0 "$recorded" 2>/dev/null &&
-       [ "$(_attachment_process_birth "$recorded" 2>/dev/null)" = "$(cut -d ' ' -f 2- "$lock/pid")" ]; then
-      return 3
-    fi
-    rm -f "$lock/pid"
-    rmdir "$lock" 2>/dev/null || return 3
-  done
-  return 3
+  # One read: the owner judged here is the one the helper may replace.
+  recorded="$(cat "$lock/pid" 2>/dev/null)" || recorded=""
+  owner="${recorded%% *}"
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null &&
+     ! trellis_birth_differs "${recorded#* }" "$(_attachment_process_birth "$owner" 2>/dev/null)"; then
+    return 3
+  fi
+  trellis_pid_dir_lock take "$lock" "$pid $birth" "$recorded" || return "$?"
+  _APJ_JOB_RECORD="$pid $birth"
+  _APJ_JOB_LOCK="$lock"
 }
 
 # attach_postjob_run <home> <root> <sync:0|1>
@@ -578,7 +573,11 @@ attach_postjob_run() {
   _attach_postjob_job_lock "$dir/$_APJ_WORKTREE.job"
   rc=$?
   if [ "$rc" -ne 0 ]; then
-    _attach_postjob_log 'another job for this worktree is running; leaving it to finish'
+    if [ "$rc" -eq 3 ]; then
+      _attach_postjob_log 'another job for this worktree is running; leaving it to finish'
+    else
+      _attach_postjob_log "the job lock $dir/$_APJ_WORKTREE.job could not be taken; nothing was checked"
+    fi
     [ "$sync" -eq 1 ] && return "$ATTACH_POSTJOB_EX_PENDING"
     return 0
   fi
@@ -606,11 +605,12 @@ attach_postjob_run() {
 # A live job for this worktree: its lock names a running process of the same
 # birth. A pending or running verdict without one will never complete.
 _attach_postjob_job_alive() {
-  local lock="$1/$2.job" recorded
+  local lock="$1/$2.job" recorded owner
   [ -d "$lock" ] && [ ! -L "$lock" ] || return 1
-  recorded="$(cut -d ' ' -f 1 "$lock/pid" 2>/dev/null)" || return 1
-  [ -n "$recorded" ] && kill -0 "$recorded" 2>/dev/null &&
-    [ "$(_attachment_process_birth "$recorded" 2>/dev/null)" = "$(cut -d ' ' -f 2- "$lock/pid" 2>/dev/null)" ]
+  recorded="$(cat "$lock/pid" 2>/dev/null)" || return 1
+  owner="${recorded%% *}"
+  [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null &&
+    ! trellis_birth_differs "${recorded#* }" "$(_attachment_process_birth "$owner" 2>/dev/null)"
 }
 
 # attach_postjob_gate <home> <root> <stop|push> <wait-seconds>

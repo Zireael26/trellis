@@ -293,7 +293,7 @@ EOF
   # Retain the row: dropping it would let a later registry check mask the
   # missing identity check while the dangling Git file passed the entry test.
   cp "$SANDBOX/registry-before-prune" "$TRELLIS_HOME/registry.json"
-  [ -d "$sibling" ] && [ -f "$sibling/.git" ]
+  [ -d "$sibling" ] && [ -f "$sibling/.git" ] || false
   run git -C "$sibling" rev-parse --git-common-dir
   [ "$status" -ne 0 ]
   [ "$(classify "$SIBLING_OWNER")" = not-a-worktree ]
@@ -341,7 +341,7 @@ EOF
   add_worktree "$target" identity-target
   mv "$SANDBOX/parent" "$SANDBOX/moved-parent"
   ln -s "$SANDBOX/moved-parent" "$SANDBOX/parent"
-  [ -d "$sibling" ] && [ ! -L "$sibling" ] && [ -L "$SANDBOX/parent" ]
+  [ -d "$sibling" ] && [ ! -L "$sibling" ] && [ -L "$SANDBOX/parent" ] || false
   [ "$(classify "$SIBLING_OWNER")" = live ]
 
   attach_root "$target"

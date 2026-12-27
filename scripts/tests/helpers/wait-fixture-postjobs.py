@@ -70,7 +70,7 @@ def main() -> int:
                 text=True,
                 errors="replace",
                 env=ps_env,
-                timeout=min(remaining, 15),
+                timeout=min(remaining, 60),
             ).stdout
         except (OSError, subprocess.SubprocessError) as error:
             print(f"fixture postjob wait: process scan failed: {error}", file=sys.stderr)

@@ -73,14 +73,14 @@ assert_state() {
   # First failure in Codex writes .codex/.fail-counter and blocks (count 1).
   run env TRELLIS_HARNESS=codex bash "$HOOK" <<<"$(stop_input 'Codex 1' "$tx")"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ -f "$PROJECT_DIR/.codex/.fail-counter" ] && [ ! -e "$PROJECT_DIR/.pi/.fail-counter" ]
+  [ -f "$PROJECT_DIR/.codex/.fail-counter" ] && [ ! -e "$PROJECT_DIR/.pi/.fail-counter" ] || false
   printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null || { echo "$output"; return 1; }
 
   # First failure in Pi on the SAME file set must ALSO block (not escape using Codex's count)
   # and record its own counter under .pi/.fail-counter.
   run env TRELLIS_HARNESS=pi bash "$HOOK" <<<"$(stop_input 'Pi 1' "$tx")"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ -f "$PROJECT_DIR/.pi/.fail-counter" ] && [ -f "$PROJECT_DIR/.codex/.fail-counter" ]
+  [ -f "$PROJECT_DIR/.pi/.fail-counter" ] && [ -f "$PROJECT_DIR/.codex/.fail-counter" ] || false
   printf '%s' "$output" | jq -e '.decision == "block" and (.reason | startswith("receipts:"))' >/dev/null \
     || { echo "Pi escaped on Codex budget: $output"; return 1; }
 

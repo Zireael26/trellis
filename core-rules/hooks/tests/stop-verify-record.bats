@@ -175,8 +175,10 @@ assert_fifo_marker_advises() {
   mkfifo -m 600 "$marker"
 
   # Use the portable process-group watchdog so a blocked reader cannot outlive the test.
+  # A read of a writerless FIFO never returns, so any bound catches it; 60 s keeps
+  # a slow Stop on a busy host from being mistaken for one.
   . "$HOOKS_DIR/lib/ui-verify-core.sh"
-  run run_with_timeout 4 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+  run run_with_timeout 60 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
     PATH="$FAKE_BIN:$PATH" CODEX_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HARNESS="$h" FAKE_STATE="$FAKE_STATE" \
     bash "$(hook_for "$h")" <<< '{"session_id":"record"}'
   [ "$status" -eq 0 ] || { echo "$h watchdog status=$status $output"; return 1; }

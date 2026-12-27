@@ -56,7 +56,10 @@ def lint_bracket(pattern, start):
                 raise RuleError("a bracket may not start with ] (POSIX literal, JavaScript empty class)")
             break
         if c == "\\":
-            raise RuleError("backslash inside brackets (POSIX literal, JavaScript escape)")
+            # Doubled, it is one literal backslash in every engine: POSIX lists it twice.
+            if pattern[i + 1:i + 2] != "\\":
+                raise RuleError("lone backslash inside brackets (POSIX literal, JavaScript escape)")
+            i += 1
         if c == "[" and pattern[i + 1:i + 2] in (":", ".", "="):
             raise RuleError("POSIX [: :], [. .] and [= =] are not JavaScript; spell the characters out")
         if not (0x20 <= ord(c) < 0x7F or c in BRACKET_CONTROLS):

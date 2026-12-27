@@ -120,7 +120,7 @@ Every agent-setup and rollout document that should mention the new contract, wit
 
 Follows the established Trellis ship pattern (cf. `SHIP.md`, debrief/orchestrate rollouts):
 
-1. **Canonical PR** against `~/projects/trellis-instance/` (a feature branch; never direct-to-main) containing: `core-rules/loop-safety.md`, the `core-rules/CLAUDE.md` `## Loops` entry, the `autonomy.md` clause, the `trellis.config.json` + schema `loop_safety` block, the `orchestrate` recipe-template + `fanout-verify` + MANIFEST/SKILL updates, the 16 scheduled-task stanzas, the `cross-project-process-audit` check, and all §6 documentation edits.
+1. **Canonical PR** against the Trellis source repository (a feature branch; never direct-to-main) containing: `core-rules/loop-safety.md`, the `core-rules/CLAUDE.md` `## Loops` entry, the `autonomy.md` clause, the `trellis.config.json` + schema `loop_safety` block, the `orchestrate` recipe-template + `fanout-verify` + MANIFEST/SKILL updates, the 16 scheduled-task stanzas, the `cross-project-process-audit` check, and all §6 documentation edits.
 2. **Self-review + merge** (squash, per engineering-process §6.5).
 3. **Public mirror sync** via the canonical content sync to the public template checkout (the `loop_safety` *values* in `trellis.config.json` are deployment-local and stay redacted per `template.redact_paths`; the **policy** file, the schema, and the docs are public).
 4. **Fleet verification** — inheritance health check / the next `cross-project-process-audit` confirms every registered project surfaces the contract and every loop declares its stanza.

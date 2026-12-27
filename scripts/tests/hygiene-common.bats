@@ -366,11 +366,11 @@ register() {
   printf '[package]\n' > "$SANDBOX/rs/Cargo.toml"
   : > "$SANDBOX/lock/pnpm-lock.yaml"
   hy hy_regenerable_kind "$SANDBOX/js/dist"
-  [ "$status" -eq 0 ] && [ "$output" = dist ]
+  [ "$status" -eq 0 ] && [ "$output" = dist ] || false
   hy hy_regenerable_kind "$SANDBOX/py/build"
-  [ "$status" -eq 0 ] && [ "$output" = build ]
+  [ "$status" -eq 0 ] && [ "$output" = build ] || false
   hy hy_regenerable_kind "$SANDBOX/rs/target"
-  [ "$status" -eq 0 ] && [ "$output" = target ]
+  [ "$status" -eq 0 ] && [ "$output" = target ] || false
   hy hy_regenerable_kind "$SANDBOX/lock/build"
   [ "$status" -eq 0 ] && [ "$output" = build ]
 }

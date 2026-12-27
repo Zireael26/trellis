@@ -33,5 +33,7 @@ project_dir="${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 ctx="$(trellis_session_context "$project_dir" "$scripts_lib" "$dir/lib/task-context.sh" \
   "$dir/lib/verification-receipt.sh" "$dir/lib/hookspath-check.sh" && printf '.')" || exit 0
 [ -n "${ctx%.}" ] || exit 0
-jq -nc --arg ctx "${ctx%.}" '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
+jq -nc --arg ctx "${ctx%.}" --arg notice "$(_se_session_notice "${ctx%.}")" '
+  {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}
+  + (if $notice == "" then {} else {systemMessage: $notice} end)'
 exit 0

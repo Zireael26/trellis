@@ -69,7 +69,7 @@ done
 # Only the trusted policy revision (default tip on push updates, else range base)
 # may supply config; load it ONCE into clean state so a prior feature push can
 # never leak test/typecheck/lint/map/exclusion/fast settings into the next push.
-unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS PROCESS_GATE_SUITE_EXCLUDE_PATHS
+unset PROCESS_GATE_SPLIT PROCESS_GATE_FAST_TEST_CMD PROCESS_GATE_FAST_TYPECHECK_CMD PROCESS_GATE_FAST_LINT_CMD PROCESS_GATE_PUSH_CAP_SECONDS PROCESS_GATE_SUITE_EXCLUDE_PATHS PROCESS_GATE_TEST_MIN_SECONDS
 PROCESS_GATE_TEST_COVERS_STATIC=()
 effective_policy_rev="${policy_rev_arg:-$split_base_arg}"
 if [ -n "$effective_policy_rev" ]; then
@@ -3503,6 +3503,21 @@ run_tests_stage=0
 if [ "$gate_config_only_push" -eq 0 ] && [ -z "$pg_verdict_untracked" ] && [ -z "$PG_REUSED_VERDICT" ] &&
   { [ -z "$docs_only_files" ] || [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; }; then
   run_tests_stage=1
+fi
+
+# Fast push: do not start a full suite that cannot finish. The base config may
+# declare the least time a full PROCESS_GATE_TEST_CMD run can take; above this
+# push's cap the run could only be killed at the cap and deferred, so defer now.
+# Narrowed, affected-only and docs-only commands still run. Merge never gets here.
+pg_test_floor="${PROCESS_GATE_TEST_MIN_SECONDS:-0}"
+case "$pg_test_floor" in ''|0*|*[!0-9]*|??????*) pg_test_floor=0 ;; esac
+if [ "$pg_fast_push" -eq 1 ] && [ "$run_tests_stage" -eq 1 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ] &&
+   [ "$pg_fast_test_override" -eq 0 ] && [ "$diff_tests_count" -eq 0 ] && [ -z "$docs_only_files" ] &&
+   [ "$pg_test_floor" -gt "$pg_fast_cap" ]; then
+  run_tests_stage=0
+  pg_fast_cap_deferred=1
+  findings+=("tests: full suite needs at least ${pg_test_floor}s and ${pg_fast_cap}s remain under the fast-push cap — not started, deferred to the merge check")
+  [ "$worst" != pass ] || worst=warn
 fi
 
 if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ] && [ "${#PROCESS_GATE_TEST_COVERS_STATIC[@]}" -eq 3 ] &&

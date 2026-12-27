@@ -3232,18 +3232,36 @@ _hc_portable_managed_hooks_scan() {
 # operator without the concrete ownership failure or policy remedy.
 HC_PORTABLE_HOOKS_AUTHORITY=""
 hc_portable_hooks_path() {
-  local home="$1" root="$2" checkout_id="$3" owner="$4" expected authority status enabled current
-  local current_display root_display expected_display cause=""
+  local home="$1" root="$2" checkout_id="$3" owner="$4" expected authority status enabled current sibling
+  local current_display root_display expected_display cause="" drifted=false
   HC_PORTABLE_HOOKS_AUTHORITY=""
   expected="$home/state/git-hooks/$checkout_id"
   expected_display="$(hc_diagnostic_escape "$expected")" || return "$HC_ERROR"
   enabled="$(jq -r '.git_hooks.enabled // false' "$owner" 2>/dev/null)" || enabled=""
   authority="$(_attachment_hooks_authority "$home" "$owner")"
   status=$?
-  if [ "$enabled" = true ] && {
-    [ "$status" -eq 3 ] ||
-      { [ "$status" -eq 0 ] && [ "$authority" = operator-owned ]; };
-  }; then
+  # Attach records a linked worktree as {"enabled":false}: the hook-owning
+  # worktree's dispatcher serves the whole checkout, so its loss is drift here
+  # too, not an operator's choice. Managed is what hookspath-check.sh, which
+  # session start uses, calls managed: a sibling record or the dispatcher.
+  if [ "$enabled" != true ]; then
+    if [ -d "$expected" ] && [ ! -L "$expected" ]; then
+      enabled=true
+    else
+      for sibling in "$home/state/attachments/$checkout_id/"*.json; do
+        [ -f "$sibling" ] && [ ! -L "$sibling" ] || continue
+        jq -e '.git_hooks.enabled == true and (.git_hooks.managed_hooks_path // "") != ""' "$sibling" >/dev/null 2>&1 || continue
+        enabled=true
+        break
+      done
+    fi
+  fi
+  if [ "$enabled" = true ]; then
+    if [ "$status" -eq 3 ] || { [ "$status" -eq 0 ] && [ "$authority" = operator-owned ]; }; then
+      drifted=true
+    fi
+  fi
+  if [ "$drifted" = true ]; then
     if current="$(_attachment_hooks_current_path "$root" 2>/dev/null)"; then
       [ -n "$current" ] || current='<unset>'
     else
@@ -4412,6 +4430,26 @@ hc_native_attachment_verified() {
       "$home/bin/native/$version/$target" "$home/bin/native/$version/$target/$digest" "$companion" )
 }
 
+# Status 0 only when this shell finds no claude at all, but the one in the
+# toolchain OWNER recorded at attach supports onFailure. Attach and adopt chose
+# the direct render from that claude, so a doctor started without it on PATH
+# must not call the render damaged. A claude this shell does find has the last
+# word.
+_hc_recorded_claude_supported() {
+  [ "$(attachment_claude_decision)" = absent ] &&
+    [ "$(attachment_claude_recorded_decision "$1")" = supported ]
+}
+
+# The owner record path of the canonical ROOT in HOME.
+_hc_owner_path() (
+  local home="$1" root="$2" common
+  unset CDPATH
+  common="$(git -C "$root" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  case "$common" in /*) ;; *) common="$root/$common" ;; esac
+  common="$(cd "$common" 2>/dev/null && pwd -P)" || return 1
+  _attachment_ownership_path "$home" "$(_attachment_hash_text "$common")" "$(_attachment_hash_text "$root")"
+)
+
 hc_guard_registrations() {
   local root="$1" file harness home context template source expected
   # Report malformed settings by path before the shared fail-closed arming
@@ -4479,10 +4517,11 @@ hc_guard_registrations() {
         }
       fi
       # The direct (R1) or adapter (R2) form is chosen from the claude found
-      # on the renderer's PATH, and `release adopt` runs without the caller's
-      # PATH while doctor runs with it. R2 stays a valid render of the same
-      # release, so either canonical form passes, exactly as the owned-render
-      # check reconstructs both; never trust the recorded argv instead.
+      # by the renderer: `release adopt` looks in the toolchains recorded at
+      # attach (before 1.11.0 it looked nowhere), doctor on the caller's PATH.
+      # R2 stays a valid render of the same release, so either canonical form
+      # passes, exactly as the owned-render check reconstructs both; never
+      # trust the recorded argv instead.
       if [ "$harness" = claude ] && ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
         expected="$(
           attachment_claude_on_failure_supported() { return 1; }
@@ -4491,6 +4530,13 @@ hc_guard_registrations() {
           [ -z "$guard_tmp" ] || rm -rf "$guard_tmp"
           echo "guard registration: $harness native expected render is unavailable"; return "$HC_ERROR";
         }
+        if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file" &&
+           _hc_recorded_claude_supported "$(_hc_owner_path "$home" "$root")"; then
+          expected="$(
+            attachment_claude_on_failure_supported() { return 0; }
+            attachment_contextual_template_render "$source" "core-rules/templates/$template" "$context" "$root" 2>/dev/null
+          )" || expected='{}'
+        fi
       fi
       if ! hc_guard_registration_rows_match "$expected" "$harness" "$root/$file"; then
         [ -z "$guard_tmp" ] || rm -rf "$guard_tmp"
@@ -5176,6 +5222,16 @@ hc_portable_verify_payload_render_record() (
           ) > "$rendered_template" || return 1
           reconstruction="$(settings_owned_json reconstruct "$before_document" '[]' "$rendered_template")" || return 1
           derived_keys="$(printf '%s\n' "$reconstruction" | jq -c '.owned_keys')" || return 1
+          if ! printf '%s\n' "$render_record" | jq -e --argjson keys "$derived_keys" '
+               (.owned_keys | sort_by(.path)) == ($keys | sort_by(.path))
+             ' >/dev/null && _hc_recorded_claude_supported "$owner"; then
+            (
+              attachment_claude_on_failure_supported() { return 0; }
+              attachment_contextual_template_render "$source" "$template" "$context" "$actual_root"
+            ) > "$rendered_template" || return 1
+            reconstruction="$(settings_owned_json reconstruct "$before_document" '[]' "$rendered_template")" || return 1
+            derived_keys="$(printf '%s\n' "$reconstruction" | jq -c '.owned_keys')" || return 1
+          fi
         fi
         printf '%s\n' "$render_record" | jq -e --argjson keys "$derived_keys" \
           --argjson created "$(printf '%s\n' "$reconstruction" | jq -c '.created_paths')" --arg mode "$mode" '

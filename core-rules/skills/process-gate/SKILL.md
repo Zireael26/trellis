@@ -306,7 +306,7 @@ Output goes into the PR description's "process-gate" section, pasted verbatim. A
 
 Every review verifies `decisions-log.md` completeness against the diff (bright line 5 in `core-rules/autonomy.md`). The review carries this clause:
 
-> Additionally: read `<canonical-root>/decisions-log.md`'s entries for this session. The diff under review must be consistent with the logged decisions. If you see implicit decisions in the diff that are NOT in the log (e.g., a non-obvious choice between two valid implementations, a pattern divergence, an interpretation of an ambiguous requirement), flag each as a missing-decision-log finding. Treat omission as a code-review finding; an incomplete decision log undermines the audit trail this review depends on.
+> Additionally: read `decisions-log.md` in the main checkout, and at the head under review if the branch changes it. The diff must be consistent with both. Flag an `owner` ruling, `exception` (accepted exception or deferred gap), production or account `action`, or `rejected` option that changes later work if the diff, a commit or the PR shows it and the main checkout's log does not hold it; an owner ruling counts only where the entry says the owner decided it. Flag any other lasting `choice` (such as a pattern divergence or an interpretation of an ambiguous requirement) that nothing explains: a commit, spec, ADR or PR settles it, or a `choice` entry in the main checkout's log when none of these will hold it. Flag run status added to the log. Treat each as a code-review finding.
 
 All standard `check-*.sh` scripts run identically on every review.
 

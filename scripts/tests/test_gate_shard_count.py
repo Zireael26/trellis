@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -161,6 +162,58 @@ class LoadGuardTests(unittest.TestCase):
                 directory, load=1.0, TRELLIS_HEAVY_GATE_OVERFLOW_LOAD_PER_CPU="6.0000"):
             self.assertEqual(GATE.load_guard(cpus=14), 0.0)
             self.assertEqual(GATE.load_capped_concurrency(12), 1)
+
+
+class QueueOrderTests(unittest.TestCase):
+    def test_queue_order_leads_with_cargo_then_weight_then_registration(self):
+        stages = [("bats a", 5.0), ("cargo x", 1.0), ("bats b", 9.0), ("cargo y", 2.0), ("bats c", 5.0)]
+        self.assertEqual(GATE._queue_order(stages), [4, 2, 3, 1, 5])
+
+
+class ProgressTests(unittest.TestCase):
+    """The live view reads receipts, never decides anything, and survives bad input."""
+
+    def test_failure_is_reported_once_from_complete_rows_with_its_own_output(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            root = Path(directory).resolve()
+            root.chmod(0o700)
+            state = types.SimpleNamespace(root=root, entry={"branch": "b"})
+            entry = {"shard": 2, "receipt": root / "w.tsv", "output": root / "w.out"}
+            entry["output"].write_text("\n=== one ===\nfine\n>>> one: ok\n\n=== two ===\nwhy\n>>> two: FAILED (exit 7)\n\n=== three ===\nlater\n")
+            view = GATE.Progress(state, {"token": "a" * 32, "head": "c" * 40}, 3, 1)
+            entry["receipt"].write_text(GATE.RECEIPT_HEADER + "\n1\tone\t4\t0\n2\ttwo\t5")
+            view.poll([entry], force=True)
+            self.assertEqual((view.record["done"], view.record["failed"]), (1, []))
+            with entry["receipt"].open("a") as stream:
+                stream.write("\t7\nnot a row\n")
+            view.poll([entry], force=True)
+            view.poll([entry], force=True)
+            saved = json.loads((root / "battery-status.json").read_text())
+            self.assertEqual((saved["done"], saved["state"], len(saved["failed"])), (2, "running", 1))
+            self.assertEqual(saved["failed"][0]["stage"], "two")
+            self.assertEqual(Path(saved["failed"][0]["output"]).read_text(), "\n=== two ===\nwhy")
+            self.assertEqual(stdout.getvalue().count("FAILED so far: two (exit 7, 5s, shard 2)"), 1)
+
+    def test_unreadable_receipt_or_status_never_raises(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            state = types.SimpleNamespace(root=Path(directory) / "missing", entry={})
+            view = GATE.Progress(state, {"token": "a" * 32, "head": "c" * 40}, 1, 1)
+            view.poll([{"shard": 1, "receipt": Path(directory) / "none", "output": Path(directory) / "none"}], force=True)
+            view.save()
+            self.assertIn("progress unavailable for shard 1", stderr.getvalue())
+            self.assertIn("could not write", stderr.getvalue())
+
+    def test_failure_is_still_reported_when_its_output_cannot_be_copied(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            root = Path(directory).resolve()
+            (root / "failed-shards").write_text("in the way")
+            entry = {"shard": 1, "receipt": root / "w.tsv", "output": root / "w.out"}
+            entry["output"].write_text("")
+            entry["receipt"].write_text(GATE.RECEIPT_HEADER + "\n1\tone\t4\t7\n2\ttwo\t5\t9\n")
+            view = GATE.Progress(types.SimpleNamespace(root=root, entry={}), {"token": "a" * 32, "head": "c" * 40}, 2, 1)
+            view.poll([entry], force=True)
+            self.assertEqual([item["stage"] for item in view.record["failed"]], ["one", "two"])
+            self.assertEqual((view.record["done"], stdout.getvalue().count("unavailable: ")), (2, 2))
 
 
 class HistoricalRecordTests(unittest.TestCase):

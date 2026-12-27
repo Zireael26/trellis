@@ -74,7 +74,7 @@ SH
   row "$locked" | jq -e '.class == "hold" and (.reasons | index("locked"))'
   migrate --apply --yes
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ -d "$fresh_admin" ] && [ ! -e "$stale_admin" ] && [ -d "$locked_admin" ]
+  [ -d "$fresh_admin" ] && [ ! -e "$stale_admin" ] && [ -d "$locked_admin" ] || false
   git -C "$moved" rev-parse --absolute-git-dir >/dev/null
   grep -F -- '--expire=3.months.ago' "$WM_PRUNE_LOG" >/dev/null
   ! grep -v -- '--expire=' "$WM_PRUNE_LOG"
@@ -84,7 +84,7 @@ SH
   row "$fresh" | jq -e '.class == "prune" and (.reasons | any(test("--prune-recent")))'
   migrate --apply --yes --prune-recent
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [ ! -e "$fresh_admin" ] && [ -d "$locked_admin" ] && [ -f "$moved/.git" ]
+  [ ! -e "$fresh_admin" ] && [ -d "$locked_admin" ] && [ -f "$moved/.git" ] || false
   grep -F -- '--expire=now' "$WM_PRUNE_LOG" >/dev/null
   ! grep -v -- '--expire=' "$WM_PRUNE_LOG"
 }

@@ -132,7 +132,7 @@ checkout_link() {
   kill_holder 0
   run shell _attachment_lock_reclaim "$TRELLIS_HOME" "$CHECKOUT" "$WORKTREE" "$ATTACHMENT"
   [ "$status" -eq 0 ] || { echo "reclaim $status"; false; }
-  [ ! -e "$(worktree_link)" ] && [ ! -L "$(worktree_link)" ]
+  [ ! -e "$(worktree_link)" ] && [ ! -L "$(worktree_link)" ] || false
   [ ! -e "$holder" ]
 }
 
