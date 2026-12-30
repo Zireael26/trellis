@@ -948,7 +948,7 @@ STUB
 
   [ "$status" -eq 0 ] || { echo "stderr: $stderr"; false; }
   path_missing "$WT"
-  [[ "$stderr" == *"its registry row remains (rerun: trellis registry deregister --fleet personal --worktree-root $WT)"* ]] ||
+  [[ "$stderr" == *"its registry row remains (Operator remedy (report it; never run it yourself): trellis registry deregister --fleet personal --worktree-root $WT)"* ]] ||
     { echo "$stderr"; false; }
 }
 

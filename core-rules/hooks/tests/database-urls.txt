@@ -1,0 +1,41 @@
+# Sample lines for the database password mask: TEXT => TEXT AS SAVED.
+# save-context-log.bats checks the shell list with them, save.rs the Rust list.
+# "~" stands for "@", so that a secret scanner does not take a sample for a real URL.
+redis://:FAKE~h => [REDACTED]h
+redis://u:FAKE~h:6379/0 => [REDACTED]h:6379/0
+rediss://u:FAKE~h => [REDACTED]h
+mongodb://u:FAKE~a:1,b:2/db => [REDACTED]a:1,b:2/db
+mongodb+srv://u:FAKE~h/db => [REDACTED]h/db
+postgres://u:FAKE~h/db => [REDACTED]h/db
+postgresql://u:FAKE~h => [REDACTED]h
+postgres+psycopg2://u:FAKE~h => [REDACTED]h
+postgresql+asyncpg://u:FAKE~h => [REDACTED]h
+mysql://u:FAKE~h => [REDACTED]h
+mysql+pymysql://u:FAKE~h => [REDACTED]h
+mariadb://u:FAKE~h => [REDACTED]h
+POSTGRES://u:FAKE~h => [REDACTED]h
+PostgreSQL+AsyncPG://:FAKE~h => [REDACTED]h
+postgres://u:fake~FAKE~h/db => [REDACTED]h/db
+redis://:~FAKE~~h bob~h => [REDACTED]h bob~h
+redis://:FAKE~a and mysql://u:FAKE~b => [REDACTED]a and [REDACTED]b
+{"url":"redis://:FAKE~h","mail":"bob~h"} => {"url":"[REDACTED]h","mail":"bob~h"}
+{"url":"redis://localhost:6379","mail":"bob~h"} => {"url":"redis://localhost:6379","mail":"bob~h"}
+'redis://localhost:6379','bob~h' => 'redis://localhost:6379','bob~h'
+'redis://localhost','bob:x~h' => 'redis://localhost','bob:x~h'
+redis://localhost:6379 then mail me at bob~h => redis://localhost:6379 then mail me at bob~h
+redis://localhost:6379/0,bob~h => redis://localhost:6379/0,bob~h
+postgres://u~h/db => postgres://u~h/db
+postgresql://fixture~db.invalid/app?password=FAKE => [REDACTED]
+postgresql://fixture:FAKE~db.invalid/app?password=FAKE => [REDACTED]
+postgres://h/db?sslmode=require&password=FAKE&connect_timeout=5 => [REDACTED]&connect_timeout=5
+postgres://u:FAKE~h/db?password=FAKE&sslpassword=FAKE then text => [REDACTED] then text
+postgresql+psycopg2://h/db?sslmode=require\u0026password=FAKE => [REDACTED]
+mongodb://h/db?tls=true&tlsCertificateKeyFilePassword=FAKE&w=1 => [REDACTED]&w=1
+mongodb+srv://h/db?ssl_pem_passphrase=FAKE => [REDACTED]
+mysql://h/db?PASSWORD1=FAKE => [REDACTED]
+mysql+pymysql://h/db?user=u&amp;passwd=FAKE => [REDACTED]
+mariadb://h/db?keyStorePassword=FAKE => [REDACTED]
+rediss://h:6379/0?ssl_password=FAKE => [REDACTED]
+{"url":"postgres://h/db?password=FAKE","mail":"bob~h"} => {"url":"[REDACTED]","mail":"bob~h"}
+postgres://u~h/db?passfile=/x&password= => postgres://u~h/db?passfile=/x&password=
+postgres://h/db and https://h.example/a?password=reset => postgres://h/db and https://h.example/a?password=reset

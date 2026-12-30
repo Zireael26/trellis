@@ -623,7 +623,7 @@ is_security_config_path() {
   return "$rc"
 }
 git -C "$PROJECT_DIR" -c core.quotePath=false diff -z --name-only --no-renames \
-  "$RANGE_BASE" "$RANGE_HEAD" -- >"$WORK/range-paths.z" 2>/dev/null \
+  --ignore-submodules=none "$RANGE_BASE" "$RANGE_HEAD" -- >"$WORK/range-paths.z" 2>/dev/null \
   || config_refuse "could not list the paths changed in '$RANGE'"
 # Gate-config paths are matched after NFKC + full case folding, and the audit
 # dir and --baseline are folded the same way, so ASCII case variants (`.PI/x`)
@@ -1857,7 +1857,7 @@ SCPY
 
   # --- Bootstrap Semgrep (full tree of RANGE_HEAD, profile rules) -----------
   BS_SEMGREP_RC=0
-  BS_SEMGREP_ARGS=("$BS_HEAD_DIR" "$PROFILE" "$BS_SEMGREP_OUT" --timeout "$SEMGREP_RULE_TIMEOUT" --no-git-ignore)
+  BS_SEMGREP_ARGS=("$BS_HEAD_DIR" "$PROFILE" "$BS_SEMGREP_OUT" --timeout "$SEMGREP_RULE_TIMEOUT" --no-git-ignore --changed-paths "$WORK/range-paths.z")
   [ -z "$BS_SHELL_SCOPE" ] || BS_SEMGREP_ARGS+=(--shell-scope "$BS_SHELL_SCOPE")
   "$SG_BASH" -p "$SKILL_DIR/scripts/lib/semgrep.sh" "${BS_SEMGREP_ARGS[@]}" 2>"$WORK/bootstrap-semgrep.err" || BS_SEMGREP_RC=$?
   if [ -s "$WORK/bootstrap-semgrep.err" ]; then
@@ -2007,6 +2007,10 @@ for name, rc, out_p, err_p in zip(args[0::4], args[1::4], args[2::4], args[3::4]
         waived = reason(err_p, "semgrep: " + bundle_notice, None)
         if waived:
             engine["notice"] = bundle_notice + waived
+        untouched_warn = "PartialParsing warning (untouched by PR): "
+        untouched = reason(err_p, "semgrep: " + untouched_warn, None)
+        if untouched:
+            engine["warning"] = untouched_warn + untouched
     engines[name] = engine
     findings.extend(parsed_rows)
 
@@ -2350,7 +2354,8 @@ CHANGED_ERR="$WORK/changed.err"
 CHANGED_LIST="$WORK/changed.list"
 # NUL delimiters preserve non-ASCII, quotes, tabs and newlines literally. T
 # includes a symlink replaced by a regular source file, not only A/C/M/R.
-git -C "$PROJECT_DIR" -c core.quotePath=false diff -z --name-only --diff-filter=ACMRT "$RANGE" >"$CHANGED_LIST" 2>"$CHANGED_ERR"
+git -C "$PROJECT_DIR" -c core.quotePath=false diff -z --name-only --diff-filter=ACMRT \
+  --ignore-submodules=none "$RANGE" >"$CHANGED_LIST" 2>"$CHANGED_ERR"
 CHANGED_RC=$?
 if [ "$CHANGED_RC" -ne 0 ]; then
   printf 'security-gate: could not resolve the diff for range %s in %s (git exit %s)\n' \
@@ -3825,19 +3830,140 @@ PY
 DEDUPE_INCOMPLETE=0
 [ -f "$WORK/dedupe.done" ] || DEDUPE_INCOMPLETE=1
 
+# Unfixed medium OSV advisories already present on RANGE_BASE stay visible in
+# the report but do not bump DEPS_WORST to warn (NEEDS CHANGES). Only run the
+# base lockfile scan when at least one unfixed medium OSV finding exists.
+UNFIXED_MED_FILES="$WORK/unfixed-med.z"
+: > "$UNFIXED_MED_FILES"
+if [ "$DEDUPE_INCOMPLETE" -eq 0 ] && [ -s "$NEW_FINDINGS" ] && [ -n "${RANGE_BASE:-}" ]; then
+  "$PYTHON3_BIN" -I - "$NEW_FINDINGS" > "$UNFIXED_MED_FILES" 2>/dev/null <<'PY' || true
+import json, os, sys
+seen = set()
+with open(sys.argv[1]) as fh:
+    for ln in fh:
+        ln = ln.strip()
+        if not ln: continue
+        try: f = json.loads(ln)
+        except Exception: continue
+        if f.get("tool") == "osv" and f.get("severity") == "medium" and f.get("has_fix") is False:
+            fp = f.get("file", "")
+            if fp and "\0" not in fp and fp not in seen:
+                seen.add(fp)
+                sys.stdout.buffer.write(os.fsencode(fp) + b"\0")
+PY
+fi
+if [ -s "$UNFIXED_MED_FILES" ] && [ -n "${OSV_BIN:-}" ]; then
+  OSV_BASE_DIR="$WORK/osv-base"
+  mkdir -p "$OSV_BASE_DIR"
+  OSV_BASE_EXTRACTED=0
+  while IFS= builtin read -r -d '' rel_f; do
+    [ -n "$rel_f" ] || continue
+    case "/$rel_f/" in //|*/../*|*/./*|*//*) continue ;; esac
+    # Preserve npm lockfile precedence: if RANGE_BASE has any sibling
+    # npm-shrinkwrap.json beside package-lock.json (or lookup fails), decline
+    # downgrading package-lock.json findings.
+    if [ "${rel_f##*/}" = "package-lock.json" ]; then
+      case "$rel_f" in
+        */*) _sg_sw="${rel_f%/*}/npm-shrinkwrap.json" ;;
+        *)   _sg_sw="npm-shrinkwrap.json" ;;
+      esac
+      _sg_sw_out="$WORK/osv-base-sw.ls"
+      if ! git -C "$PROJECT_DIR" --literal-pathspecs ls-tree -z "$RANGE_BASE" -- "$_sg_sw" >"$_sg_sw_out" 2>/dev/null; then
+        continue
+      fi
+      [ ! -s "$_sg_sw_out" ] || continue
+    fi
+    _sg_base_entry="$(git -C "$PROJECT_DIR" --literal-pathspecs ls-tree -z "$RANGE_BASE" -- "$rel_f" 2>/dev/null | tr '\0' '\n' | head -n 1 || true)"
+    case "$_sg_base_entry" in
+      '100644 blob '*|'100755 blob '*) ;;
+      *) continue ;;
+    esac
+    case "$rel_f" in
+      */*) mkdir -p "$OSV_BASE_DIR/${rel_f%/*}" || continue ;;
+    esac
+    if [ ! -e "$OSV_BASE_DIR/$rel_f" ] && [ ! -L "$OSV_BASE_DIR/$rel_f" ] &&
+       git -C "$PROJECT_DIR" show "$RANGE_BASE:$rel_f" > "$OSV_BASE_DIR/$rel_f" 2>/dev/null; then
+      OSV_BASE_EXTRACTED=1
+    fi
+  done < "$UNFIXED_MED_FILES"
+  if [ "$OSV_BASE_EXTRACTED" -eq 1 ]; then
+    OSV_BASE_RAW="$WORK/osv-base.raw.json"
+    OSV_BASE_ERR="$WORK/osv-base.err"
+    OSV_BASE_ARGS=(--format=json --recursive --no-ignore)
+    [ -z "${OSV_CONFIG_FILE:-}" ] || [ ! -f "$OSV_CONFIG_FILE" ] || OSV_BASE_ARGS+=(--config "$OSV_CONFIG_FILE")
+    OSV_BASE_RC=0
+    "$OSV_BIN" "${OSV_BASE_ARGS[@]}" "$OSV_BASE_DIR" >"$OSV_BASE_RAW" 2>"$OSV_BASE_ERR" || OSV_BASE_RC=$?
+    case "$OSV_BASE_RC" in
+      0|1)
+        NEW_MARKED="$WORK/new-marked.jsonl"
+        if "$PYTHON3_BIN" -I - "$OSV_BASE_RAW" "$OSV_BASE_ERR" "$OSV_BASE_DIR" "$NEW_FINDINGS" >"$NEW_MARKED" 2>/dev/null <<'PY'
+import json, os, re, sys
+raw_p, err_p, base_root, new_p = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3]), sys.argv[4]
+benign = re.compile(r"^(Scanning dir |Starting filesystem walk for root: |End status: |Scanned .+ file)")
+err_re = re.compile(r"(?i)\b(error|errors|failed|failure|unable|cannot|denied|panic)\b")
+scanned_rel = set()
+with open(err_p, encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        ln = line.rstrip("\r\n")
+        if ln.strip() and not benign.match(ln) and err_re.search(ln):
+            sys.exit(2)
+        m = re.match(r"^Scanned (.+) file(?: and found .*)?$", ln)
+        if m and os.path.isabs(m.group(1)):
+            ap = os.path.normpath(m.group(1))
+            if ap.startswith(base_root + os.sep):
+                scanned_rel.add(ap[len(base_root) + 1:])
+with open(raw_p) as fh:
+    data = json.load(fh)
+base_keys = set()
+for res in data.get("results") or []:
+    src = (res.get("source") or {}).get("path", "")
+    if src.startswith(base_root + os.sep):
+        src = src[len(base_root) + 1:]
+    if src not in scanned_rel:
+        continue
+    for pkg in res.get("packages") or []:
+        for vuln in pkg.get("vulnerabilities") or []:
+            vid = vuln.get("id")
+            if vid and src:
+                base_keys.add((vid, src))
+with open(new_p) as fh:
+    for ln in fh:
+        ln = ln.strip()
+        if not ln: continue
+        f = json.loads(ln)
+        if (f.get("tool") == "osv" and f.get("severity") == "medium"
+                and f.get("has_fix") is False
+                and (f.get("rule", ""), f.get("file", "")) in base_keys):
+            f["base_unfixed_info"] = True
+        print(json.dumps(f, ensure_ascii=False))
+PY
+        then
+          mv "$NEW_MARKED" "$NEW_FINDINGS"
+        fi
+        ;;
+    esac
+  fi
+fi
+
 # --- verdict --------------------------------------------------------------
 SAST_NEW=0; DEPS_NEW=0; SECRETS_NEW=0
 SAST_WORST="pass"; DEPS_WORST="pass"; SECRETS_WORST="pass"
 HIGH_OR_CRIT=0
 LOW_MED=0
+BASE_UNFIXED_INFO_COUNT=0
 declare -a NEW_LINES=()
 while IFS= read -r line; do
   [ -z "$line" ] && continue
   NEW_LINES+=("$line")
   tool="$(printf "%s" "$line" | "$PYTHON3_BIN" -I -c 'import json,sys;print(json.loads(sys.stdin.read()).get("tool",""))')"
   sev="$(printf "%s" "$line"  | "$PYTHON3_BIN" -I -c 'import json,sys;print(json.loads(sys.stdin.read()).get("severity",""))')"
+  base_info="$(printf "%s" "$line" | "$PYTHON3_BIN" -I -c 'import json,sys;print("1" if json.loads(sys.stdin.read()).get("base_unfixed_info") is True else "0")')"
   # A finding whose tool or severity cannot be read is counted, never dropped.
   if [ -z "$tool" ] || [ -z "$sev" ]; then DEDUPE_INCOMPLETE=1; continue; fi
+  if [ "$base_info" = "1" ] && [ "$tool" = "osv" ] && [ "$sev" = "medium" ]; then
+    BASE_UNFIXED_INFO_COUNT=$((BASE_UNFIXED_INFO_COUNT + 1))
+    continue
+  fi
   case "$sev" in
     critical|high) HIGH_OR_CRIT=$((HIGH_OR_CRIT+1)); WORST="fail" ;;
     medium|low)    LOW_MED=$((LOW_MED+1));            WORST="warn" ;;
@@ -3879,6 +4005,10 @@ OVERALL="MERGEABLE"
 apply_baseline_block
 apply_config_block
 
+if [ "$BASE_UNFIXED_INFO_COUNT" -gt 0 ]; then
+  printf 'security-gate: OSV medium advisory with no fix already on base (informational): %d finding(s)\n' "$BASE_UNFIXED_INFO_COUNT"
+fi
+
 print_verdict "$(glyph "$SAST_WORST")" "$(glyph "$DEPS_WORST")" "$(glyph "$SECRETS_WORST")" "$OVERALL"
 
 if [ "${#NEW_LINES[@]}" -gt 0 ]; then
@@ -3892,7 +4022,8 @@ f = json.loads(sys.stdin.read())
 loc = f.get("file","(no path)")
 line = f.get("line")
 if line: loc += ":" + str(line)
-print("- **" + f.get("severity","") + "** `" + f.get("tool","") + "/" + f.get("rule","") + "` @ `" + loc + "` — " + f.get("message",""))
+suffix = " (no fix available; already on base — informational)" if f.get("base_unfixed_info") is True else ""
+print("- **" + f.get("severity","") + "** `" + f.get("tool","") + "/" + f.get("rule","") + "` @ `" + loc + "` — " + f.get("message","") + suffix)
 '
   done
   printf "\n"

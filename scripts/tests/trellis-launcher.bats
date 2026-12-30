@@ -248,6 +248,20 @@ case "\$mode" in
   child-symlink)
     /bin/ln -s "$SANDBOX/neighbour-target" "\$TMPDIR/link"
     ;;
+  busy)
+    /usr/bin/python3 -I -c 'import os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+end = time.monotonic() + 60
+n = 0
+while time.monotonic() < end:
+    n += 1
+    try:
+        os.close(os.open("late-%d" % n, os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
+    except FileNotFoundError:
+        break' "\$TMPDIR" >/dev/null 2>&1 3>&- </dev/null &
+    printf '%s\n' "\$!" > "$SANDBOX/writer-pid"
+    while [ -z "\$(ls "\$TMPDIR" | grep '^late-')" ]; do sleep 0.02; done
+    ;;
   replace-directory)
     /bin/rmdir "\$TMPDIR" && /bin/mkdir "\$TMPDIR" && printf 'replacement\n' > "\$TMPDIR/replacement"
     ;;
@@ -1871,6 +1885,23 @@ EOF
   [ -d "$replaced" ] && [ ! -L "$replaced" ] || false
   [ "$(cat "$replaced/replacement")" = replacement ]
   [ "$(cat "$TRELLIS_HOME/state/scratch/neighbour")" = 'neighbour bytes' ]
+}
+
+@test "a command scratch that stays busy is named in a warning and keeps the command's status" {
+  local observed
+  make_release 1.2.3 scratch-probe
+  printf 'busy\n' > "$SANDBOX/scratch-probe-mode"
+  run_launcher doctor
+  kill -KILL "$(cat "$SANDBOX/writer-pid")" 2>/dev/null || true
+  [ "$status" -eq 0 ] || { echo "status=$status"; echo "$output"; false; }
+  observed="$(cat "$SANDBOX/scratch-tmpdir.log")"
+  # Linux can remove the directory between two writes; then nothing is left.
+  if [ "$(uname -s)" != Darwin ] && [ ! -e "$observed" ]; then
+    [[ "$output" != *'scratch directory'* ]] || { echo "$output"; false; }
+    return 0
+  fi
+  [[ "$output" == *"left its scratch directory behind: $observed"* ]] || { echo "$output"; false; }
+  [ -d "$observed" ]
 }
 
 @test "command scratch cleanup refuses a replaced parent and preserves both directory trees" {

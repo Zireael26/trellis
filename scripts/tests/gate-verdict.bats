@@ -55,6 +55,8 @@ check_verdict() {
 @test "r151 M3 ignored discovered test file refuses reuse" { check_verdict test_m3_ignored_discovered_test_file_refuses_reuse; }
 @test "r151 M3 ignored file allowances follow the runner" { check_verdict test_m3_ignored_file_allowances_follow_the_runner; }
 @test "r151 M4 rustup toolchain switch is keyed on the effective compiler" { check_verdict test_m4_rustup_toolchain_switch_is_keyed_on_the_effective_compiler; }
+@test "the project's managed Cargo home keeps reuse; another's, a planted file or a new compiler do not" { check_verdict test_managed_cargo_home_keeps_reuse_only_while_own_and_clean; }
+@test "a new cargo-nextest is a new verdict key" { check_verdict test_cargo_nextest_identity_is_keyed; }
 @test "r151 M4 dispatcher identity is bound or reuse refused" { check_verdict test_m4_dispatcher_identity_or_refusal; }
 @test "r151 muse HIGH-1 env_passthrough values are keyed" { check_verdict test_muse_high1_env_passthrough_values_are_keyed; }
 @test "r151 muse MEDIUM-1 execution-shaping env refuses or keys" { check_verdict test_muse_medium1_execution_shaping_env_refuses_or_keys; }
@@ -95,3 +97,4 @@ check_verdict() {
 @test "reuse4 a slow version probe only costs reuse for the local runner" { check_verdict test_slow_version_probe_only_costs_reuse_for_the_local_runner; }
 @test "reuse4 parallelism-only variables do not refuse reuse; other Cargo overrides still do" { check_verdict test_parallelism_only_variables_do_not_refuse_reuse; }
 @test "reuse4 ambient exports cannot break the fixture" { check_verdict test_ambient_exports_cannot_break_the_fixture; }
+@test "uv's own Python directory is keyed by content and refused when it is not only the account's" { check_verdict test_uv_python_directory_keeps_reuse_only_as_the_accounts_own; }

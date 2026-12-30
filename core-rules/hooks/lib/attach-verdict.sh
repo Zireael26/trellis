@@ -59,7 +59,7 @@ trellis_attach_verdict_stop() {
     worktree="$(_trellis_attach_verdict_sha256 "$root")" || return 0
     owner="$home/state/attachments/$checkout/$worktree.json"
     if [ -e "$owner" ] || [ -L "$owner" ]; then
-      printf 'attachment checks: Git could not identify %s, which has an attachment owner record; remedy: trellis doctor --fix\n' "$root"
+      printf 'attachment checks: Git could not identify %s, which has an attachment owner record; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$root"
       return 1
     fi
     return 0
@@ -100,7 +100,7 @@ trellis_attach_verdict_stop() {
   payload="${payload%/core-rules/*}"
   gate="$payload/scripts/lib/attach-postjob.sh"
   if [ -z "$payload" ] || [ ! -f "$gate" ] || [ -L "$gate" ]; then
-    printf 'attachment checks: this hook payload has no checks gate, so the checks for %s cannot run; remedy: trellis doctor --fix\n' "$root"
+    printf 'attachment checks: this hook payload has no checks gate, so the checks for %s cannot run; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$root"
     return 1
   fi
   # As the attach spawn runs the job: the installed release, the harness PATH
@@ -110,6 +110,6 @@ trellis_attach_verdict_stop() {
     /bin/bash --noprofile --norc "$gate" gate --for stop --target "$root" 2>&1 >/dev/null </dev/null)"
   rc=$?
   [ "$rc" -ne 0 ] || return 0
-  printf '%s\n' "${out:-attachment checks did not pass for $root (exit $rc); remedy: trellis doctor --fix}"
+  printf '%s\n' "${out:-attachment checks did not pass for $root (exit $rc); Operator remedy (report it; never run it yourself): trellis doctor --fix}"
   return 1
 }

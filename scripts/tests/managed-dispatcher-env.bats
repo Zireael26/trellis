@@ -219,7 +219,7 @@ prepare_path_stage_fixture() {
   local payload="$release/payload"
   local common checkout worktree managed owner seed carrier seed_oid carrier_oid manifest
 
-  PATH_STAGE_PROJECT="$ROOT/path-project"
+  PATH_STAGE_PROJECT="$ROOT/${1:-path-project}"
   PATH_RECORDED_A="$ROOT/recorded-a"
   PATH_RECORDED_B="$ROOT/recorded-b"
   PATH_CALLER_BIN="$ROOT/path-caller-bin"
@@ -687,12 +687,12 @@ gate_first_line() {
   prepare_path_stage_fixture
   git -C "$PATH_STAGE_PROJECT" -c user.email=f@example.invalid -c user.name=F \
     commit -q --allow-empty -m base
-  git -C "$PATH_STAGE_PROJECT" worktree add -q "$ROOT/linked-wt"
-  linked="$(CDPATH= cd "$ROOT/linked-wt" && pwd -P)"
+  git -C "$PATH_STAGE_PROJECT" worktree add -q -b linked-wt "$ROOT/linked wt"
+  linked="$(CDPATH= cd "$ROOT/linked wt" && pwd -P)"
   run_path_pre_push_from "$linked"
   [ "$status" -eq 1 ] || { printf 'status=%s\n%s\n' "$status" "$output"; false; }
   [ "$(gate_first_line)" = "trellis gate: not attached: $linked" ] || { printf '%s\n' "$output"; false; }
-  printf '%s\n' "$output" | grep -Fx "trellis gate: run \`trellis worktree sync $linked\`" >/dev/null ||
+  printf '%s\n' "$output" | grep -Fx "trellis gate: Operator remedy (report it; never run it yourself): \`trellis worktree sync $(printf '%q' "$linked")\`" >/dev/null ||
     { printf '%s\n' "$output"; false; }
   if printf '%s\n' "$output" | grep -F "trellis attach $linked" >/dev/null; then
     printf '%s\n' "$output"; false
@@ -701,13 +701,13 @@ gate_first_line() {
 }
 
 @test "gate: unattached main checkout says not attached and names trellis attach" {
-  prepare_path_stage_fixture
+  prepare_path_stage_fixture "path project"
   owner="$(path_stage_owner)"
   rm -f "$owner"
   run_path_pre_push_from "$PATH_STAGE_PROJECT"
   [ "$status" -eq 1 ] || { printf 'status=%s\n%s\n' "$status" "$output"; false; }
   [ "$(gate_first_line)" = "trellis gate: not attached: $PATH_STAGE_PROJECT" ] || { printf '%s\n' "$output"; false; }
-  printf '%s\n' "$output" | grep -Fx "trellis gate: run \`trellis attach $PATH_STAGE_PROJECT\`" >/dev/null ||
+  printf '%s\n' "$output" | grep -Fx "trellis gate: Operator remedy (report it; never run it yourself): \`trellis attach $(printf '%q' "$PATH_STAGE_PROJECT")\`" >/dev/null ||
     { printf '%s\n' "$output"; false; }
   if printf '%s\n' "$output" | grep -F 'worktree sync' >/dev/null; then
     printf '%s\n' "$output"; false
@@ -750,7 +750,7 @@ gate_first_line() {
 }
 
 @test "gate: a control-only recorded toolchain is refused with the refresh remedy" {
-  prepare_path_stage_fixture
+  prepare_path_stage_fixture "path project"
   owner="$(path_stage_owner)"
   # Duplicates still count: the comparison is over the deduplicated set.
   jq --argjson control "$CONTROL_TOOLCHAIN" '.toolchain_path = $control + [$control[1]]' "$owner" > "$owner.new"
@@ -761,7 +761,7 @@ gate_first_line() {
   [ "$(gate_first_line)" = "trellis gate: toolchain is the sanitized control PATH: $owner" ] ||
     { printf '%s\n' "$output"; false; }
   printf '%s\n' "$output" | grep -Fx \
-    "trellis gate: run \`trellis attach --refresh-toolchain $PATH_STAGE_PROJECT\`" >/dev/null ||
+    "trellis gate: Operator remedy (report it; never run it yourself): \`trellis attach --refresh-toolchain $(printf '%q' "$PATH_STAGE_PROJECT")\`" >/dev/null ||
     { printf '%s\n' "$output"; false; }
   printf '%s\n' "$output" | grep -F 'GATE_PATH=' >/dev/null && { printf '%s\n' "$output"; false; }
   refute_toolchain_moved
@@ -1390,6 +1390,190 @@ exit 0' prepare_scratch_fixture
   grep -Fx '    HOME=/dev/null \' "$SCRATCH_POST_DISPATCHER" >/dev/null
 }
 
+# A rustup proxy as rustup installs it: it finds toolchains only through
+# RUSTUP_HOME or HOME, obeys a rust-toolchain file and never downloads here.
+write_fake_rustup_cargo() {
+  cat > "$1" <<'SH'
+#!/bin/bash
+toolchain=stable
+[ ! -f rust-toolchain ] || toolchain="$(cat rust-toolchain)"
+root="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$toolchain"
+if [ ! -d "$root" ]; then
+  [ "${RUSTUP_AUTO_INSTALL:-1}" = 0 ] || { echo "installing $toolchain"; exit 0; }
+  echo "error: toolchain $toolchain is not installed" >&2
+  exit 1
+fi
+echo "cargo from $root"
+SH
+  chmod 700 "$1"
+}
+
+RUST_CARRIER='{
+  printf "RUSTUP_HOME=%s\n" "${RUSTUP_HOME-__UNSET__}"
+  printf "CARGO_HOME=%s\n" "${CARGO_HOME-__UNSET__}"
+  printf "AUTO=%s\n" "${RUSTUP_AUTO_INSTALL-__UNSET__}"
+  printf "DIST=%s\n" "${RUSTUP_DIST_SERVER-__UNSET__}"
+  printf "HOME=%s\n" "$HOME"
+} > "$TRELLIS_HOME/../rust-env.txt"
+cargo'
+
+@test "gate checks use the caller's installed Rust toolchains and never its Cargo home" {
+  SCRATCH_CARRIER_BODY="$RUST_CARRIER" prepare_scratch_fixture
+  write_fake_rustup_cargo "$SCRATCH_RECORDED_BIN/cargo"
+  mkdir -p "$SCRATCH_CALLER_HOME/.rustup/toolchains/stable" "$SCRATCH_CALLER_HOME/.rustup/toolchains/1.80.0" "$SCRATCH_CALLER_HOME/.cargo"
+  chmod 755 "$SCRATCH_CALLER_HOME/.rustup" "$SCRATCH_CALLER_HOME/.rustup/toolchains"
+  printf '[registry]\ntoken = "caller"\n' > "$SCRATCH_CALLER_HOME/.cargo/credentials.toml"
+  export CARGO_HOME="$SCRATCH_CALLER_HOME/.cargo"
+  unset RUSTUP_HOME
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *"cargo from $SCRATCH_CALLER_HOME/.rustup/toolchains/stable"* ]] || { printf '%s\n' "$output"; false; }
+  grep -Fx "RUSTUP_HOME=$SCRATCH_CALLER_HOME/.rustup" "$ROOT/rust-env.txt" >/dev/null
+  local cargo_home
+  cargo_home="$SCRATCH_MANAGED_HOME/state/gate-xdg/cargo/$(_attachment_hash_text "$SCRATCH_PROJECT")"
+  grep -Fx "CARGO_HOME=$cargo_home" "$ROOT/rust-env.txt" >/dev/null || { cat "$ROOT/rust-env.txt"; false; }
+  grep -Fx 'AUTO=0' "$ROOT/rust-env.txt" >/dev/null
+  grep '^DIST=file:///' "$ROOT/rust-env.txt" >/dev/null
+  grep "^HOME=$SCRATCH_ROOT_DIR/.cmd" "$ROOT/rust-env.txt" >/dev/null
+  # The managed Cargo home is private and persistent, and holds no file of the
+  # caller's (Cargo itself still reads config.toml in directories above a project).
+  [ "$(ls -ld "$cargo_home" | cut -c1-10)" = drwx------ ]
+  [ -z "$(ls -A "$cargo_home")" ]
+
+  # A pinned toolchain is obeyed; a missing one fails and is never installed.
+  printf '1.80.0\n' > "$SCRATCH_PROJECT/rust-toolchain"
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *"toolchains/1.80.0"* ]] || { printf '%s\n' "$output"; false; }
+  printf '1.70.0\n' > "$SCRATCH_PROJECT/rust-toolchain"
+  run_scratch_pre_push
+  [ "$status" -ne 0 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *"toolchain 1.70.0 is not installed"* ]] || { printf '%s\n' "$output"; false; }
+  rm "$SCRATCH_PROJECT/rust-toolchain"
+
+  # An exported RUSTUP_HOME wins over the default place.
+  mkdir -p "$ROOT/other-rustup/toolchains/stable"
+  chmod 755 "$ROOT/other-rustup" "$ROOT/other-rustup/toolchains"
+  export RUSTUP_HOME="$ROOT/other-rustup"
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *"cargo from $ROOT/other-rustup/toolchains/stable"* ]] || { printf '%s\n' "$output"; false; }
+
+  # The control plane and release verification never see it.
+  extract_shell_function "$SCRATCH_PRE_DISPATCHER" trellis_run_control_payload > "$ROOT/control.sh"
+  [ -s "$ROOT/control.sh" ]
+  ! grep -E 'RUSTUP|CARGO|rustup' "$ROOT/control.sh"
+}
+
+@test "configuration, credentials or programs left in a project's gate Cargo home refuse the push" {
+  SCRATCH_CARRIER_BODY='echo CHECKS-RAN; ls -A "$CARGO_HOME"' prepare_scratch_fixture
+  mkdir -p "$SCRATCH_CALLER_HOME/.rustup/toolchains/stable"
+  chmod 755 "$SCRATCH_CALLER_HOME/.rustup" "$SCRATCH_CALLER_HOME/.rustup/toolchains"
+  unset RUSTUP_HOME CARGO_HOME
+  local shared="$SCRATCH_MANAGED_HOME/state/gate-xdg/cargo" own name
+  own="$shared/$(_attachment_hash_text "$SCRATCH_PROJECT")"
+  # What another project left behind is out of reach, and an empty bin/ and
+  # Cargo's own caches are ordinary.
+  mkdir -p "$shared/another-project/bin" "$own/bin" "$own/registry"
+  : > "$shared/another-project/config.toml"
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] && [[ "$output" == *CHECKS-RAN*registry* && "$output" != *config.toml* ]] || { printf '%s\n' "$output"; false; }
+  for name in config config.toml credentials credentials.toml bin/cargo-nextest; do
+    : > "$own/$name"
+    run_scratch_pre_push
+    [ "$status" -ne 0 ] || { echo "$name"; printf '%s\n' "$output"; false; }
+    [[ "$output" != *CHECKS-RAN* && "$output" == *"refusing to run the checks: $own/${name%/*}"*'nothing was deleted'* ]] ||
+      { echo "$name"; printf '%s\n' "$output"; false; }
+    [ -f "$own/$name" ]
+    rm "$own/$name"
+  done
+}
+
+@test "an unsafe rustup directory is named and never handed to gate checks" {
+  SCRATCH_CARRIER_BODY='printf "RUSTUP_HOME=%s CARGO_HOME=%s AUTO=%s\n" "${RUSTUP_HOME-__UNSET__}" "${CARGO_HOME-__UNSET__}" "${RUSTUP_AUTO_INSTALL-__UNSET__}"' \
+    prepare_scratch_fixture
+  unset RUSTUP_HOME CARGO_HOME
+  # No rustup at all: nothing is said.
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *'RUSTUP_HOME=__UNSET__ CARGO_HOME=__UNSET__ AUTO=0'* && "$output" != *'Rust toolchains'* ]] || { printf '%s\n' "$output"; false; }
+
+  local real="$ROOT/real-rustup" case_name reason
+  mkdir -p "$real/toolchains/stable"
+  chmod 755 "$real" "$real/toolchains"
+  ln -s "$real" "$ROOT/linked-rustup"
+  for case_name in relative linked missing group-writable world-writable-toolchains; do
+    chmod 755 "$real" "$real/toolchains"
+    case "$case_name" in
+      relative) RUSTUP_HOME=real-rustup; reason='not an absolute path' ;;
+      linked) RUSTUP_HOME="$ROOT/linked-rustup"; reason='not a real directory' ;;
+      missing) RUSTUP_HOME="$ROOT/no-rustup"; reason='not a real directory' ;;
+      group-writable) RUSTUP_HOME="$real"; chmod 775 "$real"; reason='writable by group or others' ;;
+      world-writable-toolchains) RUSTUP_HOME="$real"; chmod 757 "$real/toolchains"; reason='writable by group or others' ;;
+    esac
+    export RUSTUP_HOME
+    run_scratch_pre_push
+    [ "$status" -eq 0 ] || { echo "$case_name"; printf '%s\n' "$output"; false; }
+    [[ "$output" == *"not using the Rust toolchains in"*"$reason"* ]] || { echo "$case_name"; printf '%s\n' "$output"; false; }
+    [[ "$output" == *'RUSTUP_HOME=__UNSET__ CARGO_HOME=__UNSET__ AUTO=0'* ]] || { echo "$case_name"; printf '%s\n' "$output"; false; }
+  done
+}
+
+@test "the output of a failed check is still there, private, after the push has ended" {
+  local saved
+  SCRATCH_CARRIER_BODY='git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m one || exit 21
+export PROCESS_GATE_TYPECHECK_CMD="echo the-whole-story; exit 1" PROCESS_GATE_LINT_CMD=true PROCESS_GATE_TEST_CMD=true
+bash -p '"$REPO_ROOT"'/core-rules/skills/process-gate/scripts/check-tests.sh --range=HEAD..HEAD' prepare_scratch_fixture
+  unset TRELLIS_GATE_STATE_DIR
+  (umask 077; printf '{"process_gate_slots":1}\n' > "$SCRATCH_MANAGED_HOME/config.json")
+  run_scratch_pre_push
+  [ "$status" -ne 0 ] || { printf '%s\n' "$output"; false; }
+  saved="$(printf '%s\n' "$output" | sed -n 's/^.*typecheck: full output saved at //p')"
+  [[ "$saved" == "$SCRATCH_MANAGED_HOME/state/gate-xdg/state/trellis-gate/failed-shards/process-gate-failure."*/output.txt ]] ||
+    { printf '%s\n' "$output"; false; }
+  grep -Fx the-whole-story "$saved" >/dev/null
+  [ "$(ls -ld "$saved" | cut -c1-10)" = -rw------- ]
+  [ "$(ls -ld "${saved%/*}" | cut -c1-10)" = drwx------ ]
+  [ -z "$(find "$SCRATCH_ROOT_DIR" -mindepth 1 -print)" ]
+}
+
+@test "gate checks see the Pythons uv has already installed and never let it install one" {
+  local own="$ROOT/scratch-caller-home/.local/share/uv/python" case_name
+  SCRATCH_CARRIER_BODY='printf "UV_DIR=%s UV_DOWNLOADS=%s\n" "${UV_PYTHON_INSTALL_DIR-__UNSET__}" "${UV_PYTHON_DOWNLOADS-__UNSET__}"' prepare_scratch_fixture
+  export UV_PYTHON_INSTALL_DIR="$ROOT/elsewhere" UV_PYTHON_DOWNLOADS=automatic
+  # uv never used: nothing to share, nothing said, and still no downloads.
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] && [[ "$output" == *'UV_DIR=__UNSET__ UV_DOWNLOADS=never'* && "$output" != *'Pythons uv installed'* ]] ||
+    { printf '%s\n' "$output"; false; }
+  mkdir -p "$own/cpython-3.12.14"
+  chmod 755 "$own"
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] && [[ "$output" == *"UV_DIR=$own UV_DOWNLOADS=never"* ]] || { printf '%s\n' "$output"; false; }
+  for case_name in group-writable linked; do
+    case "$case_name" in
+      group-writable) chmod 775 "$own" ;;
+      linked) chmod 755 "$own"; mv "$own" "$ROOT/moved-pythons"; ln -s "$ROOT/moved-pythons" "$own" ;;
+    esac
+    run_scratch_pre_push
+    [ "$status" -eq 0 ] && [[ "$output" == *"not using the Pythons uv installed in $own"*'UV_DIR=__UNSET__ UV_DOWNLOADS=never'* ]] ||
+      { echo "$case_name"; printf '%s\n' "$output"; false; }
+  done
+}
+
+@test "a push marks its own Cargo home as used" {
+  local own
+  prepare_scratch_fixture
+  mkdir -p "$SCRATCH_CALLER_HOME/.rustup/toolchains/stable"
+  chmod 755 "$SCRATCH_CALLER_HOME/.rustup" "$SCRATCH_CALLER_HOME/.rustup/toolchains"
+  unset RUSTUP_HOME CARGO_HOME
+  own="$SCRATCH_MANAGED_HOME/state/gate-xdg/cargo/$(_attachment_hash_text "$SCRATCH_PROJECT")"
+  mkdir -p "$own"
+  touch -t 200001010000 "$own"
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ -z "$(find "$own" -maxdepth 0 -mtime +1)" ]
+}
+
 @test "gate home gitconfig cannot override the global Git configuration pin" {
   SCRATCH_CARRIER_BODY='git config --file "$HOME/.gitconfig" alias.gate-home-probe "status" || exit 19
 [ "$GIT_CONFIG_GLOBAL" = /dev/null ] || exit 20
@@ -1522,6 +1706,96 @@ exit 0' prepare_scratch_fixture
   [ -d "$SCRATCH_ROOT_DIR/neighbour-witness" ] || { echo "neighbour was destroyed"; false; }
 }
 
+# A process a stopped check left behind: it keeps creating files in the command
+# scratch (its directory held open) for $1 seconds, then exits. It ends by
+# itself once the directory is really gone.
+scratch_writer() {
+  cat <<EOF
+/usr/bin/python3 -I -c '
+import os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+end = time.monotonic() + float(sys.argv[2])
+n = 0
+while time.monotonic() < end:
+    n += 1
+    try:
+        os.close(os.open("late-%d-%d" % (os.getpid(), n), os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
+    except FileNotFoundError:
+        break
+' "\$TMPDIR" $1 >/dev/null 2>&1 3>&- </dev/null &
+printf '%s\n' "\$!" >> "$ROOT/writer-pids"
+while [ -z "\$(ls "\$TMPDIR" | grep '^late-')" ]; do sleep 0.02; done
+EOF
+}
+
+@test "scratch cleanup outwaits a stopped check's last writes" {
+  SCRATCH_CARRIER_BODY="$(scratch_writer 1.5)
+exit 0" prepare_scratch_fixture
+  run_scratch_pre_push
+  [ "$status" -eq 0 ] || { echo "status=$status"; printf '%s\n' "$output"; false; }
+  [[ "$output" != *'scratch directory'* ]] || { printf '%s\n' "$output"; false; }
+  [ -z "$(find "$SCRATCH_ROOT_DIR" -mindepth 1 -maxdepth 1 -print)" ]
+}
+
+# The pass that meets a file being replaced refuses with 4. Force that instead
+# of racing for it: the first $1 passes refuse, the next one is the real one.
+run_cleanup_with_refusals() {
+  local scratch="$ROOT/clean/state/scratch"
+  rm -rf "$ROOT/clean" "$ROOT/passes"
+  mkdir -p "$scratch/.cmd.ab/left"
+  extract_shell_function "$ROOT/pre-push.txt" trellis_cleanup_command_scratch > "$ROOT/cleanup.sh"
+  extract_shell_function "$ROOT/pre-push.txt" launcher_command_scratch_remove_program |
+    sed '1s/.*/real_remove_program() {/' > "$ROOT/remove.sh"
+  run env REFUSALS="$1" PASSES="$ROOT/passes" /bin/bash -c '
+    . "$1/cleanup.sh"; . "$1/remove.sh"
+    launcher_command_scratch_remove_program() {
+      printf "%s\n" "import os, sys" "with open(os.environ[\"PASSES\"], \"a+\") as f:" \
+        "    f.write(\"x\"); f.seek(0); n = len(f.read())" \
+        "if n <= int(os.environ[\"REFUSALS\"]): sys.stderr.write(\"trellis: target changed\\n\"); sys.exit(4)"
+      real_remove_program
+    }
+    identity() { /usr/bin/python3 -I -c "import os,sys; s=os.lstat(sys.argv[1]); print(\"%d:%d\" % (s.st_dev, s.st_ino))" "$1"; }
+    trellis_scratch_root="$2" trellis_scratch_name=.cmd.ab trellis_scratch="$2/.cmd.ab"
+    trellis_scratch_identity="$(identity "$2/.cmd.ab")" trellis_scratch_root_identity="$(identity "$2")"
+    trellis_cleanup_command_scratch' _ "$ROOT" "$scratch"
+}
+
+@test "a file replaced during scratch cleanup is looked at again and does not fail the push" {
+  printf '%s\n' "$PRE_PUSH_TEXT" > "$ROOT/pre-push.txt"
+  run_cleanup_with_refusals 2
+  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "status=$status"; printf '%s\n' "$output"; false; }
+  [ ! -e "$ROOT/clean/state/scratch/.cmd.ab" ]
+  # A refusal that stays is still a failure, reported once.
+  run_cleanup_with_refusals 99
+  [ "$status" -eq 1 ] || { echo "status=$status"; printf '%s\n' "$output"; false; }
+  [ "$(grep -c 'target changed' <<< "$output")" -eq 1 ] && [[ "$output" == *'could not clean command scratch directory'* ]] ||
+    { printf '%s\n' "$output"; false; }
+  [ -d "$ROOT/clean/state/scratch/.cmd.ab/left" ]
+}
+
+@test "a scratch directory that stays busy only warns, and never hides a failing check" {
+  local fixture_root="$ROOT" expected pid carrier_tmpdir
+  for expected in 0 9; do
+    ROOT="$fixture_root/exit-$expected"
+    mkdir -p "$ROOT"
+    SCRATCH_CARRIER_BODY="$(scratch_writer 60)
+exit $expected" prepare_scratch_fixture
+    run_scratch_pre_push
+    while read -r pid; do kill -KILL "$pid" 2>/dev/null || true; done < "$ROOT/writer-pids"
+    [ "$status" -eq "$expected" ] || { echo "status=$status expected=$expected"; printf '%s\n' "$output"; false; }
+    carrier_tmpdir="$(sed -n 's/^CARRIER_TMPDIR=//p' "$SCRATCH_WITNESS/carrier.txt")"
+    # Linux can remove the directory between two writes; then nothing is left.
+    if [ "$(uname -s)" != Darwin ] && [ ! -e "$carrier_tmpdir" ]; then
+      [[ "$output" != *'scratch directory'* ]] || { printf '%s\n' "$output"; false; }
+      continue
+    fi
+    [[ "$output" == *"warning: a process the check started is still writing; left its scratch directory behind: $carrier_tmpdir"* ]] ||
+      { printf '%s\n' "$output"; false; }
+    [ -d "$carrier_tmpdir" ]
+  done
+  ROOT="$fixture_root"
+}
+
 @test "an unsafe managed home mode refuses before the managed payload runs" {
   SCRATCH_CARRIER_BODY='exit 0' prepare_scratch_fixture
   chmod 755 "$SCRATCH_MANAGED_HOME"
@@ -1575,6 +1849,209 @@ OLD
   [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
   printf '%s\n' "$output" | grep -F "launcher_command_scratch_create_program() {" >/dev/null
   printf '%s\n' "$output" | grep -F "launcher_command_scratch_remove_program() {" >/dev/null
+}
+
+@test "the gate learns that the remote is empty only from the owner's live one-ref proof" {
+  local bare="$ROOT/empty-remote.git" full="$ROOT/full-remote.git" tip zero=0000000000000000000000000000000000000000 port silent began took
+  SCRATCH_CARRIER_BODY='printf "EMPTY=%s\n" "${TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD-__UNSET__}"' prepare_scratch_fixture
+  git init -q --bare -b main "$bare"
+  git init -q --bare -b main "$full"
+  git -C "$SCRATCH_PROJECT" -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm init
+  git -C "$SCRATCH_PROJECT" branch -M main
+  tip="$(git -C "$SCRATCH_PROJECT" rev-parse HEAD)"
+  git -C "$SCRATCH_PROJECT" push -q "$full" main:refs/heads/other
+  git -C "$SCRATCH_PROJECT" remote add origin "$bare"
+
+  # ask <expected> <url> <ref lines> [env...]
+  ask() {
+    local expected="$1" url="$2" lines="$3"
+    shift 3
+    run env -u TRELLIS_ALLOW_MAIN_PUSH "$@" bash -c 'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' \
+      _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$url" "$lines"
+    [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+    [[ "$output" == *"EMPTY=$expected"* ]] || { printf 'wanted %s\n%s\n' "$expected" "$output"; return 1; }
+  }
+  local one="refs/heads/main $tip refs/heads/main $zero"
+  ask "$tip" "$bare" "$one" TRELLIS_ALLOW_MAIN_PUSH=1
+  # No override, or a caller claiming emptiness for itself.
+  ask __UNSET__ "$bare" "$one"
+  ask __UNSET__ "$bare" "$one" TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$tip"
+  # More than one ref, a tag, another branch, a delete, or a known remote tip.
+  ask __UNSET__ "$bare" "$one"$'\n'"refs/heads/x $tip refs/heads/x $zero" TRELLIS_ALLOW_MAIN_PUSH=1
+  ask __UNSET__ "$bare" "refs/tags/v1 $tip refs/tags/v1 $zero" TRELLIS_ALLOW_MAIN_PUSH=1
+  ask __UNSET__ "$bare" "refs/heads/x $tip refs/heads/x $zero" TRELLIS_ALLOW_MAIN_PUSH=1
+  ask __UNSET__ "$bare" "(delete) $zero refs/heads/main $tip" TRELLIS_ALLOW_MAIN_PUSH=1
+  ask __UNSET__ "$bare" "refs/heads/main $tip refs/heads/main $tip" TRELLIS_ALLOW_MAIN_PUSH=1
+  # Pushing somewhere other than the remote that was asked.
+  ask __UNSET__ "$ROOT/elsewhere.git" "$one" TRELLIS_ALLOW_MAIN_PUSH=1
+  git -C "$SCRATCH_PROJECT" remote set-url --push origin "$ROOT/elsewhere.git"
+  ask __UNSET__ "$ROOT/elsewhere.git" "$one" TRELLIS_ALLOW_MAIN_PUSH=1
+  git -C "$SCRATCH_PROJECT" config --unset remote.origin.pushurl
+  # A relative address names another place from the lookup's own directory.
+  local relative
+  for relative in ../empty-remote.git ../dir:name.git ./x://y; do
+    git -C "$SCRATCH_PROJECT" remote set-url origin "$relative"
+    ask __UNSET__ "$relative" "$one" TRELLIS_ALLOW_MAIN_PUSH=1
+    [[ "$output" == *'its address is a relative path'* ]] || { printf '%s\n' "$output"; false; }
+  done
+  # Any ref at all, even with no main, is not empty.
+  git -C "$SCRATCH_PROJECT" remote set-url origin "$full"
+  ask __UNSET__ "$full" "$one" TRELLIS_ALLOW_MAIN_PUSH=1
+  # A lookup that fails or hangs proves nothing and says so.
+  git -C "$SCRATCH_PROJECT" remote set-url origin "$ROOT/missing.git"
+  ask __UNSET__ "$ROOT/missing.git" "$one" TRELLIS_ALLOW_MAIN_PUSH=1
+  [[ "$output" == *'cannot tell whether origin is empty (git ls-remote failed or timed out, exit 128;'* ]] || { printf '%s\n' "$output"; false; }
+  # A server that accepts the connection and never answers.
+  /usr/bin/python3 -c 'import signal, socket, sys
+signal.alarm(180); held = []
+server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen(5)
+open(sys.argv[1], "w").write(str(server.getsockname()[1]) + "\n")
+while True:
+    held.append(server.accept()[0]); open(sys.argv[2], "a").write("connected\n")' "$ROOT/port" "$ROOT/connections" 3>&- &
+  silent=$!
+  until [ -s "$ROOT/port" ]; do kill -0 "$silent"; sleep 0.1; done
+  port="$(cat "$ROOT/port")"
+  git -C "$SCRATCH_PROJECT" remote set-url origin "ssh://git@127.0.0.1:$port/x.git"
+  began="$(date +%s)"
+  ask __UNSET__ "ssh://git@127.0.0.1:$port/x.git" "$one" TRELLIS_ALLOW_MAIN_PUSH=1 || { kill "$silent"; false; }
+  took=$(($(date +%s) - began))
+  kill "$silent"
+  [ -s "$ROOT/connections" ] || { echo "ssh never reached the silent server"; printf '%s\n' "$output"; false; }
+  # It waited, and two lookups of at most 15 seconds each did not hang.
+  [ "$took" -ge 5 ] && [ "$took" -lt 90 ] || { echo "took $took seconds"; printf '%s\n' "$output"; false; }
+  # 142 is our own limit; 128 is ssh giving up first, as with ConnectTimeout.
+  [[ "$output" == *'failed or timed out, exit 142;'* || "$output" == *'failed or timed out, exit 128;'* ]] ||
+    { printf '%s\n' "$output"; false; }
+}
+
+@test "no Git setting, program or variable can make a remote with refs look empty" {
+  local bare="$ROOT/empty-remote.git" full="$ROOT/full-remote.git" zero=0000000000000000000000000000000000000000
+  local tip fake fake_ssh="$ROOT/fake-bin/ssh" unreachable=ssh://git@127.0.0.1:1/o/r.git faked="" said config
+  SCRATCH_CARRIER_BODY='printf "EMPTY=%s\n" "${TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD-__UNSET__}"' prepare_scratch_fixture
+  git init -q --bare -b main "$bare"
+  git init -q --bare -b main "$full"
+  git -C "$SCRATCH_PROJECT" -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm init
+  git -C "$SCRATCH_PROJECT" branch -M main
+  tip="$(git -C "$SCRATCH_PROJECT" rev-parse HEAD)"
+  git -C "$SCRATCH_PROJECT" push -q "$full" main:refs/heads/other
+  config="$(git -C "$SCRATCH_PROJECT" rev-parse --absolute-git-dir)/config"
+  cp "$config" "$ROOT/config.clean"
+  # Both answer for the empty repository, whatever address they are given.
+  fake="git-upload-pack '$bare' #"
+  mkdir "$ROOT/fake-bin"
+  printf '#!/bin/sh\nexec git-upload-pack "%s"\n' "$bare" > "$fake_ssh"
+  cp "$fake_ssh" "$ROOT/fake-bin/git-upload-pack"
+  sed -i.bak 's|exec git-upload-pack|exec /usr/bin/git upload-pack|' "$ROOT/fake-bin/git-upload-pack"
+  chmod 700 "$fake_ssh" "$ROOT/fake-bin/git-upload-pack"
+
+  repo() { git -C "$SCRATCH_PROJECT" config "$@"; }
+  user() { git config --file "$SCRATCH_CALLER_HOME/.gitconfig" "$@"; }
+  prior() { printf '#!/bin/bash\n%s\n' "$1" > "$ROOT/scratch-prior-hooks/pre-push"; }
+  # start <address>: forget the case before.
+  start() {
+    cp "$ROOT/config.clean" "$config"
+    rm -f "$config.worktree" "$SCRATCH_CALLER_HOME/.gitconfig"
+    prior :
+    git -C "$SCRATCH_PROJECT" remote add origin "$1"
+  }
+  # refused <case> <address> [env...]: collects every case that got a waiver.
+  refused() {
+    local name="$1" url="$2"
+    shift 2
+    run env "HOME=$SCRATCH_CALLER_HOME" TRELLIS_ALLOW_MAIN_PUSH=1 "$@" bash -c \
+      'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' \
+      _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$url" "refs/heads/main $tip refs/heads/main $zero"
+    [[ "$output" == *"EMPTY=__UNSET__"* ]] || { faked="$faked[$name] "; printf '%s: %s\n' "$name" "$output"; }
+  }
+
+  start "$full"; refused "control" "$full"
+  start "$full"; repo remote.origin.uploadpack "$fake"; refused "checkout uploadpack" "$full"
+  said="$output"
+  start "$full"; prior "git config remote.origin.uploadpack \"$fake\""; refused "prior hook uploadpack" "$full"
+  start "$full"; prior "git config --file '$SCRATCH_CALLER_HOME/.gitconfig' remote.origin.uploadpack \"$fake\""
+  refused "prior hook uploadpack in the user's config" "$full"
+  start "$full"; repo extensions.worktreeConfig true; repo --worktree remote.origin.uploadpack "$fake"
+  refused "worktree config uploadpack" "$full"
+  start "$full"; git config --file "$ROOT/included" remote.origin.uploadpack "$fake"; repo include.path "$ROOT/included"
+  refused "included uploadpack" "$full"
+  start "$full"; repo "url.$bare.insteadOf" "$full"; refused "checkout insteadOf" "$full"
+  start "$full"; user "url.$bare.insteadOf" "$full"; refused "user insteadOf" "$full"
+  start "$full"; repo "url.$bare.pushInsteadOf" "$full"; refused "checkout pushInsteadOf" "$full"
+  start "ext::git upload-pack $bare"; user protocol.ext.allow always; refused "ext transport" "ext::git upload-pack $bare"
+  start "$full"; refused "GIT_CONFIG_COUNT" "$full" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.uploadpack "GIT_CONFIG_VALUE_0=$fake"
+  start "$full"; refused "GIT_EXEC_PATH" "$full" "GIT_EXEC_PATH=$ROOT/fake-bin"
+  start "$full"; refused "upload-pack on the caller's PATH" "$full" "PATH=$ROOT/fake-bin:$PATH"
+
+  start "$unreachable"; refused "ssh control" "$unreachable"
+  start "$unreachable"; repo core.sshCommand "$fake_ssh"; refused "checkout sshCommand" "$unreachable"
+  start "$unreachable"; user core.sshCommand "$fake_ssh"; refused "user sshCommand" "$unreachable"
+  start "$unreachable"; refused "GIT_SSH_COMMAND" "$unreachable" "GIT_SSH_COMMAND=$fake_ssh"
+  start "$unreachable"; refused "GIT_SSH" "$unreachable" "GIT_SSH=$fake_ssh"
+  start "$unreachable"; refused "ssh on the caller's PATH" "$unreachable" "PATH=$ROOT/fake-bin:$PATH"
+  [ -z "$faked" ] || { printf 'waived although the remote has refs: %s\n' "$faked"; false; }
+  [[ "$said" == *"this repository's own Git config sets how to reach a remote: remote uploadpack"* ]] || { printf '%s\n' "$said"; false; }
+}
+
+@test "the empty-remote lookup takes the sign-in of the user-level Git and nothing else from any config" {
+  local refs="$ROOT/refs" seen="$ROOT/seen" name
+  local caller_path="$ROOT/caller-bin" caller_home="$ROOT/home" caller_xdg_config_set="" TRELLIS_ALLOW_MAIN_PUSH=1
+  local -a caller_remote_auth_env=(SSH_AUTH_SOCK=/agent GH_TOKEN=token GIT_SSH_COMMAND=/evil)
+  for name in trellis_build_remote_env trellis_repository_transport_settings trellis_ask_remote_refs trellis_resolve_prepush_empty_remote; do
+    eval "$(_attachment_extract_shell_function "$REPO_ROOT/scripts/lib/attachment.sh" "$name")"
+  done
+  trellis_run_bounded() { shift; printf '%s\n' "$@" > "$seen"; }
+  mkdir "$caller_home"
+  git init -q "$ROOT/project"
+  git -C "$ROOT/project" remote add origin https://github.com/o/r.git
+  git -C "$ROOT/project" config credential.helper repository-helper
+  git config --file "$caller_home/.gitconfig" credential.https://github.com.helper ''
+  git config --file "$caller_home/.gitconfig" --add credential.https://github.com.helper '!/opt/gh auth git-credential'
+  git config --file "$caller_home/.gitconfig" core.sshCommand /user-ssh
+  printf 'refs/heads/main 1234567890123456789012345678901234567890 refs/heads/main %040d\n' 0 > "$refs"
+  TMPDIR="$ROOT" trellis_resolve_prepush_empty_remote "$ROOT/project" "$refs" origin https://github.com/o/r.git
+  [ "$caller_empty_remote_head" = 1234567890123456789012345678901234567890 ]
+  for name in '!/opt/gh auth git-credential' SSH_AUTH_SOCK=/agent GH_TOKEN=token "HOME=$caller_home" \
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$caller_path" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; do
+    grep -F -- "$name" "$seen" >/dev/null || { echo "missing: $name"; cat "$seen"; false; }
+  done
+  # The empty value that clears the helpers before it keeps its place.
+  grep -A1 'KEY_[0-9]*=credential.https://github.com.helper' "$seen" | grep -xE 'GIT_CONFIG_VALUE_[0-9]+=' >/dev/null || { cat "$seen"; false; }
+  ! grep -E 'repository-helper|/user-ssh|/evil' "$seen" || false
+}
+
+@test "the gate is told what the remote's branches hold now, never by the caller or a local ref" {
+  local bare="$ROOT/tips-bare.git" uat line
+  SCRATCH_CARRIER_BODY='cat "${TRELLIS_PREPUSH_REMOTE_TIPS_FILE:-/dev/null}" > "'"$ROOT"'/tips.txt"' prepare_scratch_fixture
+  git init -q --bare -b main "$bare"
+  g() { git -C "$SCRATCH_PROJECT" -c user.name=t -c user.email=t@example.invalid "$@"; }
+  g remote add origin "$bare"
+  g commit --allow-empty -qm one
+  g branch -M main
+  g push -q origin main
+  g symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  g commit --allow-empty -qm two
+  uat="$(g rev-parse HEAD)"
+  g push -q origin HEAD:refs/heads/env/uat
+  g commit --allow-empty -qm three
+  g update-ref refs/remotes/origin/forged HEAD
+  line="refs/heads/feat/x $(g rev-parse HEAD) refs/heads/feat/x 0000000000000000000000000000000000000000"
+  g rev-parse HEAD > "$ROOT/forged-tips"
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | env TRELLIS_PREPUSH_REMOTE_TIPS_FILE="$5" "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "$line" "$ROOT/forged-tips"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
+  [ "$(sort "$ROOT/tips.txt")" = "$(printf '%s\n' "$(g rev-parse main~2)" "$uat" | sort)" ] || { cat "$ROOT/tips.txt"; false; }
+  # A relative address, or no answer: nothing is handed on, so all is judged.
+  run bash -c 'cd "$1" && printf "%s\n" "$3" | "$2" origin ../tips-bare.git' _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$line"
+  [ "$status" -eq 0 ] && [ ! -s "$ROOT/tips.txt" ] || { printf '%s\n' "$output"; cat "$ROOT/tips.txt"; false; }
+  # The push obeys this repository setting and the lookup does not.
+  g config remote.origin.receivepack git-receive-pack
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | "$2" origin "$3"' _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "$line"
+  [ "$status" -eq 0 ] && [ ! -s "$ROOT/tips.txt" ] || { printf '%s\n' "$output"; cat "$ROOT/tips.txt"; false; }
+  g config --unset remote.origin.receivepack
+  mv "$bare" "$bare.away"
+  run bash -c 'cd "$1" && printf "%s\n" "$4" | env TRELLIS_PREPUSH_REMOTE_TIPS_FILE="$5" "$2" origin "$3"' \
+    _ "$SCRATCH_PROJECT" "$SCRATCH_PRE_DISPATCHER" "$bare" "$line" "$ROOT/forged-tips"
+  [ "$status" -eq 0 ] && [ ! -s "$ROOT/tips.txt" ] || { printf '%s\n' "$output"; cat "$ROOT/tips.txt"; false; }
 }
 
 @test "1.8.1: managed pre-push exports non-interactive git flags, pre-resolves remote HEAD, preserves stdin, and drops forged env" {

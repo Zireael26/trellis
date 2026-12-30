@@ -668,7 +668,14 @@ else
         else
           ATTACHMENT_HEALTH_RC=$?
         fi
-        while IFS= read -r detail; do ATTACHMENT_DETAIL="$detail"; done < "$OWNER_DETAIL_FILE"
+        # Keep the final diagnostic, including every file in a surface failure.
+        while IFS= read -r detail; do
+          if [[ "$detail" == 'native surfaces:'* && "$ATTACHMENT_DETAIL" == 'native surfaces:'* ]]; then
+            ATTACHMENT_DETAIL+=$'\n'"$detail"
+          else
+            ATTACHMENT_DETAIL="$detail"
+          fi
+        done < "$OWNER_DETAIL_FILE"
         rm -f "$OWNER_DETAIL_FILE"
       else
         ATTACHMENT_HEALTH_RC="$HC_ERROR"

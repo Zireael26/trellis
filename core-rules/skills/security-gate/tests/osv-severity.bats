@@ -174,3 +174,91 @@ assert {finding["tool"] for finding in doc["findings"]} == {"osv"}, doc["finding
 PY
   [ "$status" -eq 0 ]
 }
+
+@test "osv.sh marks unfixed advisories with has_fix=false and omits has_fix when a fix exists" {
+  local fix_fixture="$TEST_ROOT/osv-fix.json"
+  cat > "$fix_fixture" <<JSON
+{
+  "results": [{
+    "source": {"path": "$PROJECT/package-lock.json", "type": "lockfile"},
+    "packages": [{
+      "package": {"name": "fixture", "version": "1.0.0", "ecosystem": "npm"},
+      "vulnerabilities": [
+        {
+          "id": "UNFIXED-MED",
+          "summary": "no fix yet",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}]
+        },
+        {
+          "id": "FIXED-MED",
+          "summary": "has fix",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0.1"}]}]}]
+        },
+        {
+          "id": "MALFORMED-MED",
+          "summary": "malformed affected must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [null]
+        },
+        {
+          "id": "EMPTY-EVENTS-MED",
+          "summary": "empty events must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": []}]}]
+        },
+        {
+          "id": "NULL-EVENT-MED",
+          "summary": "null event must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": [null]}]}]
+        },
+        {
+          "id": "EMPTY-OBJ-EVENT-MED",
+          "summary": "empty event object must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": [{}]}]}]
+        },
+        {
+          "id": "BLANK-FIXED-MED",
+          "summary": "blank fixed must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": ""}]}]}]
+        },
+        {
+          "id": "EMPTY-RANGES-MED",
+          "summary": "empty ranges beside valid entry must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [
+            {"ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]},
+            {"ranges": []}
+          ]
+        },
+        {
+          "id": "NONLIST-RANGES-MED",
+          "summary": "non-list ranges beside valid entry must fail closed",
+          "database_specific": {"severity": "MODERATE"},
+          "affected": [
+            {"ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]},
+            {"ranges": "not-a-list"}
+          ]
+        }
+      ],
+      "groups": []
+    }]
+  }]
+}
+JSON
+  local out="$TEST_ROOT/osv-fix.jsonl"
+  run env PATH="$BIN:$PATH" OSV_FIXTURE_FILE="$fix_fixture" \
+    bash "$BATS_TEST_DIRNAME/../scripts/lib/osv.sh" "$PROJECT" "$out"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  python3 - "$out" <<'PY'
+import json, sys
+rows = {r["rule"]: r for r in (json.loads(ln) for ln in open(sys.argv[1]) if ln.strip())}
+assert rows["UNFIXED-MED"].get("has_fix") is False, rows["UNFIXED-MED"]
+for vid in ("FIXED-MED", "MALFORMED-MED", "EMPTY-EVENTS-MED", "NULL-EVENT-MED", "EMPTY-OBJ-EVENT-MED", "BLANK-FIXED-MED", "EMPTY-RANGES-MED", "NONLIST-RANGES-MED"):
+    assert "has_fix" not in rows[vid], (vid, rows[vid])
+PY
+}

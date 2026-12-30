@@ -4099,12 +4099,16 @@ finally:
 '
 }
 
+# Exits 75 when only a process that is still writing kept it from finishing:
+# after the bounded retries the directory stays, and callers warn. A changed
+# identity, a link in place of a directory or any other error is 4 or 5.
 launcher_command_scratch_remove_program() {
   printf '%s' 'import errno
 import os
 import re
 import stat
 import sys
+import time
 O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
@@ -4116,6 +4120,14 @@ def fail(code, message):
 
 def identity(value):
     return "%d:%d" % (value.st_dev, value.st_ino)
+
+
+class StillInUse(Exception):
+    pass
+
+
+ATTEMPTS = 20
+PAUSE_SECONDS = 0.25
 
 
 if len(sys.argv) != 5:
@@ -4159,17 +4171,24 @@ def lstat_at(parent_fd, child, label):
 
 def open_directory(parent_fd, child, label, expected):
     before = lstat_at(parent_fd, child, label)
-    if before is None or not stat.S_ISDIR(before.st_mode):
+    if before is None:
+        raise StillInUse("%s disappeared during cleanup" % label)
+    if not stat.S_ISDIR(before.st_mode):
         fail(4, "%s is not a real directory" % label)
     try:
         descriptor = os.open(child, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=parent_fd)
     except (AttributeError, NotImplementedError):
         fail(5, "descriptor-relative no-follow command scratch cleanup support is unavailable")
+    except FileNotFoundError:
+        raise StillInUse("%s disappeared during cleanup" % label)
     except OSError as error:
         fail(4, "could not open %s without following links: %s" % (label, error))
     opened = os.fstat(descriptor)
     after = lstat_at(parent_fd, child, label)
-    if (not stat.S_ISDIR(opened.st_mode) or after is None
+    if after is None:
+        os.close(descriptor)
+        raise StillInUse("%s disappeared during cleanup" % label)
+    if (not stat.S_ISDIR(opened.st_mode)
             or identity(before) != identity(opened) or identity(after) != identity(opened)):
         os.close(descriptor)
         fail(4, "%s changed while opening" % label)
@@ -4177,6 +4196,18 @@ def open_directory(parent_fd, child, label, expected):
         os.close(descriptor)
         fail(4, "%s is not the directory this launcher recorded" % label)
     return descriptor
+
+
+# A directory emptied just before is refilled only by a process still writing.
+def remove_empty(parent_fd, child, label):
+    try:
+        os.rmdir(child, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            raise StillInUse("could not remove %s: %s" % (label, error))
+        fail(4, "could not remove %s: %s" % (label, error))
 
 
 def remove_contents(directory_fd, label):
@@ -4198,55 +4229,68 @@ def remove_contents(directory_fd, label):
             finally:
                 os.close(child_fd)
             current = lstat_at(directory_fd, child, child_label)
-            if current is None or identity(current) != identity(value):
+            if current is None:
+                continue
+            if identity(current) != identity(value):
                 fail(4, "command scratch cleanup target changed: %s" % child_label)
-            try:
-                os.rmdir(child, dir_fd=directory_fd)
-            except OSError as error:
-                fail(4, "could not remove %s: %s" % (child_label, error))
+            remove_empty(directory_fd, child, child_label)
         else:
             # A command scratch holds arbitrary command temp entries, not a
             # sealed payload: regular files, symlinks, sockets and FIFOs are all
             # ordinary here. Each is unlinked by name relative to the open
             # descriptor, so a child symlink is removed and never traversed.
             current = lstat_at(directory_fd, child, child_label)
-            if current is None or identity(current) != identity(value):
+            if current is None:
+                continue
+            if identity(current) != identity(value):
                 fail(4, "command scratch cleanup target changed: %s" % child_label)
             try:
                 os.unlink(child, dir_fd=directory_fd)
+            except FileNotFoundError:
+                continue
             except OSError as error:
                 fail(4, "could not remove %s: %s" % (child_label, error))
 
 
-root_fd = None
-scratch_fd = None
-try:
-    try:
-        root_fd = open_canonical(root)
-    except OSError as error:
-        fail(4, "could not open the command scratch root without following links: %s" % error)
-    opened_root = os.fstat(root_fd)
-    if not stat.S_ISDIR(opened_root.st_mode) or identity(opened_root) != root_identity:
-        fail(4, "the command scratch root changed since it was recorded")
-    if lstat_at(root_fd, name, "the command scratch directory") is None:
-        raise SystemExit(0)
-    scratch_fd = open_directory(root_fd, name, "the command scratch directory", scratch_identity)
-    remove_contents(scratch_fd, name)
-    os.close(scratch_fd)
+# One pass from the root down. A retry starts over, so every identity check
+# runs again.
+def remove_scratch():
+    root_fd = None
     scratch_fd = None
-    current = lstat_at(root_fd, name, "the command scratch directory")
-    if current is None or identity(current) != scratch_identity:
-        fail(4, "the command scratch directory changed during cleanup")
     try:
-        os.rmdir(name, dir_fd=root_fd)
-    except OSError as error:
-        fail(4, "could not remove the command scratch directory: %s" % error)
-except (AttributeError, NotImplementedError):
-    fail(5, "descriptor-relative no-follow command scratch cleanup support is unavailable")
-finally:
-    for descriptor in (scratch_fd, root_fd):
-        if descriptor is not None:
-            os.close(descriptor)
+        try:
+            root_fd = open_canonical(root)
+        except OSError as error:
+            fail(4, "could not open the command scratch root without following links: %s" % error)
+        opened_root = os.fstat(root_fd)
+        if not stat.S_ISDIR(opened_root.st_mode) or identity(opened_root) != root_identity:
+            fail(4, "the command scratch root changed since it was recorded")
+        if lstat_at(root_fd, name, "the command scratch directory") is None:
+            return
+        scratch_fd = open_directory(root_fd, name, "the command scratch directory", scratch_identity)
+        remove_contents(scratch_fd, name)
+        os.close(scratch_fd)
+        scratch_fd = None
+        current = lstat_at(root_fd, name, "the command scratch directory")
+        if current is None or identity(current) != scratch_identity:
+            fail(4, "the command scratch directory changed during cleanup")
+        remove_empty(root_fd, name, "the command scratch directory")
+    except (AttributeError, NotImplementedError):
+        fail(5, "descriptor-relative no-follow command scratch cleanup support is unavailable")
+    finally:
+        for descriptor in (scratch_fd, root_fd):
+            if descriptor is not None:
+                os.close(descriptor)
+
+
+for attempt in range(1, ATTEMPTS + 1):
+    try:
+        remove_scratch()
+        break
+    except StillInUse as error:
+        if attempt == ATTEMPTS:
+            fail(75, "%s (after %d attempts)" % (error, ATTEMPTS))
+        time.sleep(PAUSE_SECONDS)
 '
 }
 
@@ -4317,7 +4361,7 @@ launcher_cleanup() {
   local scratch="${LAUNCHER_COMMAND_SCRATCH:-}" scratch_root="${LAUNCHER_COMMAND_SCRATCH_ROOT:-}"
   local scratch_name="${LAUNCHER_COMMAND_SCRATCH_NAME:-}"
   local scratch_identity="${LAUNCHER_COMMAND_SCRATCH_IDENTITY:-}"
-  local scratch_root_identity="${LAUNCHER_COMMAND_SCRATCH_ROOT_IDENTITY:-}"
+  local scratch_root_identity="${LAUNCHER_COMMAND_SCRATCH_ROOT_IDENTITY:-}" scratch_rc=0
   LAUNCHER_EXECUTION_SNAPSHOT=""
   LAUNCHER_EXECUTION_SNAPSHOT_STORE=""
   LAUNCHER_EXECUTION_SNAPSHOT_VERSION=""
@@ -4344,8 +4388,15 @@ launcher_cleanup() {
   # named rather than silently guessed at.
   if [ -n "$scratch" ]; then
     if [ -z "$scratch_root" ] || [ -z "$scratch_name" ] || [ -z "$scratch_identity" ] ||
-      [ -z "$scratch_root_identity" ] ||
-      ! launcher_remove_command_scratch "$scratch_root" "$scratch_name" "$scratch_identity" "$scratch_root_identity"; then
+      [ -z "$scratch_root_identity" ]; then
+      scratch_rc=1
+    else
+      launcher_remove_command_scratch "$scratch_root" "$scratch_name" "$scratch_identity" "$scratch_root_identity" ||
+        scratch_rc=$?
+    fi
+    if [ "$scratch_rc" -eq 75 ]; then
+      launcher_error "warning: a process this command started is still writing; left its scratch directory behind: $scratch"
+    elif [ "$scratch_rc" -ne 0 ]; then
       launcher_error "could not clean command scratch directory: $scratch"
       rc="$TRELLIS_EX_UNAVAILABLE"
     fi

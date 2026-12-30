@@ -32,7 +32,12 @@ def account_home():
 def source_homes(variable, leaf, account):
     explicit = os.environ.get(variable)
     if explicit:
-        return [Path(explicit).expanduser().resolve()]
+        chosen = Path(explicit).expanduser().resolve()
+        # The managed push check's own Cargo home is a fenced home, not the
+        # operator's choice: it starts empty, so fall back like HOME below.
+        if chosen.parts[-4:-1] == ("state", "gate-xdg", "cargo") and account is not None:
+            return [chosen, (account / leaf).resolve()]
+        return [chosen]
     # HOME can already be fenced, empty, or only partly populated. Try it first,
     # then the account home as a whole; never mix registries between homes.
     candidates = []

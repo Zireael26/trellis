@@ -220,7 +220,7 @@ Run recovery only after `doctor` identifies an interrupted transaction for this 
 
 ### Retire the record of a removed worktree
 
-Detach a worktree before removing it. A worktree removed with `git worktree remove` while still attached leaves its owner record behind, and `detach --all-worktrees` then refuses that record (`owner-record-invalid` or `owner-root-missing`), because it has no root to verify. `doctor` reports it as an `orphan-owner-record ... missing` warning and prints the retire command:
+Detach a worktree before removing it. A worktree removed with `git worktree remove` while still attached leaves its owner record behind, and `detach --all-worktrees` then refuses that record (`owner-record-invalid` or `owner-root-missing`), because it has no root to verify. From 1.11.1 the next `attach`, `worktree add` or `worktree sync` of the repository retires it with the checks below. Until then `doctor` reports it as an `orphan-owner-record ... missing` warning and prints the retire command:
 
 ```bash
 : "${WORKTREE_ID:?Set the worktree ID from the doctor line}"

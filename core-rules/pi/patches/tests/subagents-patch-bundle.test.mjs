@@ -8,13 +8,18 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 // Only these files are copied; no command ever targets the installed package.
-// Override with PI_SUBAGENTS_PACKAGE_ROOT for a disposable 0.19.0 package elsewhere.
+// Override with PI_SUBAGENTS_PACKAGE_ROOT for a supported package elsewhere.
 const source = process.env.PI_SUBAGENTS_PACKAGE_ROOT ?? join(homedir(), '.pi/agent/npm/node_modules/@tintinweb/pi-subagents');
 const patchesDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const installer = join(patchesDir, 'apply-pi-subagents-patches.sh');
 const patches = ['preserve-cleanup-worktree', 'preserve-cleanup-dist', 'follow-symlinked-skill-leaves', 'worktree-create-timeout']
   .map(name => join(patchesDir, `pi-subagents-0.19.0-${name}.patch`));
 const files = ['package.json', 'src/worktree.ts', 'dist/worktree.js', 'src/skill-loader.ts', 'dist/skill-loader.js'];
+const version = JSON.parse(readFileSync(join(source, 'package.json'))).version;
+if (version === '0.27.0') {
+  patches.push(join(patchesDir, 'pi-subagents-0.27.0-preserve-cleanup-manager.patch'));
+  files.push('src/agent-manager.ts', 'dist/agent-manager.js');
+}
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: 'utf8', ...options });
   assert.ifError(result.error);
@@ -42,7 +47,7 @@ function fixture(t) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(source, file), join(root, file));
   }
-  assert.equal(JSON.parse(readFileSync(join(root, 'package.json'))).version, '0.19.0');
+  assert.ok(['0.19.0', '0.27.0'].includes(version));
   for (const file of patches) {
     if (patch(root, file, ['-R', '--dry-run']).status === 0) {
       assert.equal(patch(root, file, ['-R']).status, 0);
@@ -97,6 +102,7 @@ test('version mismatch refuses without changes', t => {
   const before = hashes(root);
   const result = install(root);
   assert.equal(result.status, 65);
+  assert.match(result.stderr, /unsupported .*0\.19\.1.*0\.19\.0.*0\.27\.0/);
   assert.deepEqual(hashes(root), before);
 });
 
@@ -110,4 +116,74 @@ test('real apply failure after preflight is nonzero and explicitly not rolled ba
   const result = install(root, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /apply failed.*not rolled back/);
+});
+
+for (const file of ['src/worktree.ts', 'dist/worktree.js']) {
+  test(`${file}: failed or killed status preserves dirty work and reports its path`, async t => {
+    const root = fixture(t);
+    const result = install(root);
+    assert.equal(result.status, 0, result.stderr);
+    const { cleanupWorktree } = await import(join(root, file));
+    const repo = join(root, 'repo');
+    const git = (...args) => {
+      const r = run('git', args, { cwd: repo });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    mkdirSync(repo);
+    git('init', '-q');
+    writeFileSync(join(repo, 'tracked'), 'base');
+    git('add', 'tracked');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'test: seed fixture');
+    const path = join(root, 'helper');
+    git('worktree', 'add', '--detach', path, 'HEAD');
+    writeFileSync(join(path, 'tracked'), 'edited');
+    writeFileSync(join(path, 'new'), 'draft');
+    for (const killed of [false, true]) {
+      const calls = [];
+      const pi = { exec(command, args) {
+        calls.push([command, ...args]);
+        return { killed, code: killed ? 0 : 128, stdout: '', stderr: 'status failed' };
+      } };
+      await assert.rejects(cleanupWorktree(pi, repo, { path }, 'fixture'),
+        error => error.message.includes(`work preserved at ${path}`));
+      assert.deepEqual(calls, [['git', 'status', '--porcelain']]);
+      assert.ok(git('worktree', 'list', '--porcelain').includes(path));
+      assert.equal(readFileSync(join(path, 'tracked'), 'utf8'), 'edited');
+      assert.equal(readFileSync(join(path, 'new'), 'utf8'), 'draft');
+    }
+  });
+}
+
+test('0.27.0 reports cleanup failure once even when the runner also failed', { skip: version !== '0.27.0' }, async t => {
+  const root = fixture(t);
+  const result = install(root);
+  assert.equal(result.status, 0, result.stderr);
+  // Exercise the real promise handlers without starting Pi or a helper.
+  const dist = join(root, 'dist');
+  for (const [name, body] of Object.entries({
+    'agent-record-entry': 'export const worktreeLost = null',
+    'agent-runner': 'export const resumeAgent = null, runAgent = async ctx => { if (ctx.fail) throw Error("runner failed"); return {} }',
+    'agent-types': 'export const getAgentConfig = () => undefined',
+    mention: 'export const assignHandle = null, handleBase = null',
+    'model-resolver': 'export const describeModel = null',
+    usage: 'export const addUsage = null',
+  })) writeFileSync(join(dist, name + '.js'), body);
+  const { AgentManager } = await import(join(dist, 'agent-manager.js'));
+  for (const fail of [false, true]) {
+    const manager = new AgentManager();
+    let settled;
+    manager.trackRun = (_, promise) => { settled = promise; };
+    const record = { worktree: { path: root }, abortController: new AbortController() };
+    const calls = [];
+    const pi = { exec(_, args) {
+      calls.push(args[0]);
+      return { code: 128, stderr: 'status failed' };
+    } };
+    await manager.startAgent('fixture', record, { pi, ctx: { cwd: root, fail }, options: {} });
+    await settled;
+    assert.deepEqual(calls, ['status']);
+    assert.ok(record.error.includes(`work preserved at ${root}`), record.error);
+    if (fail) assert.match(record.error, /runner failed/);
+  }
 });

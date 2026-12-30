@@ -82,7 +82,8 @@ Automatic detection chooses one test command, not a polyglot dispatcher. Suite i
 
 A failed or timed-out typecheck, lint, or test command keeps its complete output under
 `<TRELLIS_GATE_STATE_DIR>/failed-shards/process-gate-failure.*/output.txt`; the default state root is
-`~/.local/state/trellis-gate`. The directory is mode `0700`, the output is mode `0600`, and each
+`~/.local/state/trellis-gate`. A managed push check has a private `HOME` that is deleted when the push
+ends, so its files go to `$TRELLIS_HOME/state/gate-xdg/state/trellis-gate` instead. The directory is mode `0700`, the output is mode `0600`, and each
 file is capped at 5 MiB. The gate prints the path, includes up to 20 buried TAP `not ok` lines in
 the finding, and keeps the last 10 lines for context. On a new failure, entries older than seven
 days are pruned and at most eight process-gate failure directories are retained. This storage is
@@ -316,10 +317,22 @@ tree is keyed by content, present or absent: Cargo's `$HOME/.cargo/config*`
 and every ancestor `.cargo/config*`; the user and global `npmrc` (and pnpm's
 and yarn's rc files) for package scripts; Go's env file; for `uv run` and
 `pdm run`, the project environment's interpreter and the managers' config.
-An explicit Cargo home (`CARGO_HOME`, inherited or inline) refuses instead. So
-does any of that configuration that replaces the program a run executes, or
-redirects it to code or configuration the key does not bind, since hashing
-the file binds its text, not what it names: a Cargo `runner`, `rustc`,
+An explicit Cargo home (`CARGO_HOME`, inherited or inline) refuses instead,
+except the project's own one that the managed push check sets
+(`$TRELLIS_HOME/state/gate-xdg/cargo/<hash of the project root>`). It counts
+only while it is private and holds no `config`, `config.toml`, `credentials*`
+or non-empty `bin/`; the push check refuses to run with any of those there.
+That home keeps `~/.cargo/credentials.toml` out of the checks, but not
+`~/.cargo/config.toml` for a project under your home directory: Cargo reads
+`.cargo/config.toml` in every directory above a project, and that file can
+change the compiler or the runner. It is one of the keyed ancestors.
+`UV_PYTHON_INSTALL_DIR` refuses in the same way, except the account's own
+`~/.local/share/uv/python`, which the managed push check hands on so that uv
+finds the Pythons it already installed: that one is keyed with the versions in
+it and the content of their interpreters. The push check also sets `UV_PYTHON_DOWNLOADS=never`, so uv installs none.
+Reuse is also refused for any of that configuration that replaces the program
+a run executes, or redirects it to code or configuration the key does not
+bind, since hashing the file binds its text, not what it names: a Cargo `runner`, `rustc`,
 `rustc-wrapper`, `rustc-workspace-wrapper`, `rustdoc`, `linker`, `ar`,
 `include`, `paths`, `patch`, `path`, `replace-with`, `directory`,
 `local-registry` or a `linker` in `rustflags`; an npmrc `script-shell`,

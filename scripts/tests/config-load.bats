@@ -4,6 +4,8 @@ ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 LOADER="$ROOT/scripts/lib/config-load.sh"
 
 setup() {
+  # The push gate exports TRELLIS_ROOT to the battery it runs.
+  unset TRELLIS_ROOT
   SANDBOX="$(mktemp -d)"
   SANDBOX="$(cd "$SANDBOX" && pwd -P)"
   HOME_DIR="$SANDBOX/home"

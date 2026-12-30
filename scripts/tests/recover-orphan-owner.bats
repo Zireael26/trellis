@@ -126,6 +126,116 @@ assert_refused_untouched() {
   [[ "$output" != *"orphan-owner-record $WT_OWNER"* ]] || { echo "$output"; false; }
 }
 
+# Attach retires the record itself (n9b): the same checks, archive and registry
+# change as recover, and nothing left locked.
+add_next_worktree() {
+  NEXT="$ROOT/next worktree"
+  git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q -b next "$NEXT"
+}
+
+run_attach_next() {
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 9.9.9 --harness claude "$NEXT"
+}
+
+assert_retired_once() {
+  local archived
+  archived="$(archive_for)"
+  [ -n "$archived" ] || { echo "$output"; return 1; }
+  [[ "$output" == *"worktree $(printf %q "$WT") was removed; archived orphan owner record: $archived"* ]] || { echo "$output"; return 1; }
+  [ "$(printf '%s\n' "$output" | grep -c 'archived orphan owner record')" -eq 1 ]
+  [ ! -e "$WT_OWNER" ]
+  [ "$(_attachment_hash "$archived")" = "$WT_SHA" ]
+  [ "$(_attachment_mode "$archived")" = 600 ]
+  [ "$(registry_attachment)" = none ]
+  [ "$(_attachment_hash "$MAIN_OWNER")" = "$MAIN_SHA" ]
+}
+
+assert_attach_keeps() {
+  local record="$1" before registry_before
+  before="$(_attachment_hash "$record")"
+  registry_before="$(_attachment_hash "$TRELLIS_HOME/registry.json")"
+  run_attach_next
+  [ "$status" -eq 3 ] || { echo "$2: $status $output"; return 1; }
+  [[ "$output" == *"$3"* && "$output" != *archived* ]] || { echo "$2: $output"; return 1; }
+  [ "$(_attachment_hash "$record")" = "$before" ]
+  [ "$(_attachment_hash "$TRELLIS_HOME/registry.json")" = "$registry_before" ]
+  [ ! -d "$TRELLIS_HOME/backups" ] || [ -z "$(find "$TRELLIS_HOME/backups" -name '*.json')" ]
+}
+
+@test "attach retires the record of a removed worktree and goes on" {
+  remove_worktree
+  add_next_worktree
+  run_attach_next
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  assert_retired_once
+  [ -z "$(find "$TRELLIS_HOME/state/locks" -type l)" ]
+}
+
+@test "the same path can be attached and removed twice in one day; both records are kept" {
+  local arch_dir="$TRELLIS_HOME/backups/stale-owner-records-$(date +%Y%m%d)" second
+  remove_worktree
+  add_next_worktree
+  run_attach_next
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q "$WT" removed
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 9.9.9 --harness claude "$WT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  second="$(jq -r '.attachment_id' "$WT_OWNER")"
+  [ "$second" != "$WT_ATTACHMENT" ]
+  remove_worktree
+  run bash "$REPO_ROOT/scripts/seed-inheritance-symlinks.sh" --target "$PROJECT" --pre-add --quiet
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$WT_OWNER" ]
+  [ "$(_attachment_hash "$arch_dir/$WT_ID.json")" = "$WT_SHA" ]
+  [ "$(jq -r '.attachment_id' "$arch_dir/$WT_ID.$second.json")" = "$second" ]
+}
+
+@test "git worktree add retires it in the hook, though the seed listed it as a donor, and says so" {
+  remove_worktree
+  [ "$(registry_attachment)" = "$WT_ATTACHMENT" ]
+  run git -C "$PROJECT" worktree add -b hooked "$ROOT/hooked worktree"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  assert_retired_once
+  [ -L "$ROOT/hooked worktree/.trellis/runtime" ]
+}
+
+@test "the check before trellis worktree add retires it and gives the checkout lock back" {
+  remove_worktree
+  run bash "$REPO_ROOT/scripts/seed-inheritance-symlinks.sh" --target "$PROJECT" --pre-add --quiet
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  assert_retired_once
+  [ -z "$(find "$TRELLIS_HOME/state/locks" -type l)" ]
+}
+
+@test "attach keeps the record and refuses when any check is not met" {
+  local journal away away_owner
+  add_next_worktree
+  # Git still lists it: only the folder is gone.
+  mv "$WT" "$ROOT/parked"
+  assert_attach_keeps "$WT_OWNER" listed "no live worktree"
+  mv "$ROOT/parked" "$WT"
+  remove_worktree
+
+  journal="$(_attachment_journal_path "$TRELLIS_HOME" "$WT_ATTACHMENT")"
+  printf '{}\n' > "$journal"
+  chmod 600 "$journal"
+  assert_attach_keeps "$WT_OWNER" journal orphan-owner-record
+  rm -f "$journal"
+
+  _attachment_lock_acquire "$TRELLIS_HOME" "$CHECKOUT" "$WT_ID" "$WT_ATTACHMENT"
+  assert_attach_keeps "$WT_OWNER" lock orphan-owner-record
+  _attachment_lock_release
+
+  # The parent folder is gone too, as on a disk that is not mounted.
+  away="$ROOT/not mounted/worktree"
+  away_owner="${WT_OWNER%/*}/$(_attachment_hash_text "$away").json"
+  jq --arg r "$away" --arg id "$(_attachment_hash_text "$away")" \
+    '.worktree_root = $r | .project_root = $r | .worktree_id = $id' "$WT_OWNER" > "$away_owner"
+  chmod 600 "$away_owner"
+  rm -f "$WT_OWNER"
+  assert_attach_keeps "$away_owner" unmounted orphan-owner-record
+}
+
 @test "recover --discard-orphan-owner refuses while the recorded root exists" {
   assert_refused_untouched "recorded root $(printf %q "$WT") is present"
   # Pruned from Git but the directory kept: still present, still refused.
@@ -163,6 +273,24 @@ assert_refused_untouched() {
 
   run "$ATTACH" detach --home "$TRELLIS_HOME" --all-worktrees "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "single-worktree detach succeeds on a healthy sibling when an unrelated non-manager worktree is missing" {
+  local wt2="$ROOT/wt-healthy"
+  git -C "$PROJECT" worktree add -q -b wt-healthy "$wt2"
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet "$FLEET" --release "$REL" --harness claude "$wt2"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+  # Delete the first linked worktree (WT) without detaching it -> orphan owner.
+  remove_worktree
+
+  # Detaching the OTHER healthy linked worktree (wt2) must succeed and skip the
+  # unrelated orphan sibling, while leaving the orphan record and main intact.
+  run "$ATTACH" detach --home "$TRELLIS_HOME" "$wt2"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"skipping unrelated orphan sibling owner $WT_OWNER"* ]] || { echo "$output"; false; }
+  [ -f "$WT_OWNER" ]
+  [ -f "$MAIN_OWNER" ]
 }
 
 @test "detach refuses tampered or corrupt missing-root records as owner-record-invalid, not owner-root-missing" {
@@ -439,13 +567,14 @@ assert_refused_untouched() {
   chmod 700 "$TRELLIS_HOME/backups" "$arch_dir"
   printf '{}\n' > "$arch_dir/$WT_ID.json"
   chmod 600 "$arch_dir/$WT_ID.json"
+  cp -p "$arch_dir/$WT_ID.json" "$arch_dir/$WT_ID.$WT_ATTACHMENT.json"
   reg_before="$(_attachment_hash "$TRELLIS_HOME/registry.json")"
   run_retire
   [ "$status" -eq 3 ] || { echo "case g: $output"; false; }
   [[ "$output" == *"orphan owner retire refused: archive destination already exists"* ]] || { echo "case g: $output"; false; }
   [ "$(_attachment_hash "$WT_OWNER")" = "$WT_SHA" ]
   [ "$(_attachment_hash "$TRELLIS_HOME/registry.json")" = "$reg_before" ]
-  rm -f "$arch_dir/$WT_ID.json"
+  rm -f "$arch_dir/$WT_ID.json" "$arch_dir/$WT_ID.$WT_ATTACHMENT.json"
 
   # (h) Registry attachment_id conflict (different UUID bound on the row).
   jq --arg c "$CHECKOUT" --arg w "$WT_ID" \

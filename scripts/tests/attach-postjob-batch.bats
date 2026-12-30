@@ -3,7 +3,7 @@
 
 setup() {
   REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
-  ROOT="$BATS_TEST_TMPDIR/batch"
+  ROOT="$(cd -P "$BATS_TEST_TMPDIR" && pwd -P)/batch"
   HOME_DIR="$ROOT/home"
   OWNER="$ROOT/owner.json"
   STATUS="$HOME_DIR/state/attachment-status/checkout/worktree.json"
@@ -255,4 +255,62 @@ emitted_function() {
   [ "$status" -eq 0 ]
   cmp "$ROOT/owner-new.json" "$OWNER" || { echo 'owner change did not occur'; return 1; }
   [[ "$output" == $'stale\t'* ]] || { echo "changed owner was authorized: $output"; return 1; }
+}
+
+@test "journal advice follows the sibling worktree and waits for a writer" {
+  source "$REPO_ROOT/scripts/lib/attachment.sh"
+  local dir="$HOME_DIR/state/attachment-journals" journal
+  mkdir -p "$dir" "$HOME_DIR/state/locks"
+  journal="$dir/attach.json"
+  printf '%s\n' '{"checkout_id":"checkout","status":"prepared","worktree_id":"other","worktree_root":"/other tree"}' > "$journal"
+  run attach_postjob_journal_pending "$HOME_DIR" checkout /pushing
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"trellis recover '/other tree'"* && "$output" != *"/pushing"* ]] || false
+
+  printf '%s\n' '{"checkout_id":"checkout","status":"detaching","original_owner":{"checkout_id":"checkout","worktree_id":"other","worktree_root":"/detaching"}}' > "$journal"
+  run attach_postjob_journal_pending "$HOME_DIR" checkout /pushing
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"trellis recover '/detaching'"* ]] || false
+  ln -s holder "$(_attachment_lock_path "$HOME_DIR" checkout other)"
+  run attach_postjob_journal_pending "$HOME_DIR" checkout /pushing
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wait"* && "$output" != *"trellis recover"* ]] || false
+}
+
+@test "an unknown journal root never becomes the pushing worktree" {
+  mkdir -p "$HOME_DIR/state/attachment-journals"
+  printf '%s\n' '{"checkout_id":"checkout"}' > "$HOME_DIR/state/attachment-journals/unknown.json"
+  run attach_postjob_journal_pending "$HOME_DIR" checkout /pushing
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"doctor"* && "$output" != *"trellis recover"* ]] || false
+}
+
+@test "locked recheck ignores only the postjob's own checkout lock" {
+  source "$REPO_ROOT/scripts/lib/attachment.sh"
+  local _APJ_HOME="$HOME_DIR" _APJ_CHECKOUT=checkout _APJ_WORKTREE=worktree
+  local _APJ_ROOT=/pushing _APJ_OWNER_ROOT=/pushing _APJ_RELEASE=1.2.3
+  local _APJ_ATTACHMENT=a1 _APJ_OWNER_SHA=digest
+  local dir="$HOME_DIR/state/attachment-journals" locks="$HOME_DIR/state/locks"
+  local _ATTACHMENT_CHECKOUT_LOCK_HOLDER="$locks/this-job" checkout_lock
+  checkout_lock="$(_attachment_checkout_lock_path "$HOME_DIR" checkout)"
+  mkdir -p "$dir" "$_ATTACHMENT_CHECKOUT_LOCK_HOLDER"
+  printf '%s\n' '{"checkout_id":"checkout","status":"prepared","worktree_id":"other","worktree_root":"/other tree"}' > "$dir/attach.json"
+  ln -s this-job "$checkout_lock"
+  run _attach_postjob_locked_recheck
+  [ "$status" -eq "$ATTACH_POSTJOB_EX_BLOCKED" ]
+  [[ "$(jq -r .failure.remedy "$STATUS")" == *"trellis recover '/other tree'"* ]] || false
+
+  # A reader outside the recheck, a changed checkout holder, and a separate
+  # worktree writer must all continue to see wait advice.
+  run attach_postjob_journal_pending "$HOME_DIR" checkout /pushing
+  [[ "$output" == *"wait"* ]] || false
+  ln -sfn another "$checkout_lock"
+  run _attach_postjob_locked_recheck
+  [ "$status" -eq "$ATTACH_POSTJOB_EX_BLOCKED" ]
+  [[ "$(jq -r .failure.remedy "$STATUS")" == *"wait"* ]] || false
+  ln -sfn this-job "$checkout_lock"
+  ln -s writer "$(_attachment_lock_path "$HOME_DIR" checkout other)"
+  run _attach_postjob_locked_recheck
+  [ "$status" -eq "$ATTACH_POSTJOB_EX_BLOCKED" ]
+  [[ "$(jq -r .failure.remedy "$STATUS")" == *"wait"* ]] || false
 }

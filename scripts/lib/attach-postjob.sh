@@ -143,17 +143,41 @@ EOF
 # its group adoption marker. A journal that cannot be read counts as pending.
 # Prints the remedy and succeeds when one is pending.
 attach_postjob_journal_pending() {
-  local home="$1" checkout="$2" root="$3" dir="$1/state/attachment-journals" found
+  local home="$1" checkout="$2" dir="$1/state/attachment-journals" found lock worktree
+  local checkout_lock own_holder="${4:-}"
   if [ -e "$home/state/release-adoptions/$checkout" ] || [ -L "$home/state/release-adoptions/$checkout" ]; then
-    printf 'a group release adoption is pending for this checkout; remedy: retry trellis release adopt with the same selector to recover\n'
+    printf 'a group release adoption is pending for this checkout; Operator remedy (report it; never run it yourself): retry trellis release adopt with the same selector to recover\n'
     return 0
   fi
   [ -d "$dir" ] || return 1
   found="$(find "$dir" -maxdepth 1 -type f -name '*.json' -exec jq -r --arg checkout "$checkout" '
-    select([.checkout_id?, .original_owner?.checkout_id?, .owner?.checkout_id?] | index($checkout)) | input_filename
+    select([.checkout_id?, .original_owner?.checkout_id?, .owner?.checkout_id?] | index($checkout))
+    | (if .status == "detaching" then .original_owner elif .status == "prepared" then . else null end)
+    | if .checkout_id == $checkout and (.worktree_id | type == "string" and test("^[a-zA-Z0-9_-]+$"))
+         and (.worktree_root | type == "string" and startswith("/") and (test("[[:cntrl:]]") | not))
+      then .worktree_id + "\t" + (.worktree_root | @sh) else "pending" end
   ' {} + 2>/dev/null)" || found=pending
   [ -n "$found" ] || return 1
-  printf 'an attachment journal for this checkout is pending; remedy: trellis recover %s\n' "$root"
+  # Recovery requires one exact root. Never substitute the pushing worktree.
+  if [[ "$found" == *$'\n'* || "$found" != *$'\t'* ]]; then
+    printf 'attachment journal unresolved; inspect with trellis doctor before retrying\n'
+    return 0
+  fi
+  worktree="${found%%$'\t'*}"
+  checkout_lock="$(_attachment_checkout_lock_path "$home" "$checkout")"
+  for lock in "$checkout_lock" "$(_attachment_lock_path "$home" "$checkout" "$worktree")"; do
+    # Only the locked recheck supplies its holder. A replaced link or any
+    # worktree lock must still suppress the recovery suggestion.
+    if [ "$lock" = "$checkout_lock" ] && [ -n "$own_holder" ] && [ -L "$lock" ] &&
+       [ "${lock%/*}/$(readlink "$lock" 2>/dev/null)" = "$own_holder" ]; then
+      continue
+    fi
+    if [ -e "$lock" ] || [ -L "$lock" ]; then
+      printf 'attachment lock present for this checkout; wait and retry, or inspect with trellis doctor if it persists\n'
+      return 0
+    fi
+  done
+  printf 'attachment journal pending; if interrupted, Operator remedy (report it; never run it yourself): trellis recover %s\n' "${found#*$'\t'}"
   return 0
 }
 
@@ -228,7 +252,7 @@ trellis_attach_postjob_spawn() {
       return 0
     fi
   fi
-  printf 'trellis attach: the attachment checks could not start for %s, so it is not ready; remedy: trellis doctor --fix\n' "$root" >&2
+  printf 'trellis attach: the attachment checks could not start for %s, so it is not ready; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$root" >&2
   return "$TRELLIS_EX_UNAVAILABLE"
 }
 
@@ -249,7 +273,7 @@ trellis_attach_postjob_await() {
   local home="$1" root="$2" limit start line class age check remedy
   [ "${TRELLIS_ATTACH_POSTJOB:-}" != off ] || return 0
   if [ -z "${_ATTACH_POSTJOB_SPAWNED:-}" ] || [ "$_ATTACH_POSTJOB_SPAWNED" != "$root" ]; then
-    printf 'trellis attach: no attachment checks were started for %s, so it is not ready; remedy: trellis doctor --fix\n' "$root" >&2
+    printf 'trellis attach: no attachment checks were started for %s, so it is not ready; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$root" >&2
     return "$TRELLIS_EX_UNAVAILABLE"
   fi
   limit="${TRELLIS_ATTACH_READY_SECONDS:-45}"
@@ -270,7 +294,7 @@ EOF
     esac
     case "$class" in
       failed)
-        printf 'trellis attach: attachment checks FAILED at %s for %s, so it is not ready; remedy: %s\n' "$check" "$root" "$remedy" >&2
+        printf 'trellis attach: attachment checks FAILED at %s for %s, so it is not ready; Operator remedy (report it; never run it yourself): %s\n' "$check" "$root" "$remedy" >&2
         return "$TRELLIS_EX_STATE"
         ;;
       blocked-by-journal)
@@ -281,7 +305,7 @@ EOF
     [ $((SECONDS - start)) -lt "$limit" ] || break
     sleep 0.1
   done
-  printf 'trellis attach: attachment checks are still %s for %s after %s s; the attachment is kept but not ready; remedy: trellis doctor --fix\n' "$class" "$root" "$limit" >&2
+  printf 'trellis attach: attachment checks are still %s for %s after %s s; the attachment is kept but not ready; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$class" "$root" "$limit" >&2
   return "$TRELLIS_EX_UNAVAILABLE"
 }
 
@@ -300,19 +324,19 @@ EOF
       return "$HC_INFO"
       ;;
     stale)
-      echo 'attachment checks: stale (recorded for an earlier attachment state); pre-push runs them inline; remedy: trellis doctor --fix'
+      echo 'attachment checks: stale (recorded for an earlier attachment state); pre-push runs them inline; Operator remedy (report it; never run it yourself): trellis doctor --fix'
       return "$HC_WARN"
       ;;
     pending|running)
       if [ "$age" -gt "$ATTACH_STATUS_PENDING_WARN_SECONDS" ]; then
-        echo "attachment checks: $class for $minutes min; pre-push runs them inline; remedy: trellis doctor --fix"
+        echo "attachment checks: $class for $minutes min; pre-push runs them inline; Operator remedy (report it; never run it yourself): trellis doctor --fix"
         return "$HC_WARN"
       fi
       echo "attachment checks: $class; pre-push runs them inline until they finish"
       return "$HC_INFO"
       ;;
     failed)
-      echo "attachment checks FAILED at $check; pushes from this worktree are refused; remedy: $remedy"
+      echo "attachment checks FAILED at $check; pushes from this worktree are refused; Operator remedy (report it; never run it yourself): $remedy"
       return "$HC_ERROR"
       ;;
     blocked-by-journal)
@@ -432,7 +456,7 @@ _attach_postjob_registry_consistent() {
 # the status; the caller releases the lock.
 _attach_postjob_locked_recheck() {
   local blocked
-  if blocked="$(attach_postjob_journal_pending "$_APJ_HOME" "$_APJ_CHECKOUT" "$_APJ_ROOT")"; then
+  if blocked="$(attach_postjob_journal_pending "$_APJ_HOME" "$_APJ_CHECKOUT" "$_APJ_ROOT" "${_ATTACHMENT_CHECKOUT_LOCK_HOLDER:-}")"; then
     _attach_postjob_log "$blocked"
     _APJ_CHECKS='[]'
     _attach_postjob_status blocked-by-journal "$(jq -cn --arg remedy "$blocked" '{check:"journal",code:3,remedy:$remedy}')"
@@ -633,7 +657,7 @@ attach_postjob_gate() {
   esac
   case "$wait" in ''|*[!0-9]*) wait="$ATTACH_GATE_WAIT_SECONDS" ;; esac
   identity="$(local_registry_identity_for_root "$root")" || {
-    printf '%s: attachment checks: the worktree identity could not be read for %s; remedy: trellis doctor --fix\n' "$label" "$root" >&2
+    printf '%s: attachment checks: the worktree identity could not be read for %s; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$label" "$root" >&2
     return 1
   }
   # The canonical identity producer emits one object with two hex IDs and a
@@ -650,7 +674,7 @@ attach_postjob_gate() {
   # refused, never read as "no attachment".
   [ -e "$owner" ] || [ -L "$owner" ] || return 0
   if [ ! -f "$owner" ] || [ -L "$owner" ]; then
-    printf '%s: attachment checks: the owner record for %s is not a regular file; remedy: trellis doctor --fix\n' "$label" "$root" >&2
+    printf '%s: attachment checks: the owner record for %s is not a regular file; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$label" "$root" >&2
     return 1
   fi
   dir="$home/state/attachment-status/$checkout"
@@ -669,14 +693,14 @@ EOF
       ok) return 0 ;;
       failed)
         [ "$check" != toolchain ] || [ "$mode" != stop ] || return 0
-        printf '%s: attachment checks FAILED at %s for %s; remedy: %s\n' "$label" "$check" "$root" "$remedy" >&2
+        printf '%s: attachment checks FAILED at %s for %s; Operator remedy (report it; never run it yourself): %s\n' "$label" "$check" "$root" "$remedy" >&2
         return 1
         ;;
       pending|running)
         if [ "$ran" -eq 0 ] && ! _attach_postjob_job_alive "$dir" "$worktree"; then
           class=stale
         elif [ $((SECONDS - start)) -ge "$wait" ]; then
-          printf '%s: attachment checks are still %s for %s after %s s; wait for them or run trellis doctor --fix\n' "$label" "$class" "$root" "$wait" >&2
+          printf '%s: attachment checks are still %s for %s after %s s; wait for them. Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$label" "$class" "$root" "$wait" >&2
           return 1
         else
           sleep 0.2
@@ -686,13 +710,13 @@ EOF
     esac
     # missing, stale, a cleared journal block, or a pending verdict with no job.
     if [ "$ran" -eq 1 ]; then
-      printf '%s: attachment checks could not record a verdict for %s (%s); remedy: trellis doctor --fix\n' "$label" "$root" "$class" >&2
+      printf '%s: attachment checks could not record a verdict for %s (%s); Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$label" "$root" "$class" >&2
       return 1
     fi
     ran=1
     printf '%s: attachment checks are %s for %s; running them now\n' "$label" "$class" "$root" >&2
     _attach_status_prepare "$home" "$checkout" || {
-      printf '%s: attachment checks could not run for %s; remedy: trellis doctor --fix\n' "$label" "$root" >&2
+      printf '%s: attachment checks could not run for %s; Operator remedy (report it; never run it yourself): trellis doctor --fix\n' "$label" "$root" >&2
       return 1
     }
     # The full job, in a subshell: its traps and globals stay there.

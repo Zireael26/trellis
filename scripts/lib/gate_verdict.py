@@ -18,6 +18,7 @@ import os
 import posixpath
 from pathlib import Path
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Mapping
 
 try:
     import tomllib
@@ -58,13 +59,13 @@ RUNNER_FILES = ("scripts/run-tests-local.py", "scripts/run-tests.sh",
                 "scripts/tests/helpers/git-fence/git", "scripts/tests/helpers/git-fence/mktemp")
 TOOLS = ("bash", "bats", "jq", "git", "node", "pnpm", "perl", "python3", "python", "shellcheck", "ruff", "mypy", "mktemp",
          "timeout", "gtimeout", "uv", "shfmt", "lsof", "ps", "gh", "npm", "npx",
-         "bun", "deno", "yarn", "go", "cargo", "rustc", "make", "java", "ruby",
+         "bun", "deno", "yarn", "go", "cargo", "cargo-nextest", "rustc", "make", "java", "ruby",
          "cc", "c++", "ar", "ld", "clang", "gcc", "xcrun")
 # BSD utilities lack a portable version interface; JS entrypoints are hashed,
 # not invoked; project toolchains without a uniform --version are hashed too.
 # Every executable still binds its resolved path and bytes.
 BINARY_ONLY_TOOLS = {"mktemp", "lsof", "ps", "npm", "npx", "bun", "deno", "yarn", "go", "cargo", "rustc",
-                     "make", "java", "ruby", "cc", "c++", "ar", "ld", "clang", "gcc", "xcrun"}
+                     "cargo-nextest", "make", "java", "ruby", "cc", "c++", "ar", "ld", "clang", "gcc", "xcrun"}
 # The process-gate modules that decide and record a project command verdict.
 GATE_MODULES = ("gate_verdict.py", "gate_receipts.py", "receipt_provenance.py")
 # Keep these non-recursive globs aligned with scripts/lib/test-suites.sh.
@@ -620,18 +621,76 @@ def _path_valued(name: str, value: str | None) -> bool:
         and not re.match(r"https?://", value, re.IGNORECASE)
 
 
-def keyed_environment(passthrough: list[str], environ: dict[str, str] | None = None) -> dict[str, str | None]:
+def managed_cargo_home(environ: Mapping[str, str], root: Path | None) -> Path | None:
+    """This project's own Cargo home as the managed push check sets it
+    (attachment.sh trellis_gate_cargo_home), or None. That one path neither
+    refuses nor keys, because it is accepted only while it is private and holds
+    no configuration, credentials or programs, the same check the dispatcher
+    makes before a run. Any other CARGO_HOME refuses."""
+    home = environ.get("TRELLIS_HOME", "")
+    if root is None or not home.startswith("/"):
+        return None
+    own = home.rstrip("/") + "/state/gate-xdg/cargo/" + digest(os.fsencode(root.resolve()))
+    if environ.get("CARGO_HOME") != own:
+        return None
+    path = Path(own)
+    try:
+        for directory in (path.parent, path):
+            state = directory.lstat()
+            if not stat.S_ISDIR(state.st_mode) or state.st_uid != os.getuid() or state.st_mode & 0o077:
+                return None
+        names = {name.lower() for name in os.listdir(path)}
+        if names & {"config", "config.toml"} or any(name.startswith("credentials") for name in names):
+            return None
+        if "bin" in names and ((path / "bin").is_symlink() or os.listdir(path / "bin")):
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def managed_uv_pythons(environ: Mapping[str, str]) -> str | None:
+    """uv's own Python directory as the managed push check hands it on
+    (attachment.sh trellis_gate_uv_python_dir), with every version there and
+    its interpreter's content, or None. uv chooses among those, so a new or
+    rebuilt one is a new key. Any other UV_PYTHON_INSTALL_DIR refuses, and so
+    does one that others can write to or whose interpreter cannot be read."""
+    path = environ.get("UV_PYTHON_INSTALL_DIR", "")
+    try:
+        account = pwd.getpwuid(os.getuid()).pw_dir
+        state = os.lstat(path)
+        if (path != os.path.realpath(os.path.join(account, ".local/share/uv/python"))
+                or not stat.S_ISDIR(state.st_mode) or state.st_uid != os.getuid() or state.st_mode & 0o022):
+            return None
+        installed = {}
+        for name in sorted(os.listdir(path)):
+            if not name.startswith("."):
+                program = Path(path, name, "bin", "python3").resolve(strict=True)
+                installed[name] = [str(program), digest(program.read_bytes())]
+        return json.dumps([path, installed])
+    except (KeyError, OSError):
+        return None
+
+
+def keyed_environment(passthrough: list[str], environ: dict[str, str] | None = None,
+                      root: Path | None = None) -> dict[str, str | None]:
     """Values that join the key; a refused name raises instead."""
     environ = dict(os.environ) if environ is None else environ
     keyed: dict[str, str | None] = {}
     for name in sorted(environ):
         rule = env_rule(name, environ[name])
+        if name == "CARGO_HOME" and managed_cargo_home(environ, root) is not None:
+            continue
+        uv_pythons = managed_uv_pythons(environ) if name == "UV_PYTHON_INSTALL_DIR" else None
+        if uv_pythons is not None:
+            keyed[name] = uv_pythons
+            continue
         if rule is not None and rule[0] == "refuse":
             raise ValueError("narrowed, test-seam or injected environment: " + name)
         if rule is not None and rule[0] == "key":
             keyed[name] = environ[name]
     for name in passthrough:  # Committed passthrough values reach the tests: key them, set or not.
-        keyed[name] = environ.get(name)
+        keyed.setdefault(name, environ.get(name))  # Never in place of an entry keyed by content.
     return keyed
 
 
@@ -1262,7 +1321,8 @@ def external_configs(root: Path, runners: list[str], wrappers: list[str]) -> dic
     paths: list[tuple[Path, str | None]] = []
     used = set(runners) | set(wrappers)
     if "cargo" in used:
-        paths += [(home / ".cargo" / name, "cargo") for name in ("config", "config.toml")]
+        cargo_home = managed_cargo_home(os.environ, root) or home / ".cargo"
+        paths += [(cargo_home / name, "cargo") for name in ("config", "config.toml")]
         paths += [(parent / ".cargo" / name, "cargo") for parent in ancestors for name in ("config", "config.toml")]
     if "pytest" in used:
         paths += [(parent / name, "pytest") for parent in ancestors for name in (*PYTEST_CONFIGS, "conftest.py")]
@@ -1434,7 +1494,7 @@ def capture_inputs(root: Path, gated_head: str = "HEAD", version_probe=probe,
     forwarded = os.environ.get("TRELLIS_GATE_ENV_POLICY")
     if forwarded is not None and forwarded != policy:
         raise ValueError("gate env policy differs from the one the dispatcher forwarded")
-    environment = keyed_environment(sorted(set(trusted_names) | set(head_names)))
+    environment = keyed_environment(sorted(set(trusted_names) | set(head_names)), root=root)
     head = git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
     if git(root, "rev-parse", "--verify", gated_head + "^{commit}").strip() != head:
         raise ValueError("checkout HEAD is not the gated head")

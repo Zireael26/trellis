@@ -246,9 +246,15 @@ _WRITE_FAILED=0
     # them; any jq failure re-runs the two original filters so the
     # malformed-transcript output and write-failure classing are unchanged.
     _scl_tok="__trellis_scl_${TMPDIR##*.}_$$__"
-    if jq -s -r --arg tok "$_scl_tok" "$_SCL_REDACT"'
-      def dedup_consec:
-        reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
+    # Mask before collecting either section. Only the previous original is
+    # compared in memory: two different links may have identical masked text.
+    _scl_filters="$_SCL_REDACT"'
+      def last_two(messages):
+        reduce messages as $msg ({previous:null, masked:[]};
+          ($msg | redact) as $safe
+          | if .previous == $msg then .
+            else {previous:$msg, masked:((.masked + [$safe]) | .[-2:])} end)
+        | .masked[];
       def rollout_text($kinds):
         if type == "string" then select(length > 0)
         elif type == "array" then
@@ -256,20 +262,20 @@ _WRITE_FAILED=0
           | select(length > 0)
         else empty end;
       def user_msg:
-        if .type == "user" and (.message.content | type) == "string" then .message.content | redact
-        elif .type == "USER_INPUT" and (.content | type) == "string" then .content | redact
-        elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "user_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact
-        elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "user" then .payload.content | rollout_text(["input_text", "text"]) | redact
+        if .type == "user" and (.message.content | type) == "string" then .message.content
+        elif .type == "USER_INPUT" and (.content | type) == "string" then .content
+        elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "user_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message
+        elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "user" then .payload.content | rollout_text(["input_text", "text"])
         else empty end;
       def asst_msg:
-        if .type == "assistant" and (.message.content | type) == "array" then (.message.content | map(select(.type == "text") | .text) | join("\n") | redact)
-        elif .type == "PLANNER_RESPONSE" and (.content | type) == "string" and (.content | length) > 0 then .content | redact
-        elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "agent_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact
-        elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "assistant" then .payload.content | rollout_text(["output_text", "text"]) | redact
+        if .type == "assistant" and (.message.content | type) == "array" then (.message.content | map(select(.type == "text") | .text) | join("\n"))
+        elif .type == "PLANNER_RESPONSE" and (.content | type) == "string" and (.content | length) > 0 then .content
+        elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "agent_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message
+        elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "assistant" then .payload.content | rollout_text(["output_text", "text"])
         else empty end;
-      ([ .[] | user_msg ] | dedup_consec | .[-2:][]),
-      $tok,
-      ([ .[] | asst_msg ] | dedup_consec | .[-2:][])
+    '
+    if jq -s -r --arg tok "$_scl_tok" "$_scl_filters"'
+      last_two(.[] | user_msg), $tok, last_two(.[] | asst_msg)
     ' "$TRANSCRIPT" >"$_user_out" 2>/dev/null; then
       _scl_both=$(cat "$_user_out")
       USER_MSGS="${_scl_both%%"$_scl_tok"*}"
@@ -283,16 +289,7 @@ _WRITE_FAILED=0
         printf '## Last assistant decisions\n%s\n\n' "$ASSISTANT_MSGS" || _WRITE_FAILED=1
       fi
     else
-      if jq -s -r "$_SCL_REDACT"'
-        def dedup_consec:
-          reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
-        def rollout_text($kinds):
-          if type == "string" then select(length > 0)
-          elif type == "array" then
-            (map(select(type == "object" and (.type as $t | $kinds | index($t) != null) and (.text | type) == "string") | .text) | join("\n"))
-            | select(length > 0)
-          else empty end;
-        [ .[] | if .type == "user" and (.message.content | type) == "string" then .message.content | redact elif .type == "USER_INPUT" and (.content | type) == "string" then .content | redact elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "user_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "user" then .payload.content | rollout_text(["input_text", "text"]) | redact else empty end ] | dedup_consec | .[-2:][]' "$TRANSCRIPT" >"$_user_out" 2>"$_user_err"; then
+      if jq -s -r "$_scl_filters"'last_two(.[] | user_msg)' "$TRANSCRIPT" >"$_user_out" 2>"$_user_err"; then
         USER_MSGS=$(cat "$_user_out")
         if [ -n "$USER_MSGS" ]; then
           printf '## Last user asks\n%s\n\n' "$USER_MSGS" || _WRITE_FAILED=1
@@ -304,16 +301,7 @@ _WRITE_FAILED=0
         echo "save-context-log: transcript malformed — $_user_err_msg" >&2
       fi
       rm -f "$_user_out" "$_user_err"
-      if jq -s -r "$_SCL_REDACT"'
-        def dedup_consec:
-          reduce .[] as $x ([]; if length > 0 and .[-1] == $x then . else . + [$x] end);
-        def rollout_text($kinds):
-          if type == "string" then select(length > 0)
-          elif type == "array" then
-            (map(select(type == "object" and (.type as $t | $kinds | index($t) != null) and (.text | type) == "string") | .text) | join("\n"))
-            | select(length > 0)
-          else empty end;
-        [ .[] | if .type == "assistant" and (.message.content | type) == "array" then (.message.content | map(select(.type == "text") | .text) | join("\n") | redact) elif .type == "PLANNER_RESPONSE" and (.content | type) == "string" and (.content | length) > 0 then .content | redact elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "agent_message" and (.payload.message | type) == "string" and (.payload.message | length) > 0 then .payload.message | redact elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "assistant" then .payload.content | rollout_text(["output_text", "text"]) | redact else empty end ] | dedup_consec | .[-2:][]' "$TRANSCRIPT" >"$_assist_out" 2>"$_assist_err"; then
+      if jq -s -r "$_scl_filters"'last_two(.[] | asst_msg)' "$TRANSCRIPT" >"$_assist_out" 2>"$_assist_err"; then
         ASSISTANT_MSGS=$(cat "$_assist_out")
         if [ -n "$ASSISTANT_MSGS" ]; then
           printf '## Last assistant decisions\n%s\n\n' "$ASSISTANT_MSGS" || _WRITE_FAILED=1

@@ -71,7 +71,7 @@ MIGRATED_LOCALE_HELPERS = {
     "_attachment_hooks_expected_prior_names",
     "shared_infra_safe_line", "_gr_json_str",
     "_gr_reread_override_active", "pg_audit_dir_values",
-    "sg_parse_local_config", "parse_config_data",
+    "sg_parse_local_config", "parse_config_data", "_sg_magic_kind",
 }
 PINNED_SEMVER_SHA256 = "94c8ae45918a99490575014c7930b8bb22196c1ab6c839e229c7d2222eab2f82"
 

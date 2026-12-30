@@ -582,6 +582,32 @@ EOF
   done < <(both_hooks)
 }
 
+@test "ruff that is installed only in the project's .venv is found and run" {
+  local hook
+  mkdir -p "$project/.venv/bin"
+  printf '/.venv/\n' >> "$project/.git/info/exclude"
+  mv "$BATS_TEST_TMPDIR/bin/ruff" "$project/.venv/bin/ruff"
+  printf 'x = 1\n' > "$project/app.py"
+  while IFS= read -r hook; do
+    : > "$CALL_LOG"
+    invoke_stop "$hook" "$project" '{}'
+    [[ "$output" != *'ruff not found'* && "$output" != *'"decision":"block"'* ]] || { echo "$hook: $output"; return 1; }
+    assert_calls "$(ruff_call "$project" ./app.py)"
+  done < <(both_hooks)
+  # Its findings still block, and with no ruff anywhere it is named as before.
+  recorder "$project/.venv/bin/ruff" ruff 1
+  while IFS= read -r hook; do
+    printf 'x = "%s"\n' "$hook" > "$project/app.py"
+    invoke_stop "$hook" "$project" '{}' >/dev/null || true # A block has its own exit status.
+    [[ "$output" == *'"decision":"block"'*'lint (ruff)'* ]] || { echo "$hook: $output"; return 1; }
+  done < <(both_hooks)
+  rm "$project/.venv/bin/ruff"
+  while IFS= read -r hook; do
+    invoke_stop "$hook" "$project" '{}' >/dev/null || true
+    [[ "$output" == *'ruff not found'* ]] || { echo "$hook: $output"; return 1; }
+  done < <(both_hooks)
+}
+
 @test "a deleted nested manifest defers every check instead of selecting the root" {
   local hook
   mkdir -p "$project/web" "$project/node_modules/.bin"

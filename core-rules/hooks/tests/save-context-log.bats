@@ -516,7 +516,7 @@ EOF
   local claude codex
   claude="$(sed -n "/^_SCL_REDACT='/,/;'\$/p" "$HOOKS_DIR/lib/deps.sh")"
   codex="$(sed -n "/^_SCL_REDACT='/,/;'\$/p" "$CODEX_HOOKS_DIR/lib/deps.sh")"
-  [ "$(printf '%s\n' "$claude" | grep -c 'gsub(')" -eq 12 ]
+  [ "$(printf '%s\n' "$claude" | grep -c 'gsub(')" -eq 13 ]
   [ "$claude" = "$codex" ]
   run grep -rl 'def redact:' "$HOOKS_DIR" "$CODEX_HOOKS_DIR" --include='*.sh'
   [ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh" | sort)" ] || { echo "$output"; false; }
@@ -554,5 +554,76 @@ EOF
     [ "$(grep -cF 'TOOL_OUTPUT_SECRET_NOISE' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
     [ "$(grep -cF 'CUSTOM_TOOL_NOISE' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
     [ "$(grep -cF 'DEVELOPER_INSTRUCTIONS_NOISE' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; false; }
+  done
+}
+
+@test "distinct signed links keep both slots after masking, including each fallback" {
+  local hook bad tx="$PROJECT_DIR/links.jsonl" msg a b db
+  db="postgresql://fixture:FAKE_PASSWORD_ONLY"
+  db="${db}@host.invalid/example"
+  a="https://host.invalid/file?X-Amz-Signature=$(printf 'a%.0s' {1..64})"
+  b="https://host.invalid/file?X-Amz-Signature=$(printf 'b%.0s' {1..64})"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    for bad in '' '{"type":"assistant","message":{"content":[5]}}' '{"type":"user","message":5}'; do
+      {
+        for msg in "$db" "$a" "$b" "$b"; do
+          printf '{"type":"user","message":{"content":"ask %s"}}\n' "$msg"
+          printf '{"type":"event_msg","payload":{"type":"agent_message","message":"reply %s"}}\n' "$msg"
+        done
+        printf '%s\n' "$bad"
+      } > "$tx"
+      rm -f "$CTX_LOG"
+      run env TRELLIS_HOME="$BATS_TEST_TMPDIR/th-$RANDOM" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" <<<"{\"transcript_path\":\"$tx\"}"
+      [ "$status" -eq 0 ]
+      [ "$(grep -Ec 'fixture|FAKE_PASSWORD_ONLY|X-Amz-Signature|host.invalid/example' "$CTX_LOG")" -eq 0 ] || { cat "$CTX_LOG"; return 1; }
+      if [[ "$bad" != *'"user"'* ]]; then
+        [ "$(grep -Fxc 'ask https://host.invalid/file?[REDACTED]' "$CTX_LOG")" -eq 2 ]
+      else
+        grep -A1 -Fx '## Last user asks' "$CTX_LOG" | grep '^_transcript malformed' || { cat "$CTX_LOG"; return 1; }
+      fi
+      if [[ "$bad" != *'"assistant"'* ]]; then
+        [ "$(grep -Fxc 'reply https://host.invalid/file?[REDACTED]' "$CTX_LOG")" -eq 2 ]
+      else
+        grep -A1 -Fx '## Last assistant decisions' "$CTX_LOG" | grep '^_transcript malformed' || { cat "$CTX_LOG"; return 1; }
+      fi
+    done
+  done
+}
+
+@test "a true repeat keeps the preceding message with its database password hidden" {
+  local hook tx="$PROJECT_DIR/db.jsonl" db="redis://fixture:FAKE_PASSWORD_ONLY"
+  cat > "$tx" <<EOF
+{"type":"user","message":{"content":"open ${db}@host.invalid/db"}}
+{"type":"USER_INPUT","content":"done"}
+{"type":"USER_INPUT","content":"done"}
+EOF
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    rm -f "$CTX_LOG"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/th-$RANDOM" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" <<<"{\"transcript_path\":\"$tx\"}"
+    [ "$status" -eq 0 ]
+    grep -Fx 'open [REDACTED]host.invalid/db' "$CTX_LOG" || { cat "$CTX_LOG"; return 1; }
+    [ "$(grep -Fxc done "$CTX_LOG")" -eq 1 ]
+  done
+}
+
+@test "the database mask gives what the list shared with save.rs says (both twins)" {
+  local deps want="$BATS_TEST_TMPDIR/samples"
+  sed -e '/^#/d' -e 's/~/@/g' "$BATS_TEST_DIRNAME/database-urls.txt" > "$want"
+  [ "$(wc -l < "$want")" -ge 20 ]
+  for deps in "$HOOKS_DIR/lib/deps.sh" "$CODEX_HOOKS_DIR/lib/deps.sh"; do
+    run bash -c '. "$1" && jq -rR "$_SCL_REDACT"'"' split(\" => \")[0] | . + \" => \" + redact'"' "$2"' _ "$deps" "$want"
+    [ "$status" -eq 0 ]
+    diff "$want" <(printf '%s\n' "$output")
+  done
+}
+
+@test "a database address without a password does not hide the text up to a later @" {
+  local hook tx="$PROJECT_DIR/plain.jsonl" text="redis:"'//localhost:6379 then mail me at bob@h'
+  printf '{"type":"user","message":{"content":"%s"}}\n' "$text" > "$tx"
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    rm -f "$CTX_LOG"
+    run env TRELLIS_HOME="$BATS_TEST_TMPDIR/th-$RANDOM" CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hook" <<<"{\"transcript_path\":\"$tx\"}"
+    [ "$status" -eq 0 ]
+    grep -Fx "$text" "$CTX_LOG" || { cat "$CTX_LOG"; return 1; }
   done
 }

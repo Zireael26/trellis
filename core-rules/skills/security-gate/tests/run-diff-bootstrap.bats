@@ -53,6 +53,16 @@ if [ -n "${SEMGREP_STDOUT:-}" ]; then
   printf '%s\n' "$SEMGREP_STDOUT"
   exit "${SEMGREP_EXIT:-0}"
 fi
+if [ "${SEMGREP_MODE:-clean}" = "partial" ]; then
+  file="${SEMGREP_PARTIAL_FILE:-artwork/old.html}"
+  path="$file"
+  if [ -d "$target" ]; then
+    path="$target/$file"
+  fi
+  printf '{"results":[],"errors":[{"type":"PartialParsing","path":"%s"}],"paths":{"scanned":["%s"]}}\n' \
+    "$path" "$path"
+  exit 0
+fi
 if [ "${SEMGREP_MODE:-clean}" = "detect" ]; then
   file="${SEMGREP_FINDING_FILE:-src/app.ts}"
   rule="${SEMGREP_FINDING_RULE:-javascript.lang.security.audit.xss}"
@@ -1062,4 +1072,32 @@ PY
   [ "$status" -eq 0 ] || { echo "empty-tree rc=$status; $output"; false; }
   [[ "$output" == *"## security-gate verdict (bootstrap)"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+}
+
+@test "bootstrap run-diff warns on PartialParsing for untouched files and blocks on touched files" {
+  git -C "$PROJECT" checkout -qb feat/pp-untouched main
+  mkdir -p "$PROJECT/artwork" "$PROJECT/src"
+  printf '<div>old</div>\n' > "$PROJECT/artwork/old.html"
+  commit_all "seed artwork on base"
+  local base_sha
+  base_sha="$(git -C "$PROJECT" rev-parse HEAD)"
+
+  printf 'export const clean = 1;\n' > "$PROJECT/src/new.ts"
+  commit_all "touch unrelated ts file"
+
+  # Untouched PartialParsing file: real run-diff.sh bootstrap succeeds with count-only warning.
+  run env PATH="$BIN" SECURITY_GATE_PROJECT_NAME=project SEMGREP_MODE=partial SEMGREP_PARTIAL_FILE=artwork/old.html \
+    bash "$SCRIPT_ROOT/scripts/run-diff.sh" "$PROJECT" --range="$base_sha..HEAD" --no-llm --mode=merge
+  [ "$status" -eq 0 ] || { echo "untouched rc=$status; $output"; false; }
+  [[ "$output" == *"semgrep: PartialParsing warning (untouched by PR): 1 target(s)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+
+  # PR touches the PartialParsing file: real run-diff.sh bootstrap MUST block.
+  printf '<div>changed</div>\n' > "$PROJECT/artwork/old.html"
+  commit_all "touch partial-parsing html"
+  run env PATH="$BIN" SECURITY_GATE_PROJECT_NAME=project SEMGREP_MODE=partial SEMGREP_PARTIAL_FILE=artwork/old.html \
+    bash "$SCRIPT_ROOT/scripts/run-diff.sh" "$PROJECT" --range="$base_sha..HEAD" --no-llm --mode=merge
+  [ "$status" -eq 1 ] || { echo "touched rc=$status; $output"; false; }
+  [[ "$output" == *"semgrep did not complete: partial scan: JSON errors non-empty (PartialParsing)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: BLOCKED"* ]] || { echo "$output"; false; }
 }

@@ -342,7 +342,7 @@ compare_runs() {
     if [ "$age" -eq 840 ]; then
       expected='  i attachment checks: pending; pre-push runs them inline until they finish'
     else
-      expected='  ⚠ attachment checks: pending for 16 min; pre-push runs them inline; remedy: trellis doctor --fix'
+      expected='  ⚠ attachment checks: pending for 16 min; pre-push runs them inline; Operator remedy (report it; never run it yourself): trellis doctor --fix'
     fi
     : > "$TEST_EVENTS"
     TEST_MODE=normal run_doctor_file fast

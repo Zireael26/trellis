@@ -54,8 +54,11 @@ _pg_policy_remote="${PG_PUSH_POLICY_REMOTE:-}"
 _pg_prepush_rh_remote="${TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE:-}"
 _pg_prepush_rh_branch="${TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH:-}"
 _pg_prepush_rh_sha="${TRELLIS_PREPUSH_REMOTE_HEAD_SHA:-}"
+_pg_prepush_empty_head="${TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD:-}"
+_pg_prepush_tips="${TRELLIS_PREPUSH_REMOTE_TIPS_FILE:-}"
 unset PG_FAST_PUSH_ELIGIBLE_REMOTE PG_PUSH_POLICY_REMOTE
 unset TRELLIS_PREPUSH_REMOTE_HEAD_REMOTE TRELLIS_PREPUSH_REMOTE_HEAD_BRANCH TRELLIS_PREPUSH_REMOTE_HEAD_SHA
+unset TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD TRELLIS_PREPUSH_REMOTE_TIPS_FILE
 
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/common.sh
@@ -246,6 +249,20 @@ if _pg_tests_base="$(pg_range_base "$PROJECT_DIR" "$RANGE")" &&
   _pg_tests_range="$_pg_tests_base..$_pg_tests_head"
 else
   _pg_tests_base=""; _pg_tests_head=""
+fi
+
+# The first push of the default branch to an empty repository: no pull request
+# can exist before it. The managed dispatcher proves with a live ls-remote that
+# the remote has no refs and names the pushed commit (attachment.sh
+# trellis_resolve_prepush_empty_remote); it must be this range's head, from the
+# empty tree. Only the open-PR rule (the PR lookup in PR hygiene, and Review)
+# is waived. Every other row runs and blocks, gate-config changes included.
+PG_FIRST_PUSH=false
+if [ -n "$_pg_prepush_empty_head" ] && [ "$PG_MODE" = merge ] && [ "$PG_TARGET_MAIN" = true ] &&
+   [ "${TRELLIS_ALLOW_MAIN_PUSH:-}" = 1 ] &&
+   [ "$RANGE" = "$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null 2>/dev/null)..$_pg_prepush_empty_head" ]; then
+  PG_FIRST_PUSH=true
+  printf 'open-PR rule waived: TRELLIS_ALLOW_MAIN_PUSH=1 is set and a live git ls-remote found no refs in the remote, so this first push of %s can have no pull request. Every other check still runs.\n\n' "$_pg_prepush_empty_head"
 fi
 
 # A refusal that still renders a verdict: callers treat a passing rc without an
@@ -696,13 +713,17 @@ materialise_base() {
 # refusal prints the reason (never a path) and returns non-zero: a validator
 # outside the project, or one that is not a regular file at the base.
 resolve_stack_validator() {
-  local v="$1" rel rc candidate
+  local v="$1" rel rels rc candidate
 
   if [ -z "$v" ]; then
     return 1
   fi
 
+  # The first match returns, so take the whole list first: a producer still
+  # printing to this loop would die on, or complain about, a closed pipe.
+  rels="$(stack_validator_rels "$v")"
   while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
     rc=0
     pg_base_path "$PROJECT_DIR" "$PG_CONFIG_BASE" "$rel" || rc=$?
     case "$rc" in
@@ -722,11 +743,11 @@ resolve_stack_validator() {
         return 1
         ;;
     esac
-  done < <(stack_validator_rels "$v")
+  done <<< "$rels"
 
   case "$v" in
     /*)
-      if [ -z "$(stack_validator_rels "$v")" ]; then
+      if [ -z "$rels" ]; then
         printf 'validator refused: %s is outside the project (unsupported)' "$v"
         return 1
       fi
@@ -842,7 +863,7 @@ gate_config_changes() {
     if [ "$ended" -eq 1 ]; then rc="$f"; continue; fi
     if [ -z "$f" ]; then ended=1; continue; fi
     paths+=("$f")
-  done < <(git -C "$PROJECT_DIR" diff --name-only --no-renames -z "$RANGE" 2>/dev/null; printf '\0%s\0' "$?")
+  done < <(git -C "$PROJECT_DIR" diff --name-only --no-renames --ignore-submodules=none -z "$RANGE" 2>/dev/null; printf '\0%s\0' "$?")
   [ "$rc" = 0 ] || return 1
   n="${#paths[@]}"
   [ "$n" -gt 0 ] || return 0
@@ -1107,6 +1128,8 @@ pg_run_slop_row() {
 # and collect their outputs into RESULTS/FINDINGS in exact deterministic order.
 _pg_pr_args=()
 [ -z "$_pg_branch" ] || _pg_pr_args+=("--branch=$_pg_branch")
+[ "$PG_FIRST_PUSH" != true ] || _pg_pr_args+=(--first-push)
+[ "$PG_MODE" != push ] || [ -z "$_pg_prepush_tips" ] || _pg_pr_args+=("--published-tips=$_pg_prepush_tips")
 
 trap 'pg_cleanup_all; exit 130' INT
 trap 'pg_cleanup_all; exit 143' TERM
@@ -1205,7 +1228,9 @@ PG_REVIEW_FINDINGS=""
 # search) fails the row closed.
 _pg_review_skip=""
 _pg_skip_note=""
-if [ "$PG_MODE" = merge ] && { [ "$PG_SKIP_REVIEW" = true ] || [ "$PG_TARGET_MAIN" = true ]; }; then
+if [ "$PG_FIRST_PUSH" = true ]; then
+  _pg_review_skip=first-push
+elif [ "$PG_MODE" = merge ] && { [ "$PG_SKIP_REVIEW" = true ] || [ "$PG_TARGET_MAIN" = true ]; }; then
   _pg_skip_why="--skip-review"
   [ "$PG_TARGET_MAIN" != true ] || _pg_skip_why="push to the default branch"
   _pg_skip_head=""
@@ -1234,6 +1259,9 @@ fi
 if [ "$PG_MODE" = merge ] && [ "$_pg_review_skip" = lookup-failed ]; then
   PG_REVIEW_RESULT="fail"
   PG_REVIEW_FINDINGS="fail Review: $_pg_skip_note"
+elif [ "$_pg_review_skip" = first-push ]; then
+  PG_REVIEW_RESULT="n/a"
+  PG_REVIEW_FINDINGS="Review: not run (first push to an empty repository)"
 elif [ "$PG_MODE" = merge ] && [ "$_pg_review_skip" = no-pr ]; then
   PG_REVIEW_RESULT="n/a"
   PG_REVIEW_FINDINGS="Review: not run ($_pg_skip_why: gh found no open PR at head $_pg_skip_head)"
@@ -1408,7 +1436,9 @@ for i in 0 1 2 3 4 5 6 8; do
   printf '\n'
 done
 if [ -n "$PG_REVIEW_RESULT" ]; then
-  printf "%-18s %s\n" "Review:" "$(glyph "$PG_REVIEW_RESULT")"
+  printf "%-18s %s" "Review:" "$(glyph "$PG_REVIEW_RESULT")"
+  [ "$PG_FIRST_PUSH" != true ] || printf ' — waived (first push to an empty repository)'
+  printf '\n'
 fi
 # Security (W6) is its own merge-blocking verdict beside Overall, so a producer
 # can post it as a separate status: tests green never stand in for it. The
@@ -1435,7 +1465,7 @@ fi
 # A passing security row would otherwise hide the diff's parse and base-compare
 # notes, what the scan cost, and a rescan that cleared a timeout.
 if [ "${RESULTS[6]}" = pass ]; then
-  semgrep_notice="$(printf '%s\n' "${FINDINGS[6]}" | grep -E '^semgrep: (PartialParsing skipped \(minified/generated bundle\): [1-9][0-9]* target\(s\)|[1-9][0-9]* finding\(s\) also present at base, not counted|parse error also present at base \(pre-existing parser gap\): [1-9][0-9]* target\(s\)|base comparison unavailable; pre-existing findings not filtered|rescanned [1-9][0-9]* timed-out file\(s\) alone; [0-9]+ completed)$|^Scan cost: +semgrep [0-9-]+s \(jobs [0-9]+\), .+$' || true)"
+  semgrep_notice="$(printf '%s\n' "${FINDINGS[6]}" | grep -E '^semgrep: (PartialParsing skipped \(minified/generated bundle\): [1-9][0-9]* target\(s\)|PartialParsing warning \(untouched by PR\): [1-9][0-9]* target\(s\)|[1-9][0-9]* finding\(s\) also present at base, not counted|parse error also present at base \(pre-existing parser gap\): [1-9][0-9]* target\(s\)|base comparison unavailable; pre-existing findings not filtered|rescanned [1-9][0-9]* timed-out file\(s\) alone; [0-9]+ completed)$|^security-gate: OSV medium advisory with no fix already on base \(informational\): [1-9][0-9]* finding\(s\)$|^Scan cost: +semgrep [0-9-]+s \(jobs [0-9]+\), .+$' || true)"
   [ -z "$semgrep_notice" ] || printf '%s\n\n' "$semgrep_notice"
 fi
 # Cache identity and the tag rerun supplement the canonical scope; neither is

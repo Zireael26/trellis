@@ -350,6 +350,82 @@ _attachment_symlink_destination_authored() {
   fi
 }
 
+# Attach defers three leaf shapes to the project and records them on the owner
+# (attach_deferred_leaves in scripts/attach-project.sh). Doctor cannot take that
+# record on trust: a forged or stale entry would otherwise hide a leaf that is
+# genuinely missing. So re-derive the SAME decision from the immutable manifest
+# and the checkout — the entry has to name a leaf the manifest still plans, in
+# the shape that qualifies for deferral, and the checkout still has to hold it.
+#
+# The re-derivation is per RECORDED REASON, not merely per kind, and the two
+# symlink reasons are mutually exclusive by construction — one needs a symlink
+# at the destination, the other a regular file. So an authored `AGENTS.md` that
+# is later deleted fails (nothing qualifies), and one later REPLACED by the
+# managed symlink also fails: the checkout now derives `pre-existing-symlink`
+# while the owner still claims `project-authored-file`, and a leaf that changed
+# shape under a live attachment is drift the operator should see, not a state
+# doctor should quietly re-label.
+_attachment_deferral_matches() {
+  local root="$1" payload="$2" plan="$3" entry="$4" project_claude="$5" path="$6"
+  local kind target reason record
+  kind="$(printf '%s\n' "$entry" | jq -r '.kind')" || return 1
+  target="$(printf '%s\n' "$entry" | jq -r '.target // ""')" || return 1
+  reason="$(printf '%s\n' "$entry" | jq -r '.reason')" || return 1
+  case "$kind" in
+    symlink)
+      # A regular project file never followed the link. Its recorded target
+      # can be either manifest choice even if CLAUDE.md has since changed.
+      printf '%s\n' "$plan" | jq -e --arg path "$path" --arg target "$target" \
+        --arg reason "$reason" --argjson project_claude "$project_claude" '
+        [.artifacts[]
+         | select(.kind == "symlink" and .destination == $path)
+         | if .source_scope != "project" then [.target]
+           elif $reason == "project-authored-file" then [.target, .fallback_target]
+           elif $project_claude then [.target]
+           else [.fallback_target] end]
+        | length == 1 and (.[0] | index($target) != null)
+      ' >/dev/null 2>&1 || return 1
+      case "$reason" in
+        pre-existing-symlink)
+          _attachment_symlink_matches "$root/$path" "$target" || return 1
+          ;;
+        project-authored-file)
+          record="$(printf '%s\n' "$plan" | jq -c --arg path "$path" '
+            first(.artifacts[] | select(.kind == "symlink" and .destination == $path))')" || return 1
+          [ -n "$record" ] || return 1
+          _attachment_symlink_destination_authored "$record" "$root" "$payload" "$path" || return 1
+          ;;
+        *) return 1 ;;
+      esac
+      ;;
+    file)
+      printf '%s\n' "$plan" | jq -e --arg path "$path" '
+        [.artifacts[]
+         | select(.kind == "render" and .destination == $path and (.render_if_absent // false))]
+        | length == 1
+      ' >/dev/null 2>&1 || return 1
+      [ -e "$root/$path" ] || [ -L "$root/$path" ] || return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+attachment_check_deferrals() {
+  local root="$1" payload="$2" plan="$3" deferred="$4" project_claude="$5"
+  local entry path failed=0 rows
+  [ "$deferred" != '[]' ] || return 0
+  rows="$(printf '%s\n' "$deferred" | jq -c '.[]')" || return 1
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    path="$(printf '%s\n' "$entry" | jq -r '.path')" || return 1
+    if ! _attachment_deferral_matches "$root" "$payload" "$plan" "$entry" "$project_claude" "$path"; then
+      printf 'native surfaces: a leaf recorded as project-owned no longer matches the immutable manifest or the checkout: %q\n' "$path"
+      failed=1
+    fi
+  done <<< "$rows"
+  return "$failed"
+}
+
 # True when $1 holds a C-locale control byte other than newline: what
 # `grep '[[:cntrl:]]'` found here, line by line, in the C locale every
 # production caller runs in. The bytes are listed, not ranged, so the match
@@ -3164,6 +3240,7 @@ caller_home=${HOME-}
 caller_tmpdir=${TMPDIR-}
 caller_xdg_config_set=${XDG_CONFIG_HOME+x}
 caller_xdg_config=${XDG_CONFIG_HOME-}
+caller_rustup_home=${RUSTUP_HOME-}
 trellis_gate_env_name_safe() {
   local name=${1:-}
   [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
@@ -3374,10 +3451,11 @@ caller_docker_host_set=$5
 caller_docker_host=$6
 caller_xdg_config_set=$7
 caller_xdg_config=$8
-[ "$#" -ge 9 ] || exit 1
-caller_gate_env_count=$9
+caller_rustup_home=$9
+[ "$#" -ge 10 ] || exit 1
+caller_gate_env_count=${10}
 case "$caller_gate_env_count" in ""|*[!0-9]*) exit 1 ;; esac
-shift 9
+shift 10
 caller_gate_env=()
 while [ "$caller_gate_env_count" -gt 0 ]; do
   [ "$#" -gt 0 ] || exit 1
@@ -3402,7 +3480,7 @@ body="$(/usr/bin/awk "seen { print } /^# trellis-managed-dispatcher-body\$/ { se
 TRELLIS_MANAGED_DISPATCHER="$dispatcher"
 export TRELLIS_MANAGED_DISPATCHER
 eval "$body"
-' trellis-managed-dispatcher "$0" "$caller_path" "$caller_home" "$caller_tmpdir" "$caller_docker_host_set" "$caller_docker_host" "$caller_xdg_config_set" "$caller_xdg_config" "${#caller_gate_env[@]}" ${caller_gate_env[@]+"${caller_gate_env[@]}"} "${#caller_remote_auth_env[@]}" ${caller_remote_auth_env[@]+"${caller_remote_auth_env[@]}"} "$@"
+' trellis-managed-dispatcher "$0" "$caller_path" "$caller_home" "$caller_tmpdir" "$caller_docker_host_set" "$caller_docker_host" "$caller_xdg_config_set" "$caller_xdg_config" "$caller_rustup_home" "${#caller_gate_env[@]}" ${caller_gate_env[@]+"${caller_gate_env[@]}"} "${#caller_remote_auth_env[@]}" ${caller_remote_auth_env[@]+"${caller_remote_auth_env[@]}"} "$@"
 # trellis-managed-dispatcher-body
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -3478,7 +3556,7 @@ trellis_cleanup_command_scratch() {
   local scratch="$trellis_scratch" root="$trellis_scratch_root"
   local name="$trellis_scratch_name" identity="$trellis_scratch_identity"
   local root_identity="$trellis_scratch_root_identity"
-  local python_bin="" program=""
+  local python_bin="" program="" rc=0 attempt=1 complaint=""
   trellis_scratch=""
   trellis_scratch_root=""
   trellis_scratch_name=""
@@ -3486,9 +3564,31 @@ trellis_cleanup_command_scratch() {
   trellis_scratch_root_identity=""
   [ -n "$scratch" ] || return 0
   if ! python_bin="$(command -v python3)" ||
-    ! program="$(launcher_command_scratch_remove_program)" ||
-    ! LC_ALL=C "$python_bin" -I -c "$program" \
-      "$root" "$name" "$identity" "$root_identity"; then
+    ! program="$(launcher_command_scratch_remove_program)"; then
+    rc=1
+  else
+    # 4 also means that a file was replaced between two looks at it, which a
+    # process that is still finishing does. Each pass starts over with every
+    # identity check, so a scratch directory that was itself replaced is
+    # refused again, and nothing but the last refusal is printed.
+    while :; do
+      rc=0
+      complaint="$(LC_ALL=C "$python_bin" -I -c "$program" \
+        "$root" "$name" "$identity" "$root_identity" 2>&1)" || rc=$?
+      [ "$rc" -eq 4 ] && [ "$attempt" -lt 5 ] || break
+      attempt=$((attempt + 1))
+      /bin/sleep 0.25
+    done
+    [ -z "$complaint" ] || printf '%s\n' "$complaint" >&2
+  fi
+  # 75: a stopped check's process is still writing there. That says nothing
+  # about the check, so it only warns.
+  if [ "$rc" -eq 75 ]; then
+    printf 'trellis managed hook: warning: a process the check started is still writing; left its scratch directory behind: %s\n' \
+      "$scratch" >&2
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
     printf 'trellis managed hook: could not clean command scratch directory: %s\n' \
       "$scratch" >&2
     return 1
@@ -3600,9 +3700,9 @@ trellis_gate_toolchain_path() {
       gitdir="$(CDPATH= cd "$gitdir" && pwd -P 2>/dev/null)" || gitdir=""
     fi
     if [ -n "$gitdir" ] && [ "$gitdir" != "$common" ]; then
-      printf 'trellis gate: run `trellis worktree sync %s`\n' "$project_root" >&2
+      printf 'trellis gate: Operator remedy (report it; never run it yourself): `trellis worktree sync %q`\n' "$project_root" >&2
     else
-      printf 'trellis gate: run `trellis attach %s`\n' "$project_root" >&2
+      printf 'trellis gate: Operator remedy (report it; never run it yourself): `trellis attach %q`\n' "$project_root" >&2
     fi
     return 1
   fi
@@ -3650,7 +3750,7 @@ trellis_gate_toolchain_path() {
   # recorded it.
   if trellis_toolchain_control_only "$toolchain_path"; then
     printf 'trellis gate: toolchain is the sanitized control PATH: %s\n' "$owner" >&2
-    printf 'trellis gate: run `trellis attach --refresh-toolchain %s`\n' "$project_root" >&2
+    printf 'trellis gate: Operator remedy (report it; never run it yourself): `trellis attach --refresh-toolchain %q`\n' "$project_root" >&2
     return 1
   fi
   while IFS= read -r entry; do
@@ -4315,7 +4415,7 @@ trellis_managed_payload_file() {
 }
 
 trellis_prior_hook() {
-  local previous="$1" name="$2" common=""
+  local previous="$1" name="$2" common="${3:-}"
   if [ -n "$previous" ]; then
     case "$previous" in
       /*) printf '%s\n' "$previous/$name" ;;
@@ -4323,12 +4423,16 @@ trellis_prior_hook() {
     esac
     return 0
   fi
-  common="$(/usr/bin/git -C "$PWD" rev-parse --git-common-dir 2>/dev/null || true)"
-  case "$common" in
-    /*) ;;
-    "") printf '\n'; return 0 ;;
-    *) common="$PWD/$common" ;;
-  esac
+  if [ "$#" -lt 3 ]; then
+    common="$(/usr/bin/git -C "$PWD" rev-parse --git-common-dir 2>/dev/null || true)"
+    case "$common" in
+      /*) ;;
+      "") printf '\n'; return 0 ;;
+      *) common="$PWD/$common" ;;
+    esac
+  elif [ -z "$common" ]; then
+    printf '\n'; return 0
+  fi
   printf '%s\n' "$common/hooks/$name"
 }
 
@@ -4344,6 +4448,135 @@ trellis_run_prior_hook() {
     prior_env+=("DOCKER_HOST=$caller_docker_host")
   fi
   /usr/bin/env -i "${prior_env[@]}" "$hook" "$@"
+}
+
+trellis_resolve_physical_dir() {
+  local p="$1" dir=""
+  case "$p" in ""|*$'\n'*) return 1 ;; esac
+  dir="$(CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P && printf x)" || return 1
+  dir="${dir%x}"
+  case "$dir" in *$'\n') dir="${dir%$'\n'}" ;; *) return 1 ;; esac
+  case "$dir" in ""|*$'\n'*) return 1 ;; esac
+  printf '%s\n' "$dir"
+}
+
+trellis_sanitize_external_path() {
+  local root="$1" raw_path="$2" root_phys="" entry="" phys="" kept=""
+  local -a entries=()
+  case "$raw_path" in *$'\n'*) return 1 ;; esac
+  root_phys="$(trellis_resolve_physical_dir "$root")" || return 1
+  IFS=: read -r -a entries <<< "$raw_path"
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    case "$entry" in /*) ;; *) continue ;; esac
+    phys="$(trellis_resolve_physical_dir "$entry")" || continue
+    case "$phys/" in "$root/"*|"$root_phys/"*) continue ;; esac
+    kept="${kept:+$kept:}$phys"
+  done
+  printf '%s\n' "$kept"
+}
+
+trellis_resolve_physical_file() {
+  local p="$1" links=0 dir="" base="" target="" rl=""
+  case "$p" in ""|*$'\n'*) return 1 ;; esac
+  for rl in /usr/bin/readlink /bin/readlink; do
+    [ -x "$rl" ] && break || rl=""
+  done
+  while [ -L "$p" ]; do
+    links=$((links + 1))
+    [ "$links" -le 40 ] && [ -n "$rl" ] || return 1
+    target="$("$rl" -n "$p" 2>/dev/null && printf x)" || return 1
+    target="${target%x}"
+    case "$target" in ""|*$'\n'*) return 1 ;; esac
+    case "$target" in
+      /*) p="$target" ;;
+      *)
+        case "$p" in
+          */*) p="${p%/*}/$target" ;;
+          *) p="$target" ;;
+        esac ;;
+    esac
+  done
+  [ -f "$p" ] || return 1
+  case "$p" in
+    */*) dir="${p%/*}"; base="${p##*/}"; [ -n "$dir" ] || dir=/ ;;
+    *) dir=.; base="$p" ;;
+  esac
+  dir="$(trellis_resolve_physical_dir "$dir")" || return 1
+  printf '%s/%s\n' "${dir%/}" "$base"
+}
+
+trellis_is_standalone_lfs_hook() {
+  local hook="$1"
+  [ -n "$hook" ] && [ -f "$hook" ] && [ -x "$hook" ] || return 1
+  # Recognize only complete standard git-lfs pre-push scripts (strictly anchored
+  # end-to-end so chained commands like `&& other-check` are never dropped).
+  /usr/bin/awk '
+    NR == 1 && /^#!/ { next }
+    /^[[:space:]]*($|#)/ { next }
+    /^[[:space:]]*set[[:space:]]+-[eu]+[[:space:]]*$/ { next }
+    /^[[:space:]]*command[[:space:]]+-v[[:space:]]+git-lfs[[:space:]]+>\/dev\/null[[:space:]]+2>&1[[:space:]]*\|\|[[:space:]]*\{[[:space:]]*printf[[:space:]]+((1?>&2)[[:space:]]+)?[^;|&]+;[[:space:]]*exit[[:space:]]+2;[[:space:]]*\}[[:space:]]*$/ { next }
+    /^[[:space:]]*(exec[[:space:]]+)?(git[[:space:]]+lfs|git-lfs)[[:space:]]+pre-push[[:space:]]+"\$@"[[:space:]]*$/ { seen_lfs = 1; next }
+    { bad = 1; exit 1 }
+    END { exit (seen_lfs && !bad) ? 0 : 1 }
+  ' "$hook" 2>/dev/null
+}
+
+trellis_prior_hook_invokes_lfs_prepush() {
+  local hook="$1"
+  [ -n "$hook" ] && [ -f "$hook" ] && [ -x "$hook" ] || return 1
+  /usr/bin/awk '
+    /^[[:space:]]*#/ { next }
+    /((^|[^A-Za-z0-9_.-])git-lfs|(^|[^A-Za-z0-9_.-])git[[:space:]]+lfs)[[:space:]]+pre-push([[:space:]]|$)/ { found = 1; exit 0 }
+    END { exit found ? 0 : 1 }
+  ' "$hook" 2>/dev/null
+}
+
+trellis_run_git_lfs_pre_push() {
+  local lfs_root="$1" common="$2" prior_deferred_lfs="$3" refs_file="$4"
+  shift 4
+  local has_lfs=0 root_phys="" safe_path="" lfs_bin="" lfs_phys=""
+  if [ "$prior_deferred_lfs" -eq 1 ]; then
+    has_lfs=1
+  else
+    # Probe common/lfs and attributes files to skip git-lfs on non-LFS repos.
+    if [ -n "$common" ] && [ -d "$common/lfs" ]; then
+      has_lfs=1
+    elif [ -f "$lfs_root/.gitattributes" ] && /usr/bin/awk '/filter=lfs/ { found = 1; exit 0 } END { exit found ? 0 : 1 }' "$lfs_root/.gitattributes" 2>/dev/null; then
+      has_lfs=1
+    elif [ -n "$common" ] && [ -f "$common/info/attributes" ] && /usr/bin/awk '/filter=lfs/ { found = 1; exit 0 } END { exit found ? 0 : 1 }' "$common/info/attributes" 2>/dev/null; then
+      has_lfs=1
+    fi
+  fi
+  [ "$has_lfs" -eq 1 ] || return 0
+  root_phys="$(trellis_resolve_physical_dir "$lfs_root")" || {
+    printf 'trellis pre-push: unable to resolve project root %s for Git LFS\n' "$lfs_root" >&2
+    return 1
+  }
+  safe_path="$(trellis_sanitize_external_path "$lfs_root" "$caller_path" || true)"
+  if [ -n "$safe_path" ]; then
+    lfs_bin="$(/usr/bin/env -i PATH="$safe_path" /bin/sh -c 'command -v git-lfs' 2>/dev/null || true)"
+  fi
+  if [ -z "$lfs_bin" ] || [ ! -f "$lfs_bin" ] || [ ! -x "$lfs_bin" ]; then
+    printf 'trellis pre-push: repository uses Git LFS, but no external git-lfs executable was found outside %s\n' "$lfs_root" >&2
+    return 1
+  fi
+  lfs_phys="$(trellis_resolve_physical_file "$lfs_bin" || true)"
+  if [ -z "$lfs_phys" ] || [ ! -f "$lfs_phys" ] || [ ! -x "$lfs_phys" ]; then
+    printf 'trellis pre-push: refusing unresolvable git-lfs executable: %s\n' "$lfs_bin" >&2
+    return 1
+  fi
+  case "$lfs_phys/" in
+    "$lfs_root/"*|"$root_phys/"*)
+      printf 'trellis pre-push: refusing project-local git-lfs executable: %s\n' "$lfs_phys" >&2
+      return 1
+      ;;
+  esac
+  local -a lfs_env=(
+    "PATH=$safe_path" "HOME=$caller_home"
+    "TMPDIR=$caller_tmpdir" "TMP=$caller_tmpdir" "TEMP=$caller_tmpdir"
+    'LC_ALL=C'
+  )
+  /usr/bin/env -i "${lfs_env[@]}" "$lfs_phys" pre-push "$@" < "$refs_file"
 }
 
 # Mirror only pnpm's global enableGlobalVirtualStore setting into the private
@@ -4426,8 +4659,101 @@ trellis_run_control_payload() {
     /bin/bash --noprofile --norc "$executable" "$@"
 }
 
+# Print the caller's installed rustup directory for project checks, or nothing.
+# The private gate HOME hides ~/.rustup, so without it a rustup proxy on the
+# recorded PATH finds no toolchain. Only the toolchains are shared: CARGO_HOME
+# never points at the caller's Cargo home, so its credentials.toml stays out.
+# Its config.toml does not when the project is under the home directory: Cargo
+# reads .cargo/config.toml in every directory above a project, and the verdict
+# key covers those files. An unsafe directory is named and left out, and the
+# checks then run without it.
+trellis_gate_rustup_home() {
+  local path="${caller_rustup_home:-}" dir="" mode="" reason=""
+  if [ -z "$path" ]; then
+    case "${caller_home:-}" in /*) path="${caller_home%/}/.rustup" ;; *) return 0 ;; esac
+    [ -e "$path" ] || [ -L "$path" ] || return 0
+  fi
+  case "$path" in
+    *[[:cntrl:]]*) path="(unprintable)"; reason="control characters in the path" ;;
+    /*) ;;
+    *) reason="not an absolute path" ;;
+  esac
+  if [ -z "$reason" ]; then
+    while [ "$path" != "${path%/}" ]; do path="${path%/}"; done
+    for dir in "$path" "$path/toolchains"; do
+      if [ ! -e "$dir" ] && [ ! -L "$dir" ] && [ "$dir" != "$path" ]; then
+        return 0 # rustup without any installed toolchain
+      fi
+      mode="$(trellis_mode "$dir" 2>/dev/null)" || mode=""
+      if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+        reason="not a real directory: $dir"
+      elif [ ! -O "$dir" ]; then
+        reason="not owned by you: $dir"
+      elif [ -z "$mode" ] || [ "$((8#$mode & 8#22))" -ne 0 ]; then
+        reason="writable by group or others (mode ${mode:-unreadable}): $dir"
+      fi
+      [ -z "$reason" ] || break
+    done
+  fi
+  if [ -z "$reason" ]; then
+    dir="$(CDPATH= cd "$path" 2>/dev/null && pwd -P)" || reason="cannot be opened"
+  fi
+  if [ -n "$reason" ]; then
+    printf 'trellis gate: warning: not using the Rust toolchains in %s: %s; Rust checks may find no toolchain\n' "$path" "$reason" >&2
+    return 0
+  fi
+  printf '%s\n' "$dir"
+}
+
+# Print the directory of the Pythons that uv has already installed for the
+# caller, or nothing. The private gate HOME hides it, so without it a project
+# that needs one of them would get another Python, or a download. Only uv's
+# default place is looked at; an unsafe directory is named and left out.
+trellis_gate_uv_python_dir() {
+  local dir="" mode=""
+  case "${caller_home:-}" in *[[:cntrl:]]*) return 0 ;; /*) dir="${caller_home%/}/.local/share/uv/python" ;; *) return 0 ;; esac
+  [ -e "$dir" ] || [ -L "$dir" ] || return 0
+  mode="$(trellis_mode "$dir" 2>/dev/null)" || mode=""
+  if [ ! -d "$dir" ] || [ -L "$dir" ] || [ ! -O "$dir" ] || [ -z "$mode" ] || [ "$((8#$mode & 8#22))" -ne 0 ]; then
+    printf 'trellis gate: warning: not using the Pythons uv installed in %s: not a real directory that only you can write to\n' "$dir" >&2
+    return 0
+  fi
+  (CDPATH= cd "$dir" 2>/dev/null && pwd -P) || return 0
+}
+
+# Print this project's own Cargo home for gate checks. It persists, because
+# Cargo rebuilds each dependency when the path changes, and it is per project,
+# so nothing one project's build leaves there reaches another. Configuration,
+# credentials or programs in it would change what a check runs: that refuses
+# the push (1) and deletes nothing. An unusable directory only warns.
+trellis_gate_cargo_home() {
+  local parent="$managed_home/state/gate-xdg/cargo" id="" dir="" entry="" contents=""
+  id="$(trellis_hash_text "${project_root:-}")" || id=""
+  dir="$parent/$id"
+  [ -z "$id" ] || (umask 077 && mkdir -p "$dir") 2>/dev/null || true
+  for entry in "$parent" "$dir"; do
+    if [ -z "$id" ] || [ ! -d "$entry" ] || [ -L "$entry" ] || [ ! -O "$entry" ] || ! chmod 700 "$entry" 2>/dev/null; then
+      printf 'trellis gate: warning: unsafe managed Cargo home, using a private one for this push: %s\n' "$entry" >&2
+      return 0
+    fi
+  done
+  # Last use: the disk janitor removes a home that no push has used for 30 days.
+  touch "$dir" 2>/dev/null || true
+  for entry in "$dir/config" "$dir/config.toml" "$dir/credentials" "$dir/credentials.toml" "$dir"/credentials* "$dir/bin"; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ "$entry" = "$dir/bin" ] && [ -d "$entry" ] && [ ! -L "$entry" ] &&
+       contents="$(ls -A "$entry" 2>&1)" && [ -z "$contents" ]; then
+      continue
+    fi
+    printf 'trellis gate: refusing to run the checks: %s was left in the managed Cargo home of this project and could change what they run. Look at it and move it away yourself; nothing was deleted.\n' "$entry" >&2
+    return 1
+  done
+  printf '%s\n' "$dir"
+}
+
 trellis_run_gate_payload() {
   local executable="$1" toolchain_path="" gate_home="" owner="" mode="" reason="" gate_env_entry
+  local rustup_home="" cargo_home="" uv_python_dir=""
   local -a gate_env
   shift
   if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ] || [ -L "$TMPDIR" ]; then
@@ -4480,15 +4806,39 @@ trellis_run_gate_payload() {
     TRELLIS_ALLOW_MAIN_PUSH="${TRELLIS_ALLOW_MAIN_PUSH-}"
     SECURITY_GATE_SKIP="${SECURITY_GATE_SKIP-}"
   )
+  rustup_home="$(trellis_gate_rustup_home)" || rustup_home=""
+  if [ -n "$rustup_home" ]; then
+    gate_env+=("RUSTUP_HOME=$rustup_home")
+    cargo_home="$(trellis_gate_cargo_home)" || return 1
+    [ -z "$cargo_home" ] || gate_env+=("CARGO_HOME=$cargo_home")
+  fi
+  uv_python_dir="$(trellis_gate_uv_python_dir)" || uv_python_dir=""
+  [ -z "$uv_python_dir" ] || gate_env+=("UV_PYTHON_INSTALL_DIR=$uv_python_dir")
   for gate_env_entry in ${caller_gate_env[@]+"${caller_gate_env[@]}"}; do
     gate_env+=("$gate_env_entry")
   done
   gate_env+=(
     'GIT_TERMINAL_PROMPT=0'
     'GCM_INTERACTIVE=never'
+    'RUSTUP_AUTO_INSTALL=0'
+    'UV_PYTHON_DOWNLOADS=never' # also refuses an explicit `uv python install`
   )
+  # The shared toolchains are the caller's own: an explicit rustup install,
+  # update or component command in a check must not reach a download server.
+  if [ -n "$rustup_home" ]; then
+    gate_env+=(
+      "RUSTUP_DIST_SERVER=file://$gate_home/rustup-downloads-are-off-during-a-push"
+      "RUSTUP_UPDATE_ROOT=file://$gate_home/rustup-downloads-are-off-during-a-push"
+    )
+  fi
   if [ "${caller_docker_host_set:-}" = x ]; then
     gate_env+=("DOCKER_HOST=$caller_docker_host")
+  fi
+  if [ -n "${caller_empty_remote_head:-}" ]; then
+    gate_env+=("TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD=$caller_empty_remote_head")
+  fi
+  if [ -n "${caller_remote_tips:-}" ]; then
+    gate_env+=("TRELLIS_PREPUSH_REMOTE_TIPS_FILE=$caller_remote_tips")
   fi
   if [ -n "${caller_remote_head_remote:-}" ] && [ -n "${caller_remote_head_branch:-}" ] && [ -n "${caller_remote_head_sha:-}" ]; then
     gate_env+=(
@@ -4541,6 +4891,148 @@ trellis_run_bounded() {
   fi
 }
 
+# The environment for a remote read: the caller's transport auth and Git config,
+# used only for these bounded calls and never handed to the gate payload.
+trellis_build_remote_env() {
+  local auth_entry
+  remote_env=(
+    "PATH=$caller_path"
+    "HOME=$caller_home"
+    "TMPDIR=$TMPDIR"
+    "TMP=$TMPDIR"
+    "TEMP=$TMPDIR"
+    'LC_ALL=C'
+    'GIT_TERMINAL_PROMPT=0'
+    'GCM_INTERACTIVE=never'
+  )
+  if [ "${caller_xdg_config_set:-}" = x ]; then
+    remote_env+=("XDG_CONFIG_HOME=$caller_xdg_config")
+  fi
+  for auth_entry in ${caller_remote_auth_env[@]+"${caller_remote_auth_env[@]}"}; do
+    remote_env+=("$auth_entry")
+  done
+}
+
+# The first push to an empty repository can have no pull request. Prove the
+# remote has no refs at all, live and with the caller's own access, only for the
+# owner's override and a push of exactly one new main or master. The answer
+# names the pushed commit, and run-all.sh waives the open-PR rule for that
+# commit alone. A failed, timed-out, non-empty or unclear answer proves nothing.
+# The checkout and any earlier hook must not choose who answers: the lookup asks
+# the address Git gave this hook, outside the repository and without any Git
+# config or GIT_* value, except the credential settings of the caller's own
+# user-level Git. Only the system's git and ssh and the file, https and ssh
+# transports are used.
+trellis_resolve_prepush_empty_remote() {
+  local root="$1" refs_file="$2" remote_name="${3:-}" remote_url_arg="${4:-}" timeout_secs="${5:-15}"
+  local local_ref local_sha remote_ref remote_sha count=0 head="" fetch_url="" push_url="" ls_out="" rc=0
+  local own="" relative=""
+  local -a remote_env=()
+  caller_empty_remote_head=""
+  [ "${TRELLIS_ALLOW_MAIN_PUSH:-}" = 1 ] || return 0
+  [ -n "$remote_name" ] && [ -n "$remote_url_arg" ] && [ -x /usr/bin/git ] && [ -f "$refs_file" ] || return 0
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    count=$((count + 1))
+    case "$remote_ref" in refs/heads/main|refs/heads/master) ;; *) return 0 ;; esac
+    case "$remote_sha" in ''|*[!0]*) return 0 ;; esac
+    case "$local_sha" in *[!0-9a-f]*) return 0 ;; *[!0]*) head="$local_sha" ;; *) return 0 ;; esac
+  done < "$refs_file"
+  [ "$count" -eq 1 ] && [ -n "$head" ] || return 0
+  trellis_build_remote_env
+  fetch_url="$(/usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" remote get-url --all -- "$remote_name" </dev/null 2>/dev/null)" || fetch_url=""
+  push_url="$(/usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" remote get-url --push --all -- "$remote_name" </dev/null 2>/dev/null)" || push_url=""
+  if [ "$fetch_url" != "$remote_url_arg" ] || [ "$push_url" != "$remote_url_arg" ]; then
+    printf 'trellis pre-push: cannot tell whether %s is empty (its fetch and push addresses differ); the open-PR rule stays\n' "$remote_name" >&2
+    return 0
+  fi
+  # The lookup runs in another directory, where a relative address means
+  # something else. Like Git: a slash before the first colon makes it a path.
+  case "$remote_url_arg" in
+    /*) ;;
+    *:*) case "${remote_url_arg%%:*}" in */*) relative=1 ;; esac ;;
+    *) relative=1 ;;
+  esac
+  if [ -n "$relative" ]; then
+    printf 'trellis pre-push: cannot tell whether %s is empty (its address is a relative path); the open-PR rule stays\n' "$remote_name" >&2
+    return 0
+  fi
+  # The push itself obeys these settings and the lookup does not, so with one
+  # of them the two could reach different repositories.
+  own="$(trellis_repository_transport_settings "$root")" || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    own="${own%%$'\n'*}"
+    [ -n "$own" ] || own=config.unreadable
+    # Section and name only: the middle part can be an address with a password.
+    printf "trellis pre-push: cannot tell whether %s is empty (this repository's own Git config sets how to reach a remote: %s); the open-PR rule stays\n" \
+      "$remote_name" "${own%%.*} ${own##*.}" >&2
+    return 0
+  fi
+  rc=0
+  ls_out="$(trellis_ask_remote_refs "$remote_url_arg" "$timeout_secs")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'trellis pre-push: cannot tell whether %s is empty (git ls-remote failed or timed out, exit %s; it uses the sign-in of your user-level Git, but no other Git setting and no GIT_SSH_COMMAND); the open-PR rule stays\n' "$remote_name" "$rc" >&2
+  elif [ -z "$ls_out" ]; then
+    caller_empty_remote_head="$head"
+  fi
+}
+
+# Names of the settings in this repository's own Git config that change how a
+# remote is reached. Status 1: none. The caller has filled remote_env.
+trellis_repository_transport_settings() {
+  /usr/bin/env -i "${remote_env[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -C "$1" config --name-only --get-regexp \
+    '^(core\.(sshcommand|gitproxy)|remote\..*\.(uploadpack|receivepack|vcs|proxy|proxyauthmethod)|(http|url|protocol|ssh)\..*)$' </dev/null 2>/dev/null
+}
+
+# trellis_ask_remote_refs <address> <seconds>: print the refs the remote at that
+# address has now, asked as described above. The caller has filled remote_env.
+trellis_ask_remote_refs() {
+  local entry="" credentials=0
+  local -a ask_env=()
+  for entry in "${remote_env[@]}"; do
+    case "$entry" in PATH=*|GIT_*) ;; *) ask_env+=("$entry") ;; esac
+  done
+  # A credential helper may live on the caller's PATH; git and ssh may not.
+  ask_env+=("PATH=/usr/bin:/bin:/usr/sbin:/sbin${caller_path:+:$caller_path}" GIT_DIR=/dev/null)
+  while IFS= read -r -d '' entry; do
+    case "$entry" in *$'\n'*) ;; *) entry="$entry"$'\n'true ;; esac
+    ask_env+=("GIT_CONFIG_KEY_$credentials=${entry%%$'\n'*}" "GIT_CONFIG_VALUE_$credentials=${entry#*$'\n'}")
+    credentials=$((credentials + 1))
+  done < <(/usr/bin/env -i "${ask_env[@]}" /usr/bin/git config -z --get-regexp '^credential\.' </dev/null 2>/dev/null)
+  ask_env+=(
+    "GIT_CONFIG_COUNT=$credentials"
+    'GIT_CONFIG_NOSYSTEM=1'
+    'GIT_CONFIG_GLOBAL=/dev/null'
+    'GIT_TERMINAL_PROMPT=0'
+    'GIT_ALLOW_PROTOCOL=file:https:ssh'
+    'GIT_SSH=/usr/bin/ssh'
+  )
+  trellis_run_bounded "$2" /usr/bin/env -i "${ask_env[@]}" /usr/bin/git -C "$TMPDIR" ls-remote -- "$1" </dev/null 2>/dev/null
+}
+
+# What the branches of the pushed address hold now, for a push of feature
+# branches only: the gate judges the commit messages that the push adds, and a
+# local remote-tracking ref cannot prove what is published. No answer, a
+# relative address, or a repository setting that could send the push elsewhere
+# hands nothing on, and then the whole range is judged.
+trellis_resolve_prepush_remote_tips() {
+  local root="$1" refs_file="$2" url="${3:-}" timeout_secs="${4:-15}" local_ref local_sha remote_ref remote_sha found=0 answer="" rc=0
+  local -a remote_env=()
+  caller_remote_tips=""
+  case "$url" in /*) ;; *:*) case "${url%%:*}" in */*) return 0 ;; esac ;; *) return 0 ;; esac
+  [ -x /usr/bin/git ] && [ -f "$refs_file" ] || return 0
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$remote_ref" in refs/heads/main|refs/heads/master|refs/tags/*) return 0 ;; refs/heads/*) found=1 ;; esac
+  done < "$refs_file"
+  [ "$found" = 1 ] || return 0
+  trellis_build_remote_env
+  trellis_repository_transport_settings "$root" >/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || return 0
+  answer="$(trellis_ask_remote_refs "$url" "$timeout_secs")" || return 0
+  if printf '%s\n' "$answer" | (umask 077 && /usr/bin/awk -F '\t' '$2 ~ /^refs\/heads\// { print $1 }' > "$TMPDIR/remote-tips"); then
+    caller_remote_tips="$TMPDIR/remote-tips"
+  fi
+}
+
 # Resolve and verify the remote default branch HEAD immediately before gate
 # execution (after any chained prior hook), using the caller's transport auth
 # only for this bounded read/fetch. Never exports auth to the gate payload.
@@ -4548,7 +5040,7 @@ trellis_resolve_prepush_remote_head() {
   local root="$1" refs_file="$2" remote_name="${3:-}" remote_url_arg="${4:-}" timeout_secs="${5:-15}"
   local local_ref local_sha remote_ref remote_sha has_branch=0 has_tag=0
   local fetch_url="" push_url="" sym="" local_branch="" has_non_default_branch=0
-  local ls_out="" parsed="" live_branch="" live_tip="" auth_entry
+  local ls_out="" parsed="" live_branch="" live_tip=""
   local -a remote_env=()
   caller_remote_head_remote=""
   caller_remote_head_branch=""
@@ -4566,22 +5058,7 @@ trellis_resolve_prepush_remote_head() {
     esac
   done < "$refs_file"
   [ "$has_branch" = 1 ] && [ "$has_tag" = 0 ] || return 0
-  remote_env=(
-    "PATH=$caller_path"
-    "HOME=$caller_home"
-    "TMPDIR=$TMPDIR"
-    "TMP=$TMPDIR"
-    "TEMP=$TMPDIR"
-    'LC_ALL=C'
-    'GIT_TERMINAL_PROMPT=0'
-    'GCM_INTERACTIVE=never'
-  )
-  if [ "${caller_xdg_config_set:-}" = x ]; then
-    remote_env+=("XDG_CONFIG_HOME=$caller_xdg_config")
-  fi
-  for auth_entry in ${caller_remote_auth_env[@]+"${caller_remote_auth_env[@]}"}; do
-    remote_env+=("$auth_entry")
-  done
+  trellis_build_remote_env
   fetch_url="$(/usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" remote get-url -- "$remote_name" </dev/null 2>/dev/null || true)"
   push_url="$(/usr/bin/env -i "${remote_env[@]}" /usr/bin/git -c core.fsmonitor=false -C "$root" remote get-url --push -- "$remote_name" </dev/null 2>/dev/null || true)"
   [ -n "$fetch_url" ] && [ "$fetch_url" = "$push_url" ] || return 0
@@ -5543,7 +6020,7 @@ reconcile_output=""
 payload=""
 if payload="$(trellis_read_sidecar "$managed_dir/release-payload")" &&
    reconcile="$(trellis_managed_payload_file "$payload" scripts/seed-inheritance-symlinks.sh)"; then
-  reconcile_output="$(trellis_run_control_payload "$reconcile" --target "$project_root" --quiet 2>&1)"
+  reconcile_output="$(trellis_run_control_payload "$reconcile" --target "$project_root" --quiet --post-checkout 2>&1)"
   reconcile_status=$?
 else
   reconcile_status=1
@@ -5558,7 +6035,7 @@ if [ "$reconcile_status" -ne 0 ]; then
   exit "$reconcile_status"
 fi
 case "$reconcile_output" in
-  *'trellis worktree: checkout has no .trellis.json manifest;'*)
+  *'trellis worktree: checkout has no .trellis.json manifest;'*|*'archived orphan owner record: '*)
     printf '%s\n' "$reconcile_output" >&2
     ;;
 esac
@@ -5623,11 +6100,26 @@ else
   printf 'trellis pre-push: managed immutable release carrier is unavailable\n' >&2
 fi
 prior_status=0
+prior_hook=""
+prior_deferred_lfs=0
+prepush_common="$(/usr/bin/git -C "$project_root" rev-parse --git-common-dir 2>/dev/null || true)"
+case "$prepush_common" in
+  /*|"") ;;
+  *) prepush_common="$project_root/$prepush_common" ;;
+esac
 if [ "$attach_status" -eq 0 ]; then
-  prior_hook="$(trellis_prior_hook "$previous" pre-push)" || prior_hook=""
+  prior_hook="$(trellis_prior_hook "$previous" pre-push "$prepush_common")" || prior_hook=""
   if [ -n "$prior_hook" ] && { [ -f "$prior_hook" ] || [ -L "$prior_hook" ]; } && [ -x "$prior_hook" ]; then
-    trellis_run_prior_hook "$prior_hook" "$@" < "$refs_file"
-    prior_status=$?
+    if trellis_is_standalone_lfs_hook "$prior_hook"; then
+      prior_deferred_lfs=1
+    elif trellis_prior_hook_invokes_lfs_prepush "$prior_hook"; then
+      printf 'trellis pre-push: refusing ambiguous prior hook %s that mixes git-lfs pre-push with other commands; remove the inline git-lfs pre-push call so Trellis runs Git LFS once after the gate passes\n' "$prior_hook" >&2
+      prior_status=1
+      attach_status=1
+    else
+      trellis_run_prior_hook "$prior_hook" "$@" < "$refs_file"
+      prior_status=$?
+    fi
   fi
 fi
 # The chained prior hook ran after the early verdict, so the release payload, the
@@ -5654,6 +6146,8 @@ if [ "$attach_status" -eq 0 ] && [ "$carrier_status" -eq 0 ]; then
 fi
 if [ "$attach_status" -eq 0 ] && [ "$carrier_status" -eq 0 ]; then
   trellis_resolve_prepush_remote_head "$project_root" "$refs_file" "${1:-}" "${2:-}"
+  trellis_resolve_prepush_empty_remote "$project_root" "$refs_file" "${1:-}" "${2:-}"
+  trellis_resolve_prepush_remote_tips "$project_root" "$refs_file" "${2:-}"
   trellis_run_gate_payload "$carrier" "$@" < "$refs_file"
   carrier_status=$?
 else
@@ -5664,6 +6158,9 @@ fi
 trellis_pre_push_postcheck || exit 1
 if [ "$prior_status" -ne 0 ]; then
   exit "$prior_status"
+fi
+if [ "$carrier_status" -eq 0 ]; then
+  trellis_run_git_lfs_pre_push "$project_root" "$prepush_common" "$prior_deferred_lfs" "$refs_file" "$@" || exit $?
 fi
 exit "$carrier_status"
 EOF

@@ -22,7 +22,9 @@
 # where the supervisor itself is SIGKILLed.
 #
 # Scope: accounting for well-behaved workloads, not a sandbox. A descendant
-# that calls setsid, or leaves the group some other way, escapes the count.
+# that calls setsid, or leaves the group some other way, escapes the count. A
+# teardown also stops the groups such descendants lead, as far as the process
+# tree still shows them; one already reparented to init is not found.
 use strict;
 use warnings;
 use Fcntl qw(:DEFAULT :flock F_DUPFD F_GETFD F_SETFD);
@@ -1701,6 +1703,33 @@ sub scan_group {
   return ($leader, $others);
 }
 
+# Groups that left the workload's group but whose leader still descends from
+# it (a task runner that gives each task a group of its own). After a teardown
+# they would run on and keep writing. Rescans the tree, adds new groups to
+# %strays, signals each new one, and forgets a group once no live member is
+# left. A failed ps changes nothing.
+my %strays;
+sub track_strays {
+  my (%parent, %group, %live);
+  my @rows = `ps -A -o pid=,ppid=,pgid=,stat=`;
+  return if $? != 0;
+  for my $row (@rows) {
+    my ($p, $pp, $g, $s) = split ' ', $row;
+    next unless defined $s && "$p $pp $g" =~ /^[0-9]+ [0-9]+ [0-9]+$/;
+    $parent{$p} = $pp;
+    $group{$p} = $g;
+    $live{$g} = 1 unless $s =~ /Z/;
+  }
+  for my $leader (grep { $group{$_} == $_ && $_ != $pid && $live{$_} && !$strays{$_} } keys %group) {
+    my ($up, $hops) = ($leader, 0);
+    $up = $parent{$up} while defined $up && $up > 1 && $up != $pid && $hops++ < 64;
+    next unless defined $up && $up == $pid;
+    $strays{$leader} = 1;
+    kill(($killed ? 'KILL' : 'TERM'), -$leader);
+  }
+  delete $strays{$_} for grep { !$live{$_} } keys %strays;
+}
+
 my $leader_exited = 0;
 my $probe_warned = 0;
 while (1) {
@@ -1711,13 +1740,16 @@ while (1) {
   } elsif (!$teardown && $deadline && $now >= $deadline) {
     $teardown = 'timeout';
   }
+  # Before the group itself is signalled: its death cuts the tree apart.
+  track_strays() if $teardown && !$nested;
   if ($teardown && !defined $term_at) {
     $term_at = $now;
     signal_workload('TERM');
   }
   if (defined $term_at && !$killed && $now - $term_at >= $kill_after) {
-    $killed = 1;
+    $killed = $now;
     signal_workload('KILL');
+    kill 'KILL', -$_ for keys %strays;
   }
   if (defined $warn_at && $now >= $warn_at) {
     printf STDERR "trellis heavy: light run exceeded %ds; use the heavy pool for long runs\n", $light_warn;
@@ -1746,7 +1778,8 @@ while (1) {
       # initial PID enumeration may predate the leader's final forks.
       next;
     }
-    if (defined $leader && $leader_exited && $others == 0) {
+    # A killed stray that will not go never holds the slot for more than 2 s.
+    if (defined $leader && $leader_exited && $others == 0 && (!%strays || ($killed && $now - $killed >= 2))) {
       trace('group-empty');
       waitpid($pid, 0);
       $status = $?;

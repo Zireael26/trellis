@@ -302,3 +302,75 @@ plant_stat() {
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"cannot run shellcheck"* ]] || { echo "$output"; false; }
 }
+
+@test "ShellCheck job count respects Linux memory limits and unlimited groups" {
+  # Run the real inventory worker with a synthetic 64 GiB host and proc tree.
+  local worker="$SANDBOX/worker.py"
+  sed -n '/^import concurrent.futures, os, subprocess, sys, time$/,/^sys.exit(1 if failed else 0)$/p' "$LINTER" > "$worker"
+  python3 -I -B - "$worker" "$BATS_TEST_TMPDIR" <<'PY'
+import contextlib, io, os, sys
+from pathlib import Path
+from unittest.mock import patch
+
+worker = Path(sys.argv[1]).read_text()
+base = Path(sys.argv[2])
+inventory = base / "inventory"
+inventory.touch()
+sys.argv = ["worker", str(inventory)]
+groups = base / "sys/fs/cgroup"
+member = base / "proc/self/cgroup"
+member.parent.mkdir(parents=True)
+mounts = member.with_name("mountinfo")
+GiB = 1 << 30
+
+def check(expected):
+    output = io.StringIO()
+    with patch.object(sys, "platform", "linux"), patch.object(os, "cpu_count", return_value=16), \
+            patch.object(os, "sysconf", side_effect={"SC_PHYS_PAGES": 64 * GiB // 4096, "SC_PAGE_SIZE": 4096}.__getitem__), \
+            contextlib.redirect_stdout(output):
+        try:
+            exec(worker.replace("/proc/self/", str(member.parent) + "/"), {})
+        except SystemExit as result:
+            assert result.code == 0
+    assert f"jobs={expected} " in output.getvalue(), output.getvalue()
+
+member.write_text("0::/parent/leaf\n")
+mounts.write_text(f"38 29 0:32 / {groups} rw - cgroup2 cgroup rw\n")
+leaf = groups / "parent/leaf"
+leaf.mkdir(parents=True)
+(leaf / "memory.max").write_text("max\n")
+(leaf.parent / "memory.max").write_text(str(9 * GiB))
+check(1)
+(leaf.parent / "memory.max").write_text("max\n")
+check(4)
+(leaf / "memory.max").write_text(str(16 * GiB))
+check(2)
+member.write_text("5:memory:/docker/job\n")
+mounts.write_text(f"39 29 0:33 /docker {groups}/memory rw - cgroup cgroup rw,memory\n")
+job = groups / "memory/job"
+job.mkdir(parents=True)
+(job / "memory.limit_in_bytes").write_text(str(6 * GiB))
+check(1)
+# mountinfo writes a space, tab, newline and backslash as octal. Here in the
+# mounted group, then in the mount point.
+member.write_text("0::/ci\\x2djob a\tb/leaf\n")
+mounts.write_text(f"40 29 0:34 /ci\\134x2djob\\040a\\011b {groups} rw - cgroup2 cgroup rw\n")
+leaf = groups / "leaf"
+leaf.mkdir()
+(leaf / "memory.max").write_text(str(6 * GiB))
+check(1)
+point = base / "a b\tc\nd\\040e"
+(point / "leaf").mkdir(parents=True)
+(point / "leaf/memory.max").write_text(str(17 * GiB))
+member.write_text("0::/leaf\n")
+escaped = str(point).replace("\\", r"\134").replace(" ", r"\040").replace("\t", r"\011").replace("\n", r"\012")
+mounts.write_text(f"41 29 0:35 / {escaped} rw - cgroup2 cgroup rw\n")
+check(2)
+mounts.write_text(f"39 29 0:33 /docker {groups}/memory rw - cgroup cgroup rw,memory\n")
+member.write_text("5:memory:/\n")
+(job.parent / "memory.limit_in_bytes").write_text(str(24 * GiB))
+check(3)
+member.unlink()
+check(4)
+PY
+}

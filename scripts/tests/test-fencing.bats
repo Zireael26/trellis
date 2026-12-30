@@ -89,6 +89,7 @@ RESET_ALLOWED=(
   "scripts/tests/test-fencing.bats|1|the canary; the suite under test re-fences in setup() and HOME is a fake account"
   "core-rules/skills/process-gate/tests/check-tests.bats|2|H8 tests move HOME into a temp sandbox before unsetting TRELLIS_HOME to verify default ~/.trellis precedence"
   "core-rules/hooks/tests/stop-verify-receipts.bats|1|the push-gate deferral case runs check-tests.sh under env HOME=<case sandbox> before the unset"
+  "core-rules/hooks/tests/stop-verify-husky.bats|1|setup() exports a sandbox HOME and the missing-home test explicitly unsets both HOME and TRELLIS_HOME"
 )
 
 reset_sites() {
@@ -294,11 +295,11 @@ canary_pass() {
 }
 
 @test "canary: session-context.bats never reads the account's ~/.trellis" {
-  canary_suite core-rules/hooks/tests/session-context.bats 'matches a heading line'
+  canary_suite core-rules/hooks/tests/session-context.bats 'the newest date wins'
 }
 
 @test "canary: Claude session-context-autonomy.bats never reads the account's ~/.trellis" {
-  canary_suite core-rules/hooks/tests/session-context-autonomy.bats 'decisions: last ten entries are injected always'
+  canary_suite core-rules/hooks/tests/session-context-autonomy.bats 'decisions: the newest entry is always shown'
 }
 
 @test "canary: Codex session-context-autonomy.bats never reads the account's ~/.trellis" {

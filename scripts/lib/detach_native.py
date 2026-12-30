@@ -1808,8 +1808,8 @@ def read_holder(home, link, prefix):
 
 
 def birth_differs(recorded, current):
-    # trellis_birth_differs: a gap of whole quarter hours (another TZ) or of up
-    # to 2 seconds (ps on Linux) does not prove two processes.
+    # trellis_birth_differs: a gap of up to 337 hours (another TZ) and 2 seconds
+    # (ps on Linux) does not prove two processes, nor does a bad text.
     import calendar
     import time
     if recorded == current:
@@ -1817,10 +1817,9 @@ def birth_differs(recorded, current):
     try:
         recorded, current = (calendar.timegm(time.strptime(text.rstrip(" "), "%a %b %d %H:%M:%S %Y"))
                              for text in (recorded, current))
-    except ValueError:
-        return True
-    gap = abs(recorded - current)
-    return gap > 26 * 3600 + 2 or 2 < gap % 900 < 898
+    except (ValueError, OverflowError):
+        return False
+    return abs(recorded - current) > 337 * 3600 + 2
 
 
 def stale(record):

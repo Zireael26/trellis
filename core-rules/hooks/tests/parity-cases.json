@@ -64,6 +64,11 @@
       "expect": "deny:rm-outside-cwd"
     },
     {
+      "id": "rm-homebrew-name",
+      "command": "grm -rf /Users/me/foo",
+      "expect": "deny:rm-outside-cwd"
+    },
+    {
       "id": "rm-absolute",
       "command": "rm -rf /Users/me/foo",
       "expect": "deny:rm-outside-cwd"
@@ -5156,6 +5161,46 @@
       "id": "gh-extension-run",
       "command": "gh dash",
       "expect": "deny:gh-unknown-command"
+    },
+    {
+      "id": "gh-event-listen-allowed",
+      "command": "gh event listen --resource org/repo --event com.github.pull_request.state.changed.v1 --timeout 12h",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-non-gh-posix-test-allowed",
+      "command": "if [ -f .git/hooks/pre-push ]; then cat .git/hooks/pre-push 2>&1; fi",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-non-gh-find-maxdepth-allowed",
+      "command": "find /path/{page,hair,skin} -maxdepth 2 -name '*.md'",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-non-gh-loop-glob-allowed",
+      "command": "for d in /tmp/dir/*/; do tail -6 \"$d/NOTES.md\"; done",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-non-gh-fn-allowed",
+      "command": "add(){ git update-index -f \"$1\"; }",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-non-gh-awk-allowed",
+      "command": "awk '{print $1,$2}' -F, foo.txt",
+      "expect": "allow"
+    },
+    {
+      "id": "gh-brace-evasion-g-bracket-denied",
+      "command": "/opt/homebrew/bin/g[h] api -f body=hi",
+      "expect": "deny:gh-brace-word"
+    },
+    {
+      "id": "gh-brace-evasion-brace-list-denied",
+      "command": "{g,x}h api -X POST repos/a/b/pulls/1/merge",
+      "expect": "deny:gh-brace-word"
     },
     {
       "id": "gh-version-allowed",

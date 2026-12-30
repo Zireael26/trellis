@@ -34,7 +34,7 @@ CONSUMER_PATTERNS=(
 # changing, adding or removing one fails until the entry is re-reviewed. The
 # failure prints every hit under the entry and the digest it now has.
 CONSUMER_ALLOWLIST='scripts/trace-release-metadata.py|1|23f572761adf933a|audit parser: conservatively recognizes tag-reference file probes in captured logs; no tag discovery or release selection
-scripts/lib/attachment.sh|2|a074d507d1ac6c0c|managed pre-push: bounded ls-remote --symref <remote> HEAD skips tag pushes and resolves default branch tip immediately before gate execution; never lists tags
+scripts/lib/attachment.sh|5|3d7bc6c483cd76f5|managed pre-push: bounded ls-remote --symref <remote> HEAD skips tag pushes and resolves default branch tip immediately before gate execution; the first-push lookup asks only whether the remote has any ref at all, plus its message; the branch-tip lookup skips tag pushes and keeps refs/heads answers only; never picks a tag
 scripts/lib/release-store.sh|2|b842673ff8b25bae|installer: fetches refs/tags/<tag>:refs/tags/<tag> into a fresh repository, full history, no branch, not shallow
 scripts/trellis-launcher.sh|2|056f774f16eb9aa8|launcher bootstrap install: the same explicit tag refspec as the store
 scripts/sync-to-template.sh|2|85c7d99542690d3c|mirror: fetches the installed tag by explicit refspec and main beside it (R3.6)
@@ -57,7 +57,7 @@ core-rules/codex/hooks/lib/deps-heavy.sh|1|37c5ec62be693d7e|Codex twin of the N-
 core-rules/hooks/ui-verify.sh|1|d47c4121a27633e3|ui-verify: is-ancestor between the last-verified record HEAD and HEAD now for committed UI paths; no tag involved
 core-rules/codex/hooks/ui-verify.sh|1|dee092747a45a41c|Codex twin of ui-verify: the same record-HEAD ancestry check; no tag involved
 core-rules/skills/process-gate/scripts/lib/default-branch.sh|4|88fada556039b5f8|W15 default-branch helper: ls-remote --symref origin HEAD names the default branch and tip; never lists tags
-core-rules/skills/process-gate/scripts/run-all.sh|3|38847927b1074cb0|gate: ls-remote --symref <remote> HEAD reads the default branch, plus help and comment prose; never lists tags
+core-rules/skills/process-gate/scripts/run-all.sh|5|3a2c80bf6dd01aff|gate: ls-remote --symref <remote> HEAD reads the default branch, plus help, comment and first-push waiver prose; never lists tags
 scripts/merge-check-watch.sh|1|2d509146d203baad|merge watcher: is-ancestor between the default tip and a PR head to mark it behind; no tag involved
 scripts/merge-check.sh|2|4af3d9ad7701608c|merge check: is-ancestor between the default tip and the requested head, and its receipt label; no tag involved
 scripts/merge-queue.sh|2|81892579e0bb54a4|merge queue: ls-remote of one refs/heads/<default> ref to re-read the tip; never lists tags
@@ -70,7 +70,7 @@ scripts/verify-conductor-spec-inventory.mjs|2|b24ec11275dc1812|is-ancestor betwe
 scripts/tests/helpers/git-fence/git|4|37ec6942f05001b9|test fence: parses --depth and ls-remote as argv shapes, fetches nothing
 scripts/tests/helpers/payload-fixture.bash|3|638b0793f379ead0|fixture: pushes fixture tags by explicit refspec; checks refs/tags/v1.3.6 exists before git show
 scripts/tests/helpers/historical-releases.bash|1|e545ee0acc6ff758|historical fixture key: resolves only the five explicitly listed old version tags; never discovers a latest release
-scripts/tests/managed-dispatcher-env.bats|1|bb07787e55da89f9|fixture: simulated tag-only push ref line proves pre-push skips remote HEAD snapshot on tag pushes
+scripts/tests/managed-dispatcher-env.bats|3|d2855c304c3599d5|fixtures: with simulated tag-only push ref lines the gate is handed neither a remote HEAD snapshot nor a first-push waiver (the tests see the unset values, not the skipped lookups); one expected message names ls-remote
 scripts/tests/pre-push-range.bats|13|75b38c4bfd66c324|fixtures: simulated tag ref updates exercise per-tag ranges, branch containment, fail-closed underivable ranges and the unsupported-ref refusal in both carriers; the W15 fast-push case name mentions the live ls-remote match
 scripts/tests/pre-push-diff-base.bats|3|2d82a0e5e490f878|fixtures: simulated tag ref updates prove a tag-only push gates each tag range and a branch+tag push gates the branch, never the tag
 scripts/tests/sync-to-template-dry-run.bats|2|8fbb38a541f590d7|fixture: pushes a fixture tag by explicit refspec
@@ -91,6 +91,8 @@ core-rules/skills/process-gate/tests/check-tests-docs-only.bats|3|9ea5906ea8335f
 core-rules/skills/process-gate/references/tests.md|1|a5e78499059fe069|prose: documents PROCESS_GATE_SPLIT default-branch ls-remote verification; no consumer
 core-rules/skills/process-gate/scripts/check-tests.sh|5|0a93a174022431d9|stop deferral guard: merge-base --is-ancestor checks commit ancestry between range endpoints and recorded head; no tag involved
 core-rules/skills/process-gate/tests/check-tests.bats|1|c0b13af9851c5a0b|fixture: simulates failing git merge-base --is-ancestor in deferral-transfer test; no tag involved
+core-rules/skills/process-gate/references/pr-hygiene.md|1|e6ecfec5526d3b7a|prose: when the first push to an empty repository may skip the PR lookup; no consumer
+core-rules/skills/process-gate/tests/run-all-review-security.bats|1|644d3f3f9784a087|fixture: expected text of the first-push waiver line; no tag involved
 core-rules/references/gotchas-operational.md|1|0e7e164a9a48a3e7|prose: confirm a push landed by reading one refs/heads/<branch> ref with ls-remote; no tag discovery or release choice'
 
 # consumer_hits <root> <pathlist>: "<path>\t<hit line, indentation trimmed>" for

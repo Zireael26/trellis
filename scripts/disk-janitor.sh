@@ -201,7 +201,9 @@ Scopes:
               footprint — per-store report; --apply runs each tool's own
               prune (pnpm store prune; uv cache prune incl. gate-xdg;
               bun pm cache rm; go clean -cache; npm cache clean --force),
-              never rm. codex-runtimes, claude-cli-nodejs, dotslash and
+              never rm. The push check's per-project Cargo homes
+              (gate-xdg/cargo) are deleted once no push has used them for
+              30 days. codex-runtimes, claude-cli-nodejs, dotslash and
               node-gyp are report-only visibility rows.
   docker      Host-global, scanned exactly once. Every mode shows total and
               unattached (Links == 0) anonymous volumes (64-lowercase-hex names),

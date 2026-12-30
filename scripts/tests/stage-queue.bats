@@ -106,3 +106,37 @@ EOF
     [ "$status" -eq 64 ] || { echo "$edit: $output"; false; }
   done
 }
+
+@test "historical fixture time counts in fixed and queued stages, including failures" {
+  local helpers="$FIX/scripts/tests/helpers" stage=release-store-part1 file mode rc
+  local -a args
+  : > "$helpers/payload-fixture.bash"
+  : > "$helpers/group-plan.bash"
+  # Advance the runner's own clock instead of sleeping on the shared host.
+  cat > "$helpers/historical-releases.bash" <<'SH'
+historical_releases_prepare() {
+  SECONDS=$((SECONDS + 30))
+  export TRELLIS_TEST_HISTORICAL_RELEASES=prepared
+  return "$FIXTURE_EXIT"
+}
+SH
+  printf '%s\n' '@test "prepared" { [ "$TRELLIS_TEST_HISTORICAL_RELEASES" = prepared ]; }' > "$FIX/scripts/tests/$stage.bats"
+  for mode in fixed queue; do
+    for rc in 0 1; do
+      export FIXTURE_EXIT="$rc"
+      file="$FIX/$mode-$rc.tsv"
+      args=("--test-file=scripts/tests/$stage.bats")
+      if [ "$mode" = queue ]; then
+        runner "${args[@]}" --plan > "$FIX/plan"
+        python3 -I -B "$FIX/drive.py" "$FIX" publish
+        args+=("--queue=$FIX/queue")
+      fi
+      run env TRELLIS_TEST_TSV="$file" bash "$FIX/scripts/run-tests.sh" "${args[@]}"
+      if [ "$mode" = queue ]; then mv "$FIX/queue" "$FIX/used-$rc"; fi
+      [ "$status" -eq "$rc" ] || { echo "$output"; false; }
+      cat "$file"
+      awk -F '\t' -v stage="bats scripts/tests/$stage.bats" -v rc="$rc" \
+        '$2==stage {n++; if ($3 < 30 || $4 != rc) bad=1} END {exit !(n==1 && !bad)}' "$file"
+    done
+  done
+}

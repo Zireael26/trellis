@@ -17,6 +17,9 @@ exercise() {
 }
 
 @test "TERM then successful locked retry reaps only old own owner stages" { exercise owner locked; }
+@test "the stage sweep recognizes the checkout owner under a custom time zone" {
+  TZ=XXX-04:20 exercise owner locked
+}
 @test "TERM then successful locked retry reaps only old own render stages" { exercise render locked; }
 @test "TERM then locked retry reaps only the exact shared exclude stage" {
   exercise shared locked

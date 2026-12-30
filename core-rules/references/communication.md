@@ -89,8 +89,9 @@ caveats included.
 
 - These rules shape the reply a human sees, never the reasoning behind it.
   Think at whatever length the problem requires.
-- Required blocks (such as the `## Decisions made` block, which no hook checks)
-  are exempt from compression and emitted complete and exact. (`stop-verify`
+- Required blocks (such as `## Decisions made` and `## Design decisions`, which
+  no hook checks) are exempt from compression and emitted complete and exact.
+  They may follow a deliverable that otherwise ships bare. (`stop-verify`
   records executed verification evidence into `<git-dir>/trellis-local/last-verified.json`
   automatically; state command, exit code, and diff summary concisely in prose.)
 - Content conventions for code, commit messages, and technical docs come from

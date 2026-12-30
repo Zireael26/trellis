@@ -64,6 +64,8 @@ t14_make_runtime_release() {
 JSON
   (
     cd "$repo" || exit 1
+    # An optional fixture manifest replaces the default before sealing the release.
+    [ -z "${2:-}" ] || cp "$2" core-rules/inheritance-manifest.json || exit 1
     git init -q
     git config user.email fixture@example.invalid
     git config user.name 'T14 Fixture'

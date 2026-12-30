@@ -127,3 +127,58 @@ run_diff() {
   [[ "$output" != *"osv/"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
 }
+
+@test "unfixed medium OSV advisory on base is informational unless base has sibling npm-shrinkwrap.json" {
+  cat > "$BIN/osv-scanner" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "osv-scanner version 2.6.0"; exit 0; fi
+root="${!#}"
+if [ -f "$root/package-lock.json" ]; then
+  printf '{"results":[{"source":{"path":"%s/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"fixture","version":"1.0.0","ecosystem":"npm"},"vulnerabilities":[{"id":"UNFIXED-BASE-MED","summary":"no fix yet","database_specific":{"severity":"MODERATE"},"affected":[{"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]}],"groups":[]}]}]}\n' "$root"
+  printf 'Scanned %s/package-lock.json file and found 1 packages\n' "$root" >&2
+  exit 1
+fi
+printf '{"results":[]}\n'
+exit 0
+SH
+  chmod +x "$BIN/osv-scanner"
+
+  # Case 1: package-lock.json on base (no shrinkwrap) -> unfixed medium is informational (MERGEABLE).
+  printf '{"lockfileVersion":3,"packages":{"a":1}}\n' > "$PROJECT/package-lock.json"
+  git -C "$PROJECT" add package-lock.json
+  git -C "$PROJECT" commit -qm "seed package-lock on base"
+  printf '{"lockfileVersion":3,"packages":{"a":2}}\n' > "$PROJECT/package-lock.json"
+  git -C "$PROJECT" add package-lock.json
+  git -C "$PROJECT" commit -qm "touch package-lock"
+  run_diff
+  [ "$status" -eq 0 ] || { echo "case 1 rc=$status; $output"; false; }
+  [[ "$output" == *"OSV medium advisory with no fix already on base (informational): 1 finding(s)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"no fix available; already on base — informational"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
+
+  # Case 2: base has BOTH npm-shrinkwrap.json and package-lock.json; head drops shrinkwrap -> declines downgrade (NEEDS CHANGES).
+  printf '{"lockfileVersion":3,"packages":{}}\n' > "$PROJECT/npm-shrinkwrap.json"
+  git -C "$PROJECT" add npm-shrinkwrap.json
+  git -C "$PROJECT" commit -qm "add shrinkwrap on base"
+  git -C "$PROJECT" rm -q npm-shrinkwrap.json
+  printf '{"lockfileVersion":3,"packages":{"a":3}}\n' > "$PROJECT/package-lock.json"
+  git -C "$PROJECT" add package-lock.json
+  git -C "$PROJECT" commit -qm "drop shrinkwrap and update package-lock"
+  run_diff
+  [ "$status" -eq 2 ] || { echo "case 2 rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"already on base — informational"* ]] || { echo "$output"; false; }
+
+  # Case 3: base has a non-regular (symlink) npm-shrinkwrap.json alongside package-lock.json -> fail closed (NEEDS CHANGES).
+  ln -s package-lock.json "$PROJECT/npm-shrinkwrap.json"
+  git -C "$PROJECT" add npm-shrinkwrap.json
+  git -C "$PROJECT" commit -qm "add symlink shrinkwrap on base"
+  git -C "$PROJECT" rm -q npm-shrinkwrap.json
+  printf '{"lockfileVersion":3,"packages":{"a":4}}\n' > "$PROJECT/package-lock.json"
+  git -C "$PROJECT" add package-lock.json
+  git -C "$PROJECT" commit -qm "drop symlink shrinkwrap and update package-lock"
+  run_diff
+  [ "$status" -eq 2 ] || { echo "case 3 rc=$status; $output"; false; }
+  [[ "$output" == *"Overall: NEEDS CHANGES"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"already on base — informational"* ]] || { echo "$output"; false; }
+}

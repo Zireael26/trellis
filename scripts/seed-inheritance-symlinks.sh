@@ -70,6 +70,7 @@ TARGET=""
 QUIET=0
 VERIFY_ONLY=0
 PRE_ADD=0
+POST_CHECKOUT=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -84,6 +85,8 @@ while [ $# -gt 0 ]; do
       VERIFY_ONLY=1; shift ;;
     --pre-add)
       PRE_ADD=1; shift ;;
+    --post-checkout)
+      POST_CHECKOUT=1; shift ;;
     --help)
       usage; exit 0 ;;
     -*)
@@ -316,11 +319,11 @@ attachment_reconcile() {
     printf 'verify: opted-in worktree is missing its local Trellis attachment: %s\n' "$TARGET" >&2
     return 1
   fi
-  # A new worktree created at a commit that predates Trellis has no .trellis.json
-  # at all: skip attach with one notice and change nothing. If .trellis.json
-  # exists as a symlink (including dangling) or non-regular file, fall through so
-  # attach still refuses it.
-  if [ "$PRE_ADD" -eq 0 ] && [ -z "$attachment_id" ] &&
+  # A new worktree created at, or a branch checkout moved onto, a commit that
+  # predates Trellis has no .trellis.json at all: skip attach with one notice
+  # and change nothing. If .trellis.json exists as a symlink (including
+  # dangling) or non-regular file, fall through so attach still refuses it.
+  if [ "$PRE_ADD" -eq 0 ] && { [ -z "$attachment_id" ] || [ "$POST_CHECKOUT" -eq 1 ]; } &&
      [ ! -e "$TARGET/.trellis.json" ] && [ ! -L "$TARGET/.trellis.json" ]; then
     printf 'trellis worktree: checkout has no .trellis.json manifest; skipping attach: %s\n' "$TARGET" >&2
     return 0
@@ -356,8 +359,19 @@ attachment_reconcile() {
     donor_args=("--donor-candidates" "$donor_candidates")
   elif [ -z "$attachment_id" ] || [ "$PRE_ADD" -eq 1 ]; then
     donor_ok=0
+    # Match attach_donor_select_canonical: finish an in-flight verification,
+    # but start no new sibling after the 15-minute checkout lock budget.
+    local deadline=$((SECONDS + 900))
     while IFS=$'\t' read -r donor_worktree donor_root donor_attachment; do
       [ -n "$donor_worktree" ] && [ -n "$donor_root" ] && [ -n "$donor_attachment" ] || continue
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        if [ "$PRE_ADD" -eq 1 ]; then
+          printf 'trellis worktree: no usable sibling to copy the attachment from after 15 minutes, stopped looking; no worktree created from %s; remedy: run trellis doctor and repair a sibling it names, then retry trellis worktree add\n' "$TARGET" >&2
+        else
+          printf 'trellis worktree: no usable sibling to copy the attachment from after 15 minutes, stopped looking; %s is not attached; remedy: run trellis doctor and repair a sibling it names, then trellis worktree sync %q\n' "$TARGET" "$TARGET" >&2
+        fi
+        return "$TRELLIS_EX_UNAVAILABLE"
+      fi
       donor_owner="$home/state/attachments/$checkout/$donor_worktree.json"
       [ -f "$donor_owner" ] && [ ! -L "$donor_owner" ] || continue
       [ "$(_attachment_mode "$donor_owner")" = 600 ] || continue
@@ -415,6 +429,11 @@ attachment_reconcile() {
   # branch. An ordinary seed leaves the exclude preflight to the recorded
   # payload; only its refusal needs the newer invoking code's diagnosis.
   if [ "$PRE_ADD" -eq 1 ]; then
+    # The record of a removed worktree would refuse that plan; retire it first.
+    (
+      set +e +o pipefail
+      . "$script_dir/attach-project.sh" && attach_retire_missing_owners_unlocked "$home" "$identity"
+    ) || :
     seed_exclude_diagnostic "$script_dir" "$donor_owner" "$payload" "$harnesses_json" \
       "$home" "$checkout" "$common" "$release" "$TARGET" "$donor_owner"$'\t'"$donor_digest" || return "$?"
     return 0

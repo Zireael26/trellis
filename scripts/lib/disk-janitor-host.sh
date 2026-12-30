@@ -203,9 +203,21 @@ EOF
   fi
 }
 
+# dj_host_gate_cargo_homes [find test...] — the Cargo homes that the managed
+# push check keeps, one per project (attachment.sh trellis_gate_cargo_home).
+# Only real directories of this user with a project-hash name are printed.
+# Each push touches its own home, so the mtime is its last use.
+dj_host_gate_cargo_homes() {
+  local root="${TRELLIS_HOME:-}/state/gate-xdg/cargo"
+  [ -n "${TRELLIS_HOME:-}" ] && [ -d "$root" ] && [ ! -L "$root" ] || return 0
+  find "$root" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" "$@" -print 2>/dev/null |
+    grep -E '/[0-9a-f]{64}$' || true
+}
+
 # dj_host_store_list — D6: print one TSV row per package store:
 #   KIND<TAB>PATH<TAB>BYTES<TAB>MTIME
-# Kinds: pnpm-store, uv-cache, bun-cache, go-build, playwright, npm-cache.
+# Kinds: pnpm-store, uv-cache, uv-cache-gate, cargo-home-gate, bun-cache,
+# go-build, playwright, npm-cache.
 # Discovery is hermetic via fake HOME in tests; tools are resolved through
 # PATH (which the orchestrator prepends with the tool-path file, since the
 # launcher strips PATH). Never follows symlinks for sizing (dj_dir_bytes
@@ -264,6 +276,15 @@ dj_host_store_list() {
     printf 'uv-cache-gate\t%s\t%s\t%s\n' "$dir" "$bytes" "$mtime"
     fi
   fi
+  # The push check's own Cargo homes, one for each project.
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    bytes="$(dj_dir_bytes "$dir")"
+    if ! dj_host_is_uint "$bytes"; then bytes=0; fi
+    mtime="$(dj_mtime "$dir")"
+    if ! dj_host_is_uint "$mtime"; then mtime=0; fi
+    printf 'cargo-home-gate\t%s\t%s\t%s\n' "$dir" "$bytes" "$mtime"
+  done < <(dj_host_gate_cargo_homes)
   # bun: conventional caches under fake HOME (report-only discovery; prune
   # runs `bun pm cache rm` via PATH).
   for dir in "$HOME/.bun/install/cache" "$HOME/Library/Caches/bun"; do
@@ -396,12 +417,14 @@ dj_host_store_report() {
 $(dj_host_store_list 2>/dev/null || true)
 EOF
   [ "$fresh" -eq 1 ] || echo "  (no package stores detected)"
-  echo "  apply runs only each tool's own prune (pnpm store prune; uv cache prune incl. gate-xdg; bun pm cache rm; go clean -cache; npm cache clean --force), never rm."
+  echo "  apply runs only each tool's own prune (pnpm store prune; uv cache prune incl. gate-xdg; bun pm cache rm; go clean -cache; npm cache clean --force), never rm; Cargo homes of the push check (gate-xdg/cargo) unused for 30 days are deleted."
   echo
   return 0
 }
 
-# dj_host_store_apply — D6 apply: run each tool's own prune, never rm.
+# dj_host_store_apply — D6 apply: run each tool's own prune, never rm. Cargo has
+# no prune for a whole home, so the push check's own homes are the exception:
+# one that no push used for 30 days is deleted, and the next push recreates it.
 # Tools resolve via PATH (tool-path file prepended by the orchestrator).
 # shellcheck disable=SC2034  # EXIT_STATUS assignments below accumulate into the orchestrator's exit class.
 dj_host_store_apply() {
@@ -412,9 +435,22 @@ dj_host_store_apply() {
       return 0
     fi
   fi
-  if ! confirm_category "package store caches (each tool's own prune, never rm)"; then
+  if ! confirm_category "package store caches (each tool's own prune, never rm) and push-check Cargo homes unused for 30 days (deleted)"; then
     return 0
   fi
+  local home
+  while IFS= read -r home; do
+    [ -n "$home" ] || continue
+    # The push check refuses a home with one of these and asks the owner to look.
+    if [ -n "$(find "$home" -mindepth 1 -maxdepth 1 \( -iname config -o -iname config.toml -o -iname 'credentials*' -o -iname bin \( ! -type d -o ! -empty \) \) -print 2>&1)" ]; then
+      echo "  kept: $home holds Cargo configuration, credentials or programs; look at it yourself"
+    elif rm -rf "$home"; then
+      echo "  deleted: $home (push-check Cargo home, unused for 30 days)"
+    else
+      echo "  could not delete $home" >&2
+      EXIT_STATUS=1
+    fi
+  done < <(dj_host_gate_cargo_homes -mtime +30)
   if command -v pnpm >/dev/null 2>&1; then
     if pnpm store prune >/dev/null 2>&1; then
       echo "  pruned: pnpm store prune"

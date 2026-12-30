@@ -452,6 +452,7 @@ terraform /abs/path
 npm run platform /abs/path
 /x/platform /abs
 firm -rf /tmp
+pgrm -rf /tmp
 EOF
   cat > "$deny_file" <<'EOF'
 rm -rf /Users/me/foo
@@ -464,6 +465,8 @@ exec rm -rf /tmp/x
 nice -n 10 rm -rf /tmp/x
 time rm -rf /tmp/x
 \rm -rf /tmp/x
+grm -rf /tmp/x
+sudo /opt/homebrew/bin/grm -rf ~/work
 /bin/rm -rf /tmp/x
 a; rm -rf /tmp/x
 a && rm -rf /tmp/x

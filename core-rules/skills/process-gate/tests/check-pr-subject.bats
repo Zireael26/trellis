@@ -691,3 +691,40 @@ EOF
   grep -Fq 'commit-subject: bad non-conventional commit' <<<"$output" || { echo "$output"; false; }
   grep -Fq 'pr: open-PR search returned 100 results and may be truncated' <<<"$output" || { echo "$output"; false; }
 }
+
+@test "push: commits the remote's branches already hold are not judged, new ones are" {
+  local long before tips="$BATS_TEST_TMPDIR/tips"
+  long="Old subject $(printf '%80s' '' | tr ' ' 'a')"
+  cd "$PROJECT_DIR"
+  git switch -qc feat/x
+  git commit --allow-empty -qm 'feat: own work'
+  before="$(git rev-parse HEAD)"
+  git switch -qc uat main
+  git commit --allow-empty -qm "$long" -m 'Co-authored-by: Claude <noreply@anthropic.com>'
+  git switch -q feat/x
+  git merge -q --no-ff -m "Merge branch 'uat' into feat/x" uat
+  # A local remote-tracking ref proves nothing: anyone can write one.
+  git update-ref refs/remotes/origin/env/uat uat
+  run "$SCRIPT" --mode=push --range="$before..HEAD"
+  [ "$status" -eq 1 ] && [[ "$output" == *"ai-attribution: commit"* && "$output" == *"commit-subject"* && "$output" == *'run git fetch'* ]] ||
+    { echo "$output"; false; }
+  # Tips that say nothing about it: empty, unknown here, not a commit, junk.
+  printf '%s\n' "" 1111111111111111111111111111111111111111 "$(git rev-parse 'HEAD^{tree}')" '--all' uat > "$tips"
+  run "$SCRIPT" --mode=push --published-tips="$tips" --range="$before..HEAD"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  # The remote's live answer names it.
+  git rev-parse uat >> "$tips"
+  run "$SCRIPT" --mode=push --published-tips="$tips" --range="$before..HEAD"
+  [ "$status" -eq 0 ] && [[ "$output" == *'pass PR hygiene'* ]] || { echo "$output"; false; }
+  run "$SCRIPT" --mode=merge --published-tips="$tips" --range="$before..HEAD"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  # The same message on a new local commit is refused.
+  git commit --allow-empty -qm "$long" -m 'Co-authored-by: Claude <noreply@anthropic.com>'
+  run "$SCRIPT" --mode=push --published-tips="$tips" --range="$before..HEAD"
+  [ "$status" -eq 1 ] && [[ "$output" == *"ai-attribution: commit $(git rev-parse --short=12 HEAD)"* ]] || { echo "$output"; false; }
+  [ "$(grep -c 'ai-attribution: commit' <<< "$output")" -eq 1 ] || { echo "$output"; false; }
+  # A local replace ref shows a clean message for it; the push still sends the real one.
+  git replace HEAD "$(git commit-tree 'HEAD^{tree}' -p HEAD^ -m 'feat: clean')"
+  run "$SCRIPT" --mode=push --published-tips="$tips" --range="$before..HEAD"
+  [ "$status" -eq 1 ] && [[ "$output" == *'ai-attribution: commit'* ]] || { echo "$output"; false; }
+}

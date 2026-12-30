@@ -25,6 +25,7 @@ setup() {
 printf '%s\n' "$*" >> "$PROCESS_GATE_CAPTURE"
 printf '%s\n' "${PG_PUSH_TEST_SCOPE:-unset}" >> "$PROCESS_GATE_CAPTURE.scope"
 printf '%s\n' "${PG_FAST_PUSH_ELIGIBLE_REMOTE:-unset}" >> "$PROCESS_GATE_CAPTURE.eligible"
+printf '%s\n' "${TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD:-unset}" > "$PROCESS_GATE_CAPTURE.empty"
 printf '## process-gate verdict (mode=push)\n\nOverall: MERGEABLE\n'
 exit 0
 SH
@@ -526,8 +527,11 @@ EOF
 
   # With TRELLIS_ALLOW_MAIN_PUSH=1 on an empty remote, pre-push derives empty-tree..tip.
   check_first_push() {
-    run_hook "$1" "refs/heads/main $tip refs/heads/main $ZERO" TRELLIS_ALLOW_MAIN_PUSH=1
+    run_hook "$1" "refs/heads/main $tip refs/heads/main $ZERO" TRELLIS_ALLOW_MAIN_PUSH=1 \
+      TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$tip"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    # Only the managed dispatcher can say the remote is empty.
+    [ "$(cat "$CAPTURE.empty")" = unset ] || { cat "$CAPTURE.empty"; return 1; }
     [[ "$output" != *"remote tip is not local"* ]] || { echo "$output"; return 1; }
     assert_args "--mode=merge --range=$empty_tree..$tip --target=main" || return 1
   }

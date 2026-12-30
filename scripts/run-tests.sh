@@ -788,7 +788,7 @@ run_registered_stage() {
   _stage_ec=0
   "${STAGE_ARGS[@]:$arg_offset:$arg_count}" || _stage_ec=$?
   printf '%s\t%s\t%s\t%s\n' "$ordinal" "$name" \
-    "$((SECONDS - _stage_start))" "$_stage_ec" >> "$TRELLIS_TEST_TSV"
+    "$((SECONDS - _stage_start + ${STAGE_FIXTURE_SECONDS[$ordinal]:-0}))" "$_stage_ec" >> "$TRELLIS_TEST_TSV"
   if [ "$_stage_ec" -eq 0 ]; then
     printf '>>> %s: ok\n' "$name"
   else
@@ -1048,8 +1048,12 @@ scrub_stage_environment
 # for quick, inventory-only, or unrelated shards. Never trust an inbound cache.
 # A fixed shard builds it up front; a queue worker builds it on taking the stage.
 unset TRELLIS_TEST_HISTORICAL_RELEASES
+# Keep setup time by ordinal so the fixed shard never charges intervening stages.
+STAGE_FIXTURE_SECONDS=()
 prepare_stage_fixture() {
-  [ "$1" = 'bats scripts/tests/release-store-part1.bats' ] || return 0
+  local ordinal="$1" started=$SECONDS
+  local name="${STAGE_NAMES[$ordinal]}"
+  [ "$name" = 'bats scripts/tests/release-store-part1.bats' ] || return 0
   REPO_ROOT="$ROOT"
   RELEASE_STORE_LIB="$ROOT/scripts/lib/release-store.sh"
   # shellcheck source=scripts/tests/helpers/payload-fixture.bash
@@ -1058,12 +1062,17 @@ prepare_stage_fixture() {
   . "$ROOT/scripts/tests/helpers/group-plan.bash"
   # shellcheck source=scripts/tests/helpers/historical-releases.bash
   . "$ROOT/scripts/tests/helpers/historical-releases.bash"
-  historical_releases_prepare "$TRELLIS_TEST_GIT_FENCE_ROOT"
+  if ! historical_releases_prepare "$TRELLIS_TEST_GIT_FENCE_ROOT"; then
+    printf '>>> %s: FAILED (fixture preparation)\n' "$name"
+    printf '%s\t%s\t%s\t1\n' "$ordinal" "$name" "$((SECONDS - started))" >> "$TRELLIS_TEST_TSV"
+    return 1
+  fi
+  STAGE_FIXTURE_SECONDS[$ordinal]=$((SECONDS - started))
 }
 if [ "$LIST" -eq 0 ] && [ -z "${QUEUE_DIR:-}" ]; then
   for ((STAGE_INDEX = 1; STAGE_INDEX <= STAGE_ORDINAL; STAGE_INDEX++)); do
     [ "${STAGE_ASSIGNMENTS[$STAGE_INDEX]}" -eq "$SHARD_INDEX" ] || continue
-    prepare_stage_fixture "${STAGE_NAMES[$STAGE_INDEX]}" || exit 1
+    prepare_stage_fixture "$STAGE_INDEX" || exit 1
   done
 fi
 
@@ -1079,9 +1088,7 @@ for STAGE_INDEX in ${QUEUE_ORDINALS[@]+"${QUEUE_ORDINALS[@]}"}; do
   esac
   claim_stage "$STAGE_INDEX" || continue
   STAGE_ASSIGNMENTS[$STAGE_INDEX]="$SHARD_INDEX"
-  if ! prepare_stage_fixture "${STAGE_NAMES[$STAGE_INDEX]}"; then
-    printf '>>> %s: FAILED (fixture preparation)\n' "${STAGE_NAMES[$STAGE_INDEX]}"
-    printf '%s\t%s\t0\t1\n' "$STAGE_INDEX" "${STAGE_NAMES[$STAGE_INDEX]}" >> "$TRELLIS_TEST_TSV"
+  if ! prepare_stage_fixture "$STAGE_INDEX"; then
     RAN=$((RAN + 1))
     FAILED=$((FAILED + 1))
     FAILED_STAGES+=("${STAGE_NAMES[$STAGE_INDEX]}")

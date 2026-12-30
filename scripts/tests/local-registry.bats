@@ -31,12 +31,21 @@ file_mode() {
   printf '%s\n' "$candidate"
 }
 
-make_repo() {
-  local path="$1" project_id="$2"
-  mkdir -p "$path"
+# Only the empty repository and local identity are common. Each case
+# still commits its own manifest at the requested (sometimes nested) path.
+setup_file() {
+  local path="$BATS_FILE_TMPDIR/empty"
+  mkdir "$path"
   git -C "$path" init -q -b main
   git -C "$path" config user.email registry@example.invalid
   git -C "$path" config user.name Registry
+}
+
+make_repo() {
+  local path="$1" project_id="$2"
+  mkdir -p "$path"
+  [ ! -e "$path/.git" ] && [ ! -L "$path/.git" ] || return 1
+  cp -R "$BATS_FILE_TMPDIR/empty/.git" "$path/.git"
   printf '%s\n' '{"schema_version":1,"project_id":"'"$project_id"'"}' > "$path/.trellis.json"
   printf '%s\n' fixture > "$path/README"
   git -C "$path" add .

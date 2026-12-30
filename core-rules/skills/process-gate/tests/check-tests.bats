@@ -5252,3 +5252,44 @@ EOF
   [ "$status" -eq 1 ] && [[ "$output" == *'indeterminate deferred transfer'* ]] && [[ "$output" == *'pytest'* ]] \
     || { echo "jq fallback did not fail closed on unterminated NUL framing: status=$status output=$output"; false; }
 }
+
+@test "explicit PROCESS_GATE_TEST_CMD passing downgrades undeclared typecheck/lint to notice" {
+  local tb="$BATS_TEST_TMPDIR/tb-notice"
+  mkdir -p "$tb"
+  ln -s "$(command -v git)" "$tb/git"
+  ln -s "$(command -v bash)" "$tb/bash"
+  ln -s "$(command -v python3)" "$tb/python3"
+  ln -s "$(command -v tr)" "$tb/tr"
+  ln -s "$(command -v mktemp)" "$tb/mktemp"
+  ln -s "$(command -v rm)" "$tb/rm"
+  ln -s "$(command -v cat)" "$tb/cat"
+  ln -s "$(command -v sed)" "$tb/sed"
+  ln -s "$(command -v awk)" "$tb/awk"
+  ln -s "$(command -v grep)" "$tb/grep"
+  ln -s "$(command -v jq)" "$tb/jq"
+  ln -s "$(command -v date)" "$tb/date"
+  ln -s "$(command -v wc)" "$tb/wc"
+  ln -s "$(command -v head)" "$tb/head"
+  ln -s "$(command -v tail)" "$tb/tail"
+  ln -s "$(command -v sort)" "$tb/sort"
+  ln -s "$(command -v env)" "$tb/env"
+  ln -s "$(command -v mkdir)" "$tb/mkdir"
+  ln -s "$(command -v chmod)" "$tb/chmod"
+  ln -s "$(command -v cp)" "$tb/cp"
+  ln -s "$(command -v mv)" "$tb/mv"
+  ln -s "$(command -v dirname)" "$tb/dirname"
+  ln -s "$(command -v basename)" "$tb/basename"
+  ln -s "$(command -v perl)" "$tb/perl"
+
+  printf 'def ok():\n    return True\n' > "$PROJECT_DIR/app.py"
+  git -C "$PROJECT_DIR" add app.py
+  git -C "$PROJECT_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit -qm "add pure python module"
+
+  PATH="$tb" PROCESS_GATE_TEST_CMD=true run_gate --range=HEAD~1..HEAD
+  [ "$status" -eq 0 ] || { echo "expected notice (exit 0), got status=$status output=$output"; false; }
+  [[ "$output" == *'notice Tests & coverage'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'typecheck: not declared/detected — skipped'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'lint: not declared/detected — skipped'* ]] || { echo "$output"; false; }
+  [[ "$output" == *'Tests: full'* ]] || { echo "$output"; false; }
+}

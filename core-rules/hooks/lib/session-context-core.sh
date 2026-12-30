@@ -647,6 +647,86 @@ _se_wt_release_confirm() (
   release_stamp_write "$home" "$release_dir" || :
 )
 
+# _se_newest_decision <decisions-log.md>: the newest dated entry, whichever way
+# the project writes entries ("- 2026-...", "## 2026-..."), under a line with
+# its date and age. Order in the file is not trusted. An entry is never cut: one
+# over 800 bytes becomes its own title (headings) or nothing, plus a pointer.
+_se_newest_decision() {
+  LC_ALL=C awk -v today="$(date -u +%Y-%m-%d)" -v cap=800 '
+    function days(s,  y, m, d) {
+      y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+      if (m <= 2) { y--; m += 12 }
+      return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d
+    }
+    function valid_date(s,  y, m, d, limit) {
+      y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+      if (m < 1 || m > 12 || d < 1) return 0
+      limit = (m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31
+      # Only 2000-2099 is admitted below.
+      if (m == 2) limit = (y % 4 == 0) ? 29 : 28
+      return d <= limit
+    }
+    function finish(dated_bullet_next) {
+      if (!open) return
+      open = 0
+      sub(/[ \t\r\n]+$/, "", text)
+      # A day heading over dated bullets is not itself an entry.
+      if (day_heading && dated_bullet_next && text == title) return
+      if (!valid_date(date) || days(date) > days(today) + 1) return
+      if (first == "") first = date
+      last = date
+      if (date > best) { best = date; n = 0; timed = 1 }
+      if (date < best) return
+      n++; T[n] = text; H[n] = level ? title : ""; L[n] = line; C[n] = clock
+      if (clock == "") timed = 0
+    }
+    {
+      raw = $0; s = raw; lv = 0; bullet = 0; stamp = ""
+      if (!fence) {
+        if (s ~ /^#+[ \t]/) { match(s, /^#+/); lv = RLENGTH; s = substr(s, lv + 1) }
+        else if (match(s, /^[-*][ \t]+/)) { bullet = 1; s = substr(s, RLENGTH + 1) }
+        if (lv || bullet) {
+          sub(/^[^A-Za-z0-9]+/, "", s)
+          if (s ~ /^20[0-9][0-9]-[01][0-9]-[0-3][0-9]/) stamp = substr(s, 1, 10)
+        }
+      }
+      # A different marker or a shorter run cannot close a fenced sample.
+      if (match(raw, /^[ \t]*(```+|~~~+)/)) {
+        marker = substr(raw, 1, RLENGTH)
+        sub(/^[ \t]*/, "", marker)
+        if (!fence) fence = marker
+        else if (index(marker, fence) == 1 && substr(raw, RLENGTH + 1) ~ /^[ \t\r]*$/) fence = ""
+      }
+      if (stamp != "") {
+        finish(bullet)
+        open = 1; date = stamp; level = lv; line = NR; title = raw; text = raw; clock = ""
+        day_heading = lv && substr(s, 11) ~ /^[*# \t\r]*$/
+        if (substr(s, 11) ~ /^[T ]([01][0-9]|2[0-3]):[0-5][0-9]/) {
+          clock = substr(s, 12, 5)
+          clock = clock (substr(s, 17) ~ /^:[0-5][0-9]/ ? substr(s, 17, 3) : ":00")
+        }
+        next
+      }
+      if (!open) next
+      if (level) { if (lv && lv <= level) { finish(0); next } }
+      else if (lv || (raw != "" && raw !~ /^[ \t]/)) { finish(0); next }
+      text = text "\n" raw
+    }
+    END {
+      finish(0)
+      if (!n) exit
+      pick = (first > last) ? 1 : n
+      if (timed) for (i = 1; i <= n; i++) if (C[i] > C[pick]) pick = i
+      age = days(today) - days(best); if (age < 0) age = 0
+      printf "--- Newest decision on record: %s (%d day%s old) ---\n", best, age, (age == 1 ? "" : "s")
+      if (length(T[pick]) <= cap) print T[pick]
+      else {
+        if (H[pick] != "" && length(H[pick]) <= 300) printf "%s\nTitle only. ", H[pick]
+        printf "Too long to show whole. Read decisions-log.md line %d before acting.\n", L[pick]
+      }
+    }' "$1"
+}
+
 _se_wt_diagnose() (
   local active_root git_dir common home registry checkout worktree registration
   local fleet project_id release attachment owner payload harnesses
@@ -863,8 +943,8 @@ _se_session_notice() {
 
 trellis_session_context() (
   local PROJECT_DIR="$1" scripts_lib="$2" task_lib="$3" receipt_lib="$4" hookspath_lib="$5"
-  local REPO_ROOT CTX CTX_TAIL TASK_CTX BRANCH DIRTY REVISION HISTORY LATEST
-  local LOG_CONTENT DIGEST_CONTENT RECENT UNRESOLVED _se_worktree_warn _se_wt_msg
+  local REPO_ROOT CTX TASK_CTX BRANCH DIRTY REVISION HISTORY LATEST
+  local LOG_CONTENT DIGEST_CONTENT _se_worktree_warn _se_wt_msg
   local _se_hookspath_line _se_attach_status_line FULL_CTX FULL_CTX_BYTES
   local TRIM_MARKER RESERVED_CTX RESERVED_BYTES NONCRITICAL_BUDGET NONCRITICAL_CTX ROSTER_CTX
   export GIT_OPTIONAL_LOCKS=0
@@ -920,7 +1000,7 @@ trellis_session_context() (
 
   # History is optional. It must not crowd out task and decision evidence.
   HISTORY=""
-  # Paired with post-compact-context.sh's 8000 — see comment there for asymmetry.
+  # 1200 bytes only: startup has a 2,000-byte total cap.
   # Per-branch log for this checkout (spec 087 W10), falling back to the
   # legacy root context-log.md once and only on the main checkout.
   _se_ctx_log=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
@@ -963,36 +1043,11 @@ $(_se_task_context_block "$PROJECT_DIR" "$task_lib")
   # Show the newest decision before historical material. Never cut a
   # decision in half (a qualifier at the end can reverse its meaning).
   LATEST=""
-  CTX_TAIL=""
-  if [ -f "$REPO_ROOT/decisions-log.md" ] && [ ! -L "$REPO_ROOT/decisions-log.md" ]; then
-    RECENT=$(grep -E '^- 20[0-9]{2}-' "$REPO_ROOT/decisions-log.md" 2>/dev/null | tail -10)
-    if [ -n "$RECENT" ]; then
-      LATEST="--- Recent decisions ---
-${RECENT##*$'\n'}
+  if _se_in_repo_file "$REPO_ROOT" decisions-log.md; then
+    LATEST=$(_se_newest_decision "$REPO_ROOT/decisions-log.md" 2>/dev/null)
+    [ -z "$LATEST" ] || LATEST="$LATEST
 
 "
-      if [[ "$RECENT" == *$'\n'* ]]; then
-        CTX_TAIL="--- Earlier decisions ---
-${RECENT%$'\n'*}
-
-"
-      fi
-    fi
-  fi
-
-  # --- Unresolved gotchas ---
-  # Convention: entry is "unresolved" when anchored at line-start either as a
-  # heading (`## Unresolved …`) or a status field (`Status: unresolved`,
-  # `**unresolved**`). Free-text mentions of "unresolved" elsewhere are ignored
-  # to avoid false positives like "this issue is now resolved (was unresolved …)".
-  if _se_in_repo_file "$REPO_ROOT" gotchas.md; then
-    UNRESOLVED=$(grep -inE '^(#{1,6}[[:space:]]+.*unresolved|[[:space:]]*\*\*unresolved\*\*|[[:space:]]*status:[[:space:]]+unresolved)' "${REPO_ROOT}/gotchas.md" 2>/dev/null | head -10 || true)
-    if [ -n "$UNRESOLVED" ]; then
-      CTX_TAIL="${CTX_TAIL}--- Unresolved gotchas ---
-${UNRESOLVED}
-
-"
-    fi
   fi
 
   HISTORY="${HISTORY}$(_se_lane_availability_line)
@@ -1037,9 +1092,8 @@ ${CTX}"
   fi
 
   # Reserve the complete task evidence. Warnings precede the branch summary.
-  # On overflow retain the most recent complete decision or an explicit
-  # pointer, and drop the older decision block as a unit.
-  FULL_CTX="${CTX}${TASK_CTX}${LATEST}${HISTORY}${CTX_TAIL}"
+  # On overflow retain the newest complete decision or an explicit pointer.
+  FULL_CTX="${CTX}${TASK_CTX}${LATEST}${HISTORY}"
   FULL_CTX_BYTES=$(printf '%s' "$FULL_CTX" | LC_ALL=C wc -c)
   if [ "$FULL_CTX_BYTES" -gt 2000 ]; then
     TRIM_MARKER="
@@ -1050,7 +1104,8 @@ ${CTX}"
     RESERVED_BYTES=$(printf '%s' "$RESERVED_CTX" | LC_ALL=C wc -c)
     NONCRITICAL_BUDGET=$((2000 - RESERVED_BYTES))
     if [ "$(printf '%s' "${CTX}${LATEST}" | LC_ALL=C wc -c)" -gt "$NONCRITICAL_BUDGET" ] && [ -n "$LATEST" ]; then
-      LATEST="Recent decision too long. Read decisions-log.md before acting.
+      LATEST="${LATEST%%$'\n'*}
+Too long to show here. Read decisions-log.md before acting.
 
 "
     fi

@@ -260,3 +260,26 @@ captured_donor_rewrite_refuses() {
   [ "$count" -eq 1 ] || { echo "callback donor verifications: $count"; cat "$TRACE"; return 1; }
   awk -F '\t' -v owner="$DONOR" '$1 == "fast" && $3 == owner { found=1 } END { exit !found }' "$TRACE"
 }
+
+@test "the search for a usable donor stops after 15 minutes and names the remedy" {
+  local owners="$TRELLIS_HOME/state/attachments/deadline"
+  run bash -c '
+    . "$1"; set +e
+    owners="$2" calls="$3" list="[]"
+    mkdir -p "$owners"
+    for n in 1 2 3 4 5 6 7 8; do
+      : > "$owners/w$n.json"; chmod 600 "$owners/w$n.json"
+      list="$(printf "%s" "$list" | jq -c --arg n "$n" ". + [{worktree_id:(\"w\"+\$n), root:(\"/r\"+\$n), attachment_id:\"a\"}]")"
+    done
+    local_registry_identity_for_root() {
+      jq -nc --arg r "$1" "{checkout_id:\"deadline\", worktree_id:(\"w\" + (\$r | ltrimstr(\"/r\"))), root:\$r, git_common_dir:\"/c\"}"
+    }
+    # Every sibling fails its verify, and each one takes ten minutes.
+    attachment_verify_donor() { printf x >> "$calls"; SECONDS=$((SECONDS + 600)); return 1; }
+    attach_donor_select_canonical "$TRELLIS_HOME" deadline /c f p 1.2.3 /payload "[]" "/new/tree with spaces" "$list"
+    rc=$?
+    [ "$rc" -eq "$TRELLIS_EX_UNAVAILABLE" ] || echo "rc=$rc"
+  ' _ "$REPO_ROOT/scripts/attach-project.sh" "$owners" "$BATS_TEST_TMPDIR/calls"
+  [ "$(cat "$BATS_TEST_TMPDIR/calls")" = xx ] || { echo "$output"; cat "$BATS_TEST_TMPDIR/calls"; return 1; }
+  [[ "$output" == *'stopped looking; /new/tree with spaces is not attached; remedy: run trellis doctor'*'trellis worktree sync /new/tree\ with\ spaces' && "$output" != *rc=* ]] || { echo "$output"; return 1; }
+}

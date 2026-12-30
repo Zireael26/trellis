@@ -226,7 +226,7 @@ assert_undecided() {
 }
 
 @test "model roster pointer prints when present in the active release payload and is absent when missing" {
-  local hook payload roster outside
+  local hook payload roster outside updated
   payload="$FAKE_HOME/.trellis/releases/1.2.3/payload"
   roster="$payload/core-rules/references/model-roster.md"
   outside="$BATS_TEST_TMPDIR/outside-roster.md"
@@ -242,11 +242,13 @@ assert_undecided() {
   # Present early with updated date and release payload path when the file exists.
   mkdir -p "$(dirname "$roster")"
   cp "$REPO_ROOT/core-rules/references/model-roster.md" "$roster"
+  updated="$(sed -n 's/^Updated: //p' "$roster")"
+  [[ "$updated" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || false
   for hook in "${SESSION_HOOKS[@]}"; do
     rm -f "$ROLE_STATE"
     run_session "$hook"
     assert_undecided "$hook"
-    [[ "${lines[0]}" == "Model roster (updated 2026-12-18): $roster — read before choosing a model for delegated work." ]] || {
+    [[ "${lines[0]}" == "Model roster (updated $updated): $roster — read before choosing a model for delegated work." ]] || {
       echo "$hook missing/wrong roster pointer line[0]: ${lines[0]} (full output: $output)"
       false
     }

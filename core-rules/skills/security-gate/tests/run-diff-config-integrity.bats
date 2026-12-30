@@ -1544,3 +1544,27 @@ PY
   run_diff SEMGREP_MODE=clean GH_OWNER=alice GH_OWNER_TYPE=User GH_COLLAB_PERM=admin
   assert_blocked_by "has no repo-owner approval"
 }
+
+# Submodule ignore settings apply to commit-to-commit diffs too, so every
+# range diff passes --ignore-submodules=none.
+add_ignored_gitlink() {
+  printf '[submodule "s"]\n\tpath = %s\n\turl = https://example.invalid/s\n\tignore = all\n' "$1" > "$PROJECT/.gitmodules"
+  commit_all "ignored submodule"
+  git -C "$PROJECT" update-index --add --cacheinfo "160000,$(head_sha),$1"
+  git -C "$PROJECT" commit -qm "gitlink"
+}
+
+@test "a gitlink at a gate-config path hidden by submodule ignore=all needs approval at merge" {
+  add_ignored_gitlink .pi
+  add_pr 7 OPEN "$(head_sha)" main
+  DIFF_ARGS=(--mode=merge)
+  run_diff
+  assert_blocked_by "security config changed: needs human review"
+  [[ "$output" == *"security-gate config files changed in range: .pi"* ]] || { echo "$output"; false; }
+}
+
+@test "a gitlink at a manifest path hidden by submodule ignore=all still reaches the dependency check" {
+  add_ignored_gitlink vendor/package.json
+  run_diff SEMGREP_MODE=clean
+  assert_blocked_by "osv-scanner did not complete: no lockfile osv-scanner can read"
+}

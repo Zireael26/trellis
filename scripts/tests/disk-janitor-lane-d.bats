@@ -129,6 +129,37 @@ EOF
   grep -q "UV_CACHE_DIR=$TRELLIS_HOME/state/gate-xdg/cache/uv" "$SANDBOX/uv-argv.log" || { cat "$SANDBOX/uv-argv.log"; false; }
 }
 
+@test "LD.2b stores apply deletes only push-check Cargo homes that no push used for 30 days" {
+  local root="$TRELLIS_HOME/state/gate-xdg/cargo" stub="$SANDBOX/stub-bin" old young planted name upper file_bin
+  write_stub_tools "$stub"
+  mkdir -p "$TRELLIS_HOME/state/disk-janitor"
+  printf '%s\n' "$stub" >"$TRELLIS_HOME/state/disk-janitor/tool-path"
+  chmod 600 "$TRELLIS_HOME/state/disk-janitor/tool-path"
+  old="$root/$(printf 'a%.0s' {1..64})" young="$root/$(printf 'b%.0s' {1..64})" planted="$root/$(printf 'c%.0s' {1..64})"
+  mkdir -p "$old/registry" "$old/bin" "$young/registry" "$planted" "$root/not-a-project" "$SANDBOX/outside"
+  : >"$planted/config.toml"
+  # macOS reads Config.toml as config.toml, and the push check refuses both.
+  upper="$root/$(printf 'e%.0s' {1..64})" file_bin="$root/$(printf 'f%.0s' {1..64})"
+  mkdir -p "$upper" "$file_bin"
+  : >"$upper/Credentials.toml"
+  : >"$file_bin/bin"
+  ln -s "$SANDBOX/outside" "$root/$(printf 'd%.0s' {1..64})"
+  for name in "$old" "$planted" "$upper" "$file_bin" "$root/not-a-project" "$SANDBOX/outside"; do age_tree "$name"; done
+
+  run env PATH="/usr/bin:/bin:/usr/sbin:/sbin" bash "$DJ" --report --scopes stores
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"cargo-home-gate $old "* && "$output" == *"cargo-home-gate $young "* ]] || { echo "$output"; false; }
+  [ -d "$old" ]
+
+  run env PATH="/usr/bin:/bin:/usr/sbin:/sbin" bash "$DJ" --apply --yes --scopes stores </dev/null
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -e "$old" ] && [[ "$output" == *"deleted: $old "* ]] || { echo "$output"; false; }
+  [[ "$output" == *"kept: $planted holds"* ]] || { echo "$output"; false; }
+  for name in "$young/registry" "$planted/config.toml" "$upper/Credentials.toml" "$file_bin/bin" "$root/not-a-project" "$SANDBOX/outside"; do
+    [ -e "$name" ] || { echo "removed: $name"; false; }
+  done
+}
+
 @test "LD.3 transcripts histogram covers antigravity-cli and opencode dirs, never deleted" {
   mkdir -p "$HOME/.gemini/antigravity-cli" "$HOME/.local/share/opencode"
   printf 'old\n' >"$HOME/.gemini/antigravity-cli/sess.json"

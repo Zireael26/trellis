@@ -944,6 +944,29 @@ elif mode in ('exact-env', 'empty-argv', 'env-absent'):
         assert token not in gate.parse_environment(raw), 'argv or substring treated as env token'
         assert token in gate.parse_environment(procargs([b'helper'], [token]))
     sys.exit(0)
+elif mode == 'receipt-stall':
+    # Allow for slow startup, then advance just the real alarm already
+    # protecting the shards. Refuse a disarmed or restarted deadline.
+    from unittest.mock import patch
+    original_open = Path.open
+    target = Path(os.environ['TRELLIS_LOCAL_GATE_RECEIPT'])
+
+    def stall(path, *args, **kwargs):
+        if path != target:
+            return original_open(path, *args, **kwargs)
+        assert timer.call_count == 1, timer.call_args_list
+        remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+        budget = float(os.environ['TRELLIS_LOCAL_GATE_DEADLINE']) - float(os.environ['TRELLIS_LOCAL_GATE_RESERVE'])
+        assert 0 < remaining <= budget, remaining
+        signal.setitimer(signal.ITIMER_REAL, min(remaining, 0.2))
+        try:
+            return original_open(path, *args, **kwargs)
+        except gate._DeadlineExit:
+            print('productive alarm interrupted aggregate FIFO open')
+            raise
+
+    with patch.object(signal, 'setitimer', wraps=signal.setitimer) as timer, patch.object(Path, 'open', stall):
+        sys.exit(gate.main([]))
 elif mode == 'aggregate-empty':
     target = fixture / 'empty-aggregate.tsv'
     try:
@@ -2262,10 +2285,11 @@ PY
 
 @test "receipt write stall is bounded by the same productive deadline" {
   # Inversion: clock stops when shards exit, allowing finalization to hang/pass.
-  export TRELLIS_LOCAL_GATE_DEADLINE=4 TRELLIS_LOCAL_GATE_RESERVE=2
+  export TRELLIS_LOCAL_GATE_DEADLINE=60 TRELLIS_LOCAL_GATE_RESERVE=10
   mkfifo "$TRELLIS_LOCAL_GATE_RECEIPT"
-  run_wrapper
+  run_driver receipt-stall
   [ "$status" -eq 124 ] || { echo "$output"; false; }
+  [[ "$output" == *"productive alarm interrupted aggregate FIFO open"* ]] || { echo "$output"; false; }
   [ "$(wc -l < "$FAKE_INVOCATIONS" | tr -d ' ')" -eq 8 ]
   assert_empty
 }

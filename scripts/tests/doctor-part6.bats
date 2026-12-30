@@ -322,6 +322,7 @@ copy_portable_older_release() {
     -e '/^[[:space:]]*TRELLIS_ALLOW_MAIN_PUSH=.*$/d' \
     -e '/^[[:space:]]*SECURITY_GATE_SKIP=.*$/d' \
     -e '/^[[:space:]]*export TRELLIS_ALLOW_MAIN_PUSH SECURITY_GATE_SKIP$/d' \
+    -e 's/\[ "${TRELLIS_ALLOW_MAIN_PUSH:-}" = 1 \] || return 0$/return 0/' \
     "$payload/scripts/lib/attachment.sh" > "$payload/scripts/lib/attachment.sh.tmp"
   mv "$payload/scripts/lib/attachment.sh.tmp" "$payload/scripts/lib/attachment.sh"
   printf '1.2.2\n' > "$payload/core-rules/VERSION"
@@ -757,6 +758,33 @@ copy_show_config_into() {
   [[ "$output" == *"attachment:            valid strict local attachment"* ]] || { echo "$output"; false; }
   [ -f "$PORTABLE_PROJECT/AGENTS.md" ] && [ ! -L "$PORTABLE_PROJECT/AGENTS.md" ] || false
   [ -z "$(git -C "$PORTABLE_PROJECT" status --porcelain)" ]
+}
+
+@test "portable show-config accepts an untouched authored AGENTS.md after adding CLAUDE.md" {
+  build_portable_doctor_home
+  printf 'Project Codex guidance\n' > "$PORTABLE_PROJECT/AGENTS.md"
+  prepare_portable_attachment
+  printf 'Project Claude guidance\n' > "$PORTABLE_PROJECT/CLAUDE.md"
+
+  run_portable_show_config
+
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"valid strict local attachment"* ]] || { echo "$output"; false; }
+}
+
+@test "portable show-config names every missing project-owned file" {
+  build_portable_doctor_home
+  mkdir -p "$PORTABLE_PROJECT/.claude/primers"
+  printf 'Project Codex guidance\n' > "$PORTABLE_PROJECT/AGENTS.md"
+  printf 'Project primer index\n' > "$PORTABLE_PROJECT/.claude/primers/INDEX.md"
+  prepare_portable_attachment
+  rm "$PORTABLE_PROJECT/AGENTS.md" "$PORTABLE_PROJECT/.claude/primers/INDEX.md"
+
+  run_portable_show_config
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"checkout: .claude/primers/INDEX.md"* && "$output" == *"checkout: AGENTS.md"* ]] ||
+    { echo "$output"; false; }
 }
 
 # The authored-file deferral is re-derived per RECORDED REASON, so deleting the

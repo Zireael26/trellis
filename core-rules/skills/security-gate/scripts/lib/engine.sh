@@ -109,14 +109,15 @@ sg_path_sanitize() {
 
 # Classify the leading bytes of a regular executable using shell builtins only
 # (zero external /usr/bin/od forks). None of the 4-byte ELF or Mach-O magics
-# contain a NUL byte, so a 4-byte C-locale NUL-delimited read captures them.
+# contain a NUL byte, so a NUL-delimited read captures them. Four characters
+# are at least four bytes in any locale, hence the prefix match. Never switch
+# the locale here: Bash 5.3 can crash on that in a subshell when the caller has
+# no locale set, and the crash reads as "unsafe program".
 _sg_magic_kind() {
-  local hdr="" old_lc="${LC_ALL-}" old_set="${LC_ALL+1}"
-  LC_ALL=C
+  local hdr=""
   IFS= builtin read -r -n 4 -d '' hdr 2>/dev/null < "$1" || true
-  if [ -n "$old_set" ]; then LC_ALL="$old_lc"; else builtin unset LC_ALL; fi
   case "$hdr" in
-    $'\x7fELF'|$'\xcf\xfa\xed\xfe'|$'\xce\xfa\xed\xfe'|$'\xfe\xed\xfa\xcf'|$'\xfe\xed\xfa\xce'|$'\xca\xfe\xba\xbe'|$'\xbe\xba\xfe\xca')
+    $'\x7fELF'*|$'\xcf\xfa\xed\xfe'*|$'\xce\xfa\xed\xfe'*|$'\xfe\xed\xfa\xcf'*|$'\xfe\xed\xfa\xce'*|$'\xca\xfe\xba\xbe'*|$'\xbe\xba\xfe\xca'*)
       _SG_MAGIC=native ;;
     '#!'*)
       _SG_MAGIC=script ;;

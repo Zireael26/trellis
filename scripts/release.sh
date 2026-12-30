@@ -1100,9 +1100,12 @@ def live_birth():
         command = [sys.executable, '-I', '-c', birth_program, pid_text]
     else:
         command = ['/bin/ps', '-p', pid_text, '-o', 'lstart=']
+    # The record is local time, so read the birth under this run's own TZ.
+    env = {'LC_ALL': 'C', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'}
+    if 'TZ' in os.environ:
+        env['TZ'] = os.environ['TZ']
     result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=5,
-                            env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'})
+                            stderr=subprocess.DEVNULL, timeout=5, env=env)
     return result.returncode == 0 and result.stdout.decode('utf-8').rstrip('\n') == birth
 
 def lock_held():

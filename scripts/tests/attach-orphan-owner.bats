@@ -161,7 +161,7 @@ write_record() {
   jq -n --arg root "$2" --arg common "$3" '{worktree_root:$root,exclude:{git_common_dir:$common}}' > "$1"
 }
 
-@test "a missing orphan beside a live sibling refuses by name until it is moved aside" {
+@test "a missing orphan beside a live sibling is archived and the attach goes on" {
   attach_root "$PROJECT"
   [ "$status" -eq 0 ] || { echo "$stderr"; false; }
   add_worktree "$SANDBOX/wt one" one
@@ -171,18 +171,12 @@ write_record() {
   orphan_worktree "$SANDBOX/wt one" missing
   add_worktree "$SANDBOX/wt two" two
 
-  DAY_BEFORE="$(date +%Y%m%d)"
   attach_root "$SANDBOX/wt two"
 
-  [ "$status" -eq 3 ]
-  [ "${#stderr_lines[@]}" -eq 1 ] || { echo "$stderr"; false; }
-  assert_orphan_line "${stderr_lines[0]}" "$orphan" "$SANDBOX/wt one" missing
-  [ -f "$orphan" ]
-  [ -z "$(owner_for_root "$SANDBOX/wt two")" ]
-
-  move_aside "$orphan"
-  attach_root "$SANDBOX/wt two"
   [ "$status" -eq 0 ] || { echo "$stderr"; false; }
+  [[ "$stderr" == *"was removed; archived orphan owner record: "*"/${orphan##*/}"* ]] || { echo "$stderr"; false; }
+  [ ! -e "$orphan" ]
+  [ -n "$(owner_for_root "$SANDBOX/wt two")" ]
 }
 
 @test "a pruned worktree directory kept on disk is a not-a-worktree orphan" {

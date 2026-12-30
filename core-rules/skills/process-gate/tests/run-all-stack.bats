@@ -272,3 +272,28 @@ EOF
   [[ "$output" == *"Overall: MERGEABLE"* ]] || { echo "$output"; false; }
   [[ "$output" == *"Stack profile:"*"n/a"* ]] || { echo "$output"; false; }
 }
+
+@test "a found validator leaves no broken-pipe noise when SIGPIPE is ignored" {
+  local slow='    pg_normalize_rel "$dir/$v"'
+  _stage_validator_644 "$PROJECT_DIR/.claude/skills/process-gate-local/stack-check.sh"
+  _stage_config "stack-check.sh"
+  # Git and some harnesses start hooks with SIGPIPE ignored, so a producer
+  # whose reader has left prints an error instead of ending quietly. A pause
+  # after each candidate lets the reader leave first, every time.
+  [ "$(grep -cxF "$slow" "$STUB/scripts/run-all.sh")" -eq 1 ]
+  awk -v line="$slow" '{ print } $0 == line { print "    sleep 0.3" }' "$STUB/scripts/run-all.sh" > "$STUB/slow"
+  cat "$STUB/slow" > "$STUB/scripts/run-all.sh"
+  run env CLAUDE_PROJECT_DIR="$PROJECT_DIR" bash -c "trap '' PIPE; cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'Broken pipe'* ]] || { echo "$output"; false; }
+}
+
+@test "a push hands check-pr.sh the live branch tips of the remote; a merge does not" {
+  local seen="$BATS_TEST_TMPDIR/seen"
+  printf '#!/usr/bin/env bash\necho "args=[$*] env=[${TRELLIS_PREPUSH_REMOTE_TIPS_FILE-unset}]" > "%s"\necho "pass PR hygiene"\n' "$seen" > "$STUB/scripts/check-pr.sh"
+  run env TRELLIS_PREPUSH_REMOTE_TIPS_FILE=/x/tips bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=push --range=main..HEAD"
+  grep -qF -- '--published-tips=/x/tips' "$seen" && grep -qF 'env=[unset]' "$seen" || { echo "$output"; cat "$seen"; false; }
+  rm -f "$seen"
+  run env TRELLIS_PREPUSH_REMOTE_TIPS_FILE=/x/tips bash -c "cd '$PROJECT_DIR' && '$STUB/scripts/run-all.sh' --mode=merge --range=main..HEAD"
+  grep -qF 'args=[' "$seen" && ! grep -qF -- '--published-tips' "$seen" || { echo "$output"; cat "$seen"; false; }
+}

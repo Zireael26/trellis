@@ -287,6 +287,10 @@ helper.prepare(Path(sys.argv[3]), Path(sys.argv[4]))
 assert (Path(sys.argv[3]) / 'cargo/registry/cache/index.crates.io-fixture/libc-0.2.178.crate').is_file()
 os.environ['CARGO_HOME'] = str(Path(sys.argv[2]) / 'empty-override')
 assert helper.source_homes('CARGO_HOME', '.cargo', Path(sys.argv[2])) == [Path(os.environ['CARGO_HOME'])]
+# The managed push check's Cargo home starts empty, so the account home backs it.
+os.environ['CARGO_HOME'] = str(Path(sys.argv[2]) / 'trellis/state/gate-xdg/cargo/0f')
+assert helper.source_homes('CARGO_HOME', '.cargo', Path(sys.argv[2])) == [
+    Path(os.environ['CARGO_HOME']), Path(sys.argv[2]) / '.cargo']
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }

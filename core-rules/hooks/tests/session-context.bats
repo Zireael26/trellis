@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for session-context.sh — SessionStart (startup|resume) hook.
-# Covers MEDIUM audit §2.1 fixes:
-#   - gotchas detector anchors to headings + status fields (no free-text false-positives)
+# Covers:
+#   - the newest decision, by date, in bullet and heading formats
 #   - context-log read window large enough to surface meaningful content from
 #     a typical 6-10K log written by save-context-log.sh
 
@@ -41,125 +41,72 @@ run_hook() {
   [[ "$ctx" == *"Lane availability: openai-codex (age "* ]] || { echo "$ctx"; return 1; }
 }
 
-# --- Gotchas detector: heading match ---
+# --- Newest decision ---
 
-@test "M2.1: gotchas detector matches a heading line (## Unresolved)" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
+decisions() { cat >"$PROJECT_DIR/decisions-log.md"; }
 
-## Unresolved
-Body of the entry.
+@test "decision: the newest date wins across bullet and heading entries, with its date and age" {
+  decisions <<'EOF'
+- 2026-05-20T12:00:01Z [scope] OLD-bullet.
+
+## 2026-06-01 — NEW-heading
+Permit release
+
+only after approval.
+
+## Notes
+OTHER
 EOF
-  out="$(run_hook "$HOOK")"
-  ctx="$(extract_ctx "$out")"
-  [[ "$ctx" == *"Unresolved gotchas"* ]] || { echo "$ctx"; false; }
-  [[ "$ctx" == *"## Unresolved"* ]] || false
+  local hook
+  for hook in "$HOOK" "$CODEX_HOOK"; do
+    ctx="$(extract_ctx "$(run_hook "$hook")")"
+    [[ "$ctx" == *'--- Newest decision on record: 2026-06-01 ('*' days old) ---'* ]] || { echo "$ctx"; return 1; }
+    [[ "$ctx" == *NEW-heading* && "$ctx" == *'only after approval.'* ]] || return 1
+    [[ "$ctx" != *OLD-bullet* && "$ctx" != *OTHER* ]] || return 1
+  done
 }
 
-@test "M2.1: gotchas detector matches a deeper heading (### Unresolved gotchas)" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
+@test "decision: file order, future dates, code samples and day headings do not mislead it" {
+  local ctx
+  decisions <<'EOF'
+## 2026-06-09
 
-### Unresolved gotchas
-Body.
+- 2026-06-09T09:00:00Z NOT-early
+* 2026-06-09T10:00:00Z WANT-late
+- 2026-06-09T08:00:00Z NOT-earlier
+- 2026-06-01 NOT-older
+- 2099-01-01 NOT-typo
+
+```
+- 2026-07-01 NOT-sample
+```
 EOF
   ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  [[ "$ctx" == *"### Unresolved gotchas"* ]] || false
+  [[ "$ctx" == *'on record: 2026-06-09 '* && "$ctx" == *WANT-late* ]] || { echo "$ctx"; return 1; }
+  [[ "$ctx" != *NOT-* ]] || return 1
 }
 
-@test "M2.1: gotchas detector matches a dated heading containing UNRESOLVED" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-## 2026-05-11 — UNRESOLVED: pre-push gate missing
-Body.
-EOF
+@test "decision: a newest-first file with equal dates gives its first entry" {
+  local ctx
+  printf '## 2026-06-02 — WANT\na\n## 2026-06-02 — mid\nb\n## 2026-06-01 — old\nc\n' | decisions
   ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  [[ "$ctx" == *"UNRESOLVED: pre-push gate missing"* ]] || false
+  [[ "$ctx" == *WANT* && "$ctx" != *mid* && "$ctx" != *'— old'* ]] || { echo "$ctx"; return 1; }
 }
 
-# --- Gotchas detector: status field match ---
-
-@test "M2.1: gotchas detector matches a Status: unresolved field" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-Status: unresolved
-Body.
-EOF
+@test "decision: an entry too long to show gives a dated pointer, never part of its text" {
+  local ctx
+  { printf '## 2026-06-01 — TITLE\nPermit release '; printf '%0900d' 0; printf ' only after approval.\n'; } | decisions
   ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  [[ "$ctx" == *"Status: unresolved"* ]] || false
+  [[ "$ctx" == *'on record: 2026-06-01'*TITLE*'Title only.'*'Read decisions-log.md line 1'* ]] || { echo "$ctx"; return 1; }
+  [[ "$ctx" != *'Permit release'* ]] || return 1
 }
 
-@test "M2.1: gotchas detector matches a **unresolved** status tag" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-**unresolved**
-Body.
-EOF
+@test "startup: no Earlier decisions or Unresolved gotchas block" {
+  local ctx
+  printf -- '- 2026-06-01 a\n- 2026-06-02 b\n' | decisions
+  printf '## Unresolved\nbody\n' >"$PROJECT_DIR/gotchas.md"
   ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  [[ "$ctx" == *"**unresolved**"* ]] || false
-}
-
-# --- Gotchas detector: free-text mentions do NOT match ---
-
-@test "M2.1: gotchas detector ignores free-text 'was unresolved on …'" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-## Resolved item
-This issue is now resolved (was unresolved on 2026-04-01).
-EOF
-  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  # Section header should not appear at all because no anchored match exists.
-  [[ "$ctx" != *"Unresolved gotchas"* ]] || false
-}
-
-@test "M2.1: gotchas detector ignores body text 'mentions unresolved status'" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-## Resolved item
-Some body text mentions unresolved status in passing.
-EOF
-  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  [[ "$ctx" != *"Unresolved gotchas"* ]] || false
-}
-
-@test "M2.1: gotchas detector ignores **Fix.** UNRESOLVED. (different bold label)" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-## Some entry
-**Fix.** UNRESOLVED.
-EOF
-  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
-  [[ "$ctx" != *"Unresolved gotchas"* ]] || false
-}
-
-# --- Codex parity: same gotchas regex must apply ---
-
-@test "M2.1: Codex copy also ignores free-text mentions" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-## Resolved item
-This issue is now resolved (was unresolved on 2026-04-01).
-EOF
-  ctx="$(extract_ctx "$(run_hook "$CODEX_HOOK")")"
-  [[ "$ctx" != *"Unresolved gotchas"* ]] || false
-}
-
-@test "M2.1: Codex copy matches the same heading shape" {
-  cat > "$PROJECT_DIR/gotchas.md" <<'EOF'
-# Gotchas
-
-## Unresolved
-Body.
-EOF
-  ctx="$(extract_ctx "$(run_hook "$CODEX_HOOK")")"
-  [[ "$ctx" == *"## Unresolved"* ]] || false
+  [[ "$ctx" != *'Earlier decisions'* && "$ctx" != *'Unresolved'* ]] || { echo "$ctx"; return 1; }
 }
 
 # --- Context-log injection size sanity ---
@@ -480,8 +427,49 @@ write_session_status() {
   printf '## Unresolved PLAIN_GOTCHA\n' > "$PROJECT_DIR/gotchas.md"
   for hooks in "$HOOKS_DIR" "$CODEX_HOOKS_DIR"; do
     run env CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hooks/session-context.sh" <<<'{"source":"startup"}'
-    [[ "$output" == *PLAIN_LOG* && "$output" == *PLAIN_DIGEST* && "$output" == *PLAIN_GOTCHA* ]] || { echo "$hooks: $output"; return 1; }
+    [[ "$output" == *PLAIN_LOG* && "$output" == *PLAIN_DIGEST* && "$output" != *PLAIN_GOTCHA* ]] || { echo "$hooks: $output"; return 1; }
     run env CODEX_PROJECT_DIR="$PROJECT_DIR" bash "$hooks/post-compact-context.sh" <<<'{"source":"compact"}'
     [[ "$output" == *PLAIN_LOG* ]] || { echo "$hooks: $output"; return 1; }
   done
+}
+
+@test "decision: a bold bullet keeps its qualifier and rejects invalid dates and fenced examples" {
+  decisions <<'DOC'
+- **2026-06-05** Allow publication
+  only after review.
+- 2026-06-31 NOT-valid
+~~~~
+```
+- 2026-07-01 NOT-a-decision
+```
+~~~~
+DOC
+  local ctx
+  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
+  [[ "$ctx" == *'on record: 2026-06-05 '* && "$ctx" == *'only after review.'* && "$ctx" != *NOT-* ]] || false
+}
+
+@test "decision: a long multibyte bullet becomes a dated line pointer without a partial instruction" {
+  { printf '# Log\n- 2026-06-01 Permit '; printf 'é%.0s' $(seq 1 420); printf ' only after review.\n'; } | decisions
+  local ctx
+  ctx="$(extract_ctx "$(run_hook "$HOOK")")"
+  [[ "$ctx" == *'on record: 2026-06-01 '* && "$ctx" == *'Read decisions-log.md line 2'* ]] || false
+  [[ "$ctx" != *Permit* && "$ctx" != *'Title only'* ]] || false
+}
+
+@test "decision: total budget overflow keeps the date and a pointer with the task summary" {
+  local ctx
+  printf -- '- 2026-06-01 Permit %0700d only after approval.\n' 0 | decisions
+  # Leave room for the pointer, but not the complete entry.
+  cat >"$BATS_TEST_TMPDIR/warning.sh" <<'WARN'
+trellis_hookspath_drift_line() { printf 'Warning %01100d' 0; }
+trellis_attach_status_line() { :; }
+WARN
+  ctx="$(bash -c '
+    . "$1/lib/deps.sh"
+    . "$1/lib/session-context-core.sh"
+    trellis_session_context "$2" "" "$1/lib/task-context.sh" "" "$3"
+  ' _ "$HOOKS_DIR" "$PROJECT_DIR" "$BATS_TEST_TMPDIR/warning.sh")"
+  [[ "$ctx" == *'on record: 2026-06-01 '* && "$ctx" == *'Too long to show here. Read decisions-log.md before acting.'* ]] || false
+  [[ "$ctx" != *Permit* && "$ctx" == *'task-context v1:'* ]] || false
 }

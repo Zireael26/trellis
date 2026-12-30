@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 // Only these files are copied; no command ever targets the installed package.
-// Override with PI_SUBAGENTS_PACKAGE_ROOT for a disposable 0.19.0 package elsewhere.
+// Override with PI_SUBAGENTS_PACKAGE_ROOT for a supported package elsewhere.
 const source = process.env.PI_SUBAGENTS_PACKAGE_ROOT ?? join(homedir(), '.pi/agent/npm/node_modules/@tintinweb/pi-subagents');
 const patchFile = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'pi-subagents-0.19.0-worktree-create-timeout.patch');
 const files = ['package.json', 'src/worktree.ts', 'dist/worktree.js'];
@@ -21,7 +21,7 @@ function patch(root, args = []) {
   return result;
 }
 
-/** Disposable copy normalized to the unpatched 0.19.0 worktree deadline. */
+/** Disposable copy normalized to the unpatched worktree deadline. */
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'subagents-worktree-timeout-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -29,7 +29,7 @@ function fixture(t) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(source, file), join(root, file));
   }
-  assert.equal(JSON.parse(readFileSync(join(root, 'package.json'))).version, '0.19.0');
+  assert.ok(['0.19.0', '0.27.0'].includes(JSON.parse(readFileSync(join(root, 'package.json'))).version));
   if (patch(root, ['-R', '--dry-run']).status === 0) assert.equal(patch(root, ['-R']).status, 0);
   const check = patch(root, ['--dry-run']);
   assert.equal(check.status, 0, check.stdout + check.stderr);

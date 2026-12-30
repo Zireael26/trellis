@@ -283,7 +283,8 @@ wait_for_state() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(state_of)" = ok ]
   # A journal or adoption that appears after an ok status outranks it.
-  jq -n --arg checkout "$PORTABLE_CHECKOUT_ID" '{checkout_id:$checkout}' > "$journal"
+  jq -n --arg checkout "$PORTABLE_CHECKOUT_ID" --arg tree "$PORTABLE_WORKTREE_ID" --arg root "$PORTABLE_PROJECT" \
+    '{checkout_id:$checkout,status:"prepared",worktree_id:$tree,worktree_root:$root}' > "$journal"
   run_pre_push
   [ "$status" -ne 0 ] || { echo "$output"; false; }
   [[ "$output" == *"trellis recover"* ]] || { echo "$output"; false; }
@@ -295,7 +296,8 @@ wait_for_state() {
   [[ "$output" == *"release adopt"* ]] || { echo "$output"; false; }
   rmdir "$PORTABLE_HOME/state/release-adoptions/$PORTABLE_CHECKOUT_ID"
   # This checkout's journal: blocked-by-journal, nothing checked or changed.
-  jq -n --arg checkout "$PORTABLE_CHECKOUT_ID" '{checkout_id:$checkout}' > "$journal"
+  jq -n --arg checkout "$PORTABLE_CHECKOUT_ID" --arg tree "$PORTABLE_WORKTREE_ID" --arg root "$PORTABLE_PROJECT" \
+    '{checkout_id:$checkout,status:"prepared",worktree_id:$tree,worktree_root:$root}' > "$journal"
   before="$(config_digest)"
   run_job run --sync --target "$PORTABLE_PROJECT"
   [ "$status" -eq 3 ] || { echo "$output"; false; }
@@ -391,7 +393,7 @@ wait_for_state() {
   mkdir -p "$PORTABLE_HOME/state/release-adoptions/$PORTABLE_CHECKOUT_ID"
   run_pre_push
   [ "$status" -eq 1 ] || { echo "$output"; false; }
-  [[ "$output" == *"trellis pre-push: attachment checks are blocked: a group release adoption is pending for this checkout; remedy: retry trellis release adopt with the same selector to recover"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"trellis pre-push: attachment checks are blocked: a group release adoption is pending for this checkout; Operator remedy (report it; never run it yourself): retry trellis release adopt with the same selector to recover"* ]] || { echo "$output"; false; }
   [ ! -e "$sentinel" ] || { echo "chained suite started on pending adoption"; false; }
   rmdir "$PORTABLE_HOME/state/release-adoptions/$PORTABLE_CHECKOUT_ID"
   run_job run --sync --target "$PORTABLE_PROJECT"
@@ -455,7 +457,7 @@ EOF
   [ -d "$adoption" ] || { echo "prior hook did not publish the marker"; false; }
   [ ! -e "$PORTABLE_CARRIER_SENTINEL" ] || { echo "carrier ran after mid-suite adoption"; false; }
   [ "$status" -eq 1 ] || { echo "adoption published mid-suite not refused, status $status: $output"; false; }
-  [[ "$output" == *"trellis pre-push: attachment checks are blocked: a group release adoption is pending for this checkout; remedy: retry trellis release adopt with the same selector to recover"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"trellis pre-push: attachment checks are blocked: a group release adoption is pending for this checkout; Operator remedy (report it; never run it yourself): retry trellis release adopt with the same selector to recover"* ]] || { echo "$output"; false; }
   # Positive control: the same sealed carrier runs once adoption is clear.
   rmdir "$adoption"
   printf '#!/bin/sh\nexit 0\n' > "$PORTABLE_PROJECT/.husky/pre-push"
@@ -563,7 +565,7 @@ EOF
   write_status failed "" "" "" '{"check":"exclude","code":3,"remedy":"restore the recorded block"}'
   await_ready spawned
   [ "$status" -eq 4 ] || { echo "failed: status $status: $output"; false; }
-  [[ "$output" == *"FAILED at exclude"*"remedy: restore the recorded block"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"FAILED at exclude"*"Operator remedy (report it; never run it yourself): restore the recorded block"* ]] || { echo "$output"; false; }
   # A control-only toolchain only gates pushes; the attachment itself is ready.
   write_status failed "" "" "" '{"check":"toolchain","code":3,"remedy":"refresh the toolchain"}'
   await_ready spawned

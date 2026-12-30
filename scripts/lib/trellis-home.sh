@@ -751,32 +751,41 @@ trellis_process_birth() {
 
 # trellis_birth_differs RECORDED CURRENT
 #
-# Success only when two process-birth texts prove two different processes. The
-# text is local time, so one process reads differently under another TZ: a gap
-# of whole quarter hours, at most 26 hours, may be the same process. So may a gap
-# of up to 2 seconds, because ps on Linux derives the start from the boot time.
-# A birth that could not be read, or a comparison that died, proves nothing.
+# 0 when two process-birth texts prove two different processes, 1 when they may
+# name one process, 2 when they could not be compared (which proves nothing).
+# The text is local time without its offset, and releases 1.10.0 and 1.11.0 read
+# it from the same lock records, so its form must not change. One process reads
+# differently under another TZ. macOS takes offsets of up to 167:59:59 either way
+# (POSIX and Linux stop at 24:59:59) and a daylight-saving rule can add an hour
+# to the eastern one, so any gap up to 337 hours may be the same process. The 2
+# seconds more are for ps on Linux, which derives the start from the boot time.
 trellis_birth_differs() {
   local perl_bin=/usr/bin/perl
-  [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ] || return 1
-  [ -x "$perl_bin" ] || perl_bin="$(command -v perl)" || return 1
+  [ -n "$1" ] && [ -n "$2" ] || return 2
+  [ "$1" != "$2" ] || return 1
+  [ -x "$perl_bin" ] || perl_bin="$(command -v perl)" || return 2
   # shellcheck disable=SC2016 # perl source
   /usr/bin/env PERL5OPT= PERL_UNICODE=0 LC_ALL=C "$perl_bin" -e '
     sub seconds {
-      my ($name, $d, $h, $m, $s, $y) = $_[0] =~ /^\w{3} (\w{3}) +(\d+) (\d\d):(\d\d):(\d\d) (\d{4}) *$/ or exit 9;
+      my ($name, $d, $h, $m, $s, $y) = $_[0] =~ /^\w{3} (\w{3}) +(\d+) (\d\d):(\d\d):(\d\d) (\d{4}) *$/ or exit 2;
       my $mon = index("JanFebMarAprMayJunJulAugSepOctNovDec", $name);
-      exit 9 if $mon < 0 || $mon % 3;
+      exit 2 if $mon < 0 || $mon % 3 || $d < 1 || $d > 31 || $h > 23 || $m > 59 || $s > 60;
       $mon = $mon / 3 + 1;
+      my $leap = $y % 4 == 0 && ($y % 100 != 0 || $y % 400 == 0);
+      exit 2 if $d > ($mon == 2 ? 28 + $leap : $mon =~ /^(4|6|9|11)$/ ? 30 : 31);   # no such day
       $y-- if $mon <= 2;                              # days in a year that starts in March
       my $days = 365 * $y + int($y / 4) - int($y / 100) + int($y / 400)
         + int((153 * ($mon + ($mon > 2 ? -3 : 9)) + 2) / 5) + $d;
       return $days * 86400 + $h * 3600 + $m * 60 + $s;
     }
     my $gap = abs(seconds($ARGV[0]) - seconds($ARGV[1]));
-    my $rest = $gap % 900;
-    exit($gap <= 26 * 3600 + 2 && ($rest <= 2 || $rest >= 898) ? 0 : 9);
+    exit($gap <= 337 * 3600 + 2 ? 8 : 9);
   ' "$1" "$2" 2>/dev/null
-  [ "$?" -eq 9 ]
+  case "$?" in
+    9) return 0 ;;
+    8) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 # trellis_pid_dir_lock take LOCK RECORD [STALE] | drop LOCK RECORD

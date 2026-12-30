@@ -340,7 +340,7 @@ finish() {
     if [ -z "$owned" ]; then
       owned="$(jq -r '.artifacts[].path, (.renders // [])[].path' "$owner" 2>/dev/null)" || keep "cannot read owner artifacts"
     fi
-    trellis detach "$WT" < /dev/null >&2 || keep "trellis detach failed; rerun: trellis detach $WT"
+    trellis detach "$WT" < /dev/null >&2 || keep "trellis detach failed; Operator remedy (report it; never run it yourself): trellis detach $WT"
   else
     owner_rc=$?
     [ "$owner_rc" -eq 1 ] || keep "cannot resolve its Trellis owner record"
@@ -370,7 +370,7 @@ finish() {
   while IFS= read -r fleet; do
     [ -n "$fleet" ] || continue
     trellis registry deregister --fleet "$fleet" --worktree-root "$WT" < /dev/null >&2 ||
-      say "removed $WT; its registry row remains (rerun: trellis registry deregister --fleet $fleet --worktree-root $WT)"
+      say "removed $WT; its registry row remains (Operator remedy (report it; never run it yourself): trellis registry deregister --fleet $fleet --worktree-root $WT)"
   done <<< "$fleets"
   case "$branch" in
     worktree-*)

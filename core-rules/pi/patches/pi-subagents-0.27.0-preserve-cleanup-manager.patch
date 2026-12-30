@@ -1,0 +1,61 @@
+--- a/src/agent-manager.ts
++++ b/src/agent-manager.ts
+@@ -902,4 +902,5 @@
+     const detach = () => this.detachParentAbort(record);
+
++    let cleanupAttempted = false;
+     const promise = runAgent(ctx, type, prompt, {
+       pi,
+@@ -1020,4 +1021,5 @@
+             } catch { /* ignore — never block cleanup */ }
+           }
++          cleanupAttempted = true;
+           const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+           record.worktreeResult = wtResult;
+@@ -1055,10 +1057,12 @@
+         }
+
+-        // Best-effort worktree cleanup on error
+-        if (record.worktree) {
++        // Never retry a failed cleanup: its error names the preserved tree.
++        if (record.worktree && !cleanupAttempted) {
+           try {
+             const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+             record.worktreeResult = wtResult;
+-          } catch { /* ignore cleanup errors */ }
++          } catch (cleanupError) {
++            record.error += "\n" + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError));
++          }
+         }
+
+--- a/dist/agent-manager.js
++++ b/dist/agent-manager.js
+@@ -628,4 +628,5 @@
+             this.armParentAbort(record, options.signal);
+         const detach = () => this.detachParentAbort(record);
++        let cleanupAttempted = false;
+         const promise = runAgent(ctx, type, prompt, {
+             pi,
+@@ -748,4 +749,5 @@
+                     catch { /* ignore — never block cleanup */ }
+                 }
++                cleanupAttempted = true;
+                 const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+                 record.worktreeResult = wtResult;
+@@ -781,11 +783,13 @@
+                 record.outputCleanup = undefined;
+             }
+-            // Best-effort worktree cleanup on error
+-            if (record.worktree) {
++            // Never retry a failed cleanup: its error names the preserved tree.
++            if (record.worktree && !cleanupAttempted) {
+                 try {
+                     const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+                     record.worktreeResult = wtResult;
+                 }
+-                catch { /* ignore cleanup errors */ }
++                catch (cleanupError) {
++                    record.error += "\n" + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError));
++                }
+             }
+             this.abortOwnedChildren(id);

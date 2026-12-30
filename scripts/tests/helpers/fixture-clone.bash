@@ -14,6 +14,15 @@ fixture_clone() {
 
 fixture_clone_remove_partial() {
   [ -d "$1" ] || return 0
-  find "$1" -type d -exec chmod u+w {} + || return 1
-  rm -rf "$1"
+  # A background attachment-status job can still write here for a moment.
+  local tries=0
+  while ! { find "$1" -type d -exec chmod u+w {} + && rm -rf "$1"; } 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 30 ]; then
+      find "$1" -type d -exec chmod u+w {} + || return 1
+      rm -rf "$1"
+      return
+    fi
+    sleep 1
+  done
 }

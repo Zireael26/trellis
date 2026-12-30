@@ -241,6 +241,31 @@ SH
   [ "$(t14_sha256_text "$(cat "$TRELLIS_HOME/registry.json")")" = "$before" ]
 }
 
+@test "pre-add stops before the next donor at 15 minutes and names the add remedy" {
+  t14_setup_sandbox
+  t14_make_runtime_release
+  t14_make_project
+  t14_attach
+  local sibling="$T14_SANDBOX/second donor"
+  seed_unattached_worktree t14-deadline "$sibling"
+  bash "$SCRIPT" --target "$sibling" --quiet
+  seed_counted_copy
+
+  # Simulate a 15-minute failed verify. Advance the parent clock because
+  # attachment_verify_donor itself runs inside a command substitution.
+  sed '/donor_digest="$(attachment_verify_donor/i\
+      SECONDS=$((SECONDS + 900))
+' "$SCRIPT" > "$COUNTED_SEED_DIR/seed-inheritance-symlinks.sh"
+  cat >> "$COUNTED_SEED_DIR/lib/attachment.sh" <<'SH'
+attachment_verify_donor() { printf 'verify\n' >> "$SEED_COUNT_LOG"; return 1; }
+SH
+
+  run bash "$COUNTED_SEED_DIR/seed-inheritance-symlinks.sh" --target "$T14_PROJECT" --pre-add --quiet
+  [ "$(grep -c '^verify$' "$SEED_COUNT_LOG")" -eq 1 ] || { cat "$SEED_COUNT_LOG"; echo "$output"; return 1; }
+  [ "$status" -eq 5 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"after 15 minutes, stopped looking;"*"remedy: run trellis doctor"*"trellis worktree add"* ]] || { echo "$output"; return 1; }
+}
+
 # Spec 072 U5: worktree add's post-checkout reconcile verifies the release in
 # full, so the pre-add check takes an unchanged release stamp instead; a stamp
 # the release no longer matches falls back to the full verify.

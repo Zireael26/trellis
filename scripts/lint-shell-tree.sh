@@ -177,9 +177,9 @@ stat_dialect_check() {
 }
 
 # One ShellCheck process per file, at most four at a time and one per 8 GB of
-# memory: the largest took 5.5 GB on 24 Dec 2026. The slow files are test helpers
-# that source big libraries, so helpers start first, then larger files. Each
-# file's output is held and printed whole in inventory order, so the findings read
+# memory, including Linux cgroup limits. The largest took 5.5 GB on 24 Dec
+# 2026. Test helpers source big libraries, so run them first, then larger
+# files. Print each result whole in inventory order, so the findings read
 # as one sequential run would print them, without its closing wiki links. Any
 # nonzero or signalled exit, or a ShellCheck that cannot start, fails the lint.
 shellcheck_inventory() {
@@ -187,7 +187,55 @@ shellcheck_inventory() {
 import concurrent.futures, os, subprocess, sys, time
 with open(sys.argv[1], "rb") as stream:
     paths = [path for path in stream.read().split(b"\0") if path]
+
+def linux_memory_limit(memory):
+    # Match each membership to its mount. Even an unlimited leaf can
+    # inherit a tighter limit from any visible ancestor.
+    import re
+    from pathlib import Path
+    try:
+        memberships = Path("/proc/self/cgroup").read_text(errors="surrogateescape").splitlines()
+        mounts = Path("/proc/self/mountinfo").read_text(errors="surrogateescape").splitlines()
+    except OSError:
+        return memory
+    for line in memberships:
+        fields = line.split(":", 2)
+        if len(fields) != 3:
+            continue
+        _, controllers, member = fields
+        if controllers and "memory" not in controllers.split(","):
+            continue
+        kind = "cgroup" if controllers else "cgroup2"
+        knob = "memory.limit_in_bytes" if controllers else "memory.max"
+        for mount in mounts:
+            left, _, right = mount.partition(" - ")
+            fs = right.split()
+            if len(fs) < 3 or fs[0] != kind or (controllers and "memory" not in fs[2].split(",")):
+                continue
+            # A space, tab, newline or backslash is written there as three octal digits.
+            root, point = (Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), s))
+                           for s in left.split()[3:5])
+            try:
+                relative = Path(member).relative_to(root)
+            except ValueError:
+                # A cgroup namespace may report membership relative to its mount.
+                relative = Path(member.lstrip("/"))
+            folder = point if ".." in relative.parts else point / relative
+            while True:
+                try:
+                    value = (folder / knob).read_text().strip()
+                    if value.isdecimal():
+                        memory = min(memory, int(value))
+                except OSError:
+                    pass  # No memory controller here. Still inspect parents.
+                if folder == point:
+                    break
+                folder = folder.parent
+    return memory
+
 memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+if sys.platform == "linux":
+    memory = linux_memory_limit(memory)
 jobs = max(1, min(4, (os.cpu_count() or 2) // 2, memory // (8 << 30)))
 started = time.monotonic()
 def check(path):

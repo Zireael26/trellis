@@ -1415,16 +1415,27 @@ def _remove_run_root(data: Dict[str, Any]) -> None:
     if str(root) != os.path.realpath(root):
         raise ContainmentError("run root no longer matches recorded path: {}".format(root))
     _private_directory(root)  # Recheck ownership/mode and refuse symlinks.
+    # A stale test image can still be mounted. Refuse before changing its
+    # flags or permissions, and never let rmtree descend into it.
+    device = root.parent.stat().st_dev
+    if root.lstat().st_dev != device:
+        raise ContainmentError("foreign device at run root: {}".format(root))
     # Tests seal fixtures read-only (0555 release payloads); rmtree cannot
     # unlink inside them. Grant owner write and search on the real directories
     # under the verified root first; symlinks are never followed or changed.
     # An interrupted reviewer eval can also leave an append-only session log.
     user_flags = (stat.UF_APPEND | stat.UF_IMMUTABLE) if hasattr(os, "chflags") else 0
     uid = os.getuid()
-    for parent, names, files in os.walk(root, followlinks=False):
-        for name in (names + files if user_flags else names):
+
+    def refuse_unchecked(error: OSError) -> None:
+        raise ContainmentError("cannot inspect run directory: {}".format(error))
+
+    for parent, names, files in os.walk(root, followlinks=False, onerror=refuse_unchecked):
+        for name in names + files:
             path = os.path.join(parent, name)
             info = os.lstat(path)
+            if info.st_dev != device:
+                raise ContainmentError("foreign device in run root: {}".format(path))
             if info.st_uid != uid or stat.S_ISLNK(info.st_mode):
                 continue
             if user_flags and info.st_flags & user_flags:

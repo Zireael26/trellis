@@ -53,6 +53,18 @@ Ground every progress claim. Before reporting progress, audit each claim against
 
 How the final message reads follows whether anyone is watching. Keep interactive updates brief and flag anything that changes the decision. In an unattended run the final message is the operator's first look at the work, so write it as a re-grounding: complete sentences, outcome first, no shorthand. Where the run produced one, the `## Decisions made` block belongs inside that message, not as an exception to it.
 
+## Design decisions
+
+This covers what an audience sees or reads: screens, pages, artwork, video, public copy and product names. It does not cover commit messages, reports, replies or names in code. The request never settles every choice there, and the ones an agent fills in silently are where generic work comes from.
+
+- Keep a running list while you work. Write each choice down when you make it, not from memory at the end.
+- List only choices the owner would notice, most important first, about seven at most. Leave the list out when there were none.
+- For each: what you chose, why, and the other options you considered. Never add an option you did not consider.
+- End the final message with it under `## Design decisions`, in attended and unattended runs. A child agent returns its list to its parent, which merges them.
+- It is a report, not a question: finish the work first. It does not go in `decisions-log.md` unless the owner rules on one.
+
+This is a stopgap for current models. The rule prune after each model upgrade (`core-rules/references/rule-governance.md` § Pruning) decides whether it stays.
+
 ## Reversibility carve-out
 
 Surface **inline mid-turn** (not batched to end-of-turn), even though the work itself is the agent's to decide. The carve-out covers only decisions **not** on the always-ask list above; it never overrides that list:

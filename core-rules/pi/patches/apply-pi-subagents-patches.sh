@@ -22,8 +22,12 @@ if [[ ! -f "$package_json" || ! -f "$package_root/src/worktree.ts" ]]; then
 fi
 
 version=$(node -e 'const { resolve } = require("node:path"); const p = require(resolve(process.argv[1])); process.stdout.write(p.version ?? "")' "$package_json")
-if [[ "$version" != 0.19.0 ]]; then
-  printf 'error: patch is pinned to @tintinweb/pi-subagents 0.19.0, found %s\n' "$version" >&2
+# Both releases share the four patches above. 0.27.0 also retries cleanup
+# in the runner's error handler, which can invalidate the recovery path.
+if [[ "$version" == 0.27.0 ]]; then
+  patch_files+=("$script_dir/pi-subagents-0.27.0-preserve-cleanup-manager.patch")
+elif [[ "$version" != 0.19.0 ]]; then
+  printf 'error: unsupported @tintinweb/pi-subagents version %s; supported versions: 0.19.0, 0.27.0\n' "${version:-unknown}" >&2
   exit 65
 fi
 

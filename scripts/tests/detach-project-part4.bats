@@ -163,6 +163,7 @@ make_copied_older_release() {
     -e '/^[[:space:]]*TRELLIS_ALLOW_MAIN_PUSH=.*$/d' \
     -e '/^[[:space:]]*SECURITY_GATE_SKIP=.*$/d' \
     -e '/^[[:space:]]*export TRELLIS_ALLOW_MAIN_PUSH SECURITY_GATE_SKIP$/d' \
+    -e 's/\[ "${TRELLIS_ALLOW_MAIN_PUSH:-}" = 1 \] || return 0$/return 0/' \
     "$payload/scripts/lib/attachment.sh" > "$payload/scripts/lib/attachment.sh.tmp"
   mv "$payload/scripts/lib/attachment.sh.tmp" "$payload/scripts/lib/attachment.sh"
   printf '1.2.2\n' > "$payload/core-rules/VERSION"
@@ -423,6 +424,59 @@ attach_and_adopt() {
   run_adopt 1.2.4
   [ "$status" -eq 0 ] || { echo "status $status: $output $stderr"; false; }
   [ "$(jq -r '.release' "$OWNER")" = 1.2.4 ]
+}
+
+@test "detach names a checkout lock that is not a Trellis lock and leaves it" {
+  local lock
+  run_attach
+  [ "$status" -eq 0 ]
+  # The owner of the lock path is known only once a lock has been taken.
+  lock="$(checkout_lock_path)"
+  mkdir -p "$lock"
+  run_detach_split
+  [ "$status" -eq 4 ] || { echo "$status: $stderr"; false; }
+  [ "${#stderr_lines[@]}" -eq 1 ] || { echo "stderr: $stderr"; false; }
+  [[ "$stderr" == *"checkout lock $lock is not a well-formed Trellis lock; inspect it"* ]] || { echo "$stderr"; false; }
+  [ -d "$lock" ] && [ -f "$(owner_for_root "$PROJECT")" ]
+}
+
+@test "a detach step that fails without a word still gets one line and its own exit status" {
+  local step code
+  run_attach
+  [ "$status" -eq 0 ]
+  for step in local_registry_identity_for_root:5 attach_detach_owner_files:4 attach_detach_verified_owners:3; do
+    code="${step#*:}"
+    run --separate-stderr bash -c '
+      . "$1"
+      eval "$4() { return $5; }"
+      main detach --home "$2" "$3"
+    ' _ "$ATTACH" "$TRELLIS_HOME" "$PROJECT" "${step%:*}" "$code"
+    [ "$status" -eq "$code" ] || { echo "$step: $status $stderr"; false; }
+    [ -z "$output" ] || { echo "$step: $output"; false; }
+    [ "${#stderr_lines[@]}" -eq 1 ] || { echo "$step stderr: $stderr"; false; }
+    [[ "$stderr" == "trellis detach: stopped (exit $code) without a named reason: $(printf %q "$PROJECT"); "*"remedy: "* ]] || { echo "$step: $stderr"; false; }
+  done
+  [ -f "$(owner_for_root "$PROJECT")" ]
+}
+
+# The reported shape (#605): a worktree with edited tracked files whose record
+# does not manage the shared exclude file and holds old bytes of it.
+@test "a dirty non-manager worktree with a stale exclude snapshot detaches" {
+  local wt="$SANDBOX/flows" owner
+  run_attach
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  git -C "$PROJECT" -c core.hooksPath=/dev/null worktree add -q -b flows "$wt"
+  run "$ATTACH" attach --home "$TRELLIS_HOME" --fleet personal --release 1.2.3 "$wt"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  owner="$(owner_for_root "$wt")"
+  printf '# older exclude\n' > "$SANDBOX/older"
+  replace_json "$owner" ".exclude.before_base64 = \"$(base64 < "$SANDBOX/older" | tr -d '\n')\" | .exclude.before_sha256 = \"$(sha256_file "$SANDBOX/older")\""
+  jq -e '.exclude.managed_by_attachment == false' "$owner"
+  printf '\n' >> "$wt/.trellis.json"
+  run --separate-stderr "$ATTACH" detach --home "$TRELLIS_HOME" "$wt"
+  [ "$status" -eq 0 ] || { echo "$status: $stderr"; false; }
+  [ -z "$(owner_for_root "$wt")" ]
+  [ -n "$(git -C "$wt" status --porcelain -- .trellis.json)" ]
 }
 
 @test "detach names a missing render" {

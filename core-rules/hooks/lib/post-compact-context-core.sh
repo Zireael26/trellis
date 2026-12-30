@@ -72,18 +72,176 @@ REPO_ROOT=$(_se_repo_root "$PROJECT_DIR")
 # legacy root context-log.md once and only on the main checkout.
 LOG=$(_se_context_log_read_path "$REPO_ROOT" "$PROJECT_DIR")
 
-# Read 8000 chars: post-compact rehydration has no overall additionalContext
-# cap, and save-context-log.sh routinely produces 6-10K of branch + open-todos
-# + transcript snippets. Asymmetric with session-context.sh's 1200 because
-# startup is constrained by its 2000-char total cap — see comment there.
+# What the user asked for is read from this session's own transcript, not from
+# the log: the log keeps any row that looks like a prompt (task notifications,
+# other terminals, hook text), and on Codex another session on the same branch
+# may have written it last. The log supplies only its header (branch, todos).
+# "Files touched" is dropped; git status answers that question.
+# Redaction comes from _SCL_REDACT in deps.sh (one shared secret list).
+_PCC_FILTER='
+def trim_ws: sub("\\A\\s+"; "") | sub("\\s+\\z"; "");
+# True when the text is nothing but complete <tag>...</tag> envelopes.
+def only($tag):
+  split("</" + $tag + ">") as $p
+  | ($p | length) > 1
+    and ($p[-1] | test("\\A\\s*\\z"))
+    and all($p[:-1][]; sub("\\A\\s+"; "") | startswith("<" + $tag + ">") or startswith("<" + $tag + " "));
+def unpaste:
+  if startswith("<pasted_content") then sub("\\A<pasted_content[^>]*>\\s*"; "") | sub("\\s*</pasted_content[^>]*>\\s*\\z"; "") else . end;
+# Herdr types messages from other terminals into the prompt as if a person had.
+def relayed: unpaste | only("hc");
+def machine:
+  any(("task-notification", "cross-session-message", "agent-message", "system-reminder", "hook_prompt",
+       "environment_context", "codex_internal_context", "user_shell_command", "bash-input",
+       "local-command-stdout", "local-command-caveat") as $t | only($t); .)
+  or startswith("<bash-stdout>") or startswith("Stop hook feedback:") or startswith("# AGENTS.md instructions")
+  or startswith("[Request interrupted by user") or startswith("This session is being continued from a previous conversation");
+# /name args, as typed; UI-only commands are not asks.
+def command:
+  if startswith("<command-name>") or startswith("<command-message>") then
+    (capture("<command-name>(?<n>[^<]*)</command-name>") // {n: ""}).n as $n
+    | (if contains("<command-args>") then split("<command-args>")[1] | split("</command-args>")[0] else "" end) as $a
+    | if ($n | test("\\A/(clear|config|context|cost|doctor|effort|exit|fast|help|login|logout|mcp|model|permissions|plugin|status|usage)\\z")) then empty
+      else "\($n) \($a)" | trim_ws end
+  else . end;
+def blocks($kinds):
+  if type == "string" then .
+  elif type == "array" then
+    if any(.[]; type == "object" and .type == "tool_result") then empty
+    else [ .[] | objects
+           | if (.type as $t | $kinds | index($t)) then (.text | strings | select(test("\\A\\s*</?image\\b[^>]*>\\s*\\z") | not))
+             elif (.type == "image" or .type == "input_image") then "[image]" else empty end ] | join("\n") end
+  else empty end;
+def typed($person): trim_ws | select(length > 0) | select(relayed | not)
+  | if $person then . else select(machine | not) end | command | select(length > 0);
+def eligible: select(.isMeta != true and .isCompactSummary != true and .isSidechain != true);
+def claude_ask:
+  (.origin | if . == null then null elif type == "object" then .kind // "unnamed" else "unnamed" end) as $k
+  # Accept the kinds a person writes; both hosts keep adding machine kinds.
+  | select($k == null or $k == "human" or ($k == "plugin" and .origin.asUser == true))
+  | (if .type == "queued_command" then .prompt else .message.content end)
+  | blocks(["text"]) | typed($k == "human");
+def ask:
+  eligible
+  | if .type == "user" then claude_ask
+  elif .type == "attachment" and .attachment.type? == "queued_command" then
+    .attachment | eligible | select(.commandMode == null or .commandMode == "prompt") | claude_ask
+  elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "user_message" then
+    .payload.message | strings | typed(false)
+  elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "user" then
+    .payload | (.internal_chat_message_metadata_passthrough | if type == "object" then .content_item_kinds else null end) as $kinds
+    | (($kinds | type) == "array" and ($kinds | index("user.text")) != null) as $person
+    | select(($kinds | type) != "array" or any($kinds[] | strings; startswith("user.")))
+    | .content | blocks(["input_text", "text"]) | typed($person)
+  else empty end;
+def decision:
+  if .type == "assistant" and .isSidechain != true then .message.content | arrays | map(objects | select(.type == "text") | .text | strings) | join("\n")
+  elif .type == "event_msg" and (.payload | type) == "object" and .payload.type == "agent_message" then .payload.message | strings
+  elif .type == "response_item" and (.payload | type) == "object" and .payload.type == "message" and .payload.role == "assistant" then .payload.content | blocks(["output_text", "text"])
+  else empty end | trim_ws | select(length > 0);
+def clip($head; $tail):
+  if length > $head + $tail + 60 then .[:$head] + "\n[... \(length - $head - $tail) characters cut; the full text is in the transcript ...]\n" + .[-$tail:] else . end;
+# An event and a response can record the same text at slightly different times.
+def remember($text; $sent):
+  (if .[-1].text == $text then .[:-1] else . end)
+  | (. + [{text: $text, sent: $sent}])[-2:];
+def section($title; $h; $t):
+  if length > 0 then
+    "## \($title)",
+    (.[] | "- " + (.text | redact | clip($h; $t) | gsub("\n"; "\n  "))
+          + (if .sent then " (sent \(.sent))" else "" end)), ""
+  else empty end;
+reduce (inputs | fromjson? | objects) as $row ({a: [], d: []};
+    if $row.type == "session_meta" and ($row.payload.source | type) == "object"
+       and ($row.payload.source | has("subagent")) then .subagent = true
+    else
+      ([$row | ask][0]) as $a | ([$row | decision][0]) as $d
+      | if $a then
+          ($row.timestamp | if type == "string" and test("^20[0-9-]{8}T[0-9:]{8}([.][0-9]+)?Z$") then . else null end) as $sent
+          | .a |= remember($a; $sent)
+        elif $d then .d |= remember($d; null)
+        else . end
+    end)
+| if .subagent then "subagent"
+  else (if (.a | length) == 0 then
+          "## Last user asks", "None found: no message typed by the user is in the transcript of this session. Reasons typed when refusing a tool call, and answers to question dialogs, are not read.", ""
+        else .a | section("Last user asks"; $ah; $at) end),
+       (.d | section("Last assistant decisions"; $dh; $dt))
+  end
+'
+
+# _pcc_log_part <head|all> <log>: the log without "Files touched"; head also
+# stops before the transcript sections.
+_pcc_log_part() {
+  awk -v part="$1" '
+    part == "head" && /^## Last (user asks|assistant decisions)$/ { exit }
+    !done && /^## Files touched$/ { skip = 1; next }
+    skip == 1 && /^```$/ { skip = 2; next }
+    skip == 1 { skip = 0 }
+    skip == 2 { if ($0 == "```") { skip = 3; done = 1 } next }
+    skip == 3 { skip = 0; if ($0 == "") next }
+    { print }
+  ' < "$2" | head -c 8000
+}
+
+# One pass over large transcripts. Keep the first Codex metadata row, prompt
+# candidates and a small window of replies. Matching quoted values works with
+# or without JSON spacing. jq checks roles and content on the selected rows.
+_pcc_rows() {
+  env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MFcntl -MIO::Handle -e '
+    sysopen(my $fh, $ARGV[0], O_RDONLY | O_NOFOLLOW) or exit 1;
+    my @last;
+    while (<$fh>) {
+      if ($. == 1 && index($_, q("session_meta")) >= 0) { print; next }
+      next if index($_, q("type":"tool_result")) >= 0 || index(substr($_, 0, 200), q("type":"compacted")) >= 0;
+      if (index($_, q("user")) >= 0 || index($_, q("queued_command")) >= 0 ||
+          index($_, q("user_message")) >= 0) { print; next }
+      if ((index($_, q("assistant")) >= 0 && index($_, q("text")) >= 0) ||
+          index($_, q("output_text")) >= 0 || index($_, q("agent_message")) >= 0) {
+        push @last, $_; shift @last if @last > 20;
+      }
+    }
+    exit 1 if $fh->error;
+    print "\n", @last;
+  ' -- "$1"
+}
+
+# Claude can pass a parent transcript for a subagent. Check before opening.
+if printf '%s' "$INPUT" | jq -e '(.agent_id // "") != ""' >/dev/null 2>&1; then
+  exit 0
+fi
+TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '
+  .transcript_path | strings | select(test("[[:cntrl:]]") | not)' 2>/dev/null)
+if [ -n "$TRANSCRIPT" ]; then
+  [[ "$TRANSCRIPT" = /* ]] || TRANSCRIPT="$PWD/$TRANSCRIPT"
+  _se_in_repo_file "" "${TRANSCRIPT#/}" || TRANSCRIPT=""
+fi
+
+SECTIONS=""
+if [ -n "$TRANSCRIPT" ]; then
+  SECTIONS=$(set -o pipefail; _pcc_rows "$TRANSCRIPT" 2>/dev/null |
+    jq -Rnr --argjson ah 1200 --argjson at 400 --argjson dh 1200 --argjson dt 300 "${_SCL_REDACT}
+${_PCC_FILTER}" 2>/dev/null) || SECTIONS=""
+fi
+
+[ "$SECTIONS" != subagent ] || exit 0
 LOG_CTX=""
-if _se_in_repo_file "$REPO_ROOT" "${LOG#"$REPO_ROOT"/}"; then
-  CONTENT=$(_se_utf8_head "$(head -c 8000 "$LOG")" 8000)
-  if [ -n "$CONTENT" ]; then
-    LOG_CTX="${CONTENT}
+if [ -n "$SECTIONS" ]; then
+  if _se_in_repo_file "$REPO_ROOT" "${LOG#"$REPO_ROOT"/}"; then
+    CONTENT=$(_se_utf8_head "$(_pcc_log_part head "$LOG")" 2000)
+    [ -z "$CONTENT" ] || LOG_CTX="${CONTENT}
 
 "
   fi
+  LOG_CTX="${LOG_CTX}${SECTIONS}
+
+"
+elif _se_in_repo_file "$REPO_ROOT" "${LOG#"$REPO_ROOT"/}"; then
+  # No readable transcript: keep the saved text rather than lose an ask.
+  CONTENT=$(_se_utf8_head "$(_pcc_log_part all "$LOG")" 8000)
+  [ -z "$CONTENT" ] || LOG_CTX="${CONTENT}
+
+"
 fi
 
 # --- Task context (spec 045 T6 phase B) ---

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forced orders for the attachment locks, on the real functions.
 
-usage: attachment-lock-races.py LIB_DIR BASH GROUP
+usage: attachment-lock-races.py LIB_DIR BASH GROUP [OLD_LIB_DIR...]
 
 Every actor is its own process in a throw-away home. A process is stopped where
 the order needs it: the text of _attachment_lock_drop gets named pauses in a
@@ -51,6 +51,12 @@ case "$kind" in
     acquire() { _attachment_user_lock_acquire "$home" "$att"; }
     release() { _attachment_user_lock_release; }
     traps() { _attachment_install_user_lock_traps; } ;;
+  job)
+    . "$lib/attach-postjob.sh"
+    link=$home/state/locks/worktree.job; holder_var=_APJ_JOB_LOCK
+    reclaim() { :; }   # taking the job lock replaces a dead holder itself
+    acquire() { _attach_postjob_job_lock "$link"; }
+    release() { _attach_postjob_job_lock_release; } ;;
 esac
 helper=0
 if declare -F _attachment_lock_drop >/dev/null; then
@@ -139,8 +145,8 @@ class Stage(object):
             signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
         return child
 
-    def shell(self, body, env=None):
-        return self.spawn([self.bash, "-c", self.prelude + body, "_", self.lib, self.kind, self.dir], env)
+    def shell(self, body, env=None, lib=None):
+        return self.spawn([self.bash, "-c", self.prelude + body, "_", lib or self.lib, self.kind, self.dir], env)
 
     def output(self, child):
         with open(child.log_path) as handle:
@@ -510,21 +516,69 @@ def old_leftovers(s):
 # --- the same process under another clock ---
 
 ZONES = [("Asia/Kolkata", "UTC"), ("UTC", "Asia/Kathmandu"), ("Etc/GMT+12", "Pacific/Kiritimati")]
+SECONDS_ZONES = [("UTC", "XXX-04:20:30"), ("XXX-04:20:30", "UTC")]   # POSIX allows seconds in an offset
+SUMMER_ZONES = ("XXX24:59:59", "XXX-24:59:59YYY,J1/0,J365/25")   # daylight saving all year: 51 hours less 2 seconds
+FAR_ZONES = ("XXX48", "XXX-48")                                  # more than POSIX allows; macOS takes them
+
+
+def owner_first(s, owner, start_caller):
+    """The holders, once OWNER surely has the lock and lives: then one holder means the caller was refused."""
+    expect(s, "the owner", s.see(*owner), "reclaim 0 take 0")
+    count = s.holders([owner, start_caller()])
+    expect(s, "the owner's exit", owner[1].poll(), None)
+    return count
 
 
 def other_zone(owner_zone, caller_zone):
+    return lambda s: owner_first(s, ("first", s.shell("try first", {"TZ": owner_zone})),
+                                 lambda: ("second", s.shell("try second", {"TZ": caller_zone})))
+
+
+def native_other_zone(owner_zone, caller_zone):
+    return lambda s: owner_first(s, ("first", s.shell("try first", {"TZ": owner_zone})),
+                                 lambda: ("native", native_program(s, "none", "", {"TZ": caller_zone})))
+
+
+def native_owner(s):
+    return owner_first(s, ("native", native_program(s, "none", "", {"TZ": "UTC"})),
+                       lambda: ("second", s.shell("try second", {"TZ": "XXX-04:20"})))
+
+
+# A child accepts the lock of its own parent, and only with a birth it can read.
+PARENT_CHECK = r'''lib=$1; home=$2
+    . "$lib/trellis-home.sh"; . "$lib/attachment.sh"
+    eval "$(sed -n '/^attach_user_configure_lock_valid()/,/^}/p' "$lib/../attach-project.sh")"
+    TRELLIS_CONFIGURE_USER_LOCK=1
+    attach_user_configure_lock_valid "$home"'''
+
+
+def parent_owner(owner=None, child=None, births=("same", "drift", "far", "unknown"), wanted="0 0 4 4"):
+    """'configure' holds the user lock and starts the target release's attach-project.sh."""
     def order(s):
-        first = s.shell("try first", {"TZ": owner_zone})
-        s.see("first", first)
-        return s.holders([("first", first), ("second", s.shell("try second", {"TZ": caller_zone}))])
+        first = s.shell(r'''acquire || exit 1
+            owner=${!holder_var}/owner.json; own=$(jq -r .process_birth "$owner"); said=
+            for birth in $births; do
+              case "$birth" in
+                same) text=$own ;;
+                drift) text=$(/usr/bin/perl -e '$_ = shift; s/(\d\d)( \d{4} *)$/sprintf("%02d", $1 < 58 ? $1 + 2 : $1 - 2) . $2/e; print' "$own") ;;
+                far) text=$(/usr/bin/perl -e '$_ = shift; s/(\d{4})( *)$/($1 - 1) . $2/e; print' "$own") ;;
+                *) text=$birth ;;
+              esac
+              changed=$(jq --arg text "$text" '.process_birth = $text' "$owner") && echo "$changed" > "$owner" || exit 1
+              "$BASH" -c "$check" _ "$child" "$home"; said="$said $?"
+            done
+            say verdict "${said# }"
+            say first "parent take 0"; await done''',
+                        {"TZ": "XXX-04:20", "check": PARENT_CHECK, "child": child or s.lib, "births": " ".join(births)}, owner)
+        expect(s, "parent births " + " ".join(births), s.see("verdict", first), wanted)
+        return s.holders([("first", first)])
     return order
 
 
-def native_other_zone(s):
-    first = s.shell("try first", {"TZ": "Asia/Kolkata"})
-    s.see("first", first)
-    native = native_program(s, "none", "", {"TZ": "UTC"})
-    return s.holders([("first", first), ("native", native)])
+def mixed(owner, caller, owner_zone, caller_zone):
+    """The owner and the caller come from two releases."""
+    return lambda s: owner_first(s, ("first", s.shell("try first", {"TZ": owner_zone}, owner)),
+                                 lambda: ("second", s.shell("try second", {"TZ": caller_zone}, caller)))
 
 
 # recorded, current, and whether the two texts prove two processes
@@ -535,21 +589,33 @@ BIRTHS = [
     ("Wed Mar  1 01:00:00 2028    ", "Tue Feb 29 23:00:00 2028    ", False),   # over a leap day
     ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 10:10:08 2026", False),       # one second, as on Linux
     ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 04:40:05 2026    ", False),   # both
-    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 10:10:10 2026    ", True),
-    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 10:17:07 2026    ", True),
-    ("Fri Dec 25 10:10:07 2026    ", "Thu Dec 24 08:10:07 2026    ", False),   # 26 hours
-    ("Fri Dec 25 10:10:07 2026    ", "Thu Dec 24 07:55:07 2026    ", True),
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 05:50:07 2026    ", False),   # +04:20
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 11 09:10:07 2026    ", False),   # 337 hours
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 10:10:10 2026    ", False),      # 3 seconds
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 04:40:37 2026    ", False),
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 05:49:37 2026    ", False),   # +04:20:30
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 11 09:10:05 2026    ", False),   # 337 hours and 2 seconds
+    ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 11 09:10:04 2026    ", True),
     ("Fri Dec 25 10:10:07 2026    ", "Fri Dec 25 10:10:07 2025    ", True),
-    ("test-dead-process", "Fri Dec 25 10:10:07 2026    ", True),
+    ("Fri Dec 99 10:10:07 2026    ", "Fri Dec 25 10:10:07 2026    ", False),
+    ("Sat Feb 31 12:00:00 2026    ", "Fri Dec 25 10:10:07 2026    ", False),   # no such day proves nothing
+    ("Thu Apr 31 12:00:00 2026    ", "Fri Dec 25 10:10:07 2026    ", False),
+    ("Mon Feb 29 12:00:00 2027    ", "Fri Dec 25 10:10:07 2026    ", False),
+    ("Mon Feb 29 12:00:00 2100    ", "Fri Dec 25 10:10:07 2026    ", False),
+    ("Tue Feb 29 12:00:00 2000    ", "Fri Dec 25 10:10:07 2026    ", True),
+    ("Thu Apr 30 12:00:00 2026    ", "Fri Dec 25 10:10:07 2026    ", True),
+    ("test-dead-process", "Fri Dec 25 10:10:07 2026    ", False),
+    ("UTC Fri Dec 25 10:10:07 2026", "Fri Dec 25 10:10:27 2026    ", False),
 ]
 
 
 def births(s):
     """The shell and the native program give the same, expected answer for every pair."""
     wanted = [str(int(differs)) for _, _, differs in BIRTHS]
-    calls = "; ".join('trellis_birth_differs "%s" "%s"; echo $((1 - $?))' % pair[:2] for pair in BIRTHS)
+    calls = "; ".join('trellis_birth_differs "%s" "%s" && echo 1 || echo 0' % pair[:2] for pair in BIRTHS)
     expect(s, "shell", s.run(calls).split(), wanted)
-    expect(s, "an unreadable birth", s.run('trellis_birth_differs "Fri Dec 25 10:10:07 2026" ""; echo $?'), "1")
+    for text in ("", "unknown"):
+        expect(s, "a birth that cannot be read", s.run('trellis_birth_differs "Fri Dec 25 10:10:07 2026" "%s"; echo $?' % text), "2")
     program = "import runpy, sys; lib = sys.argv[1]\n" \
               "f = runpy.run_path(lib + '/detach_native.py', {'ATTACHMENT_FS': lib + '/attachment_fs.py'})['birth_differs']\n" \
               "for i in range(2, len(sys.argv), 2): print(int(f(*sys.argv[i:i + 2])))"
@@ -561,11 +627,11 @@ def births(s):
 
 def reused_number(s):
     """A live process that started at another time is not the owner: its number was used again."""
-    s.run('_attachment_test_stage_checkout_lock "$home" "$co" "$common" %d "Thu Dec 24 03:07:00 2026    "' % os.getpid())
+    s.run('_attachment_test_stage_checkout_lock "$home" "$co" "$common" %d "Sat Jan  1 03:07:00 2000    "' % os.getpid())
     return s.holders([("first", s.shell("try first"))])
 
 
-def cases(group):
+def cases(group, olds=()):
     kinds = ("checkout", "worktree", "user")
     if group in kinds:
         return [(group, name, order, "", 1) for name, order in FIVE]
@@ -596,8 +662,29 @@ def cases(group):
     if group == "clock":
         return [(kind, "owner in %s, caller in %s" % zones, other_zone(*zones), "", 1)
                 for kind, zones in zip(kinds, ZONES)] + \
-               [(kind, "native caller in another zone", native_other_zone, "", 1) for kind in kinds[:2]] + \
-               [("checkout", "two start times", births, "", 1), ("checkout", "a number used again", reused_number, "", 1)]
+               [(kind, "native caller in another zone", native_other_zone("XXX-04:20", "UTC"), "", 1) for kind in kinds[:2]] + \
+               [("checkout", "owner in %s, caller in %s" % zones, other_zone(*zones), "", 1) for zones in SECONDS_ZONES] + \
+               [("checkout", "owner in %s, native caller in %s" % zones, native_other_zone(*zones), "", 1)
+                for zones in SECONDS_ZONES] + \
+               [(kind, "owner in %s, caller in %s" % SUMMER_ZONES, other_zone(*SUMMER_ZONES), "", 1) for kind in kinds + ("job",)] + \
+               [("checkout", "owner in %s, native caller in %s" % SUMMER_ZONES, native_other_zone(*SUMMER_ZONES), "", 1),
+                ("checkout", "owner in %s, caller in %s" % FAR_ZONES, other_zone(*FAR_ZONES), "", 1),
+                ("checkout", "UTC to custom", other_zone("UTC", "XXX-04:20"), "", 1),
+                ("checkout", "custom to UTC", other_zone("XXX-04:20", "UTC"), "", 1),
+                ("checkout", "native owner in UTC", native_owner, "", 1),
+                ("job", "UTC to custom", other_zone("UTC", "XXX-04:20"), "", 1),
+                ("user", "parent birth required", parent_owner(), "", 1),
+                ("checkout", "two start times", births, "", 1), ("checkout", "a number used again", reused_number, "", 1)]
+    if group == "releases":
+        chosen = []
+        for old in olds:
+            for kind in kinds + ("job",):
+                chosen += [(kind, "%s owner, this caller, %s to %s" % ((old,) + zones), mixed(old, None, *zones), "", 1)
+                           for zones in (("UTC", "UTC"), ("UTC", "XXX-04:20"))]
+                chosen.append((kind, "this owner, %s caller" % old, mixed(None, old, "XXX-04:20", "XXX-04:20"), "", 1))
+            chosen += [("user", "%s parent, this child" % old, parent_owner(old, None), "", 1),
+                       ("user", "this parent, %s child" % old, parent_owner(None, old, ("same",), "0"), "", 1)]
+        return chosen
     if group == "refusals":
         return [(kind, "release without its own link", release_without_own_link, "", 1) for kind in kinds] + \
                [(kind, "ln killed after it made the link", ln_killed, "", 1) for kind in kinds] + \
@@ -636,10 +723,10 @@ def run_cases(stage_class, lib, bash, chosen):
 
 
 def main():
-    lib, bash, group = sys.argv[1:]
+    lib, bash, group = sys.argv[1:4]
     with open(lib + "/attachment.sh") as handle:
         Stage.has_helper = "_attachment_lock_drop()" in handle.read()
-    return run_cases(Stage, lib, bash, cases(group))
+    return run_cases(Stage, lib, bash, cases(group, sys.argv[4:]))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Model roster
 
-Updated: 2026-12-18
+Updated: 2026-12-28
 
 Use the latest verified version of a named model. Pin its exact ID and effort
 for an experiment or review. Hold an unavailable or unverified route. Never
@@ -48,6 +48,21 @@ A refutation panel needs independent families. When only one qualifies, findings
 | Mechanical fan-out with a deterministic check | Ember max | Haiku xhigh (single-shot extraction only, each agent at or under 100K context); Astra low inside GPT quota | Ember is paid Meta API after 2026-12-15 |
 | Scouts / quick codebase reads | Astra low | Astra medium; Helium low/medium for grounded or video/audio scouting | |
 | Fable 5.2 | owner request only, at most high | | |
+
+## Image models
+
+Use them through the subscriptions where possible. Direct API calls are billed by tokens and need a project that already has the key.
+
+| Model | Best for | Limits |
+|---|---|---|
+| Nano Banana 3 (`gemini-nano-banana-3`) | Photoreal objects, transparent cutouts, splitting a picture into layers, masked edits, up to 8K, up to 14 reference images. Task `svg_layering` returns an editable layered SVG plus a PNG preview, in one turn without tools (`v1beta`, paid key, allow 300 s). | Layer splitting gives PNG files, not vectors. |
+| GPT Image 2.6 (`gpt-image-2.6-sunburst` for detail, `gpt-image-2.6-flare` for speed) | Exact short text, precise "change only this" edits, custom sizes. | SVG output is for the Image API only, needs project access, and adds the authoring model's tokens. |
+
+- Ask GPT Image for one change per turn.
+- Check which model really drew the picture (see the note on Helium image routing above).
+- People check every word, number, label and logo. Code, not the image model, owns facts, charts and long text.
+- A model-made SVG is untrusted code. Before it goes on a page, refuse script, `foreignObject`, event attributes and outside links, prefix its ids and classes, and make it work without hover and with reduced motion.
+- A project's own art rules win.
 
 ## Retired and overflow-only
 

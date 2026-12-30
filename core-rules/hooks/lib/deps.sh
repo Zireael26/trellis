@@ -101,6 +101,7 @@ _SCL_REDACT='def redact:
   | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED]")
   | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED]")
   | gsub("Bearer [A-Za-z0-9._~+/=-]{20,}"; "Bearer [REDACTED]")
+  | gsub("([Rr][Ee][Dd][Ii][Ss][Ss]?|[Mm][Oo][Nn][Gg][Oo][Dd][Bb]([+][Ss][Rr][Vv])?|([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll])([+][A-Za-z0-9_]+)?|[Mm][Aa][Rr][Ii][Aa][Dd][Bb])://([^ \\t\\r\\n\\x22\\x27]*([?&;]|u0026)[A-Za-z0-9_.-]*[Pp][Aa][Ss][Ss]([Ww]([Oo][Rr])?[Dd]([1-3]|[Ss][Hh][Aa]1)?|[Pp][Hh][Rr][Aa][Ss][Ee])=[^& \\t\\r\\n\\x22\\x27]+|[^:@/ \\t\\r\\n\\x22\\x27]*:[^/ \\t\\r\\n\\x22\\x27]+@)"; "[REDACTED]")
   | gsub("X-(Goog|Amz)-Signature(=|%3[Dd])[0-9A-Fa-f]{64,}"; "[REDACTED]")
   | gsub("([?&;]|u0026|%26|%3[Ff])sig(=|%3[Dd])([A-Za-z0-9+/]|%(25)?2[BbFf]){43}(=|%(25)?3[Dd])"; "[REDACTED]")
   | gsub("([?&;]|u0026|%26|%3[Ff])Signature(=|%3[Dd])([A-Za-z0-9~_+/=-]|%(25)?(2[BbFf]|3[Dd]|7[Ee])){64,}"; "[REDACTED]")

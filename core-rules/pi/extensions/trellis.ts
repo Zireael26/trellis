@@ -609,7 +609,7 @@ function ghInput(command: string): string {
               wrapPos = 0;
               wrapXargs = 0;
               segment += word;
-            } else if (/[*?\[{]/.test(name)) {
+            } else if (/[*?[{]/.test(name)) {
               if (wrapXargs >= 1) return command;
               mode = "gh_raw";
               wrap = "";
@@ -1717,9 +1717,11 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     completion = { ...completion, status: "blocked", unknown, reason, noProgress: same ? completion.noProgress + 1 : 0 };
     const canContinue = event.context?.canContinue === true && completion.continuations < MAX_CONTINUATIONS && completion.noProgress < MAX_NO_PROGRESS;
     if (canContinue) completion.continuations++;
-    const text = `[Trellis completion blocked; enforcement: ${unknown ? "unknown" : "known project-check failure"}]\n${reason}\n`
-      + (canContinue ? "Resolve the failure; completion is checked again before the run settles."
-        : "No further automatic continuation; completion stays blocked until a fresh check passes.");
+    // The Husky continuation asks for an owner report. The agent must not repair it.
+    const reportOnly = reason.startsWith("stop-verify: attachment-checks: local core.hooksPath selects Husky");
+    const text = `[Trellis completion blocked; enforcement: ${unknown ? "unknown" : "known project-check failure"}]\n${reason}`
+      + (reportOnly ? "" : canContinue ? "\nResolve the failure; completion is checked again before the run settles."
+        : "\nNo further automatic continuation; completion stays blocked until a fresh check passes.");
     try { ctx?.notify(text, "error"); } catch { /* the published entries still carry it */ }
     // Publish the blocked state with (and before) any continuation request.
     const entries = [...(event.entries ?? []),
@@ -1956,6 +1958,15 @@ export default function trellisPiExtension(pi: ExtensionAPI) {
     if (!currentLifecycle(ctx, identity, epoch)) return;
     queueContext(identity, decision);
     show(ctx, decision);
+    // Both Pi dispatchers keep context but drop systemMessage. Mirror
+    // _se_session_notice and stop before repository text can quote an old warning.
+    for (const line of decision.context?.split("\n") ?? []) {
+      if (line.startsWith("Branch: ") || line.startsWith("--- ")) break;
+      if (line.startsWith("Trellis git hooks are not running in this worktree: ")) {
+        ctx.notify(line.replace(" (report it; never run it yourself)", ""), "warning");
+        break;
+      }
+    }
   });
   pi.on("session_before_compact", async (event, nativeContext) => {
     const ctx = snapshot(nativeContext);

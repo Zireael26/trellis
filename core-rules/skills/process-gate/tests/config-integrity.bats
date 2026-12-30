@@ -38,6 +38,17 @@ setup() {
   [[ "$output" == *"merge requires gate-config-approved: $head from the repo owner on the PR"* ]] || { echo "$output"; false; }
 }
 
+@test "a submodule at a gate-config path is seen even when marked ignore = all" {
+  feature
+  put .gitmodules $'[submodule "s"]\n\tpath = .pi\n\turl = https://example.invalid/s\n\tignore = all\n'
+  commit_all 'submodule settings' || return 1
+  git -C "$PROJECT_DIR" update-index --add --cacheinfo "160000,$(head_sha),.pi"
+  git -C "$PROJECT_DIR" commit -qm 'add the submodule'
+  run_gate push
+  [[ "$output" == *"gate config changed in range: gated with BASE config; merge requires gate-config-approved: $(head_sha)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"changed: .pi"* ]] || { echo "$output"; false; }
+}
+
 @test "a range setting PROCESS_GATE_TEST_CMD=true alongside code is gated with the base test command; a pure config push defers battery to merge" {
   use_real check-tests.sh
   put "$CFG" $'PROCESS_GATE_TYPECHECK_CMD="true"\nPROCESS_GATE_LINT_CMD="true"\nPROCESS_GATE_TEST_CMD="false"\n'

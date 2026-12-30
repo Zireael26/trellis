@@ -788,3 +788,23 @@ dispatcher_scripts() {
     [ "$(find "$TRELLIS_HOME/state/attachments" -type f -name '*.json' | wc -l | tr -d ' ')" = "$owners_before" ]
   done
 }
+
+@test "post-checkout skips cleanly when an attached checkout switches to a pre-Trellis branch without .trellis.json" {
+  local orig_branch
+  orig_branch="$(git -C "$T14_PROJECT" symbolic-ref --short HEAD)"
+  git -C "$T14_PROJECT" checkout -q --orphan pre-trellis-switch
+  git -C "$T14_PROJECT" rm -rfq .
+  printf '# pre-trellis repo\n' > "$T14_PROJECT/README.md"
+  git -C "$T14_PROJECT" add README.md
+  git -C "$T14_PROJECT" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'pre-trellis commit'
+  git -C "$T14_PROJECT" checkout -q "$orig_branch"
+
+  t14_attach
+  [ "$?" -eq 0 ]
+
+  run git -C "$T14_PROJECT" checkout pre-trellis-switch
+  [ "$status" -eq 0 ] || { printf 'status=%s\n%s\n' "$status" "$output"; false; }
+  [[ "$output" != *'attachment reconciliation failed'* ]] || { printf '%s\n' "$output"; false; }
+  [[ "$output" != *'project manifest must be a regular file'* ]] || { printf '%s\n' "$output"; false; }
+  [[ "$output" == *'checkout has no .trellis.json manifest; skipping attach'* ]] || { printf '%s\n' "$output"; false; }
+}

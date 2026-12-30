@@ -6,6 +6,66 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.11.2] - 2026-12-29
+
+1.11.2 fixes live-session and merge-gate issues reported across the fleet (command-guard false positives, Antigravity pure appends, pre-Trellis branch checkouts, Git LFS pre-push chaining, single-worktree detach with unrelated orphan siblings, Husky `core.hooksPath` takeovers, Pi helper worktree preservation, and the 31 October dropped repairs) plus three owner-approved gate policy updates. No new commands or features.
+
+### Fixed
+
+- Pi helpers keep unfinished work: with pi-subagents 0.27.0, a helper's worktree is no longer deleted when Git fails or is slow, and the error names the folder. The patch now accepts 0.19.0 and 0.27.0 and refuses other versions.
+- End of turn: when a package install lets Husky switch off the Trellis push check, the first stop of a session is blocked and the agent must tell the owner. Later turns only show a reminder.
+- The command guard refuses `grm`, the Homebrew name for `rm`, outside the project again. An earlier version did; it was lost in December.
+- A push refused because of an unfinished attach names the worktree that needs the recovery.
+- Repairs dropped by a merge on 31 October are back: degraded usage data is not cached, Pi accepts its own reread records, printed repair commands quote paths with spaces, and test cleanup never crosses into another disk.
+- Doctor names every project-owned file that changed, warns about old `.pi/hooks` folders and Pi trust settings, and no longer reports `AGENTS.md` when only `CLAUDE.md` was added or removed.
+- `trellis worktree add` stops looking for a sibling to copy from after 15 minutes, as attach does.
+- The command guard's `gh-brace-word` rule no longer false-positives on plain non-`gh` shell commands using POSIX `[ -f ... ]`, `find /path/{a,b} -maxdepth ...`, shell loops with globs, `awk`, or function braces while still blocking `gh` brace/glob evasions; built-in `gh event` is added to the `gh` command allowlist.
+- Antigravity `reread-guard` permits pure `write_file` appends (`Append: true`) without requiring a same-turn re-read while keeping `$TRELLIS_HOME/state` denials enforced.
+- Managed `post-checkout` skips reconciliation with a single notice when an already-attached checkout switches to a pre-Trellis branch without `.trellis.json`, instead of breaking `git checkout && git pull`.
+- Managed `pre-push` chains `git lfs pre-push` after the Trellis gate passes on Git LFS repositories when no prior hook already runs `git-lfs`.
+- `process-gate` `check-tests.sh` strips NUL bytes when reading captured check output so Bash no longer prints `ignored null byte in input` warnings.
+- Single-worktree `trellis detach <worktree>` skips unrelated consistent non-manager orphan sibling worktrees (with one notice) instead of failing and falling back to per-sibling verification, while `--all-worktrees` and corrupt records continue to refuse.
+- Security gate bootstrap mode reports Semgrep `PartialParsing` on files untouched by the PR as a warning instead of blocking, while still blocking when the PR touches any partly-parsed file.
+- Security gate diff mode keeps showing medium OSV advisories with no fixed version, but treats them as informational (not `NEEDS CHANGES`) when the range base already carries the same advisory.
+- Process gate downgrades undeclared `typecheck`/`lint` from `warn` to a non-blocking `notice` when the repository explicitly declares `PROCESS_GATE_TEST_CMD` and its tests pass.
+
+## [1.11.1] - 2026-12-28
+
+1.11.1 repairs the managed push check for projects that 1.11.0 blocked by mistake, fixes faults that shipped in 1.11.0 and problems reported from the harnesses, and makes a few small improvements. It has no new commands and needs no change in a project. No further features are planned for now.
+
+### Changed
+
+- The first push of `main` to an empty repository no longer needs an open pull request, which GitHub cannot open there. It needs the owner's `TRELLIS_ALLOW_MAIN_PUSH=1`, one new ref, and a live lookup that finds no refs at all in the remote. That push also skips the Review check, which reads the pull request. Every other check still runs, gate config is still refused in that push, and no Git setting of the repository can make a remote look empty (`scripts/lib/attachment.sh`).
+- Project checks can use the Rust toolchains that are already installed. A check never installs one. Each project gets its own private Cargo home, and the push is refused if that home holds configuration, credentials or programs. `~/.cargo/credentials.toml` stays out. Cargo still reads `~/.cargo/config.toml` for projects under your home directory.
+- A left-over attachment lock whose process number is in use again now waits until that process ends, if the two started within 14 days of each other.
+- After a session is compacted, Claude Code and Codex get the last two things you asked for and the last two replies from the session itself, shorter than before and without the list of touched files. In a replay of saved sessions the new notes held all 539 requests; the old ones held 155. Text from other agents, notifications and hooks is not shown as your request (`core-rules/hooks.md`).
+- At session start the newest decision is chosen by date and shown with its age.
+- For screens, artwork, video, public copy and product names, agents end with a short list of the design choices your request left open and the other options they considered (`core-rules/autonomy.md`).
+- The model roster covers image models: Nano Banana 3 and GPT Image 2.6.
+
+### Fixed
+
+- A submodule marked `ignore = all` can no longer hide a change at a protected path from the security, review and gate-config checks. This fix was made for 1.3.21 and left out by a merge on 31 October.
+- End of turn: the first new failed check after a turn with deferred tests now blocks, and a `ruff` installed only in the project's `.venv` is found (#646).
+- Push check: commit messages that a branch on the remote already holds are no longer judged (#647).
+- Push check: Pythons that uv has already installed are visible to checks; checks never download one, so install a missing version first with `uv python install`.
+- Push check: the saved output of a failed check is still there after the push, private and limited in size and age. The "Broken pipe" lines from the validator lookup are gone.
+- Security check: a Bash 5.3 crash on macOS no longer shows up as "unsafe bash" and blocks a merge.
+- Attach, `trellis worktree add` and `trellis worktree sync` archive the owner record of a worktree that was removed with `git worktree remove`, instead of refusing until someone runs `trellis recover`. They still refuse when a check is not met or the parent folder is missing.
+- Attach stops looking for a sibling to copy from after 15 minutes and says what to do next (#607).
+- A failed detach of a project always says why (#605).
+- The foreman refuses a worktree that is not attached yet, instead of leaving files that block the attach (#603).
+- Disk janitor: the attended store cleanup removes push-check Cargo homes unused for 30 days.
+- A push whose checks passed no longer fails because a process was still writing in its scratch directory. After a time-out, the process groups that the check started are stopped too.
+- A passing result is no longer reused after `cargo-nextest` changed.
+- An attachment lock is no longer taken from a live owner when the two commands run under different time zones, with any offset that macOS or Linux accepts, or when the lock record holds an impossible date.
+- At the end of a turn, a missing tool no longer lets the first failed check through, also after a return to files that were already recorded with only a missing tool.
+- Saved chat notes hide the user name and password in `redis`, `rediss`, `mongodb`, `mongodb+srv`, `postgres`, `postgresql`, `mysql` and `mariadb` URLs, and a password in the query of such a URL. A password with a raw slash, blank or quote is still not hidden.
+- Saved chat notes keep two different messages apart when their signed links look the same after masking.
+- Pi shows the existing session-start warning when Husky disconnects the Trellis push check, and the Pi extension no longer trips a project's `no-useless-escape` lint.
+- The shell lint respects the memory limit of a Linux container when it chooses how many ShellCheck processes to run.
+- Several tests no longer fail on a busy machine, and several that could pass without the fix they guard now fail without it.
+
 ## [1.11.0] - 2026-12-26
 
 1.11.0 makes locks safe when several Trellis commands run at once, makes the shell lint about three times faster, closes more spellings in the command guard, and gets hook advice to the model on Claude, Codex and Antigravity. Read the upgrade notes at the end of this entry before you switch.

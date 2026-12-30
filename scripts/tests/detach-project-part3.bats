@@ -163,6 +163,7 @@ make_copied_older_release() {
     -e '/^[[:space:]]*TRELLIS_ALLOW_MAIN_PUSH=.*$/d' \
     -e '/^[[:space:]]*SECURITY_GATE_SKIP=.*$/d' \
     -e '/^[[:space:]]*export TRELLIS_ALLOW_MAIN_PUSH SECURITY_GATE_SKIP$/d' \
+    -e 's/\[ "${TRELLIS_ALLOW_MAIN_PUSH:-}" = 1 \] || return 0$/return 0/' \
     "$payload/scripts/lib/attachment.sh" > "$payload/scripts/lib/attachment.sh.tmp"
   mv "$payload/scripts/lib/attachment.sh.tmp" "$payload/scripts/lib/attachment.sh"
   printf '1.2.2\n' > "$payload/core-rules/VERSION"

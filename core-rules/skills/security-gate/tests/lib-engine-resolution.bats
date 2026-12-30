@@ -658,6 +658,22 @@ SH
   [ "$status" -eq 0 ] || { echo "rc=$status; $output"; false; }
 }
 
+@test "a captured program check survives 300 fresh sessions with no locale set" {
+  # Bash 5.3 on macOS crashed in a few percent of these while the magic-byte
+  # read switched LC_ALL, and the gate then called its own bash unsafe.
+  run python3 -I -B - "$LIB/engine.sh" "$PROJECT" <<'PY'
+import os, subprocess, sys
+env = {k: v for k, v in os.environ.items() if k != "LANG" and not k.startswith(("LANGUAGE", "LC_"))}
+code = '. "$1"; out="$(sg_checked_program "$BASH" "$2")" || exit "$?"; [ -n "$out" ]'
+bad = [rc for rc in (subprocess.run(["bash", "-p", "-c", code, "_", *sys.argv[1:]], env=env,
+                                    start_new_session=True, capture_output=True).returncode
+                     for _ in range(300)) if rc]
+print(f"failed {len(bad)} of 300: {sorted(set(bad))}")
+sys.exit(bool(bad))
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "sg_vet_helpers preserves git and cat hash pins when vetting an env-shebang helper" {
   cat > "$BIN/envhelper" <<'SH'
 #!/usr/bin/env sh

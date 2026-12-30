@@ -243,6 +243,7 @@ prepare_older_managed_hooks() {
     -e '/^[[:space:]]*TRELLIS_ALLOW_MAIN_PUSH=.*$/d' \
     -e '/^[[:space:]]*SECURITY_GATE_SKIP=.*$/d' \
     -e '/^[[:space:]]*export TRELLIS_ALLOW_MAIN_PUSH SECURITY_GATE_SKIP$/d' \
+    -e 's/\[ "${TRELLIS_ALLOW_MAIN_PUSH:-}" = 1 \] || return 0$/return 0/' \
     "$old_lib" > "$old_lib_tmp" || return 1
   mv "$old_lib_tmp" "$old_lib" || return 1
   chmod 755 "$old_lib" || return 1

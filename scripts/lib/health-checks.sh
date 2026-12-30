@@ -1512,6 +1512,52 @@ hc_harness_capability_observation() {
   return "$HC_INFO"
 }
 
+# Report startup obstacles only. A saved decision on the nearest canonical
+# ancestor wins over the default, even when that decision is false.
+_hc_pi_startup() {
+  local root="$1" dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" current decision file rc=0
+  local -a ancestors=() files=() counts=()
+  case "$dir" in '~') dir="$HOME" ;; \~/*) dir="$HOME/${dir#??}" ;; esac
+  current="$(cd -P "$root" 2>/dev/null && pwd -P)" || { echo 'pi: project trust unknown (root unavailable)'; return 1; }
+  for file in "$current/.pi/hooks" "$dir/hooks"; do
+    if [ -e "$file" ] || [ -L "$file" ]; then
+      printf 'pi: review %q with the operator. Even an empty retired hooks directory can pause startup.\n' "$file"
+      rc=1
+    fi
+  done
+  while :; do
+    ancestors+=("$current")
+    [ "$current" != / ] || break
+    current="${current%/*}"; current="${current:-/}"
+  done
+  for file in "$dir/trust.json" "$dir/settings.json"; do
+    if [ -f "$file" ]; then files+=("$file"); counts+=(1)
+    elif [ -e "$file" ] || [ -L "$file" ]; then echo 'pi: project trust unknown (invalid configuration path)'; return 1
+    else files+=(/dev/null); counts+=(0)
+    fi
+  done
+  # An existing file must supply exactly one object. Only absent files
+  # use /dev/null, which produces zero values under --slurpfile.
+  decision="$(jq -ner --slurpfile trust "${files[0]}" --slurpfile settings "${files[1]}" \
+    --argjson nt "${counts[0]}" --argjson ns "${counts[1]}" --args '
+    select(($trust | length) == $nt and ($settings | length) == $ns
+      and all($trust[], $settings[]; type == "object"))
+    | ($trust[0] // {}) as $store
+    | select(all($store[]; . == null or type == "boolean"))
+    | ({defaultProjectTrust:"ask"} + $settings[0] | .defaultProjectTrust) as $default
+    | select($default | IN("ask","always","never"))
+    | [$ARGS.positional[] | $store[.] | select(type == "boolean")][0] as $saved
+    | if $saved == true then "always" elif $saved == false then "never"
+      else $default end' "${ancestors[@]}" 2>/dev/null)" || decision=unknown
+  case "$decision" in
+    always) ;;
+    never) echo 'pi: project trust denied by configuration. Project extensions may be skipped.'; rc=1 ;;
+    ask) echo 'pi: no saved project trust decision. Pi may prompt or skip project extensions.'; rc=1 ;;
+    *) echo 'pi: project trust unknown (unreadable configuration)'; rc=1 ;;
+  esac
+  return "$rc"
+}
+
 # Per-harness reload/restart instructions and trust status for attached projects.
 # Surfaces the same guidance release adopt prints without claiming live delivery.
 hc_harness_reload_and_trust() {
@@ -1521,7 +1567,9 @@ hc_harness_reload_and_trust() {
     [ -n "$harness" ] || continue
     line="$(attachment_harness_reload_and_trust_line "$harness" "$project_root" "$codex_cfg")"
     printf 'harness-reload: %s\n' "$line"
-    if [ "$harness" = codex ]; then
+    if [ "$harness" = pi ] && [ -n "$project_root" ]; then
+      _hc_pi_startup "$project_root" || rc="$HC_WARN"
+    elif [ "$harness" = codex ]; then
       case "$line" in
         *project-trust=untrusted*|*hooks-feature=false*)
           rc="$HC_WARN"
@@ -5587,66 +5635,6 @@ hc_portable_verify_payload_renders() (
   [ -z "$record" ] || return 1
 )
 
-# Attach defers three leaf shapes to the project and records them on the owner
-# (attach_deferred_leaves in scripts/attach-project.sh). Doctor cannot take that
-# record on trust: a forged or stale entry would otherwise hide a leaf that is
-# genuinely missing. So re-derive the SAME decision from the immutable manifest
-# and the checkout — the entry has to name a leaf the manifest still plans, in
-# the shape that qualifies for deferral, and the checkout still has to hold it.
-#
-# The re-derivation is per RECORDED REASON, not merely per kind, and the two
-# symlink reasons are mutually exclusive by construction — one needs a symlink
-# at the destination, the other a regular file. So an authored `AGENTS.md` that
-# is later deleted fails (nothing qualifies), and one later REPLACED by the
-# managed symlink also fails: the checkout now derives `pre-existing-symlink`
-# while the owner still claims `project-authored-file`, and a leaf that changed
-# shape under a live attachment is drift the operator should see, not a state
-# doctor should quietly re-label.
-hc_portable_deferred_leaves_still_justified() {
-  local root="$1" payload="$2" plan="$3" deferred="$4" project_claude="$5"
-  local entry kind path target reason record
-  while IFS= read -r entry; do
-    [ -n "$entry" ] || continue
-    kind="$(printf '%s\n' "$entry" | jq -r '.kind')" || return 1
-    path="$(printf '%s\n' "$entry" | jq -r '.path')" || return 1
-    target="$(printf '%s\n' "$entry" | jq -r '.target // ""')" || return 1
-    reason="$(printf '%s\n' "$entry" | jq -r '.reason')" || return 1
-    case "$kind" in
-      symlink)
-        printf '%s\n' "$plan" | jq -e --arg path "$path" --arg target "$target" --argjson project_claude "$project_claude" '
-          [.artifacts[]
-           | select(.kind == "symlink" and .destination == $path)
-           | (if .source_scope == "project"
-              then (if $project_claude then .target else .fallback_target end)
-              else .target end)] == [$target]
-        ' >/dev/null 2>&1 || return 1
-        case "$reason" in
-          pre-existing-symlink)
-            _attachment_symlink_matches "$root/$path" "$target" || return 1
-            ;;
-          project-authored-file)
-            record="$(printf '%s\n' "$plan" | jq -c --arg path "$path" '
-              first(.artifacts[] | select(.kind == "symlink" and .destination == $path))')" || return 1
-            [ -n "$record" ] || return 1
-            _attachment_symlink_destination_authored "$record" "$root" "$payload" "$path" || return 1
-            ;;
-          *) return 1 ;;
-        esac
-        ;;
-      file)
-        printf '%s\n' "$plan" | jq -e --arg path "$path" '
-          [.artifacts[]
-           | select(.kind == "render" and .destination == $path and (.render_if_absent // false))]
-          | length == 1
-        ' >/dev/null 2>&1 || return 1
-        [ -e "$root/$path" ] || [ -L "$root/$path" ] || return 1
-        ;;
-      *) return 1 ;;
-    esac
-  done < <(printf '%s\n' "$deferred" | jq -c '.[]')
-  return 0
-}
-
 HC_PORTABLE_SURFACE_STATE=""
 hc_portable_native_surfaces() (
   local home="$1" owner="$2" payload="$3" registry_harnesses="$4" root owner_harnesses normalized_registry
@@ -5718,9 +5706,8 @@ hc_portable_native_surfaces() (
     echo "native surfaces: owner record has no readable project-owned deferral list"
     return "$HC_ERROR"
   fi
-  if ! hc_portable_deferred_leaves_still_justified "$root" "$payload" "$plan" "$deferred" "$project_claude"; then
+  if ! attachment_check_deferrals "$root" "$payload" "$plan" "$deferred" "$project_claude"; then
     HC_PORTABLE_SURFACE_STATE="conflict"
-    echo "native surfaces: a leaf recorded as project-owned no longer matches the immutable manifest or the checkout"
     return "$HC_ERROR"
   fi
   expected="$(printf '%s\n' "$plan" | trellis_jq -cS --arg payload "$payload" --argjson project_claude "$project_claude" --argjson deferred "$deferred" '

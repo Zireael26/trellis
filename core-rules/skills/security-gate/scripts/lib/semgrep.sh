@@ -25,6 +25,7 @@ shift 3
 SEMGREP_RULE_TIMEOUT=30
 TIMEOUT_ARG=""
 SHELL_SCOPE_FILE=""
+CHANGED_PATHS_FILE=""
 NO_GIT_IGNORE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -42,6 +43,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --shell-scope=*)
       SHELL_SCOPE_FILE="${1#--shell-scope=}"
+      shift
+      ;;
+    --changed-paths)
+      CHANGED_PATHS_FILE="${2:?--changed-paths requires path}"
+      shift 2
+      ;;
+    --changed-paths=*)
+      CHANGED_PATHS_FILE="${1#--changed-paths=}"
       shift
       ;;
     --no-git-ignore)
@@ -141,7 +150,7 @@ SCAN_FLAGS=(--json --metrics=off --quiet --timeout "$SEMGREP_RULE_TIMEOUT")
 # this wrapper ignored errors[], the rc-0 discard recorded in decisions-log.md
 # on 2026-10-10.
 PARSE_RC=0
-SG_SHELL_SCOPE="$SHELL_SCOPE_FILE" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$SCAN_RC" >"$OUT" <<'PY' || PARSE_RC=$?
+SG_SHELL_SCOPE="$SHELL_SCOPE_FILE" SG_CHANGED_PATHS="$CHANGED_PATHS_FILE" "$PYTHON3_BIN" -I - "$RAW" "$PROJECT_DIR" "$SCAN_RC" >"$OUT" <<'PY' || PARSE_RC=$?
 import json, sys, os
 raw, root = sys.argv[1], os.path.abspath(sys.argv[2])
 scan_rc = int(sys.argv[3])
@@ -176,6 +185,16 @@ if scope_path:
         with open(scope_path, "rb") as fh:
             shell_scope = {os.path.abspath(os.fsdecode(p))
                            for p in fh.read().split(b'\0') if p}
+    except OSError:
+        sys.exit(3)
+
+changed_paths = None
+changed_file = os.environ.get("SG_CHANGED_PATHS", "")
+if changed_file:
+    try:
+        with open(changed_file, "rb") as fh:
+            changed_paths = {os.path.abspath(os.path.join(root, os.fsdecode(p)))
+                             for p in fh.read().split(b'\0') if p}
     except OSError:
         sys.exit(3)
 
@@ -221,6 +240,7 @@ physical_root = os.path.realpath(root)
 # affected targets and its findings were emitted above.
 shell_parse_errors = 0
 bundle_parse_paths = set()
+untouched_partial_paths = set()
 types = set()
 diagnostics = set()
 for error in data.get("errors", []):
@@ -235,12 +255,15 @@ for error in data.get("errors", []):
     if scoped and len(error_paths) == 1 and error_paths <= scanned_paths and (
         raw_kind == "PartialParsing" or (isinstance(raw_kind, list) and kind == "PartialParsing")
     ):
-        bundle = next(iter(error_paths))
-        if (os.path.commonpath((root, bundle)) == root
-                and os.path.commonpath((physical_root, os.path.realpath(bundle))) == physical_root
-                and is_bundle(bundle)):
-            bundle_parse_paths.add(bundle)
-            continue
+        target = next(iter(error_paths))
+        if (os.path.commonpath((root, target)) == root
+                and os.path.commonpath((physical_root, os.path.realpath(target))) == physical_root):
+            if is_bundle(target):
+                bundle_parse_paths.add(target)
+                continue
+            if changed_paths is not None and target not in changed_paths:
+                untouched_partial_paths.add(target)
+                continue
     kind = kind[:64] if kind and kind.isprintable() else "unknown"
     types.add(kind)
     if error_paths:
@@ -263,6 +286,12 @@ if shell_parse_errors:
 if bundle_parse_paths:
     bundles = ", ".join(display_path(path) for path in sorted(bundle_parse_paths))
     print(f"semgrep: PartialParsing skipped (minified/generated bundle): {len(bundle_parse_paths)} target(s): {bundles}", file=sys.stderr)
+if untouched_partial_paths:
+    sorted_untouched = sorted(untouched_partial_paths)
+    sample = ", ".join(display_path(path) for path in sorted_untouched[:10])
+    extra = f" (+{len(sorted_untouched) - 10} more)" if len(sorted_untouched) > 10 else ""
+    print(f"semgrep: PartialParsing warning (untouched by PR): {len(sorted_untouched)} target(s)", file=sys.stderr)
+    print(f"semgrep: PartialParsing untouched files: {sample}{extra}", file=sys.stderr)
 if types:
     summary = "partial scan: JSON errors non-empty (" + ", ".join(sorted(types)) + ")"
     if scan_rc:

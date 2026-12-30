@@ -6,11 +6,13 @@
 
 REPO_ROOT="$(CDPATH= cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 
-# races GROUP COUNT: every case of GROUP ran and had the holders it wants.
+# races GROUP COUNT [OLD_LIB_DIR...]: every case of GROUP ran and had the holders it wants.
 races() {
-  run python3 -I -B "$BATS_TEST_DIRNAME/helpers/attachment-lock-races.py" "$REPO_ROOT/scripts/lib" /bin/bash "$1"
+  local group="$1" count="$2"
+  shift 2
+  run python3 -I -B "$BATS_TEST_DIRNAME/helpers/attachment-lock-races.py" "$REPO_ROOT/scripts/lib" /bin/bash "$group" "$@"
   printf '%s\n' "$output"
-  [ "$status" -eq 0 ] && [ "${lines[${#lines[@]}-1]}" = "cases $2, failed 0" ]
+  [ "$status" -eq 0 ] && [ "${lines[${#lines[@]}-1]}" = "cases $count, failed 0" ]
 }
 
 @test "checkout lock: late cleaners, killed owners and leftover removals leave one holder" {
@@ -50,7 +52,24 @@ races() {
 }
 
 @test "a live owner under another time zone keeps its lock; a reused process number does not" {
-  races clock 7
+  races clock 22
+}
+
+# 1.10.0 and 1.11.0. An upgrade or a rollback runs one of them beside this one.
+OLD_RELEASES=(705b982b2e0fc838e901dde6b3abf929fcf10d7f 4b7a471e2fc3a7f61d3c4638247ea609b21bc7fb)
+
+@test "locks held across this release and 1.10.0 or 1.11.0 keep one holder, either way round" {
+  local commit olds=()
+  for commit in "${OLD_RELEASES[@]}"; do
+    git -C "$REPO_ROOT" cat-file -e "$commit^{commit}" 2>/dev/null ||
+      skip "release commit $commit is not in this clone's history"
+    mkdir "$BATS_TEST_TMPDIR/$commit"
+    git -C "$REPO_ROOT" archive "$commit" scripts/lib scripts/attach-project.sh | tar -x -C "$BATS_TEST_TMPDIR/$commit"
+    chmod -R a-w "$BATS_TEST_TMPDIR/$commit/scripts/lib"
+    olds+=("$BATS_TEST_TMPDIR/$commit/scripts/lib")
+  done
+  races releases 28 "${olds[@]}"
+  chmod -R u+w "$BATS_TEST_TMPDIR"
 }
 
 @test "a folder that is busy or cannot be locked, a lost link, a live publisher or a missing perl is refused, not guessed" {

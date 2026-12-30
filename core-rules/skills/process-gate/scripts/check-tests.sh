@@ -1783,6 +1783,8 @@ pg_ordinary_unset=0
 if [ -z "${PROCESS_GATE_TYPECHECK_CMD:-}${PROCESS_GATE_LINT_CMD:-}${PROCESS_GATE_TEST_CMD:-}" ]; then
   pg_ordinary_unset=1
 fi
+pg_ordinary_test_declared=0
+[ -z "${PROCESS_GATE_TEST_CMD:-}" ] || pg_ordinary_test_declared=1
 
 if [ "$pg_fast_push" -eq 1 ]; then
   # Under fast push (split=1), standalone typecheck and lint always run
@@ -2488,7 +2490,7 @@ if pg_gate_config_only_eval; then
   gate_config_only_push=1
   tests_scope='deferred: gate-config-only push (merge runs the suite)'
   findings+=("tests: gate-config-only push — test battery deferred to merge")
-  [ "$worst" != pass ] || worst=warn
+  [ "$worst" != pass ] && [ "$worst" != notice ] || worst=warn
 fi
 
 # Shared clean-tree and exact-head check for both PROCESS_GATE_TEST_MAP and
@@ -2772,15 +2774,15 @@ if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ]; then
   if [ -n "$pg_missing_pm" ]; then
     if [ "$pg_pm_missing_typecheck" -eq 1 ] && [ -n "${PROCESS_GATE_TYPECHECK_CMD:-}" ]; then
       findings+=("typecheck: package manager '$pg_missing_pm' not on PATH — skipped JavaScript (package.json typecheck) (install $pg_missing_pm, or set PROCESS_GATE_TYPECHECK_CMD in local.config.sh)")
-      if [ "$worst" = pass ]; then worst=warn; fi
+      if [ "$worst" = pass ] || [ "$worst" = notice ]; then worst=warn; fi
     fi
     if [ "$pg_pm_missing_lint" -eq 1 ] && [ -n "${PROCESS_GATE_LINT_CMD:-}" ]; then
       findings+=("lint: package manager '$pg_missing_pm' not on PATH — skipped JavaScript (package.json lint) (install $pg_missing_pm, or set PROCESS_GATE_LINT_CMD in local.config.sh)")
-      if [ "$worst" = pass ]; then worst=warn; fi
+      if [ "$worst" = pass ] || [ "$worst" = notice ]; then worst=warn; fi
     fi
     if [ "$pg_pm_missing_tests" -eq 1 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
       findings+=("tests: package manager '$pg_missing_pm' not on PATH — skipped JavaScript (package.json test) (install $pg_missing_pm, or set PROCESS_GATE_TEST_CMD in local.config.sh)")
-      if [ "$worst" = pass ]; then worst=warn; fi
+      if [ "$worst" = pass ] || [ "$worst" = notice ]; then worst=warn; fi
     fi
   fi
   if [ "$auto_inventory_unavailable" -eq 1 ]; then
@@ -3087,8 +3089,17 @@ pg_private_directory() {
   [ "$owner" = "$(id -u)" ] && [ "$mode" = 700 ]
 }
 
+# The managed push check runs with a private HOME inside its command scratch,
+# which is deleted when the push ends. What it saves for the reader goes beside
+# the check's other lasting files under TRELLIS_HOME instead.
 pg_gate_state_root() (
-  local path="${TRELLIS_GATE_STATE_DIR-${HOME:-}/.local/state/trellis-gate}" ancestor suffix="" part
+  local path="${HOME:-}/.local/state/trellis-gate" ancestor suffix="" part
+  case "${TRELLIS_HOME:-}" in
+    /*) case "${HOME:-}" in
+      "$TRELLIS_HOME"/state/scratch/.cmd.*/gate-home) path="$TRELLIS_HOME/state/gate-xdg/state/trellis-gate" ;;
+    esac ;;
+  esac
+  path="${TRELLIS_GATE_STATE_DIR-$path}"
   [ -n "${TRELLIS_GATE_STATE_DIR+x}" ] || [ -n "${HOME:-}" ] || return 1
   case "$path" in /*) ;; *) return 1 ;; esac
   ancestor="$path"
@@ -3224,7 +3235,7 @@ pg_exec_check_cmd() {
       rc=$?
       unbounded=1
     fi
-    out="$(< "$out_file")"
+    out="$(tr -d '\0' < "$out_file")"
     rm -f "$out_file"
   else
     if [ "$label" = tests ] && [ -n "$PG_HEAVY_LAUNCHER" ]; then
@@ -3398,6 +3409,7 @@ pg_finalize_tracked() {
   case "$_pg_w:$_pg_lw" in
     fail:*|*:fail) worst=fail ;;
     warn:*|*:warn) worst=warn ;;
+    notice:*|*:notice) worst=notice ;;
     *) worst=pass ;;
   esac
   pg_subcheck_rows+=("$1"$'\t'"$4"$'\t'"$_pg_lw"$'\t'"$_pg_n"$'\t'"${#findings[@]}")
@@ -3423,11 +3435,16 @@ pg_skip_empty_stage() {
   esac
   if [ "$missing" -eq 1 ] && [ -n "$pg_missing_pm" ]; then
     findings+=("$label: package manager '$pg_missing_pm' not on PATH — skipped (install $pg_missing_pm, or set $var_hint in local.config.sh)")
+    case "$worst" in pass|notice) worst="warn" ;; esac
   else
     findings+=("$label: not declared/detected — skipped")
-  fi
-  if [ "$worst" = "pass" ]; then
-    worst="warn"
+    if [ "$label" != tests ] && [ "${pg_ordinary_test_declared:-0}" -eq 1 ] && [ -n "${PROCESS_GATE_TEST_CMD:-}" ]; then
+      if [ "$worst" = "pass" ]; then
+        worst="notice"
+      fi
+    else
+      case "$worst" in pass|notice) worst="warn" ;; esac
+    fi
   fi
 }
 
@@ -3517,7 +3534,7 @@ if [ "$pg_fast_push" -eq 1 ] && [ "$run_tests_stage" -eq 1 ] && [ -n "${PROCESS_
   run_tests_stage=0
   pg_fast_cap_deferred=1
   findings+=("tests: full suite needs at least ${pg_test_floor}s and ${pg_fast_cap}s remain under the fast-push cap — not started, deferred to the merge check")
-  [ "$worst" != pass ] || worst=warn
+  [ "$worst" != pass ] && [ "$worst" != notice ] || worst=warn
 fi
 
 if [ -z "$docs_only_files" ] && [ "$gate_config_only_push" -eq 0 ] && [ "${#PROCESS_GATE_TEST_COVERS_STATIC[@]}" -eq 3 ] &&
@@ -3631,7 +3648,7 @@ if [ -z "$PG_REUSED_VERDICT" ] && [ -s "$pg_verdict_inputs" ]; then
 fi
 for pg_verdict_error in ${pg_verdict_errors[@]+"${pg_verdict_errors[@]}"}; do
   findings+=("tests: verdict store: ${pg_verdict_error//$'\n'/ }")
-  if [ "$worst" = pass ]; then worst=warn; fi
+  if [ "$worst" = pass ] || [ "$worst" = notice ]; then worst=warn; fi
 done
 # Optional: coverage. Routed through run_with_timeout at the check ceiling like
 # the declared checks above — a hung reporter must be killed, never unbounded —
@@ -3651,7 +3668,7 @@ if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z 
     if [ "$pg_unbounded_warned" = no ]; then
       pg_unbounded_warned=yes
       findings+=("checks ran UNBOUNDED: no timeout, gtimeout or perl on PATH — a hung command will not be killed")
-      if [ "$worst" = "pass" ]; then
+      if [ "$worst" = "pass" ] || [ "$worst" = "notice" ]; then
         worst="warn"
       fi
     fi
@@ -3662,19 +3679,19 @@ if [ "$pg_fast_push" -eq 0 ] && [ -n "${PROCESS_GATE_COVERAGE_CMD:-}" ] && [ -z 
     while IFS= read -r line; do
       findings+=("    $line")
     done < <(printf "%s\n" "$cov_out" | tail -n 10)
-    if [ "$worst" = "pass" ]; then worst="warn"; fi
+    if [ "$worst" = "pass" ] || [ "$worst" = "notice" ]; then worst="warn"; fi
   elif [ "$cov_rc" -ne 0 ]; then
     findings+=("coverage: \`$PROCESS_GATE_COVERAGE_CMD\` exited $cov_rc")
     while IFS= read -r line; do
       findings+=("    $line")
     done < <(printf "%s\n" "$cov_out" | tail -n 10)
-    if [ "$worst" = "pass" ]; then worst="warn"; fi
+    if [ "$worst" = "pass" ] || [ "$worst" = "notice" ]; then worst="warn"; fi
   else
     pct="$(printf "%s" "$cov_out" | grep -oE 'All files[^|]*\|[[:space:]]*[0-9]+(\.[0-9]+)?' | grep -oE '[0-9]+(\.[0-9]+)?$' | head -1 || true)"
     floor="${PROCESS_GATE_COVERAGE_FLOOR:-0}"
     if [ -n "$pct" ] && [ "$(printf '%.0f' "$pct")" -lt "$floor" ]; then
       findings+=("coverage: ${pct}% < floor ${floor}%")
-      if [ "$worst" = "pass" ]; then worst="warn"; fi
+      if [ "$worst" = "pass" ] || [ "$worst" = "notice" ]; then worst="warn"; fi
     fi
   fi
 fi
@@ -3700,7 +3717,7 @@ pg_check_tombstone_tests() {
   while IFS= read -r location; do
     findings+=("possible tombstone test at $location: only checks absence in tracked source; prefer a live behavioral check")
   done <<< "$locations"
-  if [ "$worst" = pass ]; then worst=warn; fi
+  if [ "$worst" = pass ] || [ "$worst" = notice ]; then worst=warn; fi
 }
 
 pg_check_tombstone_tests
@@ -4057,7 +4074,7 @@ if [ "$pg_fast_push" -eq 0 ] && [ "${PROCESS_GATE_MUTATION_SPOTCHECK:-0}" = "1" 
 
   if [ -n "$mutation_skip" ]; then
     findings+=("mutation spot-check: $mutation_skip")
-    if [ "$worst" = "pass" ]; then worst="warn"; fi
+    if [ "$worst" = "pass" ] || [ "$worst" = "notice" ]; then worst="warn"; fi
   fi
 fi
 
@@ -4136,6 +4153,11 @@ pg_check_finding() { pg_finding "${1//$'\n'/$'\n    '}"; }
 case "$worst" in
   pass)
     pg_log pass "Tests & coverage"
+    [ -z "$mutation_result" ] || pg_check_finding "$mutation_result"
+    ;;
+  notice)
+    pg_log notice "Tests & coverage"
+    for f in ${findings[@]+"${findings[@]}"}; do pg_check_finding "$f"; done
     [ -z "$mutation_result" ] || pg_check_finding "$mutation_result"
     ;;
   warn)

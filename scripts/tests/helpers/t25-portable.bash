@@ -46,29 +46,48 @@ t25_git_status() {
   t25_git -C "$1" status --porcelain=v1 --untracked-files=all
 }
 
+# One process per snapshot. Sort the complete byte paths like LC_ALL=C
+# sort, and read every file afresh, including on successive rollback checks.
+# A backslash, tab or newline in a name or link target is written escaped, so
+# that a field cannot pass for the end of its row or column.
 t25_snapshot_tree() {
-  local root="$1" output="$2" entry
-
+  local root="$1" output="$2"
   if [ ! -e "$root" ] && [ ! -L "$root" ]; then
     printf 'absent\n' > "$output"
     return 0
   fi
   [ -d "$root" ] && [ ! -L "$root" ] || return 1
 
-  (
-    cd "$root" || exit 1
-    find . -print | LC_ALL=C sort | while IFS= read -r entry; do
-      if [ -L "$entry" ]; then
-        printf 'link\t%s\t%s\n' "$entry" "$(readlink "$entry")"
-      elif [ -f "$entry" ]; then
-        printf 'file\t%s\t%s\t%s\n' "$entry" "$(t25_mode "$entry")" "$(t25_sha256_file "$entry")"
-      elif [ -d "$entry" ]; then
-        printf 'directory\t%s\t%s\n' "$entry" "$(t25_mode "$entry")"
-      else
-        printf 'other\t%s\n' "$entry"
-      fi
-    done
-  ) > "$output"
+  python3 -I -B - "$root" > "$output" <<'PY'
+import hashlib, os, stat, sys
+
+def escaped(field):
+    return field.replace(b"\\", b"\\\\").replace(b"\t", b"\\t").replace(b"\n", b"\\n")
+
+os.chdir(sys.argv[1])
+pending = [b"."]
+rows = {}
+while pending:
+    path = pending.pop()
+    mode = os.lstat(path).st_mode
+    perms = b"%o" % stat.S_IMODE(mode)
+    if stat.S_ISLNK(mode):
+        row = (b"link", path, os.readlink(path))
+    elif stat.S_ISREG(mode):
+        digest = hashlib.sha256()
+        with open(path, "rb") as stream:
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+        row = (b"file", path, perms, digest.hexdigest().encode())
+    elif stat.S_ISDIR(mode):
+        row = (b"directory", path, perms)
+        pending.extend(os.path.join(path, name) for name in os.listdir(path))
+    else:
+        row = (b"other", path)
+    rows[path] = b"\t".join(map(escaped, row)) + b"\n"
+for path in sorted(rows):
+    sys.stdout.buffer.write(rows[path])
+PY
 }
 
 # Same snapshot with the named entries projected out, for the paths a rolled-back

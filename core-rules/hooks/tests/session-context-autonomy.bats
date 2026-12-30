@@ -2,7 +2,7 @@
 # Tests for the autonomy shim + session-context decisions injection.
 #
 # The L1-L5 slider is retired in 1.7.0: session-context no longer resolves or
-# prints a level and injects the last 10 decisions-log entries always.
+# prints a level and always shows the newest decisions-log entry.
 # lib/autonomy.sh remains only as a deprecated shim for 1.6.x CLIs (see the
 # file header); these tests pin that contract. The reread warn budget and
 # the native/Pi resolvers are separate units (T17/T18) with their own suites.
@@ -134,22 +134,21 @@ shim_globals() {
   chmod 600 "$PROJECT_DIR/.trellis.json"
 }
 
-@test "decisions: last ten entries are injected always, without any session file" {
+@test "decisions: the newest entry is always shown, without any session file" {
   local i
   for i in $(seq 1 12); do
     printf -- '- 2026-05-20T12:00:%02dZ [scope] decision-%02d. Reasoning: r. Alternatives considered: a.\n' "$i" "$i"
   done > "$PROJECT_DIR/decisions-log.md"
   run bash "$HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  additional_context | grep -q 'Recent decisions'
-  additional_context | grep -q 'decision-03'
+  additional_context | grep -q 'Newest decision on record: 2026-05-20'
   additional_context | grep -q 'decision-12'
-  [ "$(additional_context | grep -c 'decision-')" -eq 10 ]
-  [ "$(additional_context | grep -c 'Recent decisions (L4/L5)')" -eq 0 ]
+  [ "$(additional_context | grep -c 'decision-')" -eq 1 ]
 }
 
-@test "decisions: no recent-decisions block without a log" {
+@test "decisions: no decision or gotcha block without a decision log" {
+  printf '## Unresolved\n' > "$PROJECT_DIR/gotchas.md"
   run bash "$HOOK" <<<'{"source":"startup"}'
   [ "$status" -eq 0 ]
-  [ "$(additional_context | grep -c 'Recent decisions')" -eq 0 ] || { additional_context; false; }
+  [[ "$(additional_context)" != *"Newest decision"* && "$(additional_context)" != *"Unresolved gotchas"* ]] || false
 }

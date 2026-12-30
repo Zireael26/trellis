@@ -3238,6 +3238,12 @@ tracking local machine state.
 longer lists for that checkout, usually one that was pruned after its registry
 row was dropped. Attach never deletes such a record.
 
+From 1.11.1, `trellis attach`, `trellis worktree add` and `trellis worktree
+sync` retire the record of a removed worktree themselves, with the checks and
+the archive described below, and say so in one line. They still refuse when a
+check is not met, or when the folder that held the worktree is missing too, as
+on a disk that is not mounted.
+
 When the worktree directory is gone too (reason `missing`, for example after
 `git worktree remove` on an attached worktree), retire the record with the
 supported command that `trellis doctor` prints after the warning, naming any
@@ -3253,7 +3259,8 @@ worktree lock, or a record that manages shared exclude or hooks state with no
 other verified committed owner, then clears only that registry `attachment_id`
 (the row is kept) and moves the record, bytes and mode kept, to
 `$TRELLIS_HOME/backups/stale-owner-records-<YYYYMMDD>/`. It never overwrites an
-archive. Do not hand-edit registry JSON.
+archive: a second record for the same path on one day gets its attachment ID in
+the file name. Do not hand-edit registry JSON.
 
 For a `not-a-worktree` record (the pruned directory is still on disk), or when
 the command refuses a sole manager, move the record aside by hand with its mode

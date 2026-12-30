@@ -149,6 +149,17 @@ v() {
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+@test "a submodule at a high-risk path is high even when marked ignore = all" {
+  printf '[submodule "s"]\n\tpath = src/auth/s\n\turl = https://example.invalid/s\n\tignore = all\n' > "$PROJECT_DIR/.gitmodules"
+  commit 'chore: submodule settings'
+  git -C "$PROJECT_DIR" update-index --add --cacheinfo "160000,$BASE,src/auth/s"
+  git -C "$PROJECT_DIR" commit -qm 'chore: ordinary tweak'
+  pr "$(v ordinary gemini/neon APPROVE)"
+  gate
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"high-risk path: src/auth/s (**/auth/**)"* ]] || { echo "$output"; false; }
+}
+
 @test "a deleted migration, a case variant, a rename and a non-ASCII path are high" {
   git -C "$PROJECT_DIR" rm -q db/migrations/001_init.sql
   commit 'chore: drop migration'

@@ -16,6 +16,7 @@
 #   - .pi/subagents.json holding exactly the launcher's own payload
 #     (--foreman: {"workflowsEnabled": true, "toolDescriptionMode": "compact"};
 #     other launchers write none, so for them it must be absent);
+#   - Trellis turn/read records directly under .pi/.reread-state/;
 #   - .pi/.gitignore (read by git, never by pi);
 #   - pi output: .pi/generated-images/** (legacy image output, never loaded) and
 #     .pi/subagent-schedules/** (pi-subagents reads only the file named for the
@@ -283,6 +284,12 @@ check_entry() {
   fi
   name="$(basename "$path")"
   case "$path" in
+    "$root/.pi/.reread-state/"*)
+      # Match the complete relative path after the regular-file and link checks.
+      if [[ "${path#"$root/.pi/.reread-state/"}" =~ ^[0-9a-f]{16}\.(epoch|reads\.tsv|warns\.tsv)$ ]]; then
+        return
+      fi
+      ;;
     "$root/.pi/subagents.json") check_subagents "$rel"; return ;;
     "$root/.pi/.gitignore"|"$root/.pi/generated-images/"*|"$root/.pi/subagent-schedules/"*) return ;;
     "$root/.pi/agents/$name")

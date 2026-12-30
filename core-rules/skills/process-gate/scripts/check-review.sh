@@ -143,7 +143,7 @@ while IFS= read -r -d '' rec; do
   if [ "$ended" -eq 1 ]; then rc="$rec"; continue; fi
   if [ -z "$rec" ]; then ended=1; continue; fi
   paths+=("$rec")
-done < <(git -C "$PROJECT_DIR" diff --name-only --no-renames -z "$RANGE" 2>/dev/null; printf '\0%s\0' "$?")
+done < <(git -C "$PROJECT_DIR" diff --name-only --no-renames --ignore-submodules=none -z "$RANGE" 2>/dev/null; printf '\0%s\0' "$?")
 [ "$rc" = 0 ] || { block "review: cannot list the paths changed in $RANGE"; finish; }
 
 high_hits=() rc="" ended=0 reason=""

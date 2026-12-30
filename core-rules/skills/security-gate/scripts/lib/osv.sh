@@ -230,6 +230,34 @@ def vulnerability_severity(vuln, groups):
     return "medium"
 
 
+def vulnerability_has_fix(vuln):
+    affected = vuln.get("affected")
+    if not isinstance(affected, list) or not affected:
+        return True
+    saw_valid_event = False
+    for entry in affected:
+        if not isinstance(entry, dict):
+            return True
+        ranges = entry.get("ranges")
+        if not isinstance(ranges, list) or not ranges:
+            return True
+        for rng in ranges:
+            if not isinstance(rng, dict):
+                return True
+            events = rng.get("events")
+            if not isinstance(events, list) or not events:
+                return True
+            for ev in events:
+                if not isinstance(ev, dict) or not ev:
+                    return True
+                if "fixed" in ev:
+                    return True
+                if not any(k in ev and isinstance(ev[k], str) and ev[k].strip() for k in ("introduced", "last_affected", "limit")):
+                    return True
+                saw_valid_event = True
+    return not saw_valid_event
+
+
 try:
     with open(raw) as fh:
         data = json.load(fh)
@@ -271,6 +299,8 @@ for result in data["results"]:
                 "line": 0,
                 "message": f"{name}@{ver} ({eco}) — {summary}".strip(" —"),
             }
+            if not vulnerability_has_fix(vuln):
+                out["has_fix"] = False
             print(json.dumps(out, ensure_ascii=False))
 
 # OSV 2.6.0 emits "Scanned <absolute path> file and found ..." on stderr.

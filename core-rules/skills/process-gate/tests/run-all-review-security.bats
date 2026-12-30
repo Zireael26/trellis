@@ -209,3 +209,77 @@ SH
   [ "$status" -eq 1 ] || { echo "$output"; false; }
   [[ "$output" == *"Review:            ❌ fail"* ]] || { echo "$output"; false; }
 }
+
+# The owner's first push of the default branch to a proven-empty repository
+# (the dispatcher's TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD). gh fails throughout, as
+# it does with the gate's private HOME, and check-pr.sh is the real one.
+first_push_fixture() {
+  skip_fixture
+  cp "$REAL_SCRIPTS/check-pr.sh" "$STUB/scripts/check-pr.sh"
+  git -C "$PROJECT_DIR" checkout -q --orphan first
+  git -C "$PROJECT_DIR" commit --allow-empty -qm 'chore: start'
+  git -C "$PROJECT_DIR" branch -M main
+  FIRST="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  FIRST_RANGE="$(git -C "$PROJECT_DIR" hash-object -t tree /dev/null)..$FIRST"
+  export GH_FAIL=1 STUB_RC_REVIEW=1
+}
+
+@test "a proven first push to an empty repository waives the open-PR rule and says so" {
+  first_push_fixture
+  TRELLIS_ALLOW_MAIN_PUSH=1 TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST" \
+    gate --mode=merge --range="$FIRST_RANGE" --target=main
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"open-PR rule waived: TRELLIS_ALLOW_MAIN_PUSH=1 is set and a live git ls-remote found no refs"*"$FIRST"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"PR hygiene:        ✅ pass"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Review:            ➖ n/a — waived (first push to an empty repository)"* ]] || { echo "$output"; false; }
+  [ ! -e "$GH_LOG" ]
+}
+
+@test "the first-push waiver needs every condition" {
+  first_push_fixture
+  local empty_tree="${FIRST_RANGE%%..*}" old
+  old="$(git -C "$PROJECT_DIR" commit-tree -m 'chore: other' "$empty_tree")"
+  refused() {
+    [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+    [[ "$output" != *waived* && "$output" == *"Review:            ❌ fail"* ]] || { echo "$output"; return 1; }
+  }
+  # No proof; no owner override; proof for another commit; not from the empty
+  # tree; not a push of the default branch.
+  TRELLIS_ALLOW_MAIN_PUSH=1 gate --mode=merge --range="$FIRST_RANGE" --target=main
+  refused
+  TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST" gate --mode=merge --range="$FIRST_RANGE" --target=main
+  refused
+  TRELLIS_ALLOW_MAIN_PUSH=1 TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$old" gate --mode=merge --range="$FIRST_RANGE" --target=main
+  refused
+  TRELLIS_ALLOW_MAIN_PUSH=1 TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST" gate --mode=merge --range="$old..$FIRST" --target=main
+  refused
+  TRELLIS_ALLOW_MAIN_PUSH=1 TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST" gate --mode=merge --range="$FIRST_RANGE"
+  refused
+}
+
+@test "the first-push waiver leaves every other check blocking" {
+  first_push_fixture
+  export TRELLIS_ALLOW_MAIN_PUSH=1 TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST"
+  local row
+  for row in STUB_RC_1 STUB_RC_2 STUB_RC_3 STUB_RC_6; do
+    export "$row=1"
+    gate --mode=merge --range="$FIRST_RANGE" --target=main
+    unset "$row"
+    [ "$status" -eq 1 ] || { echo "$row: $output"; false; }
+    [[ "$output" == *'Overall: BLOCKED'* ]] || { echo "$row: $output"; false; }
+  done
+  # The rest of PR hygiene still judges the commits.
+  git -C "$PROJECT_DIR" commit --allow-empty -qm 'not a conventional subject'
+  FIRST="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST" gate --mode=merge --range="${FIRST_RANGE%%..*}..$FIRST" --target=main
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"PR hygiene:        ❌ fail"*"commit-subject: not a conventional subject"* ]] || { echo "$output"; false; }
+  # Gate config in the first push is refused, whatever it claims.
+  printf '{"schema_version":1}\n' > "$PROJECT_DIR/.trellis.json"
+  git -C "$PROJECT_DIR" add .trellis.json
+  git -C "$PROJECT_DIR" commit -qm 'chore: gate config'
+  FIRST="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
+  TRELLIS_PREPUSH_EMPTY_REMOTE_HEAD="$FIRST" gate --mode=merge --range="${FIRST_RANGE%%..*}..$FIRST" --target=main
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *'a push that targets main/master cannot change gate config'* ]] || { echo "$output"; false; }
+}

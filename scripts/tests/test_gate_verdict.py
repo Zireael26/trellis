@@ -1082,6 +1082,110 @@ class VerdictTests(unittest.TestCase):
         self.assertNotEqual(pinned.returncode, 0, pinned.stdout)
         self.assertNotIn("reused verdict", pinned.stdout)
 
+    def test_managed_cargo_home_keeps_reuse_only_while_own_and_clean(self):
+        # The managed push check sets CARGO_HOME for every project with a
+        # rustup: it must not cost reuse, nor hide a planted file, another
+        # project's home or a new compiler.
+        self.start_project_gate()
+        home, proxy = self.rustup_fixture()
+        path = str(proxy) + os.pathsep + self.project_path
+        shared = self.base / "trellis/state/gate-xdg/cargo"
+        managed = shared / hashlib.sha256(os.fsencode(self.root.resolve())).hexdigest()
+        other = shared / hashlib.sha256(b"/another/project").hexdigest()
+        for directory in (managed, other):
+            directory.mkdir(parents=True)
+            directory.chmod(0o700)
+        shared.chmod(0o700)
+        extra = {"RUSTUP_HOME": str(home), "CARGO_HOME": str(managed)}
+        first = self.run_project_gate(self.TEST_CMD, path=path, extra=extra)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(len(self.command_verdicts()), 1, first.stdout + first.stderr)
+        self.assertIn("reused verdict", self.run_project_gate(self.TEST_CMD, path=path, extra=extra).stdout)
+        # `rustup update`: the same toolchain name now holds another compiler.
+        (home / "toolchains/stable/bin/rustc").write_text("#!/bin/sh\necho 'rustc 2.0.0'\n")
+        updated = self.run_project_gate(self.TEST_CMD, path=path, extra=extra)
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertNotIn("reused verdict", updated.stdout)
+        with mock.patch.dict(os.environ, {"PATH": path, **extra}):
+            self.clear_hook_git_env()
+            (managed / "bin").mkdir()
+            (managed / "registry").mkdir()
+            self.assertIsNotNone(VERDICT.safe_inputs(self.root, command="cargo test"))
+            for name in ("config", "config.toml", "credentials", "credentials.toml", "bin/cargo-nextest"):
+                with self.subTest(planted=name):
+                    (managed / name).write_text("")
+                    self.assertIsNone(VERDICT.safe_inputs(self.root, command="cargo test"))
+                    (managed / name).unlink()
+            managed.chmod(0o755)
+            self.assertIsNone(VERDICT.safe_inputs(self.root, command="cargo test"))
+            managed.chmod(0o700)
+            self.assertIsNotNone(VERDICT.safe_inputs(self.root, command="cargo test"))
+            # Cargo still reads ~/.cargo/config.toml for a project under the
+            # home directory: it is keyed, and a runner in it refuses.
+            above = self.base / ".cargo/config.toml"
+            above.parent.mkdir()
+            keys = [VERDICT.key(VERDICT.safe_inputs(self.root, command="cargo test"))]
+            for text in ("[build]\njobs = 1\n", "[build]\njobs = 2\n"):
+                above.write_text(text)
+                keys.append(VERDICT.key(VERDICT.safe_inputs(self.root, command="cargo test")))
+            self.assertEqual(len(set(keys)), 3)
+            above.write_text("[target.'cfg(all())']\nrunner = \"/usr/bin/true\"\n")
+            self.assertIsNone(VERDICT.safe_inputs(self.root, command="cargo test"))
+            above.unlink()
+            # Any other Cargo home still refuses, inherited or inline.
+            self.assertIsNone(VERDICT.safe_inputs(self.root, command="CARGO_HOME=%s cargo test" % managed))
+            for elsewhere in (shared, other, self.base / "elsewhere/state/gate-xdg/cargo" / managed.name):
+                with self.subTest(cargo_home=elsewhere):
+                    os.environ["CARGO_HOME"] = str(elsewhere)
+                    self.assertIsNone(VERDICT.safe_inputs(self.root, command="cargo test"))
+
+    def test_uv_python_directory_keeps_reuse_only_as_the_accounts_own(self):
+        # The managed push check hands uv's own Python directory on.
+        self.start_project_gate()
+        own = self.base / "account/.local/share/uv/python"
+        def install(version, text="one"):
+            (own / version / "bin").mkdir(parents=True, exist_ok=True)
+            (own / version / "bin/python3").write_text(text)
+
+        install("cpython-3.12.14")
+        own.chmod(0o755)
+        account = types.SimpleNamespace(pw_dir=str(self.base / "account"))
+        with mock.patch.object(VERDICT.pwd, "getpwuid", return_value=account), \
+                mock.patch.dict(os.environ, {"PATH": self.project_path, "UV_PYTHON_INSTALL_DIR": str(own.resolve()),
+                                             "UV_PYTHON_DOWNLOADS": "never"}):
+            self.clear_hook_git_env()
+            keys = [VERDICT.key(VERDICT.safe_inputs(self.root, command=self.TEST_CMD)) for _ in range(2)]
+            named = VERDICT.keyed_environment(["UV_PYTHON_INSTALL_DIR"])  # A project may pass the name on.
+            install("cpython-3.13.1")
+            self.assertNotEqual(named, VERDICT.keyed_environment(["UV_PYTHON_INSTALL_DIR"]))
+            keys.append(VERDICT.key(VERDICT.safe_inputs(self.root, command=self.TEST_CMD)))
+            install("cpython-3.12.14", "rebuilt")
+            keys.append(VERDICT.key(VERDICT.safe_inputs(self.root, command=self.TEST_CMD)))
+            self.assertEqual(keys[0], keys[1])
+            self.assertEqual(len(set(keys)), 3)
+            own.chmod(0o775)
+            self.assertIsNone(VERDICT.safe_inputs(self.root, command=self.TEST_CMD))
+            own.chmod(0o755)
+            (own / "cpython-3.14.0").mkdir()  # No interpreter to identify.
+            self.assertIsNone(VERDICT.safe_inputs(self.root, command=self.TEST_CMD))
+            os.environ["UV_PYTHON_INSTALL_DIR"] = str(self.base)
+            self.assertIsNone(VERDICT.safe_inputs(self.root, command=self.TEST_CMD))
+
+    def test_cargo_nextest_identity_is_keyed(self):
+        # `cargo nextest run` runs a separate program that cargo finds on PATH.
+        self.start_project_gate()
+        tools = self.base / "nextest-bin"
+        tools.mkdir()
+        nextest = tools / "cargo-nextest"
+        with mock.patch.dict(os.environ, {"PATH": str(tools) + os.pathsep + self.project_path}):
+            self.clear_hook_git_env()
+            keys = []
+            for body in ("one", "two"):
+                nextest.write_text("#!/bin/sh\necho %s\n" % body)
+                nextest.chmod(0o755)
+                keys.append(VERDICT.key(VERDICT.safe_inputs(self.root, command="cargo nextest run")))
+            self.assertNotEqual(*keys)
+
     def test_m4_dispatcher_identity_or_refusal(self):
         self.tools.stop()
         try:

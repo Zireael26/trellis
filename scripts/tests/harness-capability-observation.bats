@@ -118,7 +118,9 @@ PY
 
 @test "hc_harness_reload_and_trust reports per-harness reload steps and trust status and doctor wires it" {
   local proj="$BATS_TEST_TMPDIR/proj" cfg="$BATS_TEST_TMPDIR/codex.toml"
-  mkdir -p "$proj"
+  export PI_CODING_AGENT_DIR="$BATS_TEST_TMPDIR/pi"
+  mkdir -p "$proj" "$PI_CODING_AGENT_DIR"
+  printf '%s\n' '{"defaultProjectTrust":"always"}' > "$PI_CODING_AGENT_DIR/settings.json"
   run bash -c '. "$1"; hc_harness_reload_and_trust "$2" "$3" "$4"' \
     bash "$LIBRARY" '["claude","codex","pi","antigravity"]' "$proj" "$cfg"
   [ "$status" -eq "$HC_INFO" ] || { echo "status=$status output=$output"; return 1; }
@@ -149,4 +151,65 @@ PY
   [[ "$output" == *"hooks-feature=false"* ]] || { echo "$output"; return 1; }
 
   grep -Fq "run_check '  ' hc_harness_reload_and_trust \"\$harnesses\" \"\$root\" || true" "$SOURCE/scripts/doctor.sh"
+}
+
+@test "Pi reload warns about empty hooks and nearest saved trust without changing either" {
+  local proj="$BATS_TEST_TMPDIR/proj" dir="$BATS_TEST_TMPDIR/pi"
+  export PI_CODING_AGENT_DIR="$dir"
+  mkdir -p "$proj/.pi/hooks" "$dir"
+  proj="$(cd -P "$proj" && pwd -P)"
+  printf '%s\n' '{"defaultProjectTrust":"always"}' > "$dir/settings.json"
+  jq -n --arg p "$proj" '{($p):false,($p|split("/")|.[:-1]|join("/")):true}' > "$dir/trust.json"
+  cp "$dir/trust.json" "$dir/before"
+  run hc_harness_reload_and_trust '["pi"]' "$proj"
+  [ "$status" -eq "$HC_WARN" ]
+  [[ "$output" == *".pi/hooks"* && "$output" == *"denied"* ]] || false
+  [ -d "$proj/.pi/hooks" ]
+  cmp "$dir/trust.json" "$dir/before"
+  rmdir "$proj/.pi/hooks"
+  printf '%s\n' '{"defaultProjectTrust":"never"}' > "$dir/settings.json"
+  jq -n --arg p "$proj" '{($p):null,($p|split("/")|.[:-1]|join("/")):true}' > "$dir/trust.json"
+  run hc_harness_reload_and_trust '["pi"]' "$proj"
+  [ "$status" -eq "$HC_INFO" ]
+  rm "$dir/trust.json" "$dir/settings.json"
+  run hc_harness_reload_and_trust '["pi"]' "$proj"
+  [ "$status" -eq "$HC_WARN" ]
+  [[ "$output" == *"may prompt"* ]] || false
+  [ ! -e "$dir/trust.json" ]
+}
+
+@test "Pi reload warns on global retired hooks in the default and custom agent directory" {
+  export HOME="$BATS_TEST_TMPDIR/home"
+  unset PI_CODING_AGENT_DIR
+  local dir proj="$BATS_TEST_TMPDIR/project"
+  mkdir -p "$proj"
+  for dir in "$HOME/.pi/agent" "$BATS_TEST_TMPDIR/agent override"; do
+    mkdir -p "$dir/hooks"
+    printf '%s\n' '{"defaultProjectTrust":"always"}' > "$dir/settings.json"
+    run hc_harness_reload_and_trust '["pi"]' "$proj"
+    [ "$status" -eq "$HC_WARN" ]
+    [[ "$output" == *"$(printf '%q' "$dir/hooks")"* ]] || false
+    [ -d "$dir/hooks" ]
+    export PI_CODING_AGENT_DIR="$BATS_TEST_TMPDIR/agent override"
+  done
+}
+
+@test "Pi reload distinguishes an absent file from empty or invalid trust configuration" {
+  export PI_CODING_AGENT_DIR="$BATS_TEST_TMPDIR/pi"
+  local dir="$PI_CODING_AGENT_DIR" proj="$BATS_TEST_TMPDIR/proj" invalid
+  mkdir -p "$dir" "$proj"
+  printf '%s\n' '{"defaultProjectTrust":"always"}' > "$dir/settings.json"
+  run hc_harness_reload_and_trust '["pi"]' "$proj"
+  [ "$status" -eq "$HC_INFO" ]
+  : > "$dir/trust.json"
+  run hc_harness_reload_and_trust '["pi"]' "$proj"
+  [ "$status" -eq "$HC_WARN" ]
+  [[ "$output" == *"unreadable configuration"* ]] || false
+  printf '{}\n' > "$dir/trust.json"
+  for invalid in '' '{"defaultProjectTrust":false}' '{"defaultProjectTrust":null}' '{} {}'; do
+    printf '%s' "$invalid" > "$dir/settings.json"
+    run hc_harness_reload_and_trust '["pi"]' "$proj"
+    [ "$status" -eq "$HC_WARN" ]
+    [[ "$output" == *"unreadable configuration"* ]] || false
+  done
 }

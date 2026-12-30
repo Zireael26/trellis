@@ -353,9 +353,11 @@ emit_block() {
   # GIT-DERIVED ONLY — never the (NullableString) payload/transcript.
   # The third field counts only the blocks that may escape (B-ESC below), so
   # a TodoWrite or attachment block never brings a first verification failure
-  # to the escape.
-  local fileset fileset_hash prevhash prevcount count prevvcount vcount escapable=1
-  case "$step" in attachment-checks|TodoWrite) escapable=0 ;; esac
+  # to the escape. The fourth counts the failed checks in a row: a "receipts"
+  # block says that no check failed and yet nothing verified the change (a
+  # missing tool, say), so it sets that count back to 0.
+  local fileset fileset_hash prevhash prevcount count prevvcount vcount prevfcount fcount escapable=1 failed=1
+  case "$step" in attachment-checks|TodoWrite) escapable=0 failed=0 ;; receipts) failed=0 ;; esac
   if fileset=$(_se_changed_files); then
     fileset_hash=$(printf '%s' "$fileset" | cksum | awk '{print $1}')
   else
@@ -366,20 +368,26 @@ emit_block() {
   prevhash=""
   prevcount=0
   prevvcount=0
+  prevfcount=0
   if [ -f "$STATE_FILE" ]; then
-    read -r prevhash prevcount prevvcount < "$STATE_FILE"
+    read -r prevhash prevcount prevvcount prevfcount < "$STATE_FILE"
   fi
   case "${prevcount:-}" in ''|*[!0-9]*) prevcount=0 ;; esac
   case "${prevvcount:-}" in ''|*[!0-9]*) prevvcount=0 ;; esac
+  case "${prevfcount:-}" in ''|*[!0-9]*) prevfcount=0 ;; esac
   if [ "$prevhash" = "$fileset_hash" ]; then
     count=$((prevcount + 1))
     vcount=$((prevvcount + escapable))
+    fcount=$((prevfcount + failed))
+    [ "$step" != receipts ] || fcount=0
   else
     count=1
     vcount=$escapable
+    fcount=$failed
   fi
   mkdir -p "$STATE_DIR" 2>/dev/null || true
-  printf '%s %s %s\n' "$fileset_hash" "$count" "$vcount" > "$STATE_FILE" 2>/dev/null || true
+  printf '%s %s %s %s\n' "$fileset_hash" "$count" "$vcount" "$fcount" > "$STATE_FILE" 2>/dev/null || true
+  [ "$failed" = 0 ] || vcount=$fcount
 
   local reason="${step}: ${output}"
   if [ -n "${VERIFICATION_UNAVAILABLE:-}" ]; then
@@ -390,12 +398,13 @@ ${VERIFICATION_UNAVAILABLE}"
     reason="${reason}
 ${VERIFICATION_DEFERRED}"
   fi
-  # B-ESC: the second verification block on the same file set lets the Stop
-  # through, stamped unverified. last-verified.json records the escape and the
-  # block reason; it never matches as a pass, and the pre-push Tests gate
-  # refuses a head it speaks for. Attachment and TodoWrite refusals never
-  # escape, and neither does a Stop that cannot record it (unreadable change
-  # set, no fingerprint, write failure). The counter stays, so a later Stop
+  # B-ESC: the second verification block on the same file set (for a failed
+  # check, the second one in a row) lets the Stop through, stamped unverified.
+  # last-verified.json records the escape and the block reason; it never
+  # matches as a pass, and the pre-push Tests gate refuses a head it speaks
+  # for. Attachment and TodoWrite refusals never escape, and neither does a
+  # Stop that cannot record it (unreadable change set, no fingerprint, write
+  # failure). The counter stays, so a later Stop
   # on the same set escapes again.
   if [ "$escapable" = 1 ] && [ "$vcount" -ge 2 ] && [ "$fileset_hash" != git-unreadable ]; then
     local esc_fp esc_clean=false esc_committed=false esc_path
@@ -411,7 +420,7 @@ ${VERIFICATION_DEFERRED}"
         done <<< "$TURN_RANGE_FILES"
       fi
       if SE_ESCAPED_COMMITTED="$esc_committed" _se_last_verified_write_escaped "$PROJECT_DIR" "$esc_fp" "$__se_harness" "$__se_defer_dir" "$esc_clean" "$reason"; then
-        _sv_advisory "${reason}
+        _sv_stop_notice "${reason}
 stop-verify: escaped after ${vcount} blocks on the same files. This Stop is allowed, but the change is unverified and last-verified.json records it so; the push gate refuses this head until a Stop verifies it. Tell the user the work is unverified and why."
         exit 0
       fi
@@ -479,6 +488,17 @@ TOOL_MISSING_NOTE=""
 _se_tool_missing() {
   TOOL_MISSING_NOTE="${TOOL_MISSING_NOTE}${TOOL_MISSING_NOTE:+$'\n'}stop-verify: $2 not found on PATH; $1 skipped."
 }
+# Native Stop accepts one advisory document. Keep the reminder alongside
+# other advice, including on paths that skip the normal checks.
+__se_husky_note=""
+_sv_stop_notice() {
+  local message="$1"
+  if [ -n "$__se_husky_note" ]; then
+    message="${__se_husky_note}${message:+$'\n'}${message}"
+    __se_husky_note=""
+  fi
+  [ -z "$message" ] || _sv_advisory "$message"
+}
 _se_verification_advisory() {
   local message="$1"
   if [ -n "$ESLINT_PROBE_NOTE" ]; then
@@ -496,8 +516,7 @@ _se_verification_advisory() {
   if [ -n "$VERIFICATION_UNAVAILABLE" ]; then
     message="${VERIFICATION_UNAVAILABLE}${message:+$'\n'}${message}"
   fi
-  [ -n "$message" ] || return 0
-  _sv_advisory "$message"
+  _sv_stop_notice "$message"
 }
 
 _se_defer_check() {
@@ -687,6 +706,97 @@ __se_av_lib="$__sv_dir/lib/attach-verdict.sh"
 [ -r "$__se_av_lib" ] || emit_block "attachment-checks" "missing sibling lib at $__se_av_lib — re-run $_sv_sync"
 # shellcheck source=attach-verdict.sh disable=SC1090,SC1091
 . "$__se_av_lib" || emit_block "attachment-checks" "unable to load sibling lib at $__se_av_lib — re-run $_sv_sync"
+
+# Serialize expiry and claims on the existing Stop directory. Otherwise a
+# second reaper could remove a fresh claim after both saw the expired one.
+# Only a new claim returns success. A busy or unavailable store means advice.
+_sv_husky_markers() {
+  local dir="${__se_sdir%/*}" restored="$1" claim="$2"
+  [ -n "$dir" ] && [ ! -L "$dir" ] || return 1
+  # shellcheck disable=SC2016 # Perl source
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
+    my ($dir, $project, $restored, $claim) = @ARGV;
+    sysopen(my $folder, $dir, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
+    $SIG{ALRM} = sub { exit 1 };
+    alarm 2;
+    -d $folder && -O $folder && flock($folder, LOCK_EX) && chdir($folder) or exit 1;
+    alarm 0;
+    my $marker = qr/\Ahusky-advised\.(?:claude|codex|pi|antigravity)\.(?:default|[a-f0-9]{16})\.([a-f0-9]{64})\z/;
+    my $cutoff = time - 30 * 86400;
+    opendir(my $entries, ".") or exit 1;
+    my @names = grep { /$marker/ } readdir $entries;
+    closedir $entries;
+    # A reset may have happened while this healthy Stop waited for the lock.
+    my $clear = "";
+    my ($id) = $restored =~ m{/([a-f0-9]{64})\z};
+    if (defined $id && grep { /\.$id\z/ } @names) {
+      if (open(my $git, "-|", "git", "-C", $project, "config", "--local", "--get", "core.hooksPath")) {
+        my $path = <$git> // "";
+        $clear = $id if close($git) && $path eq "$restored\n";
+      }
+    }
+    for my $name (@names) {
+      my ($id) = $name =~ $marker;
+      my @s = lstat $name;
+      next unless @s && -d _ && $s[4] == $<;
+      rmdir $name if $id eq $clear || $s[9] < $cutoff;
+    }
+    exit 1 unless $claim =~ $marker;
+    exit(mkdir($claim, 0700) ? 0 : 1);
+  ' "$dir" "$PROJECT_DIR" "$restored" "$claim" 2>/dev/null
+}
+
+# Husky prepare can change the shared Git config without changing the tree or
+# invalidating the attachment verdict. Check before reuse and again after
+# project checks. Only the owner can tell a reset from an intentional switch.
+_sv_check_husky_reset() {
+  local home="${TRELLIS_HOME:-${HOME:+$HOME/.trellis}}" common checkout worktree owners owner managed=false current restored=""
+  [ -n "$home" ] || return 0
+  while [[ "$home" == */ ]]; do home="${home%/}"; done
+  current="$(command git -C "$PROJECT_DIR" config --local --get core.hooksPath 2>/dev/null)" || return 0
+  while [[ "$current" == */ ]]; do current="${current%/}"; done
+  case "$current" in
+    .husky/_|*/.husky/_|.husky|*/.husky) ;;
+    "$home/state/git-hooks/"*)
+      __se_husky_note=""
+      # Healthy checkouts with no markers need no additional processes.
+      [ -n "$__se_sdir" ] && [ ! -L "${__se_sdir%/*}" ] || return 0
+      set -- "${__se_sdir%/*}"/husky-advised.*
+      [ -e "${1:-}" ] || [ -L "${1:-}" ] || return 0
+      restored="$current" ;;
+    *) return 0 ;;
+  esac
+  common="$(command git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  common="$(unset CDPATH; cd -P "$common" 2>/dev/null && pwd -P)" || return 0
+  checkout="$(_se_stop_sha256_text "$common")" || return 0
+  if [ -n "$restored" ]; then
+    # A configured path alone cannot authorize clearing a different checkout.
+    [ "$restored" = "$home/state/git-hooks/$checkout" ] || restored=""
+    _sv_husky_markers "$restored" "" || true
+    return 0
+  fi
+  worktree="$(_se_stop_sha256_text "$PROJECT_DIR")" || return 0
+  owners="$home/state/attachments/$checkout"
+  [ -f "$owners/$worktree.json" ] && [ ! -L "$owners/$worktree.json" ] || return 0
+  # A linked worktree has hooks disabled in its own record. As in
+  # hookspath-check.sh, the shared directory or a sibling can establish ownership.
+  if [ -L "$home/state/git-hooks/$checkout" ] || [ ! -d "$home/state/git-hooks/$checkout" ]; then
+    for owner in "$owners/"*.json; do
+      [ -f "$owner" ] && [ ! -L "$owner" ] || continue
+      jq -e '.git_hooks.enabled == true and (.git_hooks.managed_hooks_path // "") != ""' "$owner" >/dev/null 2>&1 || continue
+      managed=true
+      break
+    done
+    [ "$managed" = true ] || return 0
+  fi
+  # Claim immediately, even when native Stop discards staged success receipts
+  # on denial. If we cannot remember a block, advise instead of looping.
+  if _sv_husky_markers "" "husky-advised.$__se_harness.$__se_session_key.$checkout"; then
+    _sv_block "attachment-checks: local core.hooksPath selects Husky (.husky or .husky/_). Trellis push checks and automatic worktree attachment are inactive. Report this to the owner and do not repair it or push. Only the owner should consider trellis doctor --fix. Use HUSKY=0 only for package installs.${1:+$'\n'$1}"
+  fi
+  __se_husky_note="Trellis push checks remain inactive (Husky). Report to the owner and do not repair or push."
+}
+_sv_check_husky_reset
 if ! __se_av_reason="$(trellis_attach_verdict_stop "$PROJECT_DIR")"; then
   emit_block "attachment-checks" "$__se_av_reason"
 fi
@@ -785,6 +895,14 @@ ${WORKTREE_STATUS}"
       if ! _se_reconcile_lv_head_obligation "$PROJECT_DIR" "$__se_defer_dir" ""; then
         _sv_block "receipts: could not reconcile the per-head push-gate obligation for this tree; refusing to reuse the unverified Stop decision without persisting it."
       fi
+      # The record says that no check failed on this tree: only a tool was
+      # missing, or every check was deferred to the push gate or none is
+      # configured (no block reason). End the row of failed checks here too, as
+      # emit_block and a passing Stop do.
+      if [[ -z "$__se_lv_block" || "$__se_lv_block" = receipts:* ]] && [ -f "$STATE_FILE" ]; then
+        read -r __se_fc_hash __se_fc_count __se_fc_vcount _ < "$STATE_FILE"
+        printf '%s %s %s 0\n' "$__se_fc_hash" "$__se_fc_count" "$__se_fc_vcount" > "$STATE_FILE" 2>/dev/null || true
+      fi
       __se_ua_result="${__se_lv_unverified}|${__se_lv_clean}|${__se_lv_deferred}|${__se_lv_block}"
       if ! _se_advised_match "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key" "$__se_now" "$__se_ua_result"; then
         __se_lv_gate=""
@@ -804,7 +922,7 @@ ${WORKTREE_STATUS}"
             fi
             ;;
         esac
-        _sv_advisory "stop-verify: nothing changed since the last Stop, which recorded this tree as unverified (${__se_lv_unverified}${__se_lv_block:+: $__se_lv_block}).${__se_lv_gate} Tell the user the work is unverified and why."
+        _sv_stop_notice "stop-verify: nothing changed since the last Stop, which recorded this tree as unverified (${__se_lv_unverified}${__se_lv_block:+: $__se_lv_block}).${__se_lv_gate} Tell the user the work is unverified and why."
         _se_advised_write "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key" "$__se_now" "$__se_ua_result" "$__se_defer_dir"
       elif [ -n "$__se_defer_dir" ] && [ -d "$__se_defer_dir" ] && [ ! -L "$__se_defer_dir" ]; then
         # HI1: tell the native coordinator that an unresolved unverified
@@ -812,6 +930,7 @@ ${WORKTREE_STATUS}"
         ( umask 077 && printf '1\n' > "$__se_defer_dir/suppressed-unverified" && chmod 600 "$__se_defer_dir/suppressed-unverified" ) 2>/dev/null || true
       fi
     fi
+    _sv_stop_notice ''
     exit 0
   fi
   _se_advised_clear "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key"
@@ -835,6 +954,7 @@ ${WORKTREE_STATUS}"
     if [ "$TURN_STATE" = "changed" ]; then
       _se_receipt_gate
     fi
+    _sv_stop_notice ''
     exit 0
   fi
 
@@ -846,6 +966,7 @@ ${WORKTREE_STATUS}"
   if { printf '%s\n' "$WORKTREE_STATUS" | cut -c4-; printf '%s\n' "$TURN_RANGE_FILES"; } \
         | _se_all_doc_paths; then
     _se_receipt_gate
+    _sv_stop_notice ''
     exit 0
   fi
 fi
@@ -1275,14 +1396,16 @@ elif [ "$JS_LINT" = eslint ]; then
   fi
 fi
 
-# ruff
-if ! command -v ruff >/dev/null 2>&1 && { [ -f "ruff.toml" ] || [ -f ".ruff.toml" ] || grep -q '\[tool.ruff' pyproject.toml 2>/dev/null; }; then
+# ruff, from the project's own .venv first, as mypy above
+RUFF_CMD="$(_se_resolve_python_tool ruff)"
+case "$RUFF_CMD" in ''|.venv/bin/ruff) ;; *) RUFF_CMD=ruff ;; esac # on PATH: keep the recorded command stable
+if [ -z "$RUFF_CMD" ] && { [ -f "ruff.toml" ] || [ -f ".ruff.toml" ] || grep -q '\[tool.ruff' pyproject.toml 2>/dev/null; }; then
   _se_tool_missing "lint (ruff)" ruff
 fi
-if command -v ruff >/dev/null 2>&1 && { [ -f "pyproject.toml" ] || [ -f "ruff.toml" ] || [ -f ".ruff.toml" ]; }; then
+if [ -n "$RUFF_CMD" ] && { [ -f "pyproject.toml" ] || [ -f "ruff.toml" ] || [ -f ".ruff.toml" ]; }; then
   [ "$SRC_UNUSABLE" = 0 ] || _se_defer_check 'lint (ruff)' 'a changed Python file cannot be passed to ruff'
   if [ -n "$SRC_TARGETS" ]; then
-    _se_plan_check lint.ruff shell "lint (ruff)" ruff "$PWD" "ruff check --${SRC_TARGETS}"
+    _se_plan_check lint.ruff shell "lint (ruff)" ruff "$PWD" "$RUFF_CMD check --${SRC_TARGETS}"
   elif [ "$SRC_UNUSABLE" = 0 ]; then
     _se_defer_check 'lint (ruff)' 'no changed Python files in the verification scope'
   fi
@@ -1526,10 +1649,12 @@ _se_run_checks() {
     trap - TERM INT HUP
     # Typecheck and lint report their first errors first.
     out=$(printf '%s' "$out" | head -30)
+    _sv_check_husky_reset "${__se_ck_label[$i]}: $out"
     emit_block "${__se_ck_label[$i]}" "$out"
   done
   trap - TERM INT HUP
   rm -rf "$__se_ck_out"
+  _sv_check_husky_reset
 }
 
 if [ "$CHECKS_RUN" -gt 0 ]; then

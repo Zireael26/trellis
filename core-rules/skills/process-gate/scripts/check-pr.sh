@@ -16,6 +16,8 @@ pr_title_set=0
 mode_arg=""
 mode_set=0
 pr_status_file=""
+first_push=0 # run-all.sh only: a proven first push to an empty repository
+published_tips="" # run-all.sh only: what the pushed remote's branches hold, asked live
 for arg in "$@"; do
   case "$arg" in
     --pr-title=*)
@@ -29,6 +31,8 @@ for arg in "$@"; do
     --status-file=*)
       pr_status_file="${arg#--status-file=}"
       ;;
+    --first-push) first_push=1 ;;
+    --published-tips=*) published_tips="${arg#--published-tips=}" ;;
   esac
 done
 
@@ -93,7 +97,21 @@ fi
 declare -a bad_subjects=()
 declare -a long_subjects=()
 commit_subjects=""
-if ! commit_subjects="$(git log --format='%H%x09%s' "$RANGE" 2>/dev/null)"; then
+# A push answers for the messages it adds to the remote. A commit that a branch
+# there already holds, say one merged in from it, cannot be reworded without
+# rewriting published history, so it is left out here. The branch tips come from
+# the dispatcher's live lookup, never from local remote-tracking refs, which
+# anyone can write; a tip that was not fetched yet leaves nothing out. The
+# secrets and diff checks still read the whole range.
+published=""
+# Local replace refs and grafts would show another history than the pushed one.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+if [ "$effective_mode" = push ] && [ -f "$published_tips" ]; then
+  published="$(grep -xE '[0-9a-f]{40}|[0-9a-f]{64}' "$published_tips" |
+    env GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype) %(objectname)' 2>/dev/null |
+    sed -n 's/^commit /^/p')" || published=""
+fi
+if ! commit_subjects="$(git log --format='%H%x09%s' "$RANGE" --stdin 2>/dev/null <<< "$published")"; then
   findings+=("commit-subject: unable to enumerate commit subjects for range $RANGE")
   worst="fail"
 else
@@ -165,7 +183,9 @@ pr_fail() {
   worst="fail"
 }
 
-if [ "$effective_mode" != "push" ]; then
+if [ "$first_push" -eq 1 ]; then
+  pg_log info "first push to an empty repository; no pull request can exist, lookup waived"
+elif [ "$effective_mode" != "push" ]; then
   origin_url="$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null || true)"
   if pg_is_github_remote "$origin_url"; then
     range_head="$(pg_range_head "$PROJECT_DIR" "$RANGE" 2>/dev/null || true)"
@@ -267,6 +287,8 @@ fi
 # bypassed still cannot reach the remote.
 if [ "${#ai_lines[@]}" -gt 0 ]; then
   for s in "${ai_lines[@]}"; do findings+=("$s"); done
+  [ "$effective_mode" != push ] ||
+    findings+=("a commit that a branch on the remote already holds is not judged; if one is listed here, its branch was not fetched yet (run git fetch and push again) or the remote could not be asked")
   worst="fail"
   if [ -n "$pr_status_file" ]; then
     printf 'hard_fail=ai-attribution\n' > "$pr_status_file" 2>/dev/null || true

@@ -305,7 +305,11 @@ missing_eslint_is_named() {
   local candidate="$1" lv="$PROJECT_DIR/.git/trellis-local/last-verified.json"
   printf '#!/bin/bash\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/npx"
   mkdir -p "$PROJECT_DIR/node_modules/.bin"
-  printf '#!/bin/bash\ncase " $* " in *" --listFilesOnly "*) echo "$PWD/app.ts" ;; esac\n' > "$PROJECT_DIR/node_modules/.bin/tsc"
+  cat > "$PROJECT_DIR/node_modules/.bin/tsc" <<'EOF'
+#!/bin/bash
+case " $* " in *" --listFilesOnly "*) echo "$PWD/app.ts"; exit 0 ;; esac
+if grep -q false app.ts; then echo mock-type-error; exit 1; fi
+EOF
   chmod +x "$PROJECT_DIR/node_modules/.bin/tsc"
   printf 'node_modules\n' > "$PROJECT_DIR/.gitignore"
   printf '{}\n' > "$PROJECT_DIR/package.json"
@@ -328,6 +332,133 @@ missing_eslint_is_named() {
 
 @test "Codex names a configured eslint that is not installed" {
   missing_eslint_is_named "$CODEX_HOOKS_DIR/stop-verify.sh"
+}
+
+missing_eslint_then_type_error() {
+  local candidate="$1" lv="$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  missing_eslint_is_named "$candidate"
+  echo 'export const changed: number = false' > "$PROJECT_DIR/app.ts"
+  run_hook '{"session_id":"s"}'
+  echo "$output"
+  assert_block 'typecheck (tsc):'
+  [[ "$output" == *mock-type-error* ]] || false
+  [ ! -f "$lv" ] || jq -e '.unverified != "escaped after 2 blocks"' "$lv" >/dev/null
+  run_hook '{"session_id":"s"}'
+  [ "$status" -eq 0 ]
+  jq -e '.unverified == "escaped after 2 blocks" and (.block_reason | contains("mock-type-error"))' "$lv" >/dev/null
+}
+
+@test "Claude blocks the first type error after a missing eslint on the same paths" {
+  missing_eslint_then_type_error "$HOOKS_DIR/stop-verify.sh"
+}
+
+@test "Codex blocks the first type error after a missing eslint on the same paths" {
+  missing_eslint_then_type_error "$CODEX_HOOKS_DIR/stop-verify.sh"
+}
+
+# One Stop per step, each on new content of one file: "missing" has only the
+# absent eslint to report, "fail" also has a type error.
+stop_sequence() {
+  local step value got=""
+  rm -f "$PROJECT_DIR/.claude/.fail-counter" "$PROJECT_DIR/.codex/.fail-counter"
+  for step in $1; do
+    n=$((n + 1)) value="$n"
+    [ "$step" = missing ] || value="$n + false"
+    echo "export const changed = $value" > "$PROJECT_DIR/app.ts"
+    run_hook '{"session_id":"s"}'
+    [ "$step" = missing ] || [[ "$output" == *mock-type-error* ]] || { echo "no type error: $output"; return 1; }
+    if [[ "$output" == *'"decision":"block"'* ]]; then got="$got block"; else got="$got allow"; fi
+  done
+  [ "${got# }" = "$2" ] || { echo "$1: got${got}, wanted $2"; return 1; }
+}
+
+failed_checks_in_a_row() {
+  local candidate="$1" n=1
+  missing_eslint_is_named "$candidate"
+  # A Stop without a failed check ends the row of failed checks.
+  stop_sequence 'fail missing fail fail' 'block allow block allow'
+  # No endless loop: every row still reaches the escape.
+  stop_sequence 'missing fail fail' 'block block allow'
+  stop_sequence 'missing missing missing fail fail' 'block allow allow block allow'
+}
+
+@test "Claude blocks a new type error after a Stop with only a missing eslint" {
+  failed_checks_in_a_row "$HOOKS_DIR/stop-verify.sh"
+}
+
+@test "Codex blocks a new type error after a Stop with only a missing eslint" {
+  failed_checks_in_a_row "$CODEX_HOOKS_DIR/stop-verify.sh"
+}
+
+# stop_on VALUE WANTED: one Stop with app.ts holding VALUE.
+stop_on() {
+  local got=allow
+  echo "export const changed = $1" > "$PROJECT_DIR/app.ts"
+  run_hook '{"session_id":"s"}'
+  [[ "$output" != *'"decision":"block"'* ]] || got=block
+  [ "$got" = "$2" ] || { echo "$1: got $got, wanted $2: $output"; return 1; }
+}
+
+# The Stop on a tree already recorded with only a missing eslint takes a
+# shorter path than the first one. It ends the row of failed checks as well.
+return_to_missing_eslint() {
+  local candidate="$1"
+  missing_eslint_is_named "$candidate"    # blocks on the value 1
+  stop_on 1 allow                         # and escapes: the record
+  stop_on '1 + false' block
+  stop_on 1 allow
+  [[ "$output" == *'nothing changed since the last Stop'* ]] || { echo "$output"; return 1; }
+  stop_on '2 + false' block
+  # No endless loop: the second failed check in a row still escapes, and the
+  # Stop on that recorded failure does not end the row.
+  stop_on '3 + false' allow
+  stop_on '3 + false' allow
+  [[ "$output" == *'nothing changed since the last Stop'* ]] || { echo "$output"; return 1; }
+  stop_on '4 + false' allow
+}
+
+@test "Claude blocks a new type error after a return to a recorded missing eslint" {
+  return_to_missing_eslint "$HOOKS_DIR/stop-verify.sh"
+}
+
+@test "Codex blocks a new type error after a return to a recorded missing eslint" {
+  return_to_missing_eslint "$CODEX_HOOKS_DIR/stop-verify.sh"
+}
+
+# The same for a tree recorded with nothing worse than a deferred test suite.
+return_to_deferred_tests() {
+  local candidate="$1" lv="$PROJECT_DIR/.git/trellis-local/last-verified.json"
+  missing_eslint_is_named "$candidate"
+  rm "$PROJECT_DIR/eslint.config.js"
+  printf '{"scripts":{"test":"vitest run"}}\n' > "$PROJECT_DIR/package.json"
+  stop_on 1 allow                         # the record
+  jq -e '.unverified == "deferred to the push gate" and (.block_reason // "") == ""' "$lv" >/dev/null || { cat "$lv"; return 1; }
+  stop_on '1 + false' block
+  stop_on 1 allow
+  [[ "$output" == *'nothing changed since the last Stop'* ]] || { echo "$output"; return 1; }
+  stop_on '2 + false' block
+  # No endless loop: the second failed check in a row still escapes, and the
+  # Stop on that recorded failure does not end the row.
+  stop_on '3 + false' allow
+  stop_on '3 + false' allow
+  stop_on '4 + false' allow
+}
+
+@test "Claude blocks a new type error after a return to a tree with deferred tests" {
+  return_to_deferred_tests "$HOOKS_DIR/stop-verify.sh"
+}
+
+@test "Codex blocks a new type error after a return to a tree with deferred tests" {
+  return_to_deferred_tests "$CODEX_HOOKS_DIR/stop-verify.sh"
+}
+
+@test "a repeated missing eslint still records an unverified Stop" {
+  local candidate="$HOOKS_DIR/stop-verify.sh"
+  missing_eslint_is_named "$candidate"
+  run_hook '{"session_id":"s"}'
+  [ "$status" -eq 0 ]
+  jq -e '.unverified == "escaped after 2 blocks" and (.block_reason | contains("eslint not found"))' \
+    "$PROJECT_DIR/.git/trellis-local/last-verified.json" >/dev/null
 }
 
 @test "U3 missing dependencies skip runner without failure counter or executed receipt" {

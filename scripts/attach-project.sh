@@ -5125,8 +5125,8 @@ attach_detach_finish_journal() {
 # pass, each owner is verified alone, as before, so the refusal names the same
 # first owner and check.
 attach_detach_verified_owners() {
-  local home="$1" list="$2" owner record owners='[]' batch
-  local -a files=()
+  local home="$1" list="$2" all_worktrees="${3:-true}" target_worktree="${4:-}" owner record owners='[]' batch
+  local -a files=() live_files=()
   while IFS= read -r owner; do
     [ -n "$owner" ] || continue
     files+=("$owner")
@@ -5134,6 +5134,40 @@ attach_detach_verified_owners() {
   if [ "${#files[@]}" -gt 0 ] && batch="$(attachment_detach_owners_batch "$home" "${files[@]}")"; then
     printf '%s\n' "$batch"
     return 0
+  fi
+  if [ "$all_worktrees" = false ] && [ -n "$target_worktree" ] && [ "${#files[@]}" -gt 1 ]; then
+    local root_dir="" owner_wt="" is_mgr="" target_is_mgr=false skip_msg=""
+    local -a skipped_notices=()
+    for owner in "${files[@]}"; do
+      record="$(jq -cS . "$owner" 2>/dev/null)" || { live_files+=("$owner"); continue; }
+      root_dir="$(printf '%s\n' "$record" | jq -r '.worktree_root | strings' 2>/dev/null || true)"
+      owner_wt="$(printf '%s\n' "$record" | jq -r '.worktree_id | strings' 2>/dev/null || true)"
+      is_mgr="$(printf '%s\n' "$record" | jq -r '.exclude.managed_by_attachment // false' 2>/dev/null || true)"
+      if [ "$owner_wt" = "$target_worktree" ] && [ "$is_mgr" = true ]; then
+        target_is_mgr=true
+      fi
+      if [ -n "$root_dir" ] && [ ! -e "$root_dir" ] && [ ! -L "$root_dir" ] &&
+         [ "$owner_wt" != "$target_worktree" ] && [ "$is_mgr" != true ] &&
+         _attachment_owner_json_valid "$owner" >/dev/null 2>&1 &&
+         _attachment_owner_missing_root_consistent "$owner" "$home" >/dev/null 2>&1; then
+        skipped_notices+=("trellis detach: skipping unrelated orphan sibling owner $owner (worktree_root $root_dir missing)")
+        continue
+      fi
+      live_files+=("$owner")
+    done
+    # Only drop unrelated orphans when we still have a live surviving sibling if
+    # the detached worktree is the exclude manager.
+    if [ "${#live_files[@]}" -lt "${#files[@]}" ] && [ "${#live_files[@]}" -gt 0 ] &&
+       { [ "$target_is_mgr" = false ] || [ "${#live_files[@]}" -ge 2 ]; }; then
+      for skip_msg in "${skipped_notices[@]+"${skipped_notices[@]}"}"; do
+        printf '%s\n' "$skip_msg" >&2
+      done
+      if batch="$(attachment_detach_owners_batch "$home" "${live_files[@]}")"; then
+        printf '%s\n' "$batch"
+        return 0
+      fi
+      files=("${live_files[@]}")
+    fi
   fi
   for owner in "${files[@]+"${files[@]}"}"; do
     attachment_verify_detach "$home" "$owner" || return "$?"
@@ -5203,7 +5237,7 @@ attach_cmd_detach() (
     printf 'already detached: %s\n' "$root"
     return 0
   }
-  owners="$(attach_detach_verified_owners "$home" "$owner_path")" || return "$?"
+  owners="$(attach_detach_verified_owners "$home" "$owner_path" "$all_worktrees" "$worktree")" || return "$?"
   [ "$owners" != '[]' ] || { printf 'already detached: %s\n' "$root"; return 0; }
   manager="$(printf '%s\n' "$owners" | jq -c '[.[] | select(.record.exclude.managed_by_attachment == true)] | if length == 1 then .[0] else error("missing manager") end' 2>/dev/null)" || {
     attach_err 'committed checkout ownership has no single exclude manager'
@@ -5696,14 +5730,21 @@ attach_t13_close_fast_pins() {
 # first candidate (registry order, as the seed listed them) that verifies
 # completely and binds this fleet, project, checkout and release is the donor;
 # prints its expected-donor binding. None: the seed's refusal and status.
+# A complete verify is slow on a loaded machine, and a post-checkout hook has
+# nobody to stop it, so no new candidate is started after 15 minutes, the
+# longest wait for the checkout lock.
 # Its presence is the capability a seed tests before handing over selection.
 attach_donor_select_canonical() {
   local home="$1" checkout="$2" common="$3" fleet="$4" project_id="$5" release="$6" payload="$7"
   local harnesses_json="$8" target="$9" candidates="${10}"
   local donor_worktree donor_root donor_attachment donor_owner donor_identity
-  local donor_checkout donor_worktree_actual donor_root_actual donor_common
+  local donor_checkout donor_worktree_actual donor_root_actual donor_common deadline=$((SECONDS + 900))
   while IFS=$'\t' read -r donor_worktree donor_root donor_attachment; do
     [ -n "$donor_worktree" ] && [ -n "$donor_root" ] && [ -n "$donor_attachment" ] || continue
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf 'trellis worktree: no usable sibling to copy the attachment from after 15 minutes, stopped looking; %s is not attached; remedy: run trellis doctor and repair a sibling it names, then trellis worktree sync %q\n' "$target" "$target" >&2
+      return "$TRELLIS_EX_UNAVAILABLE"
+    fi
     donor_owner="$home/state/attachments/$checkout/$donor_worktree.json"
     [ -f "$donor_owner" ] && [ ! -L "$donor_owner" ] || continue
     [ "$(_attachment_mode "$donor_owner")" = 600 ] || continue
@@ -5868,15 +5909,17 @@ attach_checkout_lock_wait() {
   local common="$3" rc
   attachment_checkout_lock_wait "$@" && return 0
   rc=$?
-  [ "$rc" -ne "$TRELLIS_EX_CONFLICT" ] ||
-    attach_err "another Trellis operation still holds the checkout lock for $common; retry when it finishes"
+  case "$rc" in
+    "$TRELLIS_EX_CONFLICT") attach_err "another Trellis operation still holds the checkout lock for $common; retry when it finishes" ;;
+    "$TRELLIS_EX_STATE") attach_err "the checkout lock $(attach_diagnostic_escape "$(_attachment_checkout_lock_path "$1" "$2")") is not a well-formed Trellis lock; inspect it, and remove it only when no Trellis process is running" ;;
+  esac
   return "$rc"
 }
 
 attach_cmd_attach() (
   local home_opt="" fleet_opt="" release_opt="" expected_project_id="" root_opt="" home config fleet release root identity checkout common locked_identity locked_root_dev_ino locked_common_dev_ino project_id payload surfaces attachment_id plan journal exclude_before exclude_after exclude owner owner_release owner_fleet owner_harnesses requested_harnesses requested_release requested_fleet harnesses_json toolchain_path rc rollback_rc registry_rc selector expected_binding="" expected_donor_binding="" render_context=null
   local expected_owner_sha256="" expected_owner_parent_dev_ino="" pre_existing="[]"
-  local donor_snapshot="" final_donor_snapshot="" fast_owner="" fast_status=10 donor_candidates="" fast_donor="" binding_donor=""
+  local retired="" donor_snapshot="" final_donor_snapshot="" fast_owner="" fast_status=10 donor_candidates="" fast_donor="" binding_donor=""
   local expected_owner_sha_seen=0 expected_owner_parent_seen=0
   local refresh_toolchain=0 refresh_artifacts=0 anchor_plan=""
   local expected_donor_root="" expected_donor_checkout_id="" expected_donor_worktree_id="" expected_donor_attachment_id="" expected_donor_release="" expected_donor_harnesses_json=""
@@ -6048,6 +6091,13 @@ attach_cmd_attach() (
   fi
   identity="$(attach_locked_checkout_namespace_matches "$root" "$locked_identity" "$locked_root_dev_ino" "$locked_common_dev_ino")" || return "$?"
   # identity == locked_identity was just proved, so $checkout and $common are unchanged.
+  retired="$(attach_retire_missing_owners "$home" "$identity")"
+  if [ -n "$retired" ] && [ -n "$donor_candidates" ]; then
+    # The seed listed its candidates before the retirement; a retired one is no donor.
+    donor_candidates="$(printf '%s\n' "$donor_candidates" | jq -c --arg retired "$retired" '
+      ($retired | split("\n")) as $gone | map(select(.worktree_id as $id | $gone | index($id) | not))')" || return "$TRELLIS_EX_STATE"
+    binding_donor="$(jq -cn --argjson candidates "$donor_candidates" '{candidates:$candidates}')" || return "$TRELLIS_EX_STATE"
+  fi
   project_id="$(local_registry_manifest_project_id "$root/.trellis.json")" || return "$?"
   [ -z "$expected_project_id" ] || [ "$project_id" = "$expected_project_id" ] || {
     attach_err 'project manifest changed while waiting for the expected repair binding'
@@ -6557,6 +6607,46 @@ attach_orphan_owner_record() {
   printf '%s\n' "$record"
 }
 
+# Worktree IDs of the owner records whose worktree folder is gone while its
+# parent folder is still there: a disk that is not mounted keeps its records.
+# Only a cheap first look; attach_retire_orphan_owner makes every check.
+attach_missing_owners() {
+  local home="$1" checkout="$2" worktree root
+  while IFS= read -r -d '' worktree && IFS= read -r -d '' root; do
+    [ ! -e "$root" ] && [ ! -L "$root" ] && [ -d "${root%/*}" ] || continue
+    ! attach_expected_sha256_valid "$worktree" || printf '%s\n' "$worktree"
+  done < <(jq -j 'select((.worktree_id | type) == "string" and (.worktree_root | type) == "string")
+    | .worktree_id, "\u0000", .worktree_root, "\u0000"' "$home/state/attachments/$checkout/"*.json 2>/dev/null)
+}
+
+# `git worktree remove` on an attached worktree leaves its owner record behind,
+# which refuses every later attach of the checkout. Retires each such record as
+# `trellis recover --discard-orphan-owner` does: same checks, same archive. A
+# record that fails a check stays, and attach_orphan_owner_records refuses it
+# as before. The caller holds the checkout lock. Prints the retired IDs.
+attach_retire_missing_owners() {
+  local home="$1" identity="$2" worktree archived root
+  while IFS= read -r worktree; do
+    [ -n "$worktree" ] || continue
+    archived="$(attach_retire_orphan_owner "$home" "$identity" "$worktree" </dev/null 2>/dev/null)" || continue
+    root="$(jq -r '.worktree_root' "${archived#*: }" 2>/dev/null)" || root=""
+    attach_err "worktree $(attach_diagnostic_escape "$root") was removed; $archived"
+    printf '%s\n' "$worktree"
+  done <<< "$(attach_missing_owners "$home" "$(printf '%s\n' "$identity" | jq -r '.checkout_id')")"
+}
+
+# The same for `trellis worktree add`, whose check before the add holds no lock.
+# The lock is given back before Git runs the hook that takes it again.
+attach_retire_missing_owners_unlocked() (
+  local home="$1" identity="$2" checkout common
+  checkout="$(printf '%s\n' "$identity" | jq -r '.checkout_id')" || return "$TRELLIS_EX_STATE"
+  common="$(printf '%s\n' "$identity" | jq -r '.git_common_dir')" || return "$TRELLIS_EX_STATE"
+  [ -n "$(attach_missing_owners "$home" "$checkout")" ] || return 0
+  attach_checkout_lock_wait "$home" "$checkout" "$common" || return "$?"
+  _attachment_install_checkout_lock_traps
+  attach_retire_missing_owners "$home" "$identity" >/dev/null
+)
+
 # Archives the record (mode kept) to backups/stale-owner-records-<YYYYMMDD>/,
 # the path attach's orphan-owner-record line names, after clearing only this
 # attachment ID from its registry row. The row itself is kept. Both steps are
@@ -6581,6 +6671,8 @@ attach_retire_orphan_owner() (
     attach_orphan_owner_refuse "$owner" 'unsafe archive directory'; return $?
   fi
   archived="$archive/${owner##*/}"
+  # The same path can be attached and removed twice in one day.
+  if [ -e "$archived" ] || [ -L "$archived" ]; then archived="${archived%.json}.$attachment.json"; fi
   if [ -e "$archived" ] || [ -L "$archived" ]; then
     attach_orphan_owner_refuse "$owner" "archive destination already exists at $(attach_diagnostic_escape "$archived")"; return $?
   fi
@@ -7381,8 +7473,10 @@ attach_user_configure_lock_valid() {
   kill -0 "$pid" 2>/dev/null || return "$TRELLIS_EX_STATE"
   recorded_birth="$(jq -r '.process_birth' "$metadata")" || return "$TRELLIS_EX_STATE"
   current_birth="$(_attachment_process_birth "$pid")" || return "$TRELLIS_EX_STATE"
-  [ -n "$current_birth" ] && ! trellis_birth_differs "$recorded_birth" "$current_birth" ||
-    return "$TRELLIS_EX_STATE"
+  # Only status 1 (these births may name one process) accepts the parent: a birth
+  # that could not be compared (2) keeps a lock held, but says nothing for it.
+  trellis_birth_differs "$recorded_birth" "$current_birth" && return "$TRELLIS_EX_STATE"
+  [ "$?" -eq 1 ] || return "$TRELLIS_EX_STATE"
 }
 
 attach_user_parse_common() {
@@ -7729,6 +7823,29 @@ attach_cmd_user_relink() (
   fi
   printf 'relinked user surface: %s\n' "$user_home"
 )
+# Project detach has many bare status returns. A failure that wrote nothing to
+# stderr gets one line that names it and what to do; any other output passes
+# through as it comes, and the exit status never changes. `grep` copies the
+# lines and answers whether there were any.
+attach_detach_with_reason() {
+  local cause arg target=""
+  local -a pipe_rc=()
+  { attach_cmd_detach "$@" 2>&1 >&3 3>&- | LC_ALL=C grep -a --line-buffered '' >&2 3>&-; } 3>&1
+  pipe_rc=("${PIPESTATUS[@]}")
+  if [ "${pipe_rc[0]}" -ne 0 ] && [ "${pipe_rc[1]}" -eq 1 ]; then
+    case "${pipe_rc[0]}" in
+      "$TRELLIS_EX_CONFLICT") cause='a conflict with another operation or a local change' ;;
+      "$TRELLIS_EX_STATE") cause='Trellis state that is missing or not valid' ;;
+      "$TRELLIS_EX_UNAVAILABLE") cause='interrupted, or a tool or file was not available' ;;
+      *) cause='an unexpected error' ;;
+    esac
+    for arg in "$@"; do case "$arg" in -*) ;; *) target="$arg" ;; esac; done
+    printf 'trellis detach: stopped (exit %s) without a named reason: %s; %s; remedy: run trellis doctor for this project and repair what it names, then run trellis detach again; do not delete Trellis state by hand\n' \
+      "${pipe_rc[0]}" "$(attach_diagnostic_escape "$target")" "$cause" >&2
+  fi
+  return "${pipe_rc[0]}"
+}
+
 attach_command_has_user_selector() {
   local argument
   for argument in "$@"; do
@@ -7750,7 +7867,7 @@ main() {
       ;;
     detach)
       shift
-      if attach_command_has_user_selector "$@"; then attach_cmd_user_detach "$@"; else attach_cmd_detach "$@"; fi
+      if attach_command_has_user_selector "$@"; then attach_cmd_user_detach "$@"; else attach_detach_with_reason "$@"; fi
       ;;
     relink)
       shift

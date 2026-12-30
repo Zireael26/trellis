@@ -5,15 +5,18 @@ FIXTURE="$BATS_TEST_DIRNAME/fixtures/fleet-dependencies"
 CLI="$ROOT/scripts/fleet-dependencies.mjs"
 REGISTRY_LIB="$ROOT/scripts/lib/local-registry.sh"
 
-setup() {
-  SANDBOX="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/fleet dependency state"
+load helpers/fixture-clone
+
+fixture_paths() {
   FIXTURE_COPY="$SANDBOX/fixture source"
   TRELLIS_HOME="$SANDBOX/trellis home"
   PROJECT_ROOT="$SANDBOX/registered worktrees"
   PROJECT_A="$PROJECT_ROOT/repo a"
   PROJECT_B="$PROJECT_ROOT/repo b"
   UNAVAILABLE_ROOT="$SANDBOX/offline volume/repo offline"
+}
 
+build_fixture() {
   mkdir -p "$PROJECT_ROOT" "$TRELLIS_HOME"
   cp -R "$FIXTURE" "$FIXTURE_COPY"
   mv "$FIXTURE_COPY/repo-a" "$PROJECT_A"
@@ -23,6 +26,42 @@ setup() {
   register_project personal repo-a "$PROJECT_A"
   register_project personal repo-b "$PROJECT_B"
   record_unavailable personal offline "$UNAVAILABLE_ROOT"
+}
+
+# Git and registry identities include absolute paths. Build once at the
+# eventual path and give every case a private copy with fresh inodes.
+setup_file() (
+  set -e
+  local base
+  base="$(cd "$BATS_FILE_TMPDIR" && pwd -P)"
+  SANDBOX="$base/slot/fleet dependency state"
+  mkdir -p "$SANDBOX"
+  fixture_paths
+  build_fixture
+  mv "$SANDBOX" "$base/prototype"
+  rmdir "$base/slot"
+)
+
+setup() {
+  fixture_slot=''
+  local base
+  base="$(cd "$BATS_FILE_TMPDIR" && pwd -P)"
+  if mkdir "$base/slot" 2>/dev/null; then
+    fixture_slot="$base/slot"
+    SANDBOX="$fixture_slot/fleet dependency state"
+    fixture_paths
+    fixture_clone "$base/prototype" "$SANDBOX"
+  else
+    # Parallel Bats or a stranded slot. Never touch another case's tree.
+    SANDBOX="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/fleet dependency state"
+    fixture_paths
+    build_fixture
+  fi
+}
+
+teardown() {
+  [ -n "${fixture_slot:-}" ] || return 0
+  mv "$fixture_slot" "$BATS_TEST_TMPDIR/used-slot"
 }
 
 make_repo() {

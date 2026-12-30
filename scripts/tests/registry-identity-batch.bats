@@ -5,7 +5,9 @@
 REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
 LIB="$REPO_ROOT/scripts/lib/local-registry.sh"
 
-setup() {
+load helpers/fixture-clone
+
+scrub_git_environment() {
   # The launcher runs under env -i, so the batch never sees a caller's GIT_*
   # variables; the helper (rightly) refuses any it does not allow, which would
   # make these tests depend on the developer's shell (an exported GIT_EDITOR).
@@ -16,13 +18,17 @@ setup() {
       GIT_*) unset "$name" ;;
     esac
   done
-  SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/registry-batch.XXXXXX")"
-  SANDBOX="$(cd "$SANDBOX" && pwd -P)"
+}
+
+fixture_paths() {
   export TRELLIS_HOME="$SANDBOX/home" BATCH_PROOF="$SANDBOX/proof.json"
-  mkdir -m 700 "$TRELLIS_HOME"
   MAIN="$SANDBOX/main repo"
   LINKED="$SANDBOX/linked repo"
   FOREIGN="$SANDBOX/foreign repo"
+}
+
+build_fixture() {
+  mkdir -m 700 "$TRELLIS_HOME"
   mkdir -p "$MAIN" "$FOREIGN"
   git -C "$MAIN" init -q -b main
   git -C "$MAIN" config user.name Fixture
@@ -42,6 +48,49 @@ setup() {
   bash -c '. "$1"; local_registry_register_worktree "$TRELLIS_HOME" work beta "$2" "" "[]" "" "{}"' _ "$LIB" "$FOREIGN"
   bash -c '. "$1"; local_registry_record_unavailable_root "$TRELLIS_HOME" personal offline "$2" "{}"' _ "$LIB" "$SANDBOX/unavailable"
   cp "$TRELLIS_HOME/registry.json" "$SANDBOX/pristine.json"
+}
+
+# Git and registry identities include absolute paths. Build once at the
+# eventual path and give every case a private copy with fresh inodes.
+setup_file() (
+  set -e
+  scrub_git_environment
+  local base
+  base="$(cd "$BATS_FILE_TMPDIR" && pwd -P)"
+  SANDBOX="$base/slot/fixture"
+  mkdir -p -m 700 "$SANDBOX"
+  fixture_paths
+  build_fixture
+  mv "$SANDBOX" "$base/prototype"
+  rmdir "$base/slot"
+)
+
+setup() {
+  fixture_slot=''
+  scrub_git_environment
+  local base
+  base="$(cd "$BATS_FILE_TMPDIR" && pwd -P)"
+  # Keep scratch writes away from the ancestors pinned by the sync proof.
+  if [[ "$BATS_TEST_DESCRIPTION" = "sync reuses a pinned root proof "* ]]; then
+    export TMPDIR="$BATS_TEST_TMPDIR"
+  fi
+  if mkdir "$base/slot" 2>/dev/null; then
+    fixture_slot="$base/slot"
+    SANDBOX="$fixture_slot/fixture"
+    fixture_paths
+    fixture_clone "$base/prototype" "$SANDBOX"
+  else
+    # Parallel Bats or a stranded slot. Never touch another case's tree.
+    SANDBOX="$(mktemp -d "$BATS_TEST_TMPDIR/registry-batch.XXXXXX")"
+    SANDBOX="$(cd "$SANDBOX" && pwd -P)"
+    fixture_paths
+    build_fixture
+  fi
+}
+
+teardown() {
+  [ -n "${fixture_slot:-}" ] || return 0
+  mv "$fixture_slot" "$BATS_TEST_TMPDIR/used-slot"
 }
 
 # The production admission guard refuses the test runner's Git shim. Invoke
@@ -204,10 +253,16 @@ compare_both() {
     expected="$(local_registry_resolve_root "$TRELLIS_HOME" "$TEST_LINKED")" || exit 10
     linked_id="$(printf "%s" "$TEST_LINKED" | sha256sum | awk "{print \$1}")"
     main_id="$(printf "%s" "$TEST_MAIN" | sha256sum | awk "{print \$1}")"
-    before="$(_local_registry_diagnostic_token "$TRELLIS_HOME")" || exit 11
-    _local_registry_list_json_for_sync "$TRELLIS_HOME" "" "$SYNC_PROOF_DIR" >/dev/null || exit 12
-    after="$(_local_registry_diagnostic_token "$TRELLIS_HOME")" || exit 13
-    [ "$before" = "$after" ] && [ "$_LOCAL_REGISTRY_SYNC_PROOF_READY" = 1 ] || exit 14
+    # The batch rightly leaves a row unpinned when any folder above it changed
+    # during the pass, and another job can do that in the shared temporary folder.
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      before="$(_local_registry_diagnostic_token "$TRELLIS_HOME")" || exit 11
+      _local_registry_list_json_for_sync "$TRELLIS_HOME" "" "$SYNC_PROOF_DIR" >/dev/null || exit 12
+      after="$(_local_registry_diagnostic_token "$TRELLIS_HOME")" || exit 13
+      [ "$before" = "$after" ] && [ "$_LOCAL_REGISTRY_SYNC_PROOF_READY" = 1 ] || exit 14
+      [ ! -f "$SYNC_PROOF_DIR/$linked_id.ready" ] || [ ! -f "$SYNC_PROOF_DIR/$main_id.ready" ] || break
+      rm -f "$SYNC_PROOF_DIR"/*
+    done
     [ -f "$SYNC_PROOF_DIR/$linked_id.ready" ] && [ -f "$SYNC_PROOF_DIR/$main_id.ready" ] || exit 15
     eval "$(awk '\''$0 == "sync_resolve_root() {" {in_fn=1} in_fn {print} in_fn && $0 == "}" {exit}'\'' "$2")"
     HOME_PATH="$TRELLIS_HOME"; SYNC_PROOF_STAT_OS="$(/usr/bin/uname -s)"

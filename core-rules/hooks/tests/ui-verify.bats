@@ -1058,6 +1058,25 @@ SH
   unset UI_SHOT_CMD NODE_PATH
   rm -f "$BATS_TEST_TMPDIR/tools/npx"
 
+  # This case tests real npx resolution. A timeout can both mask a bad
+  # prefix and reject a good one. Source the same decision core and replace
+  # only its alarm in this child. The sweep-fx1 cases exercise the real alarm.
+  export PREFIX_CORE="$CORE" PREFIX_PROBES="$BATS_TEST_TMPDIR/probes"
+  local CORE="$BATS_TEST_TMPDIR/prefix-core.sh"
+  cat > "$CORE" <<'SH'
+. "$PREFIX_CORE"
+run_with_timeout() {
+  shift
+  local rc=0
+  "$@" || rc=$?
+  if [ "${!#}" = --version ]; then printf '%s\n' "$rc" >> "$PREFIX_PROBES"; fi
+  return "$rc"
+}
+export GIT_OPTIONAL_LOCKS=0
+set -euo pipefail
+ui_verify_decision "$@"
+SH
+
   local evil_log="$BATS_TEST_TMPDIR/evil-npm-prefix.log"
   local ext_prefix_link="$BATS_TEST_TMPDIR/ext-prefix-link"
   local ext_tainted_prefix="$BATS_TEST_TMPDIR/ext-tainted-prefix"
@@ -1139,6 +1158,8 @@ SH
     [ "$(json_field '.verdict')" = advisory ]
   done
 
+  awk '$1 == 0 {bad=1} END {exit !(NR == 12 && !bad)}' "$PREFIX_PROBES"
+
   # Positive control: a clean external prefix outside the project still works.
   mkdir -p "$ext_trusted_prefix/bin"
   cat > "$ext_trusted_prefix/bin/playwright" <<'SH'
@@ -1164,6 +1185,7 @@ SH
   [ "$(json_field '.verdict')" = pass ]
   [ "$(json_field '.artifacts | length')" = 1 ]
   grep -Fq 'trusted:screenshot' "$trusted_log"
+  grep -Fq 'trusted:--version' "$trusted_log"
 }
 
 @test "r1-f2: case-variant project_dir on case-insensitive APFS still passes static capture" {

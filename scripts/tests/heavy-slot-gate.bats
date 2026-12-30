@@ -1721,6 +1721,45 @@ EOF
   [[ "$output" == *"slot 1: free"* ]] || { echo "$output"; false; }
 }
 
+@test "H7: a timeout also stops task groups the workload started, TERM-ignoring ones included" {
+  local kind
+  write_config 1
+  cat > "$SANDBOX/runner.pl" <<'PL'
+use strict; use warnings; use POSIX ();
+my $dir = shift;
+for my $kind (qw(plain stubborn)) {
+  my $pid = fork();
+  next if $pid;
+  setpgrp(0, 0);
+  # Never hold the test's output open: a survivor must fail the test, not hang it.
+  open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
+  POSIX::close($_) for 3 .. 9;
+  $SIG{TERM} = 'IGNORE' if $kind eq 'stubborn';
+  open(my $fh, '>', "$dir/$kind.tmp") or die; print $fh "$$\n"; close $fh;
+  rename "$dir/$kind.tmp", "$dir/$kind.pid";
+  sleep 1 for 1 .. 60;
+  exit;
+}
+sleep 60;
+PL
+  TRELLIS_HEAVY_KILL_AFTER=1 run "${HEAVY[@]}" --timeout 2 -- perl "$SANDBOX/runner.pl" "$SANDBOX"
+  for kind in plain stubborn; do PIDS+=("$(cat "$SANDBOX/$kind.pid")"); done
+  [ "$status" -eq 124 ] || { echo "status=$status $output"; false; }
+  for kind in plain stubborn; do
+    pid_gone "$(cat "$SANDBOX/$kind.pid")" 1 || { echo "$kind task group survived the timeout"; false; }
+  done
+}
+
+@test "H7: a workload that ends by itself keeps the separate groups it started" {
+  write_config 1
+  run "${HEAVY[@]}" --timeout 20 -- perl -e '
+    if (!(my $pid = fork())) { setpgrp(0, 0); open(STDOUT, ">", "/dev/null"); open(STDERR, ">", "/dev/null"); open(my $f, ">", $ARGV[0]); print $f $$; close $f; sleep 30; exit }
+    select(undef, undef, undef, 0.05) until -s $ARGV[0]; exit 0' "$SANDBOX/daemon.pid"
+  PIDS+=("$(cat "$SANDBOX/daemon.pid")")
+  [ "$status" -eq 0 ] || { echo "status=$status $output"; false; }
+  kill -0 "$(cat "$SANDBOX/daemon.pid")"
+}
+
 # The child reports whether it runs in a group of its own (an acquired call)
 # or in its caller's group (a verified nested call).
 report_group() {
@@ -2319,7 +2358,9 @@ assert_no_holder_files() {
   ) 3>&- &
   PIDS+=("$!")
   local churn="$!"
-  expect_overflow swapwait second swap
+  # A 2 s poll: at 0.1 s a busy host can starve the writer between two reads, and
+  # the unchanged counter then admits this job.
+  expect_overflow swapwait second swap TRELLIS_HEAVY_TEST_POLL=2
   kill "$churn"
   grep -qE 'reason=swap \(swap counter changed [0-9]+ -> [0-9]+, max 0\)' "$SANDBOX/swapwait.out" || { cat "$SANDBOX/swapwait.out"; false; }
   run "${HEAVY[@]}" --status

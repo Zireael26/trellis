@@ -131,3 +131,17 @@ run_gate() {
     grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
   [ -z "$hits" ] || { printf '%s\n' "$hits"; false; }
 }
+
+@test "attachment repair commands are for the operator in shell and native hooks" {
+  write_verdict failed
+  run_gate "/usr/bin:/bin:/usr/sbin:/sbin"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Operator remedy (report it; never run it yourself): trellis doctor --fix"* ]] || false
+  local file
+  for file in core-rules/{hooks,codex/hooks}/lib/attach-verdict.sh native/trellis-hooks/src/attach_verdict.rs \
+      core-rules/hooks/trellis-worktree-remove.sh scripts/lib/attach-postjob.sh scripts/lib/attachment.sh; do
+    if grep -E 'remedy: trellis doctor --fix|rerun: trellis (detach|registry)|trellis gate: run `trellis' "$REPO_ROOT/$file"; then
+      return 1
+    fi
+  done
+}

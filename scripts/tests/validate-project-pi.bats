@@ -465,3 +465,21 @@ evil_extension() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"XDG_CONFIG_HOME"* ]] || false
 }
+
+@test "foreman accepts only exact single-link Trellis reread files" {
+  local dir="$WT/.pi/.reread-state" key=0123456789abcdef
+  mkdir -p "$dir"
+  publish_base
+  touch "$dir/$key.epoch" "$dir/$key.reads.tsv" "$dir/$key.warns.tsv"
+  run "$VALIDATOR" --foreman "$WT"
+  [ "$status" -eq 0 ]
+  touch "$dir/$key.ts" "$dir/bad.epoch"
+  ln "$dir/$key.epoch" "$WT/other"
+  ln -s ../other "$dir/1234567890abcdef.epoch"
+  mkdir "$dir/nested"
+  touch "$dir/nested/$key.epoch"
+  run "$VALIDATOR" --foreman "$WT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$key.ts"* && "$output" == *"bad.epoch"* ]] || false
+  [[ "$output" == *"hardlinked"* && "$output" == *"symlink"* && "$output" == *"nested"* ]] || false
+}
