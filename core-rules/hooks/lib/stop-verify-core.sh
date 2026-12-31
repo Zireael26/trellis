@@ -524,6 +524,16 @@ _se_defer_check() {
   VERIFICATION_DEFERRED="${VERIFICATION_DEFERRED:+$VERIFICATION_DEFERRED$'\n'}stop-verify: $1 deferred to the gate ($2)."
 }
 
+# _se_no_git_remote <project_dir> — succeed ONLY when local Git metadata
+# confirms zero configured remotes (never network; unknown or git error is not
+# proof of no remote).
+_se_no_git_remote() {
+  local dir="$1" remotes
+  [ "${__se_git_tree:-0}" = 1 ] || return 1
+  remotes="$(git -C "$dir" remote 2>/dev/null)" || return 1
+  [ -z "$remotes" ]
+}
+
 # _se_deferral_substantive — succeed when the deferral names something the
 # push gate must run: a check ran and passed here, or a deferral other than
 # the committed-paths placeholder. With nothing else, an uninspected
@@ -656,7 +666,11 @@ ${VERIFICATION_DEFERRED}"
           _sv_block "$__se_def_block"
         fi
         rm -f "$STATE_FILE"
-        _se_verification_advisory "stop-verify: every check that ran at Stop passed; the checks named above are deferred to the push gate, which must run them before this work is pushed; receipt recorded as unverified (deferred to the push gate). Task completion is unverified until the push gate passes — state this to the user."
+        if _se_no_git_remote "$PROJECT_DIR"; then
+          _se_verification_advisory "stop-verify: every check that ran at Stop passed; the checks named above are not run at Stop (no Git remote is configured for this checkout, so run the relevant project checks locally now and report the command, result, and nonzero test count for test suites; if you add a remote later, the push gate must pass before pushing); receipt recorded as unverified (deferred to the push gate). Task completion is unverified — state this to the user."
+        else
+          _se_verification_advisory "stop-verify: every check that ran at Stop passed; the checks named above are deferred to the push gate, which must run them before this work is pushed; receipt recorded as unverified (deferred to the push gate). Task completion is unverified until the push gate passes — state this to the user."
+        fi
         exit 0
       fi
       # Owner ruling 2026-12-07: a repo with no checks configured must not
@@ -903,7 +917,11 @@ ${WORKTREE_STATUS}"
         read -r __se_fc_hash __se_fc_count __se_fc_vcount _ < "$STATE_FILE"
         printf '%s %s %s 0\n' "$__se_fc_hash" "$__se_fc_count" "$__se_fc_vcount" > "$STATE_FILE" 2>/dev/null || true
       fi
-      __se_ua_result="${__se_lv_unverified}|${__se_lv_clean}|${__se_lv_deferred}|${__se_lv_block}"
+      __se_no_remote=""
+      if [ "$__se_lv_unverified" = 'deferred to the push gate' ] && _se_no_git_remote "$PROJECT_DIR"; then
+        __se_no_remote=1
+      fi
+      __se_ua_result="${__se_lv_unverified}|${__se_lv_clean}|${__se_lv_deferred}|${__se_lv_block}${__se_no_remote:+|no-remote}"
       if ! _se_advised_match "$PROJECT_DIR" unverified "$__se_harness" "$__se_session_key" "$__se_now" "$__se_ua_result"; then
         __se_lv_gate=""
         case "$__se_lv_unverified" in
@@ -913,7 +931,15 @@ ${WORKTREE_STATUS}"
           'deferred to the push gate')
             __se_def_label="the deferred checks"
             [ -z "$__se_lv_deferred" ] || __se_def_label="the deferred checks (${__se_lv_deferred})"
-            if [ "$__se_lv_clean" = "true" ]; then
+            if [ -n "$__se_no_remote" ]; then
+              if [ "$__se_lv_clean" = "true" ]; then
+                __se_lv_gate=" No Git remote is configured for this checkout; run the relevant project checks locally for ${__se_def_label} and report the command, result, and nonzero test count for test suites (if you add a remote later, the push gate must pass before pushing)."
+              elif [ "$__se_lv_committed" = "true" ]; then
+                __se_lv_gate=" Committed code on this head and uncommitted changes remain, and no Git remote is configured for this checkout; run the relevant project checks locally for ${__se_def_label} and report the command, result, and nonzero test count for test suites (if you add a remote later, the push gate must pass before pushing)."
+              else
+                __se_lv_gate=" Uncommitted changes remain and no Git remote is configured for this checkout; run the relevant project checks locally for ${__se_def_label} and report the command, result, and nonzero test count for test suites (if you add a remote later, the push gate must pass before pushing)."
+              fi
+            elif [ "$__se_lv_clean" = "true" ]; then
               __se_lv_gate=" The push gate must run and pass ${__se_def_label} for this head before pushing."
             elif [ "$__se_lv_committed" = "true" ]; then
               __se_lv_gate=" Committed code on this head and uncommitted changes remain; the push gate must run and pass ${__se_def_label} before pushing."
@@ -1378,14 +1404,14 @@ elif [ "$JS_LINT" = biome ]; then
 elif [ "$JS_LINT" = eslint ]; then
   if [ "$JS_AVAILABLE" -eq 0 ]; then
     _se_js_unavailable
-  elif ! command -v npx >/dev/null 2>&1; then
-    _se_tool_missing "lint (eslint)" npx
   elif __se_bin=$(_se_node_bin eslint "$PWD"); then
     if ! ESLINT_VERSION=$("$__se_bin" --version 2>/dev/null); then
       ESLINT_VERSION=""
       ESLINT_PROBE_NOTE="stop-verify: eslint version probe failed; lint ran without pass reuse."
     fi
     _se_plan_check lint.eslint argv "lint (eslint)" eslint "$PWD" "$__se_bin" . --quiet
+  elif ! command -v npx >/dev/null 2>&1; then
+    _se_tool_missing "lint (eslint)" npx
   elif ESLINT_VERSION=$(npx --no-install eslint --version 2>/dev/null); then
     _se_plan_check lint.eslint argv "lint (eslint)" eslint "$PWD" npx --no-install eslint . --quiet
   else
@@ -1416,18 +1442,22 @@ if [ -n "$GO_TARGET" ] && command -v golangci-lint >/dev/null 2>&1; then
   _se_plan_check lint.golangci-lint shell "lint (golangci-lint)" golangci-lint "$PWD" "golangci-lint run $GO_TARGET"
 fi
 
-# _se_pytest_applies — the one pytest decision for the selected package:
-# status 0 when pytest config in any file pytest reads it from, or a conftest
-# or test-named file, makes it a suite; 1 when nothing does (a packaging-only
-# pyproject.toml is not a suite); 2 when Git cannot list the test files.
+# _se_pytest_applies — classify Python test presence for the selected package:
+# status 0 when explicit pytest config or a conftest.py makes it a pytest suite;
+# 3 when only test_*.py / *_test.py files exist (runner unspecified);
+# 1 when nothing does (a packaging-only pyproject.toml is not a suite);
+# 2 when Git cannot list the test files.
 _se_pytest_applies() {
   local listed
   { [ -f pytest.ini ] || [ -f .pytest.ini ] || [ -f conftest.py ]; } && return 0
   grep -Eqs '^[[:space:]]*\[[[:space:]]*tool\.pytest(\.ini_options)?[[:space:]]*\]' pyproject.toml && return 0
   grep -qs '^[[:space:]]*\[tool:pytest\]' setup.cfg && return 0
   grep -qs '^[[:space:]]*\[pytest\]' tox.ini && return 0
-  listed=$(git ls-files -co --exclude-standard -- ':(glob)**/test_*.py' ':(glob)**/*_test.py' ':(glob)**/conftest.py' 2>/dev/null) || return 2
-  [ -n "$listed" ]
+  listed=$(git ls-files -co --exclude-standard -- ':(glob)**/conftest.py' 2>/dev/null) || return 2
+  [ -n "$listed" ] && return 0
+  listed=$(git ls-files -co --exclude-standard -- ':(glob)**/test_*.py' ':(glob)**/*_test.py' 2>/dev/null) || return 2
+  [ -n "$listed" ] && return 3
+  return 1
 }
 
 # --- Step 4: Tests never run at Stop. Each detected suite is named and left
@@ -1445,6 +1475,7 @@ fi
 _se_pytest_applies
 case $? in
   0) STOP_DEFERRED_TESTS+=(pytest) ;;
+  3) STOP_DEFERRED_TESTS+=('Python tests (runner unspecified)') ;;
   1) ;;
   *) VERIFICATION_UNAVAILABLE="${VERIFICATION_UNAVAILABLE:+$VERIFICATION_UNAVAILABLE$'\n'}stop-verify: pytest (test files could not be listed) is unavailable." ;;
 esac

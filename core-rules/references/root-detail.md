@@ -48,7 +48,7 @@ The always-loaded root (`core-rules/AGENTS.md`) points here. Read the section th
 - Live teammates mean not done. A named teammate you spawned is a held resource: engine-run workflow agents auto-terminate, named teammates do not — call `TaskStop` in the same turn that accepts, supersedes, fails, or abandons the work; never defer teardown, never originate `shutdown_request`. Naming, flat roster, teardown: `core-rules/references/delegation.md`.
 - For UI-visible changes, verify visually: run the dev server, take a headless Playwright screenshot (fallback: computer-use), attach it — logically verified is not visually verified.
 - For framework changes, verify built/runtime behavior, not source-level intent; config, rendering, generated types, bundling, CSS, and browser-security semantics can diverge after build.
-- Tests must fail when business intent changes, not just when an implementation detail moves. A test you can't break by inverting the requirement is wrong; passing checks prove the assertion ran, not that it asserts anything load-bearing.
+- Before writing a test, name the observable failure. Drive the real unit through its public boundary; fake external dependencies, not the behavior under test. Assert the result a user or caller sees, not markup, class regexes or stub calls unless that exact interface is the contract. Would reversing the requirement fail it?
 
 ## Debugging
 

@@ -4,7 +4,7 @@
 
 Trellis is a portable engineering-process control plane for AI-assisted projects: one set of parent rules, harness surfaces, skills, and hooks that every opted-in project inherits locally.
 
-Source version: [`core-rules/VERSION`](core-rules/VERSION) (`1.1.0`). Tag `v1.1.0` is immutable once published — consumers verify it; nobody retags or moves it.
+Current version: see [`core-rules/VERSION`](core-rules/VERSION). A published tag `vVERSION` is immutable: consumers verify it, and nobody retags or moves it.
 
 ## What Trellis does
 
@@ -57,17 +57,17 @@ Capability outcome classes: **enforced** (deny), **advisory** (warn), **unsuppor
 | Add the opt-in Pi harness | [`AGENT_PI_SETUP.md`](AGENT_PI_SETUP.md) |
 | Add background computer use to Pi | [Setup guide](docs/PI-COMPUTER-USE.md) + [shareable upgrade prompt](docs/PI-COMPUTER-USE-UPGRADE-PROMPT.md) |
 
-Full support on a project requires naming every harness explicitly and repeating the flag:
+Full support on a project requires naming every harness explicitly and repeating the flag. Set `VERSION` to the release you installed:
 
 ```bash
-"$TRELLIS" onboard --home "$TRELLIS_HOME" --fleet "$FLEET" --release 1.1.0 --project-id "$PROJECT_ID" \
+"$TRELLIS" onboard --home "$TRELLIS_HOME" --fleet "$FLEET" --release "$VERSION" --project-id "$PROJECT_ID" \
   --harness claude --harness codex --harness pi \
   "$PROJECT_ROOT"
 ```
 
 The default does **not** include Pi. Attachment defaults to Claude Code and Codex. Changing `trellis.config.json` does not select attachment harnesses.
 
-## Quick safe upgrade (1.1.0)
+## Quick safe upgrade
 
 Runs only through the installed stable launcher (`$HOME/.local/bin/trellis`). Never run release/upgrade scripts from a source checkout — they refuse by design.
 
@@ -78,8 +78,9 @@ RELEASE_REMOTE=https://github.com/Zireael26/trellis.git
 : "${TRELLIS_HOME:?set the existing local Trellis home}"
 : "${FLEET:?set the intended fleet}"
 : "${PROJECT_ID:?set the intended project ID}"
-"$TRELLIS" release install 1.1.0 --remote "$RELEASE_REMOTE"
-"$TRELLIS" release verify 1.1.0
+: "${VERSION:?set the release to install, for example the one in core-rules/VERSION}"
+"$TRELLIS" release install "$VERSION" --remote "$RELEASE_REMOTE"
+"$TRELLIS" release verify "$VERSION"
 
 # Continue with docs/UPGRADING.md for explicit adoption and rollback.
 # If starting before 1.0.0, read docs/MIGRATING-1.0.0.md first.
@@ -89,9 +90,9 @@ Use `--fleet NAME` or `--all` only as separately reviewed wider scopes. Install 
 
 ```mermaid
 flowchart LR
-    TAG["Annotated v1.1.0<br/>remote"]
-    INST["release install 1.1.0"]
-    VER["release verify 1.1.0"]
+    TAG["Annotated vVERSION<br/>remote"]
+    INST["release install VERSION"]
+    VER["release verify VERSION"]
     ADOPT["release adopt<br/>--project / --fleet / --all"]
     DOC["doctor"]
 
@@ -106,18 +107,17 @@ flowchart LR
 
 ## Pi note
 
-Version 1.1.0 adds an optional [computer-use profile](docs/PI-COMPUTER-USE.md)
+Since 1.1.0 there is an optional [computer-use profile](docs/PI-COMPUTER-USE.md)
 qualified with Pi 0.85.1: headless agent-browser for web tasks and Cua Driver
 for native apps. The [upgrade prompt](docs/PI-COMPUTER-USE-UPGRADE-PROMPT.md)
 guides an agent through installation, macOS permission handoff, and live tests.
 Installing or adopting the Trellis release does not install these user tools.
-This release changes no attachment templates.
 
 [`AGENT_PI_SETUP.md`](AGENT_PI_SETUP.md) is a historical recipe pinned at `pi 0.84.4` (`npm install --global @earendil-works/pi-coding-agent@0.84.4`). It is not an instruction to downgrade an existing Pi. Patch bundles and measurements on other versions are documented separately in that guide. You supply your own providers; this projection carries no provider roster.
 
 ## Autonomy and presets
 
-Trellis defaults to L3 (Standard) on the L1–L5 responsibility slider. Set a portable per-project default via `autonomy` in `<project>/.trellis.json`, or `/autonomy N` for a session override. Presets (`compliance-strict`, `experimental-loose`) clamp the slider without forking parent rules. See `core-rules/autonomy.md` and `core-rules/presets/`.
+Agents decide reversible work alone and ask the owner before hard-to-undo work. There are no autonomy levels since 1.7.0; an old `autonomy` setting in `.trellis.json` is ignored. A preset (`compliance-strict`, `experimental-loose`) can add to the list of things an agent must always ask about. See `core-rules/autonomy.md` and `core-rules/presets/`.
 
 ## What an upgrade never does
 

@@ -83,20 +83,27 @@ resolver mechanics.
 This is the routing rule for Claude-family dispatches the apex makes itself: an
 Agent tool call's `model` and `effort`, a Workflow `agent()`'s `model` and
 `effort` options, and Claude panes. Its data is
-`roles.json` → `claude_roles.routing` (as of 2026-12-07, Artificial Analysis
-Intelligence Index v5.0.2 cost per task); this table renders it and a test keeps
-the two identical.
+`roles.json` → `claude_roles.routing` (updated 2026-12-30 for Opus 5.6 cutover); this table renders it and a test keeps the two identical.
 
 | Work | Model | Effort | Escalate to | Context cap |
 |---|---|---|---|---|
-| Orchestration, implementation, final and consequential review | opus | high | — | — |
-| Review, sweep and refuter fan-out needing judgement | opus | medium | — | — |
+| Consequential review, acceptance, specs, ADRs, architecture, hard debugging, final owner copy | opus | high | — | — |
+| Routine coordination, test-backed ordinary implementation, drafts, handoffs, judgement fan-out | opus | medium | high | — |
 | Mechanical units with a deterministic check (search, extraction, classification, log triage, per-file edits verified by tests) | haiku | xhigh | max | 100000 |
 | Latency-bound interactive helpers, for speed only | sonnet | high | — | — |
 
 - **Effort cap.** Opus and Fable never run above `high`, in any row and in any
   dispatch. The resolver's `EFFORT_CAPS` enforces this for catalog routes; it is
   not relaxed for hard design or security work.
+- **Opus 5.6 `low` trial.** When Opus 5.6 is explicitly selected for narrow,
+  independently checkable lookups or tiny edits (`opus-5-6-low`), start at
+  `low`; escalate failed checks to `medium` and uncertain reasoning to `high`.
+  For classified foreman tasks, stepping up requires reclassifying to a matching
+  task shape (`deep-work` for `opus-5-6-medium`; `hard-work`, `security-review`,
+  or `merge-review` for `opus-5-6-high`) and obtaining a fresh eligible receipt
+  before dispatch, launching with the receipt's exact model and
+  `reasoning_effort`. Never lower consequential review, merge review, security
+  review, or refuter verdicts below `high`.
 - **Sonnet is not a cost lever.** Sonnet `xhigh` and `max` cost about what Opus
   costs at a lower score, so never pick them to save money. Sonnet `high` is for
   time-to-first-token and throughput a human is waiting on.

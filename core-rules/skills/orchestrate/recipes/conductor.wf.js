@@ -96,7 +96,8 @@ const AGENT_FAMILIES = {
   'astra-63-high': 'openai', 'astra-63-xhigh': 'openai',
   'ultra-flash-lite': 'google', 'code-reviewer': 'google',
   'security-reviewer': 'google',
-  opus: 'anthropic', haiku: 'anthropic', 'haiku-xhigh': 'anthropic', sonnet: 'anthropic',
+  opus: 'anthropic', 'opus-5-6-high': 'anthropic', 'opus-5-6-medium': 'anthropic', 'opus-5-6-low': 'anthropic',
+  haiku: 'anthropic', 'haiku-xhigh': 'anthropic', sonnet: 'anthropic',
   'fable-medium': 'anthropic', 'fable-high': 'anthropic',
   'ox-alpha': 'stealth', 'ox-alpha-go': 'stealth', 'ox-alpha-zen': 'stealth',
   ember: 'meta', muse: 'meta', 'muse-2': 'meta', 'muse-3': 'meta',
@@ -110,6 +111,15 @@ const RETIRED_PI_AGENTS = new Set([
   'neon', 'neon-low', 'neon-medium', 'neon-xhigh',
 ])
 const RETIRED_GPT_SEATS = new Set(['sol', 'sol-low', 'sol-medium', 'sol-xhigh', 'sol-max', 'sol-ro', 'sol-rw', 'terra-low', 'terra-medium', 'astra', 'astra-medium', 'astra-ro']) // retired 2026-12-11 (GPT cancellation)
+// Staged operator-only trial seats may not drive unattended Conductor spec,
+// deciding review, or execution stages (keep low out of authorship/review,
+// medium out of deciding approvals, and staged seats gated behind host verification).
+const CONDUCTOR_STAGED_INELIGIBLE = new Set(['opus-5-6-low', 'opus-5-6-medium', 'opus-5-6-high'])
+function isStagedIneligibleAgent(agent) {
+  if (typeof agent !== 'string') return false
+  const key = agent.trim()
+  return key ? CONDUCTOR_STAGED_INELIGIBLE.has(key) : false
+}
 function isRetiredPiAgent(agent) {
   if (typeof agent !== 'string') return false
   const lower = agent.trim().toLowerCase()
@@ -181,6 +191,8 @@ function resolveRoutingStatus() {
   if (!authorAgent || !reviewerAgent) return { degraded: true, reason: 'missing-routing', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'author and reviewer routing required for auto-execution' }
   const retired = [authorAgent, reviewerAgent].find(agent => isRetiredPiAgent(agent))
   if (retired) return { degraded: true, reason: 'retired-agent', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'retired agent cannot be dispatched: ' + retired }
+  const stagedIneligible = [authorAgent, reviewerAgent].find(agent => isStagedIneligibleAgent(agent))
+  if (stagedIneligible) return { degraded: true, reason: 'ineligible-staged-seat', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'staged operator-only seat is ineligible for unattended conductor stages: ' + stagedIneligible }
   if (authorFamilyExplicit && authorDerived && authorFamilyExplicit !== authorDerived) return { degraded: true, reason: 'family-mismatch', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'author family override conflicts with known agent family: ' + authorAgent + ' is ' + authorDerived + ' not ' + authorFamilyExplicit }
   if (reviewerFamilyExplicit && reviewerDerived && reviewerFamilyExplicit !== reviewerDerived) return { degraded: true, reason: 'family-mismatch', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'reviewer family override conflicts with known agent family: ' + reviewerAgent + ' is ' + reviewerDerived + ' not ' + reviewerFamilyExplicit }
   if (!authorFamily || !reviewerFamily) return { degraded: true, reason: 'unknown-family', authorAgent, reviewerAgent, authorFamily, reviewerFamily, details: 'unknown family for ' + (!authorFamily ? String(authorAgent) : String(reviewerAgent)) }

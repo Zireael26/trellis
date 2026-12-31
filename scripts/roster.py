@@ -380,19 +380,21 @@ def listing(text, harness, secrets):
 def match_model(kb, harness, provider, native):
     """Exact canonical model and effort, or no match. Never infer a family."""
     value = native
-    if harness == "opencode" and provider == "opencode" and value.endswith("-free"):
+    is_opencode_free = harness == "opencode" and provider == "opencode" and value.endswith("-free")
+    if is_opencode_free:
         value = value[:-5]
     matches = {(value, None)} if value in kb["models"] else set()
-    for token in EFFORTS | {"thinking"}:
-        for sep in (":", "-"):
-            suffix = sep + token
-            if not value.endswith(suffix):
-                continue
-            base = value[:-len(suffix)]
-            facts = kb["models"].get(base, {})
-            effort = facts.get("default_effort") if token == "thinking" else token
-            if effort in facts.get("efforts", ()):
-                matches.add((base, effort))
+    if not is_opencode_free:
+        for token in EFFORTS | {"thinking"}:
+            for sep in (":", "-"):
+                suffix = sep + token
+                if not value.endswith(suffix):
+                    continue
+                base = value[:-len(suffix)]
+                facts = kb["models"].get(base, {})
+                effort = facts.get("default_effort") if token == "thinking" else token
+                if effort in facts.get("efforts", ()):
+                    matches.add((base, effort))
     if len(matches) != 1:
         return [], native
     model, effort = matches.pop()
@@ -415,8 +417,16 @@ def quota_for(harness, provider, metered=None):
     return {"source": "openusage", "provider_key": key} if key else {"source": "none"}
 
 
+def effective_provider(route):
+    return route.get("provider") or (None if route.get("pool") else route.get("harness"))
+
+
 def route_key(route):
-    return tuple(route.get(field) for field in ("harness", "provider", "pool", "native_model"))
+    return (route.get("harness"), effective_provider(route), route.get("pool"), route.get("native_model"))
+
+
+def route_scope_key(seat, route):
+    return (seat, route.get("harness"), effective_provider(route), route.get("pool"))
 
 
 def add_route(doc, seat, route):
@@ -535,18 +545,167 @@ def route_from_listing(row, fleet):
     return route
 
 
-def discovery_proposal(current, proposals, auth, fleet, retired_route, known_seats=None):
+def _policy(route):
+    """Restrictions that cannot be merged across routes without losing one."""
+    return (tuple(sorted(route["fleets"])) if "fleets" in route else None, tuple(route.get("auth_probe") or ()))
+
+
+def _inherit_prior_policy(route, prior, surviving_same_scope):
+    """Carry over prior restrictions. Callers hold scopes whose policies differ."""
+    if not prior:
+        return
+    fleets, probe = _policy(prior[0])
+    if fleets is not None:
+        narrowed = [f for f in fleets if f in route.get("fleets", fleets)]
+        if not narrowed:
+            route["confirmed"] = False
+        route["fleets"] = narrowed or list(fleets)
+    if any(old.get("confirmed") is False for old in surviving_same_scope):
+        route["confirmed"] = False
+    for flag in ("live_probe", "opportunistic"):
+        if any(r.get(flag) is True for r in prior):
+            route[flag] = True
+    if probe:
+        if route.get("auth_probe", list(probe)) != list(probe):
+            route["confirmed"] = False
+        route["auth_probe"] = list(probe)
+
+
+def discovery_proposal(current, proposals, auth, fleet, retired_route, known_seats=None, keep_predecessor=None):
     doc = copy.deepcopy(current) if current is not None else fresh_roster("discover", fleet)
-    local_seats = {
-        facts.get("seat") for facts in doc.get("local_models", {}).values()
-        if isinstance(facts, dict)
+    local_seat_models = {
+        facts.get("seat"): model_name
+        for model_name, facts in doc.get("local_models", {}).items()
+        if isinstance(facts, dict) and isinstance(facts.get("seat"), str)
     }
+    local_seats = set(local_seat_models)
     retired_seats = (set(doc["routes"]) - set(known_seats) - local_seats) if known_seats is not None else set()
-    for seat, routes in list(doc["routes"].items()):
-        remaining = [
-            route for route in routes
-            if not retired_route(route.get("harness"), route.get("provider"), route.get("native_model"))
+    go = {}
+    for seat, row in proposals:
+        provider = row["provider"]
+        if row["harness"] == "pi" and GO_PROVIDER.fullmatch(provider):
+            go.setdefault(provider, {})[(seat, row["native_model"])] = row
+    providers = sorted(go, key=lambda p: (int(GO_PROVIDER.fullmatch(p)[1] or 1), p))
+    members = {p: go_member(p, auth, any(row["env_only"] for row in go[p].values())) for p in providers}
+    if len({m["id"] for m in members.values()}) != len(members):
+        raise Refusal("ambiguous Go provider numbering")
+    # Coverage is indexed by seat, so each pooled seat uses one native ID.
+    candidates = {}
+    for seat, model in sorted({pair for rows in go.values() for pair in rows}):
+        candidates.setdefault(seat, []).append((model, {p for p in providers if (seat, model) in go[p]}))
+
+    def _pool_member_probes(seat, pool_name):
+        pool = doc.get("pools", {}).get(pool_name)
+        if not isinstance(pool, dict):
+            return []
+        return [
+            tuple(m["auth_probe"])
+            for m in pool.get("members", ())
+            if isinstance(m, dict) and ("seats" not in m or seat in m["seats"]) and m.get("auth_probe")
         ]
+
+    def _route_has_policy(seat, route):
+        if "fleets" in route or route.get("live_probe") is True or "auth_probe" in route or route.get("opportunistic") is True:
+            return True
+        pool_name = route.get("pool")
+        return bool(pool_name and _pool_member_probes(seat, pool_name))
+
+    proposal_scopes = set()
+    for seat, row in proposals:
+        if row["harness"] == "pi" and GO_PROVIDER.fullmatch(row["provider"]):
+            continue
+        proposal_scopes.add((seat, row["harness"], row["provider"], None))
+
+    def _is_route_retired(seat, route):
+        harness = route.get("harness")
+        provider = effective_provider(route)
+        if retired_route(harness, provider, route.get("native_model")):
+            return True
+        if seat in local_seat_models and retired_route(harness, provider, local_seat_models[seat]):
+            return True
+        return False
+
+    def _is_go(route):
+        return route.get("harness") == "pi" and (
+            route.get("pool") == POOL or bool(GO_PROVIDER.fullmatch(route.get("provider") or "")))
+
+    def _go_providers(seat, serving):
+        """Providers that may serve this seat's new pool route, or None to leave it alone."""
+        existing = doc.get("pools", {}).get(POOL)
+        old = [r for r in doc["routes"].get(seat, []) if _is_go(r)]
+        retired = [r for r in old if _is_route_retired(seat, r)]
+        if not retired:
+            # An operator-reviewed pool never changes because of a new listing.
+            return None if existing or any(_route_has_policy(seat, r) for r in old) else set(serving)
+        if len(retired) != len(old) or len({_policy(r) for r in retired}) != 1:
+            return None
+        pooled = {m["provider"]: m for m in (existing or {}).get("members", ())}
+        covering = {p for p, m in pooled.items() if "seats" not in m or seat in m["seats"]}
+        allowed = set()
+        for route in retired:
+            if route.get("pool"):
+                allowed |= covering
+                continue
+            provider = route["provider"]
+            member = pooled.get(provider) or members.get(provider, {})
+            if route.get("credential_ref", member.get("credential_ref")) != member.get("credential_ref"):
+                return None
+            allowed.add(provider)
+        # The resolver uses every member covering the seat, so each one must be
+        # authorized already and list the exact replacement.
+        if not allowed or not allowed <= set(serving) or (existing and not covering <= allowed <= set(pooled)):
+            return None
+        return allowed
+
+    # Listings from providers outside an existing pool must not affect the choice.
+    known = {m["provider"] for m in doc.get("pools", {}).get(POOL, {}).get("members", ())} or set(providers)
+    go_plan = {}
+    for seat, options in candidates.items():
+        for model, serving in sorted(options, key=lambda option: (-len(option[1] & known), option[0])):
+            if (allowed := _go_providers(seat, serving)) is not None:
+                go_plan[seat] = (model, allowed)
+                break
+
+    # One replacement cannot carry different fleet or probe rules, so these
+    # scopes keep their routes as written.
+    scope_policies = {}
+    for seat, routes in doc["routes"].items():
+        for route in routes:
+            scope_policies.setdefault(route_scope_key(seat, route), set()).add(_policy(route))
+    held_scopes = {scope for scope, policies in scope_policies.items() if len(policies) > 1}
+
+    removed_by_scope = {}
+    for seat, routes in list(doc["routes"].items()):
+        retired_by_scope = {}
+        for route in routes:
+            if _is_route_retired(seat, route):
+                scope_key = route_scope_key(seat, route)
+                retired_by_scope.setdefault(scope_key, []).append(route)
+        retained_scopes = {
+            scope_key
+            for scope_key, scope_routes in retired_by_scope.items()
+            if (
+                seat not in retired_seats
+                and (seat not in go_plan if _is_go(scope_routes[0]) else
+                     scope_key in held_scopes or (
+                         scope_key not in proposal_scopes and any(_route_has_policy(seat, r) for r in scope_routes)))
+            )
+        }
+        remaining = []
+        for route in routes:
+            if _is_route_retired(seat, route):
+                scope_key = route_scope_key(seat, route)
+                removed_by_scope.setdefault(scope_key, []).append(route)
+                # Retain the entire eligible retired scope (including mixed
+                # restricted/unrestricted rows and probe requirements) when no
+                # replacement is listed yet so a later refresh cannot drop policy.
+                if (
+                    scope_key in retained_scopes
+                    and (keep_predecessor is None or keep_predecessor(seat, route))
+                ):
+                    remaining.append(route)
+            else:
+                remaining.append(route)
         if remaining and seat not in retired_seats:
             doc["routes"][seat] = remaining
         else:
@@ -557,11 +716,9 @@ def discovery_proposal(current, proposals, auth, fleet, retired_route, known_sea
             for member in pool.get("members", ()):
                 if isinstance(member, dict) and isinstance(member.get("seats"), list):
                     member["seats"] = [s for s in member["seats"] if s not in retired_seats]
-    go = {}
     for seat, row in proposals:
         provider = row["provider"]
         if row["harness"] == "pi" and GO_PROVIDER.fullmatch(provider):
-            go.setdefault(provider, {})[(seat, row["native_model"])] = row
             continue
         route = route_from_listing(row, fleet)
         if row["harness"] == "pi" and isinstance(auth.get(provider), dict):
@@ -573,18 +730,17 @@ def discovery_proposal(current, proposals, auth, fleet, retired_route, known_sea
             if row["harness"] == "pi" and row["confirmed"]:
                 matches[0]["env_only"] = row["env_only"]
         else:
+            scope_key = route_scope_key(seat, route)
+            if scope_key in held_scopes:
+                continue
+            surviving_same_scope = [
+                old for old in doc["routes"].get(seat, [])
+                if route_scope_key(seat, old) == scope_key
+            ]
+            prior = removed_by_scope.get(scope_key, []) + surviving_same_scope
+            _inherit_prior_policy(route, prior, surviving_same_scope)
             add_route(doc, seat, route)
     pools = doc.setdefault("pools", {})
-    providers = sorted(go, key=lambda p: (int(GO_PROVIDER.fullmatch(p)[1] or 1), p))
-    members = {p: go_member(p, auth, any(row["env_only"] for row in go[p].values())) for p in providers}
-    if len({m["id"] for m in members.values()}) != len(members):
-        raise Refusal("ambiguous Go provider numbering")
-    # Coverage is indexed by seat, so each pooled seat uses one native ID.
-    selected = {}
-    for seat, model in sorted({pair for rows in go.values() for pair in rows}):
-        serving = [p for p in providers if (seat, model) in go[p]]
-        if seat not in selected or len(serving) > len(selected[seat][1]):
-            selected[seat] = (model, serving)
     if POOL in pools:
         # Keep operator-reviewed choices; refresh observed environment and keys.
         for member in pools[POOL]["members"]:
@@ -596,14 +752,22 @@ def discovery_proposal(current, proposals, auth, fleet, retired_route, known_sea
                 if observed["key_sha256_10"] != member.get("key_sha256_10"):
                     member.pop("account", None)
                 member["key_sha256_10"] = observed["key_sha256_10"]
-        return doc
-    if selected:
-        coverage = {p: sorted(seat for seat, (_, serving) in selected.items() if p in serving) for p in providers}
+    elif go_plan:
+        coverage = {p: sorted(seat for seat, (_, allowed) in go_plan.items() if p in allowed) for p in providers}
         pools[POOL] = pool_doc([{**members[p], "seats": coverage[p]} for p in providers if coverage[p]])
-        for seat, (model, serving) in selected.items():
-            add_route(doc, seat, {"harness": "pi", "pool": POOL, "native_model": model, "confirmed": False,
-                                 "env_only": all(members[p]["env_only"] for p in serving),
-                                 "opportunistic": False, "quota": {"source": "none"}})
+    for seat, (model, allowed) in go_plan.items():
+        targets = [m for m in pools[POOL]["members"] if m["provider"] in allowed]
+        route = {
+            "harness": "pi", "pool": POOL, "native_model": model, "confirmed": False,
+            "env_only": all(m.get("env_only", False) for m in targets),
+            "opportunistic": False, "quota": {"source": "none"},
+        }
+        _inherit_prior_policy(route, [r for scope, rows in removed_by_scope.items() if scope[0] == seat
+                                      for r in rows if _is_go(r)], [])
+        for member in targets:
+            if "seats" in member and seat not in member["seats"]:
+                member["seats"] = sorted([*member["seats"], seat])
+        add_route(doc, seat, route)
     return doc
 
 
@@ -646,7 +810,12 @@ def discover(args, state):
     current, sha = state.current(required=False)
     retired_route = state.resolver.retired_route_reason
     proposals, listings, health, auth = discover_inventory(kb, adapters, retired_route)
-    doc = discovery_proposal(current, proposals, auth, fleet, retired_route, set(kb["seats"]))
+    doc = discovery_proposal(
+        current, proposals, auth, fleet, retired_route, set(kb["seats"]),
+        keep_predecessor=lambda seat, route: state.resolver._is_retired_predecessor_for_seat(
+            seat, route.get("native_model"), opportunistic=bool(route.get("opportunistic"))
+        ),
+    )
     # Old discovery versions set confirmed on listing alone. Only the
     # exact host/seat proof may survive a refresh as confirmed.
     for seat, routes in doc["routes"].items():
@@ -674,6 +843,10 @@ def discover(args, state):
                      ("env-only", route.get("env_only")), ("opportunistic", route.get("opportunistic"))) if present]
             mark = "~" if any(route_key(r) == route_key(route) for r in old) else "+"
             print(f"{mark} {seat}: {route['harness']}/{where}" + (f" ({', '.join(flags)})" if flags else ""))
+    for seat, routes in sorted(doc["routes"].items()):
+        for where in sorted({r.get("pool") or effective_provider(r) for r in routes
+                             if retired_route(r["harness"], effective_provider(r), r.get("native_model"))}):
+            print(f"! {seat}: retired {where} route kept but not used; no safe automatic replacement. Review it by hand.")
     for provider in sorted({row["provider"] for row in listings if row["env_only"]}):
         print(f"! {provider}: env-only")
     for name, pool in sorted(doc.get("pools", {}).items()):
@@ -742,7 +915,7 @@ def migrate(args, state):
             for field in ("auth_probe", "opportunistic", "live_probe"):
                 if field in row:
                     values = chain_meta.setdefault(row["agent"], {}).setdefault(field, [])
-                    if row[field] not in values:
+                    if not any(type(v) is type(row[field]) and v == row[field] for v in values):
                         values.append(row[field])
     for agent, facts in legacy["agents"].items():
         provider, harness = facts.get("provider"), facts.get("harness", "pi")
@@ -750,12 +923,129 @@ def migrate(args, state):
             omitted += 1
             continue
         native = legacy_native(facts, provider)
-        if not identifier(native, NATIVE) or state.resolver.retired_route_reason(harness, provider, native):
+        if not identifier(native, NATIVE):
             omitted += 1
             continue
+        retired_reason = state.resolver.retired_route_reason(harness, provider, native)
         go = harness == "pi" and GO_PROVIDER.fullmatch(provider)
         seat = agent
         canonical = kb["seats"].get(seat)
+        if retired_reason:
+            # Keep a valid policy-bearing or Go predecessor on an active seat as an
+            # ineligible unconfirmed retired route (without carrying billing or
+            # model proof) so subsequent discovery inherits its policy and Go provider coverage.
+            meta = chain_meta.get(agent, {})
+
+            def _merge_bool(name):
+                present = False
+                value = False
+                if name in facts:
+                    raw = facts[name]
+                    if not isinstance(raw, bool):
+                        raise Refusal(f"legacy policy {name} must be a boolean")
+                    present = True
+                    value = value or raw
+                for raw in meta.get(name, ()):
+                    if not isinstance(raw, bool):
+                        raise Refusal(f"legacy policy {name} must be a boolean")
+                    present = True
+                    value = value or raw
+                return present, value
+
+            lp_present, lp_val = _merge_bool("live_probe")
+            opp_present, opp_val = _merge_bool("opportunistic")
+            has_policy = (
+                "fleets" in facts
+                or lp_val
+                or opp_val
+                or "auth_probe" in facts
+                or bool(meta.get("auth_probe"))
+            )
+            stored_native = native
+            if harness == "pi" and ":" in stored_native:
+                base_native, suffix = stored_native.rsplit(":", 1)
+                if suffix in {"high", "thinking"}:
+                    if go and canonical is None:
+                        fits = [alias for alias in kb["seats"]
+                                if state.resolver._is_retired_predecessor_for_seat(
+                                    alias, base_native, opportunistic=opp_val
+                                ) and facts.get("effort") == kb["seats"][alias].get("effort")]
+                        if len(fits) == 1:
+                            seat = fits[0]
+                            canonical = kb["seats"][seat]
+                    if state.resolver._is_retired_predecessor_for_seat(
+                        seat, base_native, opportunistic=opp_val
+                    ):
+                        stored_native = base_native
+                    else:
+                        omitted += 1
+                        continue
+                else:
+                    omitted += 1
+                    continue
+            elif go and canonical is None:
+                fits = [alias for alias in kb["seats"]
+                        if state.resolver._is_retired_predecessor_for_seat(
+                            alias, stored_native, opportunistic=opp_val
+                        ) and facts.get("effort") == kb["seats"][alias].get("effort")]
+                if len(fits) == 1:
+                    seat = fits[0]
+                    canonical = kb["seats"][seat]
+            if (
+                canonical is not None
+                and (has_policy or go)
+                and not (harness == "pi" and ":" in stored_native)
+                and state.resolver._is_retired_predecessor_for_seat(
+                    seat, stored_native, opportunistic=opp_val
+                )
+            ):
+                route = {
+                    "harness": harness,
+                    "provider": provider,
+                    "native_model": stored_native,
+                    "confirmed": False,
+                    "env_only": facts.get("env_only", False),
+                    "quota": quota_for(harness, provider),
+                }
+                if "fleets" in facts:
+                    route["fleets"] = facts["fleets"]
+                if lp_present:
+                    route["live_probe"] = lp_val
+                if opp_present:
+                    route["opportunistic"] = opp_val
+                probes = []
+                if "auth_probe" in facts:
+                    probes.append(facts["auth_probe"])
+                for p in meta.get("auth_probe", ()):
+                    if p not in probes:
+                        probes.append(p)
+                if len(probes) > 1:
+                    raise Refusal("legacy policy has conflicting agent and role auth_probe values; migrate these routes manually")
+                if probes:
+                    route["auth_probe"] = probes[0]
+                if go:
+                    if auth is None:
+                        auth = pi_auth()
+                    member = go_member(provider, auth, env_only=route["env_only"])
+                    if "credential_ref" in facts:
+                        if facts["credential_ref"] not in {f"pi-auth:{provider}", f"env:{go_env(provider)}"}:
+                            raise Refusal("legacy policy Go route carries a foreign credential_ref")
+                        member["credential_ref"] = facts["credential_ref"]
+                        member.pop("key_sha256_10", None)
+                    key = credential(member, auth)
+                    if usable_key(key):
+                        member["key_sha256_10"] = fingerprint(key)
+                    elif "key_sha256_10" in facts:
+                        member["key_sha256_10"] = facts["key_sha256_10"]
+                    if "auth_probe" in route:
+                        member["auth_probe"] = route["auth_probe"]
+                    members.setdefault(provider, []).append(member)
+                    go_routes.setdefault(seat, []).append(route)
+                else:
+                    add_route(doc, seat, route)
+            else:
+                omitted += 1
+            continue
         if go and canonical is None:
             fits = [alias for alias, fact in kb["seats"].items()
                     if fact["model"] == native and fact["effort"] == facts.get("effort")]
@@ -772,11 +1062,25 @@ def migrate(args, state):
                  "quota": facts.get("quota", quota_for(harness, provider, facts.get("metered")))}
         for field in ("metered", "live_probe", "auth_probe", "opportunistic", "credential_ref", "fleets", "verified_flags"):
             if field in facts:
+                if field in ("live_probe", "opportunistic") and not isinstance(facts[field], bool):
+                    raise Refusal(f"legacy policy {field} must be a boolean")
                 route[field] = facts[field]
         for field, values in chain_meta.get(agent, {}).items():
-            if field == "auth_probe" and len(values) != 1:
-                raise Refusal("legacy policy has role-specific conflicting probes; migrate these routes manually")
-            route[field] = values[0] if field == "auth_probe" else bool(route.get(field) or any(values))
+            if field == "auth_probe":
+                probes = [route["auth_probe"]] if "auth_probe" in route else []
+                for p in values:
+                    if p not in probes:
+                        probes.append(p)
+                if len(probes) != 1:
+                    raise Refusal("legacy policy has conflicting agent and role auth_probe values; migrate these routes manually")
+                route["auth_probe"] = probes[0]
+            else:
+                if field in route and not isinstance(route[field], bool):
+                    raise Refusal(f"legacy policy {field} must be a boolean")
+                for raw in values:
+                    if not isinstance(raw, bool):
+                        raise Refusal(f"legacy policy {field} must be a boolean")
+                route[field] = bool(route.get(field) or any(values))
         if go:
             if auth is None:
                 auth = pi_auth()

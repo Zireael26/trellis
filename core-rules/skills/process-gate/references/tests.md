@@ -4,7 +4,7 @@ Authoritative source: `engineering-process.md` §8 (Definition of done).
 
 ## Risk-to-test rule
 
-Start with a real boundary check; use seeded property or differential checks for combinatorial rules and table-driven unit tests for discrete cases. Add a narrow formal proof only when cheaper checks leave material risk.
+Start with a real boundary check; use seeded property or differential checks for combinatorial rules and table-driven unit tests for discrete cases. Add a narrow formal proof only when cheaper checks leave material risk. For many valid inputs or operation orders, name what must remain true, exercise the real implementation against an independent rule or simple reference model (e.g., legal state transitions after each action, convergence under reordered independent edits and duplicate delivery where promised, exact minor-unit totals after rounding, parse/serialize canonical round-trip, deny-by-default across role/resource combinations), bound examples in the normal suite, and retain the minimized failing input/trace and replay command (seed/path where supported, otherwise the concrete example) as a regression. Start with tables or exhaustive tiny domains; use fast-check, Hypothesis, proptest, or Go fuzz targets only in the owning stack when generation pays for itself, and keep randomized fuzzing out of Stop.
 
 ## What the gate checks
 
@@ -122,7 +122,7 @@ Web projects often add accessibility tests (axe-core, pa11y) and visual regressi
 
 ## When tests should run
 
-The gate runs tests on the *full project*, not just the diff (exceptions are a project-owned push dispatcher using the interface below, and an opted-in docs-only range). Reasoning: a change in module A can break tests in module B that the diff doesn't touch. Covered by the canonical `stop-verify` hook in-session and the `pre-push` hook at git boundary; the gate is a third confirmation at PR time.
+Run focused tests while editing. `stop-verify` runs scoped static checks, not tests. Feature pushes can narrow or defer; landing requires the *full project* test suite (exceptions are a project-owned push dispatcher using the interface below, and an opted-in docs-only range), because a change in module A can break tests in module B that the diff doesn't touch.
 
 For very large monorepos where full-project test runs exceed the 5-min budget:
 

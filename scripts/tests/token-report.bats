@@ -341,3 +341,19 @@ EOF
   run grep -rE 'SENTINEL|sk-ant' "$OUT"
   [ "$status" -eq 1 ] || { echo "leaked: $output"; false; }
 }
+
+@test "claude-opus-5-6 and claude-sonnet-5-6 transcripts are priced accurately" {
+  jsonl "$FHOME/.claude/projects/-fixture/s-opus56.jsonl" <<EOF
+{"type": "assistant", "timestamp": "2026-12-02T14:00:00Z", "cwd": "$ALPHA", "requestId": "r-o56", "message": {"id": "o56", "model": "claude-opus-5-6", "usage": {"input_tokens": 1000000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1000000, "output_tokens": 100000}}}
+{"type": "assistant", "timestamp": "2026-12-02T14:05:00Z", "cwd": "$ALPHA", "requestId": "r-s56", "message": {"id": "s56", "model": "claude-sonnet-5-6", "usage": {"input_tokens": 1000000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1000000, "output_tokens": 100000}}}
+{"type": "assistant", "timestamp": "2026-12-02T14:10:00Z", "cwd": "$ALPHA", "requestId": "r-o560", "message": {"id": "o560", "model": "claude-opus-5-60", "usage": {"input_tokens": 1000000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 100000}}}
+EOF
+  run_report
+  [ "$status" -eq 0 ]
+  # opus-5-6: 1M*4.0 + 1M*0.20 + 0.1M*20.0 = 6.20
+  [ "$(field models claude-opus-5-6 cost_usd)" = 6.2 ]
+  # sonnet-5-6: 1M*2.0 + 1M*0.10 + 0.1M*10.0 = 3.10
+  [ "$(field models claude-sonnet-5-6 cost_usd)" = 3.1 ]
+  # unknown model sharing a prefix must stay unpriced (null), not match opus-5-6
+  [ "$(field models claude-opus-5-60 cost_usd)" = null ]
+}

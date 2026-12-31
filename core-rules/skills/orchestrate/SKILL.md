@@ -165,8 +165,7 @@ do not re-dispatch around it. To hand an agent that already holds the context mo
 work, continue it (`SendMessage`; `hc send` for a pi agent) before spawning a
 fresh one, and batch same-shape units into one agent's order. Each agent's `model`
 and `effort` follow the Claude-family routing rule in
-`core-rules/references/model-routing.md` (Opus high, Opus medium for judgement
-fan-out, Haiku xhigh for bounded mechanical units). `references/speed-doctrine.md`
+`core-rules/references/model-routing.md` (Opus high for consequential review/architecture, Opus medium for routine work and judgement fan-out, Haiku xhigh for bounded mechanical units). `references/speed-doctrine.md`
 specializes this rule for the cross-harness case.
 
 **Fan-out vehicle preference (teams-enabled harnesses).** When the harness offers

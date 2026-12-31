@@ -508,6 +508,7 @@ assert_deferred_record() {
   seed_todos_none
   make_dirty_code
   make_checks_deferred
+  git -C "$PROJECT_DIR" remote add origin https://example.invalid/repo.git
   local h
   for h in claude codex pi antigravity; do
     rm -rf "$PROJECT_DIR/.git/trellis-local"
@@ -521,6 +522,47 @@ assert_deferred_record() {
     [[ "$output" != *"no typecheck/lint/test configured"* ]] || { echo "$h: read as no checks: $output"; return 1; }
     assert_deferred_record '["package test script"]' false || { echo "$h"; return 1; }
   done
+}
+
+@test "1.11.3: no-remote checkout advises running local checks while preserving unverified receipt and unknown-remote fallback" {
+  seed_todos_none
+  make_dirty_code
+  make_checks_deferred
+  local h
+  for h in claude codex pi antigravity; do
+    rm -rf "$PROJECT_DIR/.git/trellis-local"
+    seed_last_verified
+    run_harness "$h" "{\"session_id\":\"nr-$h\",\"last_assistant_message\":\"All done.\"}"
+    assert_no_block || { echo "$h"; return 1; }
+    [[ "$output" == *"no Git remote is configured for this checkout, so run the relevant project checks locally now and report the command, result, and nonzero test count"* ]] \
+      || { echo "$h: missing no-remote advice: $output"; return 1; }
+    [[ "$output" == *"if you add a remote later, the push gate must pass before pushing"* ]] \
+      || { echo "$h: missing future push obligation: $output"; return 1; }
+    assert_deferred_record '["package test script"]' false || { echo "$h"; return 1; }
+  done
+
+  # Unknown remote state (git remote fails) must NOT be treated as no-remote.
+  local shim="$BATS_TEST_TMPDIR/git-remote-fail" real_git
+  real_git="$(command -v git)"
+  mkdir -p "$shim"
+  cat > "$shim/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" remote "*) exit 1 ;;
+esac
+case "\$*" in
+  *" remote") exit 1 ;;
+esac
+exec '$real_git' "\$@"
+EOF
+  chmod +x "$shim/git"
+  rm -rf "$PROJECT_DIR/.git/trellis-local"
+  seed_last_verified
+  run env PATH="$shim:$PATH" CLAUDE_PROJECT_DIR="$PROJECT_DIR" TRELLIS_HOME="$BATS_TEST_TMPDIR/th" \
+    bash "$HOOKS_DIR/stop-verify.sh" <<< '{"session_id":"nr-unknown"}'
+  assert_no_block
+  [[ "$output" == *"Task completion is unverified until the push gate passes"* ]] \
+    || { echo "unknown remote treated as no-remote: $output"; return 1; }
 }
 
 @test "deferral: checks that ran and passed plus deferred tests pass, but write and reuse no pass receipt" {

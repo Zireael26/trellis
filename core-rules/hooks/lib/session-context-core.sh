@@ -852,9 +852,9 @@ _se_roster_digest() {
     printf '%s\n' 'Caps: fable/opus never above high; never sonnet xhigh/sonnet max for cost.' 'Scratch: scratchpad or ~/scratch/<project>/<YYYYMMDD>-<topic>/, never a new ~/ dir.'
     return
   fi
-  printf -- '--- Roster (Trellis %s, Claude fallback 2026-12-07) ---\n' "$1"
+  printf -- '--- Roster (Trellis %s, Claude fallback 2026-12-30) ---\n' "$1"
   cat <<'ROSTER'
-Claude: orchestration opus high; judgement fanout opus medium; mechanical haiku xhigh (<=100K ctx), max if quality dips; latency sonnet high.
+Claude: consequential opus high; routine opus medium, high if quality dips; mechanical haiku xhigh (<=100K ctx), max if quality dips; latency sonnet high.
 Caps: fable/opus never above high; never sonnet xhigh/sonnet max for cost.
 Source: core-rules/references/model-routing.md + roles.json; point to them, never copy this roster into project memory or CLAUDE.md/AGENTS.md.
 Scratch: scratchpad or ~/scratch/<project>/<YYYYMMDD>-<topic>/, never a new ~/ dir.

@@ -24,11 +24,11 @@ _session_ctx() {
     TRELLIS_ROOT="$REPO_ROOT" bash "$1" | jq -r '.hookSpecificOutput.additionalContext // ""'
 }
 
-@test "routing rows are the owner rule: Opus high, Opus medium, Haiku xhigh, Sonnet high" {
+@test "routing rows are the owner rule: consequential Opus high, routine Opus medium, Haiku xhigh, Sonnet high" {
   run jq -r '.claude_roles.routing.rows[] | [.id, .model, .effort, (.escalate_to // "-"), (.max_context_tokens // "-" | tostring)] | join(" ")' "$ROLES"
   [ "$status" -eq 0 ]
-  [ "$output" = "orchestration opus high - -
-judgement_fanout opus medium - -
+  [ "$output" = "consequential opus high - -
+routine opus medium high -
 mechanical haiku xhigh max 100000
 latency sonnet high - -" ] || { echo "$output"; false; }
 }
@@ -145,7 +145,7 @@ PY
   [[ "$output" == *"stale"* ]] || false
   run python3 "$DIGEST" --write --roles "$BATS_TEST_TMPDIR/roles.json" --core "$BATS_TEST_TMPDIR/core.sh"
   [ "$status" -eq 0 ]
-  grep -qF 'orchestration opus medium' "$BATS_TEST_TMPDIR/core.sh"
+  grep -qF 'consequential opus medium' "$BATS_TEST_TMPDIR/core.sh"
   run python3 "$DIGEST" --check --roles "$BATS_TEST_TMPDIR/roles.json" --core "$BATS_TEST_TMPDIR/core.sh"
   [ "$status" -eq 0 ]
 }
@@ -154,7 +154,7 @@ PY
   run python3 "$DIGEST"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" != *"pi heads"* ]] || { echo "$output"; false; }
-  [[ "$output" == *"Claude: orchestration opus high;"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Claude: consequential opus high; routine opus medium, high if quality dips;"* ]] || { echo "$output"; false; }
 }
 
 @test "the generator refuses a digest over its byte cap" {
@@ -168,7 +168,7 @@ PY
   version="$(cat "$REPO_ROOT/core-rules/VERSION")"
   ctx="$(_session_ctx "$REPO_ROOT/core-rules/hooks/session-context.sh")"
   [[ "$ctx" == *"--- Roster (Trellis $version) ---"* ]] || { echo "$ctx"; false; }
-  [[ "$ctx" != *"orchestration opus high"* && "$ctx" == *"Caps: fable/opus never above high"* ]] || { echo "$ctx"; false; }
+  [[ "$ctx" != *"consequential opus high"* && "$ctx" != *"routine opus medium"* && "$ctx" == *"Caps: fable/opus never above high"* ]] || { echo "$ctx"; false; }
   [[ "$ctx" == *"/core-rules/references/model-roster.md"* ]] || { echo "$ctx"; false; }
   [[ "$ctx" != *"pi heads"* ]] || { echo "$ctx"; false; }
   section="$(printf '%s\n' "$ctx" | awk '/^--- Roster /{on=1} on&&/^$/{exit} on')"

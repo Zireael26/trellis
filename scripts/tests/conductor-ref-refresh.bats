@@ -115,6 +115,52 @@ json_assert() {
   json_assert "r.logs.some(l=>{try{const j=JSON.parse(l); return j.event===\"conductor_routing_hold\" && j.reason===\"same-family\"}catch(e){return false}})"
 }
 
+@test "conductor auto-execution holds staged Opus 5.6 trial seats (direct names and resolver-shaped input)" {
+  local pair author reviewer args
+  for pair in "ultra-neon-high:opus-5-6-low" "ultra-neon-high:opus-5-6-medium" "opus-5-6-low:ultra-neon-high" "ultra-neon-high:opus-5-6-high"; do
+    author="${pair%%:*}"
+    reviewer="${pair#*:}"
+    # 1. Direct authorAgent / reviewerAgent names.
+    args="$(jq -nc --arg sha "$SHA" --arg a "$author" --arg rv "$reviewer" '{
+      today: "2026-07-14",
+      backlogPath: "/private/tasks/personal/conductor/backlog.json",
+      registryPath: "/private/tasks/personal/conductor/snapshot.json",
+      autoSpecTopN: 1,
+      autoExecuteTopN: 1,
+      authorAgent: $a,
+      reviewerAgent: $rv,
+      __agentOutputByLabel: {
+        "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
+        rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
+        "spec:alpha": {id:"alpha", branch:"feature/alpha", spec_path:"specs/001-alpha/", ready:true, notes:"ready"}
+      }
+    }')"
+    run_recipe "$args"
+    json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"ineligible-staged-seat\" && r.result.auto_execute_hold === true && r.result.reviews.length === 0 && r.result.executions.length === 0"
+    json_assert "!r.prompts.some(p=>p.opts.label===\"review:alpha\") && !r.prompts.some(p=>p.opts.label===\"execute:alpha\")"
+    json_assert "(() => { const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); return s && !(\"agentType\" in s.opts); })()"
+
+    # 2. Resolver-shaped roles.{implementer,reviewer}.chosen.agent input.
+    args="$(jq -nc --arg sha "$SHA" --arg a "$author" --arg rv "$reviewer" '{
+      today: "2026-07-14",
+      backlogPath: "/private/tasks/personal/conductor/backlog.json",
+      registryPath: "/private/tasks/personal/conductor/snapshot.json",
+      autoSpecTopN: 1,
+      autoExecuteTopN: 1,
+      roles: {implementer: {chosen: {agent: $a}}, reviewer: {chosen: {agent: $rv}}},
+      __agentOutputByLabel: {
+        "refresh-refs": {complete:true, refs:[{project:"repo", repo_path:"/tmp/repo", main_sha:$sha}], notes:"ok"},
+        rank: {generated_for:"2026-07-14", ranked:[{id:"alpha", project:"repo", title:"alpha", score:1, reasons:"top", eligible_auto_spec:true, auto_spec:null, delivered_on_main:false, existing_spec_path:"", auto_spec_exclusions:[], safe:null, surgical:false, status:"todo"}]},
+        "spec:alpha": {id:"alpha", branch:"feature/alpha", spec_path:"specs/001-alpha/", ready:true, notes:"ready"}
+      }
+    }')"
+    run_recipe "$args"
+    json_assert "!r.error && r.result.routing_status === \"DEGRADED\" && r.result.routing_reason === \"ineligible-staged-seat\" && r.result.auto_execute_hold === true && r.result.reviews.length === 0 && r.result.executions.length === 0"
+    json_assert "!r.prompts.some(p=>p.opts.label===\"review:alpha\") && !r.prompts.some(p=>p.opts.label===\"execute:alpha\")"
+    json_assert "(() => { const s=r.prompts.find(p=>p.opts.label===\"spec:alpha\"); return s && !(\"agentType\" in s.opts); })()"
+  done
+}
+
 @test "conductor auto-execution with missing routing holds as DEGRADED and does not masquerade as reviewed-ready" {
   local args
   args="$(jq -nc --arg sha "$SHA" '{

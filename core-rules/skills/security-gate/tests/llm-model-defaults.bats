@@ -120,18 +120,18 @@ teardown() {
   [ "$output" = "ollama-explicit" ]
 }
 
-@test "anthropic without LLM_MODEL defaults to claude-opus-5 and invokes llm" {
+@test "anthropic without LLM_MODEL defaults to claude-opus-5-6 and invokes llm" {
   run env PATH="$BIN:$PATH" LLM_PROVIDER=anthropic bash "$LLC" "$PROMPT_FILE" "$INPUT_FILE" "$OUT_FILE"
   [ "$status" -eq 0 ]
   run cat "$MODEL_LOG"
-  [ "$output" = "claude-opus-5" ]
+  [ "$output" = "claude-opus-5-6" ]
 }
 
-@test "empty provider without LLM_MODEL defaults to anthropic claude-opus-5" {
+@test "empty provider without LLM_MODEL defaults to anthropic claude-opus-5-6" {
   run env PATH="$BIN:$PATH" bash "$LLC" "$PROMPT_FILE" "$INPUT_FILE" "$OUT_FILE"
   [ "$status" -eq 0 ]
   run cat "$MODEL_LOG"
-  [ "$output" = "claude-opus-5" ]
+  [ "$output" = "claude-opus-5-6" ]
 }
 
 @test "anthropic with explicit LLM_MODEL respects the explicit value" {

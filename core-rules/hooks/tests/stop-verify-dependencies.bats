@@ -129,7 +129,7 @@ EOF
   ! grep -q '^cargo|' "$CALL_LOG" || { cat "$CALL_LOG"; false; }
   grep -qx 'go|vet .' "$CALL_LOG"
   [[ "$output" == *'checks that run project build code deferred to the push gate, not run at Stop: cargo check, cargo clippy.'* ]] || { echo "$output"; false; }
-  assert_tests_deferred 'package test script, pytest, cargo test, go test'
+  assert_tests_deferred 'package test script, Python tests (runner unspecified), cargo test, go test'
 }
 
 @test "R2 L4: Claude mixed manifests run no suite and no cargo build" {
@@ -149,7 +149,7 @@ EOF
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     run_hook
     [ "$status" -eq 0 ]
-    assert_tests_deferred pytest
+    assert_tests_deferred 'Python tests (runner unspecified)'
   done
 }
 
@@ -163,7 +163,7 @@ EOF
     run_hook
     [ "$status" -eq 0 ]
     [[ "$output" != *'"decision":"block"'* ]] || false
-    assert_tests_deferred 'package test script, pytest'
+    assert_tests_deferred 'package test script, Python tests (runner unspecified)'
   done
 }
 
@@ -180,7 +180,7 @@ EOF
       run_hook
       [ "$status" -eq 0 ]
       [[ "$output" != *'"decision":"block"'* ]] || false
-      assert_tests_deferred 'package test script, pytest, cargo test, go test'
+      assert_tests_deferred 'package test script, Python tests (runner unspecified), cargo test, go test'
       ! grep -q '^cargo|' "$CALL_LOG" || { cat "$CALL_LOG"; false; }
       grep -qx 'go|vet .' "$CALL_LOG"
     done
@@ -225,7 +225,7 @@ EOF
   for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
     run_hook
     [ "$status" -eq 0 ]
-    assert_tests_deferred 'package test script, pytest, cargo test, go test'
+    assert_tests_deferred 'package test script, Python tests (runner unspecified), cargo test, go test'
     [[ "$output" == *'stop-verify: stop_checks.fast (fast_suite) is retired and never runs: the push gate runs only tracked commands, so cover it with PROCESS_GATE_TEST_CMD.'* ]] || { echo "$output"; return 1; }
     ! grep -q '^cargo|' "$CALL_LOG" || { cat "$CALL_LOG"; false; }
     grep -qx 'go|vet .' "$CALL_LOG"
@@ -714,4 +714,82 @@ EOF
     assert_unavailable
     [ ! -s "$CALL_LOG" ]
   done
+}
+
+@test "1.11.3: local node_modules/.bin/eslint runs without npx on PATH, and falls back only when absent" {
+  export PROCESS_GATE_NO_RECEIPTS=1
+  (cd "$PROJECT_DIR" && rm tsconfig.json)
+  printf '{}\n' > "$PROJECT_DIR/package.json"
+  touch "$PROJECT_DIR/eslint.config.js"
+  mkdir -p "$PROJECT_DIR/node_modules/.bin"
+  cat > "$PROJECT_DIR/node_modules/.bin/eslint" <<'EOF'
+#!/bin/bash
+printf 'local-eslint|%s\n' "$*" >> "$CALL_LOG"
+[ "$1" != --version ] || { echo v9.1.0; exit 0; }
+[ "${LOCAL_ESLINT_RC:-0}" -eq 0 ] || { echo 'local eslint error'; exit "$LOCAL_ESLINT_RC"; }
+exit 0
+EOF
+  chmod +x "$PROJECT_DIR/node_modules/.bin/eslint"
+
+  # Build an isolated fixture PATH containing system tools from /bin and /usr/bin
+  # plus jq, explicitly excluding any host-installed npx.
+  local no_npx="$BATS_TEST_TMPDIR/no-npx-bin" d f name
+  mkdir -p "$no_npx"
+  ln -sf "$(command -v jq)" "$no_npx/jq"
+  for d in /bin /usr/bin; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*; do
+      [ -x "$f" ] && [ ! -d "$f" ] || continue
+      name="${f##*/}"
+      [ "$name" != npx ] || continue
+      [ -e "$no_npx/$name" ] || ln -s "$f" "$no_npx/$name"
+    done
+  done
+  local orig_path="$PATH"
+  export PATH="$no_npx"
+  if command -v npx >/dev/null 2>&1; then
+    echo "npx unexpectedly present on isolated PATH"
+    return 1
+  fi
+
+  local candidate
+  # 1. Local eslint passes with no npx on PATH.
+  for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
+    LOCAL_ESLINT_RC=0 run_hook
+    [ "$status" -eq 0 ] || { echo "$candidate: $output"; return 1; }
+    [[ "$output" != *'"decision":"block"'* ]] || { echo "$candidate: $output"; return 1; }
+    [[ "$output" != *'npx not found'* ]] || { echo "$candidate: $output"; return 1; }
+    grep -qx 'local-eslint|. --quiet' "$CALL_LOG"
+  done
+
+  # 2. Local eslint failure blocks with lint (eslint) when npx is absent.
+  for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
+    rm -f "$PROJECT_DIR/.claude/.fail-counter" "$PROJECT_DIR/.codex/.fail-counter"
+    LOCAL_ESLINT_RC=1 run_hook
+    assert_block 'lint (eslint):'
+    [[ "$output" == *'local eslint error'* ]] || { echo "$candidate: $output"; return 1; }
+  done
+
+  # 3. Neither local eslint nor npx installed -> names missing npx.
+  rm -f "$PROJECT_DIR/node_modules/.bin/eslint"
+  for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
+    run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'npx not found on PATH; lint (eslint) skipped.'* ]] || { echo "$candidate: $output"; return 1; }
+  done
+
+  # 4. Local eslint absent + npx present -> falls back to npx --no-install eslint.
+  cat > "$no_npx/npx" <<'EOF'
+#!/bin/bash
+printf 'npx|%s\n' "$*" >> "$CALL_LOG"
+[ "$2" = eslint ] && [ "$3" = --version ] && { echo v9.2.0; exit 0; }
+exit 0
+EOF
+  chmod +x "$no_npx/npx"
+  for candidate in "$HOOKS_DIR/stop-verify.sh" "$CODEX_HOOKS_DIR/stop-verify.sh"; do
+    run_hook
+    [ "$status" -eq 0 ]
+    grep -qx 'npx|--no-install eslint . --quiet' "$CALL_LOG"
+  done
+  export PATH="$orig_path"
 }

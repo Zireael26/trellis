@@ -319,19 +319,29 @@ assert_deferral_never_reuses_or_writes_pass() {
 # conftest or test-named files. Each is named, and the Stop writes and reuses
 # no pass receipt and no structural record.
 @test "every pytest layout is named and earns no reusable or structural pass (both adapters)" {
-  local layout h runs=0
+  local layout h expected runs=0
   seed_ruff
-  for layout in .pytest.ini tox.ini conftest.py test_unit.py unit_test.py; do
-    rm -f "$PROJECT_DIR/.pytest.ini" "$PROJECT_DIR/tox.ini" "$PROJECT_DIR/conftest.py" "$PROJECT_DIR/test_unit.py" "$PROJECT_DIR/unit_test.py"
+  for layout in .pytest.ini tox.ini conftest.py '東京/conftest.py' 'quote"dir/conftest.py' test_unit.py unit_test.py test_not_conftest.py; do
+    rm -rf "$PROJECT_DIR/.pytest.ini" "$PROJECT_DIR/tox.ini" "$PROJECT_DIR/conftest.py" \
+      "$PROJECT_DIR/東京" "$PROJECT_DIR/quote\"dir" "$PROJECT_DIR/test_unit.py" "$PROJECT_DIR/unit_test.py" "$PROJECT_DIR/test_not_conftest.py"
     case "$layout" in
-      *.ini) printf '[pytest]\n' > "$PROJECT_DIR/$layout" ;;
-      *) printf 'x = 1\n' > "$PROJECT_DIR/$layout" ;;
+      *.ini) printf '[pytest]\n' > "$PROJECT_DIR/$layout"; expected='pytest' ;;
+      *conftest.py)
+        mkdir -p "$(dirname "$PROJECT_DIR/$layout")"
+        printf 'x = 1\n' > "$PROJECT_DIR/$layout"
+        if [[ "$layout" == */conftest.py || "$layout" == conftest.py ]]; then
+          expected='pytest'
+        else
+          expected='Python tests (runner unspecified)'
+        fi
+        ;;
+      *) printf 'x = 1\n' > "$PROJECT_DIR/$layout"; expected='Python tests (runner unspecified)' ;;
     esac
     for h in claude codex; do
       run_stop "$h"
       runs=$((runs + 1))
       [ "$status" -eq 0 ] || { echo "$layout $h: $output"; return 1; }
-      note | grep -qx 'stop-verify: tests deferred to the push gate, not run at Stop: pytest.' || { echo "$layout $h: $output"; return 1; }
+      note | grep -qx "stop-verify: tests deferred to the push gate, not run at Stop: ${expected}." || { echo "$layout $h: $output"; return 1; }
       run_stop "$h"
       runs=$((runs + 1))
       ! reused || { echo "$layout $h reused a pass: $output"; return 1; }

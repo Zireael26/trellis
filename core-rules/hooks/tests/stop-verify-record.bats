@@ -317,6 +317,7 @@ assert_g1_no_checks_write_failure_does_not_claim_receipt() {
 # --- G7: Scoped Stop advisories, accurate deferral wording, and pass-reuse dedup ---
 
 @test "G7 unverified reminder is scoped by harness and session and states exact deferred check" {
+  git -C "$PROJECT_DIR" remote add origin https://example.invalid/repo.git
   printf '[pytest]\n' > "$PROJECT_DIR/pytest.ini"
   printf 'def test_ok(): pass\n' > "$PROJECT_DIR/test_ok.py"
   git -C "$PROJECT_DIR" add pytest.ini test_ok.py
@@ -372,6 +373,45 @@ assert_g1_no_checks_write_failure_does_not_claim_receipt() {
   run_stop codex s1
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "dirty repeat not silent: $output"; return 1; }
+}
+
+@test "1.11.3: no-remote repeat reminder advises local checks for clean/dirty trees and refreshes when a remote is added" {
+  printf 'def test_ok(): pass\n' > "$PROJECT_DIR/test_ok.py"
+  git -C "$PROJECT_DIR" add test_ok.py
+  git -C "$PROJECT_DIR" commit -qm 'clean bare python test head'
+
+  # Stop 1: records clean deferred receipt with unspecified Python runner and no-remote advice.
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  jq -e '.unverified == "deferred to the push gate" and .tree_clean == true and (.deferred | index("Python tests (runner unspecified)") != null)' "$(lv_file)" >/dev/null
+  [[ "$output" == *'no Git remote is configured for this checkout'* ]] || { echo "stop1: $output"; return 1; }
+
+  # Stop 2 (same tree, no remote): emits no-remote reminder once, then silences.
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'No Git remote is configured for this checkout'* ]] || { echo "stop2: $output"; return 1; }
+  [[ "$output" == *'Python tests (runner unspecified)'* ]] || { echo "stop2: $output"; return 1; }
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "stop3 expected silent: $output"; return 1; }
+
+  # Adding a remote later on the SAME tree refreshes the reminder to push-gate wording.
+  git -C "$PROJECT_DIR" remote add origin https://example.invalid/repo.git
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'The push gate must run and pass'* ]] || { echo "remote added: $output"; return 1; }
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "remote added repeat expected silent: $output"; return 1; }
+
+  # Removing remote and dirtying the tree produces dirty no-remote reminder.
+  git -C "$PROJECT_DIR" remote remove origin
+  printf 'x = 2\n' >> "$PROJECT_DIR/good.py"
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  run_stop codex s1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Uncommitted changes remain and no Git remote is configured'* ]] || { echo "dirty no-remote: $output"; return 1; }
 }
 
 # --- G3: Per-harness isolation over one shared last-verified.json ---

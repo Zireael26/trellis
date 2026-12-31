@@ -1397,3 +1397,246 @@ EOF
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "conv-A repeated after conv-B: $output"; return 1; }
 }
+
+@test "1.11.3: ui-verify rejects nonzero exit even when partial bytes are written, and cleans up failed artifacts" {
+  local tools="$BATS_TEST_TMPDIR/rc-tools"
+  mkdir -p "$tools"
+  printf '#!/bin/sh\nexit 0\n' > "$tools/curl"
+  cat > "$tools/shot-partial-fail" <<'SH'
+#!/bin/sh
+printf 'partial-png-bytes' > "$2"
+exit 1
+SH
+  cat > "$tools/shot-empty-zero" <<'SH'
+#!/bin/sh
+: > "$2"
+exit 0
+SH
+  cat > "$tools/shot-valid-zero" <<'SH'
+#!/bin/sh
+printf 'valid-png-bytes' > "$2"
+exit 0
+SH
+  cat > "$tools/shot-timeout-partial" <<'SH'
+#!/bin/sh
+printf 'partial-before-timeout' > "$2"
+sleep 5
+SH
+  chmod +x "$tools/curl" "$tools/shot-partial-fail" "$tools/shot-empty-zero" "$tools/shot-valid-zero" "$tools/shot-timeout-partial"
+
+  # 1. Server path: bytes + nonzero exit -> block, artifacts empty, file unlinked.
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot-partial-fail" UI_VERIFY_TIMEOUT=5
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "block" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [[ "$(json_field '.reason')" == *"failed (exit 1)"* ]] || { echo "$output"; false; }
+  [ -z "$(ls -A "$PROJECT_DIR/.claude/screenshots" 2>/dev/null)" ]
+
+  # 2. Server path: exit 0 + empty file -> block, file unlinked.
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot-empty-zero" UI_VERIFY_TIMEOUT=5
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "block" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [ -z "$(ls -A "$PROJECT_DIR/.claude/screenshots" 2>/dev/null)" ]
+
+  # 3. Server path: exit 0 + valid non-empty file -> pass with artifact.
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot-valid-zero" UI_VERIFY_TIMEOUT=5
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "pass" ]
+  [ "$(json_field '.artifacts | length')" -eq 1 ]
+  [ -s "$(json_field '.artifacts[0]')" ]
+
+  # 4. Server path: timeout (142) even with partial bytes -> advisory, partial file unlinked.
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot-timeout-partial" UI_VERIFY_TIMEOUT=1
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [ -z "$(ls -A "$PROJECT_DIR/.claude/screenshots" 2>/dev/null)" ]
+
+  # 5. Static path: first page passes, second page writes partial bytes and exits 1 -> block, all artifacts unlinked.
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  cat > "$tools/shot-second-fails" <<'SH'
+#!/bin/sh
+printf 'bytes' > "$2"
+case "$1" in
+  */b.html) exit 1 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$tools/shot-second-fails"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '<h1>a</h1>\n' > "$PROJECT_DIR/a.html"
+  printf '<h1>b</h1>\n' > "$PROJECT_DIR/b.html"
+  run_core PATH="$tools:$PATH" UI_STATIC=auto UI_SHOT_CMD="$tools/shot-second-fails" UI_VERIFY_TIMEOUT=5
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "block" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [[ "$(json_field '.reason')" == *"b.html"* && "$(json_field '.reason')" == *"failed (exit 1)"* ]] || { echo "$output"; false; }
+  [ -z "$(ls -A "$PROJECT_DIR/.claude/screenshots" 2>/dev/null)" ]
+}
+
+@test "1.11.3: no-tool advisory guides manual computer-use verification without claiming hook pass" {
+  local tools
+  tools="$(make_no_playwright_path)"
+  run_core -u UI_SHOT_CMD PATH="$tools"
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  local reason
+  reason="$(json_field '.reason')"
+  [[ "$reason" == *"no screenshot tool is available"* ]] || { echo "$reason"; false; }
+  [[ "$reason" == *"computer-use"* && "$reason" == *"do not claim hook pass"* ]] || { echo "$reason"; false; }
+}
+
+@test "1.11.3: ui-shot-chrome.sh enforces loopback HTTP only, disposable profile, and clean failure" {
+  local adapter="$HOOKS_DIR/../../scripts/ui-shot-chrome.sh"
+  local out="$BATS_TEST_TMPDIR/shot.png"
+  local args_log="$BATS_TEST_TMPDIR/chrome.args"
+  local fake_chrome="$BATS_TEST_TMPDIR/fake-chrome"
+  cat > "$fake_chrome" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" > "$ARGS_LOG"
+for arg in "$@"; do
+  case "$arg" in
+    --screenshot=*)
+      target="${arg#--screenshot=}"
+      printf 'PNGDATA' > "$target"
+      ;;
+  esac
+done
+exit 0
+SH
+  chmod +x "$fake_chrome"
+
+  # Rejects file://, https://, remote hosts, userinfo smuggling, double ports,
+  # leading zeros, overflow ports, backslashes, whitespace, controls, and flags.
+  local bad_url
+  for bad_url in \
+    "file:///etc/passwd" \
+    "https://localhost:3000/" \
+    "http://example.com/" \
+    "http://localhost@evil.com/" \
+    "http://localhost:3000@evil.com/" \
+    "http://localhost:3000:4000/" \
+    "http://localhost:123456789012345678901234/" \
+    "http://localhost:00080/" \
+    "http://localhost:0/" \
+    "http://localhost:65536/" \
+    "http://localhost\\@evil.com/" \
+    "http://localhost:3000/bad path" \
+    "-http://localhost:3000/"; do
+    run env UI_CHROME_BIN="$fake_chrome" ARGS_LOG="$args_log" /bin/bash "$adapter" "$bad_url" "$out"
+    [ "$status" -eq 2 ] || { echo "bad_url=$bad_url status=$status output=$output"; return 1; }
+    [ ! -e "$args_log" ] || { echo "bad_url=$bad_url invoked Chrome"; return 1; }
+  done
+
+  # Missing Chrome binary exits 127 cleanly.
+  run -127 env UI_CHROME_BIN="$BATS_TEST_TMPDIR/nonexistent-chrome" /bin/bash "$adapter" "http://127.0.0.1:4173/app" "$out"
+
+  # Valid loopback HTTP URLs (localhost, IPv4, IPv6) run with disposable profile (cleaned up) and no CDP port.
+  local good_url pdir
+  for good_url in "http://localhost/ok" "http://127.0.0.1:4173/app" "http://[::1]:3000/test?x=1#y"; do
+    rm -f "$out" "$args_log"
+    run env UI_CHROME_BIN="$fake_chrome" ARGS_LOG="$args_log" /bin/bash "$adapter" "$good_url" "$out"
+    [ "$status" -eq 0 ] || { echo "good_url=$good_url status=$status output=$output"; return 1; }
+    [ -s "$out" ]
+    grep -qx -- '--headless=new' "$args_log"
+    if grep -q -- '--remote-debugging' "$args_log"; then
+      echo "unexpected remote debugging flag for $good_url"
+      return 1
+    fi
+    pdir="$(sed -n 's/^--user-data-dir=//p' "$args_log")"
+    [ -n "$pdir" ]
+    [ ! -e "$pdir" ]
+  done
+
+  # Slow-shutdown browser under real ui-verify-core.sh timeout cleans up disposable profile and partial shot.
+  local tools="$BATS_TEST_TMPDIR/slow-chrome-tools" slow_chrome="$BATS_TEST_TMPDIR/slow-chrome" pdir_log="$BATS_TEST_TMPDIR/slow.pdir"
+  mkdir -p "$tools"
+  printf '#!/bin/sh\nexit 0\n' > "$tools/curl"
+  cat > "$slow_chrome" <<'SH'
+#!/bin/sh
+trap 'sleep 1; exit 0' TERM
+for arg in "$@"; do
+  case "$arg" in
+    --user-data-dir=*) printf '%s\n' "${arg#--user-data-dir=}" > "$PDIR_LOG" ;;
+    --screenshot=*) printf 'partial' > "${arg#--screenshot=}" ;;
+  esac
+done
+sleep 5
+SH
+  chmod +x "$tools/curl" "$slow_chrome"
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$adapter" UI_CHROME_BIN="$slow_chrome" PDIR_LOG="$pdir_log" UI_VERIFY_TIMEOUT=1
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "advisory" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [ -z "$(ls -A "$PROJECT_DIR/.claude/screenshots" 2>/dev/null)" ]
+  [ -s "$pdir_log" ]
+  pdir="$(cat "$pdir_log")"
+  [ ! -e "$pdir" ] || { echo "disposable profile survived timeout: $pdir"; return 1; }
+}
+
+@test "1.11.3: failed artifact cleanup reports diagnostic on server (0500/0000) and static paths, and distinguishes ENOENT" {
+  # Direct _uvc_discard_shot checks: absent file -> 0; mode 0000 inaccessible dir -> 1.
+  local proj_real
+  proj_real="$(CDPATH='' cd -P "$PROJECT_DIR" && pwd -P)"
+  run /bin/bash -c 'source "$1"; _uvc_discard_shot "$2" "$2/.claude/screenshots/does-not-exist.png"' _ "$CORE" "$proj_real"
+  [ "$status" -eq 0 ]
+
+  mkdir -p "$PROJECT_DIR/.claude/screenshots"
+  printf 'x' > "$PROJECT_DIR/.claude/screenshots/locked.png"
+  chmod 000 "$PROJECT_DIR/.claude/screenshots"
+  run /bin/bash -c 'source "$1"; _uvc_discard_shot "$2" "$2/.claude/screenshots/locked.png"' _ "$CORE" "$proj_real"
+  chmod 700 "$PROJECT_DIR/.claude/screenshots"
+  [ "$status" -ne 0 ] || { echo "expected nonzero on EACCES lstat"; return 1; }
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+
+  # Server path: mode 0500 blocks unlink -> verdict still block, artifacts empty, diagnostic emitted.
+  local tools="$BATS_TEST_TMPDIR/cleanup-tools"
+  mkdir -p "$tools"
+  printf '#!/bin/sh\nexit 0\n' > "$tools/curl"
+  cat > "$tools/shot-lock-server" <<'SH'
+#!/bin/sh
+printf 'partial' > "$2"
+chmod 500 "$(dirname "$2")"
+exit 9
+SH
+  cat > "$tools/shot-lock-static" <<'SH'
+#!/bin/sh
+printf 'partial' > "$2"
+case "$1" in
+  */b.html)
+    chmod 500 "$(dirname "$2")"
+    exit 9
+    ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$tools/curl" "$tools/shot-lock-server" "$tools/shot-lock-static"
+
+  run_core PATH="$tools:$PATH" UI_SHOT_CMD="$tools/shot-lock-server" UI_VERIFY_TIMEOUT=5
+  chmod 700 "$PROJECT_DIR/.claude/screenshots" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "block" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [[ "$(json_field '.reason')" == *"cleanup of unverified artifact failed"* ]] || { echo "$output"; false; }
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+
+  # Static path: page 1 succeeds, page 2 locks directory and exits 9 -> block + empty artifacts + cleanup diagnostic.
+  printf '#!/bin/sh\nexit 7\n' > "$tools/curl"
+  git -C "$PROJECT_DIR" checkout -- view.tsx
+  printf '<h1>a</h1>\n' > "$PROJECT_DIR/a.html"
+  printf '<h1>b</h1>\n' > "$PROJECT_DIR/b.html"
+  run_core PATH="$tools:$PATH" UI_STATIC=auto UI_SHOT_CMD="$tools/shot-lock-static" UI_VERIFY_TIMEOUT=5
+  chmod 700 "$PROJECT_DIR/.claude/screenshots" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+  [ "$(json_field '.verdict')" = "block" ]
+  [ "$(json_field '.artifacts | length')" -eq 0 ]
+  [[ "$(json_field '.reason')" == *"cleanup of unverified artifacts failed"* ]] || { echo "$output"; false; }
+  rm -rf "$PROJECT_DIR/.claude/screenshots"
+}

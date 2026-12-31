@@ -23,10 +23,11 @@ counts under its main checkout), then to <name> in /worktrees/<name>/, then to
 <name> in /projects/<name>; otherwise "other". Commits come from git log --all in each repo (worktrees of one
 repository counted once); the project key is the repo directory name.
 
-Pricing, USD per million tokens, list prices of 2026-12-07 (Anthropic pricing
-page): Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2, with 5-minute and 1-hour
-cache writes priced separately when the transcript records the split. Every
-other model is unpriced: its tokens are counted and its cost is null, never 0.
+Pricing, USD per million tokens, list prices as of 2026-12-30 (Anthropic pricing
+page): Opus 5.5/5.6, Sonnet 5.5/5.6, Haiku 5.5, Fable 5.2, with 5-minute and
+1-hour cache writes priced separately when the transcript records the split.
+Every other model is unpriced: its tokens are counted and its cost is null,
+never 0.
 
 Review rounds per PR are not recorded anywhere; review-hook sessions (Claude
 sessions started by core-rules/hooks/lib/code-reviewer.sh) are the proxy.
@@ -55,7 +56,9 @@ REVIEW_MARKER = "code reviewer for a single turn"
 FIELDS = ("input", "cache_write", "cache_write_1h", "cache_read", "output")
 # (input, 5m write, 1h write, cache read, output) per million tokens.
 PRICES = {
+    "opus-5-6": (4.0, 5.0, 8.0, 0.20, 20.0),
     "opus-5-5": (4.0, 5.0, 8.0, 0.20, 20.0),
+    "sonnet-5-6": (2.0, 2.50, 4.0, 0.10, 10.0),
     "sonnet-5-5": (2.0, 2.50, 4.0, 0.10, 10.0),
     "haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
     "fable-5-2": (8.0, 10.0, 16.0, 0.20, 40.0),
@@ -65,7 +68,7 @@ LOCKFILES = ("pnpm-lock.yaml", "package-lock.json", "uv.lock", "yarn.lock", "Car
 
 def price_key(model: str) -> str | None:
     for key in PRICES:
-        if key in model:
+        if re.search(rf"(?<![0-9A-Za-z]){re.escape(key)}(?![0-9A-Za-z])", model):
             return key
     return None
 

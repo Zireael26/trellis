@@ -1,10 +1,16 @@
 # Model roster
 
-Updated: 2026-12-28
+Updated: 2026-12-30
 
 Use the latest verified version of a named model. Pin its exact ID and effort
 for an experiment or review. Hold an unavailable or unverified route. Never
 silently substitute an older release. Existing receipts keep their original IDs.
+
+**Temporary exception (owner, 2026-12-30):** the Gemini plan includes a separate
+Claude allowance that `agy` serves only as Opus and Sonnet 5.5. Launch it directly
+with `agy` where 5.5 is good enough, name the 5.5 ID in the receipt, and count it
+as Claude for cross-family review. Sonnet stays owner request only. This ends when
+`agy models` lists 5.6. Every other Opus and Sonnet route uses 5.6.
 
 ## Routing principles
 
@@ -30,7 +36,7 @@ A refutation panel needs independent families. When only one qualifies, findings
 
 | Work | Default | Escalation / alternative | Notes |
 |---|---|---|---|
-| Apex, orchestration, owner-facing writing | Opus high | none | owner cap: Opus never above high; delegate heavy solo reasoning and synthesis to Astra high or Neon high |
+| Apex, orchestration, owner-facing writing | Opus high (acceptance, specs/ADRs, hard debugging, architecture, final owner copy); trial Opus 5.6 medium for routine coordination, test-backed ordinary implementation, drafts, and handoffs | Opus 5.6 low trial only for explicitly selected narrow check-backed lookups/edits (escalate failed checks to medium, uncertain reasoning to high) | owner cap: Opus never above high; delegate heavy solo reasoning and synthesis to Astra high or Neon high |
 | Implementation worker (code) | Neon high, Neon medium for small units | Astra medium on quota overflow | Carbon medium only as quota overflow; Sol only if Astra allowance runs out |
 | Hard implementation, debugging, architecture spikes | Astra high | Astra xhigh or cross-family Neon high | ground API/library claims in docs or execution |
 | Code review, default | Neon high for GPT- and Claude-written code | Astra high for Gemini-written code | always cross-family |
@@ -85,3 +91,4 @@ new default. Keep family independence and all existing risk gates.
 5. Website: Opus high vs Astra high on one landing page.
 6. Hinglish copy: Opus high vs Astra high vs edited Neon high, 5 prompts.
 7. Helium XHigh vs Neon High on the same bounded tasks. Check Helium High on grounded source use, media triage, and alternate browser work separately. Keep image-tool trials on hold.
+8. Opus 5.6 (`claude-opus-5-6`) high vs medium vs low on matched Claude Code tasks (routine coordination, test-backed implementation, bounded review, narrow check-backed lookups) with first-pass quality, missed defects, retries, escalation, time, tokens, and cost before expanding `medium`/`low` effort defaults beyond routine work.

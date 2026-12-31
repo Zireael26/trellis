@@ -3,7 +3,7 @@
 # Usage: llm-call.sh <prompt-path> <input-path> <out-path> [project-dir]
 # Env:
 #   LLM_PROVIDER  anthropic | openai | gemini | ollama | none   (default: anthropic if `llm` available)
-#   LLM_MODEL     provider-specific model id                    (default: claude-opus-5 for anthropic; required for openai/gemini/ollama)
+#   LLM_MODEL     provider-specific model id                    (default: claude-opus-5-6 for anthropic; required for openai/gemini/ollama)
 #   SECURITY_GATE_LLM_TIMEOUT_S  per-call timeout in seconds    (default: 120)
 #
 # Default backend: simonw/llm CLI. The wrapper just sets the model and pipes
@@ -54,7 +54,7 @@ fi
 # actionable warning so they can set the model explicitly.
 if [ -z "$MODEL" ]; then
   case "$PROVIDER" in
-    anthropic|"") MODEL="claude-opus-5"; PROVIDER="anthropic" ;;
+    anthropic|"") MODEL="claude-opus-5-6"; PROVIDER="anthropic" ;;
     openai|gemini|ollama)
       echo "warn: LLM_PROVIDER=$PROVIDER requires LLM_MODEL to be set — no default (set LLM_MODEL explicitly)" >&2
       : > "$OUT"

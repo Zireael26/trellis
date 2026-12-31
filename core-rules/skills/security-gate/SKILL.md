@@ -132,7 +132,7 @@ Static chained-exploit reasoning. Loads retained entries from both `findings` an
   "profile": "web-next",
   "generated_at": "2026-05-08T12:34:56Z",
   "tools": {"semgrep": "1.142.0", "osv-scanner": "1.9.2", "gitleaks": "8.21.0"},
-  "llm": {"provider": "anthropic", "model": "claude-opus-5"},
+  "llm": {"provider": "anthropic", "model": "claude-opus-5-6"},
   "complete": true,
   "engines": {
     "semgrep": {"status": "ok", "exit": 0},
@@ -246,7 +246,7 @@ Minimal config:
 ```bash
 SECURITY_GATE_STACK_PROFILE="web-next"     # web-next | web-static | web-rag-llm | monorepo-saas | unity-game
 LLM_PROVIDER="anthropic"                    # anthropic | openai | gemini | ollama | none
-LLM_MODEL="claude-opus-5"                   # anthropic defaults to claude-opus-5; openai/gemini/ollama require an explicit LLM_MODEL (no default)
+LLM_MODEL="claude-opus-5-6"                 # anthropic defaults to claude-opus-5-6; openai/gemini/ollama require an explicit LLM_MODEL (no default)
 SECURITY_GATE_AUDIT_DIR="audits"            # default; relative to project root
 SECURITY_GATE_LLM_TIMEOUT_S=120             # per-call ceiling
 SECURITY_GATE_SEMGREP_TIMEOUT=30            # semgrep per-file rule timeout, 1-600 s; a rule that still times out blocks SAST

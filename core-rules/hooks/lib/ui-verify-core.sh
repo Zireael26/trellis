@@ -22,9 +22,10 @@
 #   advisory  — UI changed but verification could not be performed
 #               (no visual tool, dev server unreachable, probe/timeout error).
 #               Surface a note; do NOT block. This is the fail-open verdict.
-#   block     — UI changed, a visual tool IS present, but it produced nothing
-#               (empty/missing screenshot artifact). The real gate.
-#   pass      — UI changed, tool present, screenshot produced.
+#   block     — UI changed, a visual tool IS present and an eligible target was
+#               attempted, but the capture exited nonzero or produced no valid
+#               screenshot artifact. The real gate.
+#   pass      — UI changed, tool present, capture exited 0 with valid artifact.
 #
 # DESIGN NOTES
 #   - bash 3.2 compatible: no namerefs, no mapfile, no associative arrays.
@@ -710,6 +711,29 @@ _uvc_valid_shot() {
   ' "$1" "$2"
 }
 
+# Remove an unverified or failed screenshot artifact without following symlinks
+# or touching paths outside the canonical project root. Returns 0 only when
+# removed or confirmed absent (ENOENT); returns nonzero if inspection fails
+# (e.g. EACCES), the path is unsafe, or unlink fails.
+_uvc_discard_shot() {
+  # shellcheck disable=SC2016 # Perl source
+  /usr/bin/env -u PERL5OPT -u PERL5LIB -u PERLLIB -u PERL5DB perl -MCwd=abs_path -MErrno=ENOENT -e '
+    use strict;
+    my ($root, $path) = @ARGV;
+    exit 0 unless defined $path && $path ne "";
+    my @s = lstat $path;
+    if (!@s) {
+      exit($! == ENOENT ? 0 : 1);
+    }
+    my $prefix = $root eq "/" ? "/" : "$root/";
+    my $real = abs_path($path);
+    exit 1 unless defined $real && $real eq $path && index($real, $prefix) == 0;
+    exit 1 unless -f _ && $s[3] == 1;
+    unlink $path or exit 1;
+    exit 0;
+  ' "$1" "$2"
+}
+
 # Keep the helper inline: native Stop embeds just this shell core. Never give
 # Chromium a file origin. Fulfill requests for a synthetic origin from checked
 # local files only, so even absolute file: URLs cannot bypass interception.
@@ -919,12 +943,12 @@ ui_verify_decision() (
   tool="$(detect_visual_tool "$project_dir")"
   if [ -z "$tool" ]; then
     _uvc_emit advisory \
-      "ui-verify: UI files changed (${touched_line}) but no screenshot tool is available (npx playwright not found). Cannot verify visually — note this in your response. Install Playwright or set UI_SHOT_CMD to enable the gate." \
+      "ui-verify: UI files changed (${touched_line}) but no screenshot tool is available (npx playwright not found). Unverified — open the affected route at the relevant viewport with computer-use, exercise the change, and attach the observed result (do not claim hook pass); otherwise report the missing tool. Install Playwright or set UI_SHOT_CMD to enable the gate." \
       ""
     return 0
   fi
 
-  local shot_path unsafe_output="ui-verify: could not create a safe screenshot file inside the project root under .claude/screenshots. Check directory permissions and symlinks."
+  local shot_path cleanup_note="" unsafe_output="ui-verify: could not create a safe screenshot file inside the project root under .claude/screenshots. Check directory permissions and symlinks."
   local url="http://localhost:${eff_port}${eff_path}"
 
   # --- Dev server path (unless static mode is forced true). ---
@@ -941,59 +965,99 @@ ui_verify_decision() (
     _uvc_run_shot "$url" "$shot_path" "$project_dir" && rc=0 || rc=$?
 
     if [ "$rc" -eq 142 ]; then
-      _uvc_valid_shot "$project_dir" "$shot_path" || true
+      cleanup_note=""
+      _uvc_discard_shot "$project_dir" "$shot_path" || cleanup_note=" (partial artifact cleanup failed)"
       # Timeout fired → infra/fail-open, not a real failure to verify.
       _uvc_emit advisory \
-        "ui-verify: UI files changed (${touched_line}); screenshot via ${tool} timed out after ${UI_VERIFY_TIMEOUT}s. Treating as unverified (fail-open) — re-verify manually." \
+        "ui-verify: UI files changed (${touched_line}); screenshot via ${tool} timed out after ${UI_VERIFY_TIMEOUT}s${cleanup_note}. Treating as unverified (fail-open) — re-verify manually." \
         ""
       return 0
     fi
 
-    if _uvc_valid_shot "$project_dir" "$shot_path"; then
-      # Tool ran and produced a non-empty artifact → PASS.
+    if [ "$rc" -eq 0 ] && _uvc_valid_shot "$project_dir" "$shot_path"; then
+      # Tool exited 0 and produced a non-empty artifact → PASS.
       _uvc_emit pass \
         "ui-verify: screenshot captured via ${tool} for ${url} (UI files: ${touched_line})." \
         "$shot_path"
       return 0
     fi
 
-    # Tool present, server up, command ran (rc!=142), yet produced nothing → the
-    # real gate. This is the only path that yields "block".
-    _uvc_emit block \
-      "ui-verify: a visual tool (${tool}) is present and the dev server is up at ${url}, but the screenshot produced no artifact we could verify inside the project root (UI files: ${touched_line}). Capture a screenshot of the changed UI and attach it before finishing." \
-      ""
+    cleanup_note=""
+    _uvc_discard_shot "$project_dir" "$shot_path" || cleanup_note=" (cleanup of unverified artifact failed)"
+    # Tool present, server up, command failed (rc!=0, rc!=142) or produced no
+    # valid artifact → the real gate. This is the only path that yields "block".
+    if [ "$rc" -ne 0 ]; then
+      _uvc_emit block \
+        "ui-verify: a visual tool (${tool}) is present and the dev server is up at ${url}, but the screenshot command failed (exit ${rc}) and produced no verified artifact inside the project root${cleanup_note} (UI files: ${touched_line}). Capture a screenshot of the changed UI and attach it before finishing." \
+        ""
+    else
+      _uvc_emit block \
+        "ui-verify: a visual tool (${tool}) is present and the dev server is up at ${url}, but the screenshot produced no artifact we could verify inside the project root${cleanup_note} (UI files: ${touched_line}). Capture a screenshot of the changed UI and attach it before finishing." \
+        ""
+    fi
     return 0
   fi
 
   # --- Static HTML fallback (auto when server unreachable, or static=true). ---
   if [ "$eff_static" != "false" ]; then
     if [ "${#static_rels[@]}" -gt 0 ]; then
-      local idx=0 rc=0
+      local idx=0 rc=0 prev_shot cleanup_failed=0
       local -a captured_shots=() captured_pages=()
       while [ "$idx" -lt "${#static_rels[@]}" ]; do
         rel="${static_rels[$idx]}"
         target_url="${static_urls[$idx]}"
         if ! shot_path=$(_uvc_new_shot "$project_dir"); then
-          _uvc_emit advisory "$unsafe_output"
+          cleanup_failed=0
+          for prev_shot in ${captured_shots[@]+"${captured_shots[@]}"}; do
+            _uvc_discard_shot "$project_dir" "$prev_shot" || cleanup_failed=1
+          done
+          cleanup_note=""
+          [ "$cleanup_failed" -eq 0 ] || cleanup_note=" (cleanup of partial artifacts failed)"
+          _uvc_emit advisory "${unsafe_output}${cleanup_note}"
           return 0
         fi
         _uvc_run_shot "$target_url" "$shot_path" "$project_dir" && rc=0 || rc=$?
         if [ "$rc" -eq 125 ] && [ "$tool" = playwright ]; then
-          _uvc_valid_shot "$project_dir" "$shot_path" || true
-          _uvc_emit advisory "ui-verify: sandboxed static capture requires Node and the playwright or @playwright/test module. Re-verify manually." ""
+          cleanup_failed=0
+          _uvc_discard_shot "$project_dir" "$shot_path" || cleanup_failed=1
+          for prev_shot in ${captured_shots[@]+"${captured_shots[@]}"}; do
+            _uvc_discard_shot "$project_dir" "$prev_shot" || cleanup_failed=1
+          done
+          cleanup_note=""
+          [ "$cleanup_failed" -eq 0 ] || cleanup_note=" (cleanup of partial artifacts failed)"
+          _uvc_emit advisory "ui-verify: sandboxed static capture requires Node and the playwright or @playwright/test module${cleanup_note}. Re-verify manually." ""
           return 0
         fi
         if [ "$rc" -eq 142 ]; then
-          _uvc_valid_shot "$project_dir" "$shot_path" || true
+          cleanup_failed=0
+          _uvc_discard_shot "$project_dir" "$shot_path" || cleanup_failed=1
+          for prev_shot in ${captured_shots[@]+"${captured_shots[@]}"}; do
+            _uvc_discard_shot "$project_dir" "$prev_shot" || cleanup_failed=1
+          done
+          cleanup_note=""
+          [ "$cleanup_failed" -eq 0 ] || cleanup_note=" (partial artifact cleanup failed)"
           _uvc_emit advisory \
-            "ui-verify: UI files changed (${touched_line}); static screenshot via ${tool} for ${rel} timed out after ${UI_VERIFY_TIMEOUT}s. Treating as unverified (fail-open) — re-verify manually." \
+            "ui-verify: UI files changed (${touched_line}); static screenshot via ${tool} for ${rel} timed out after ${UI_VERIFY_TIMEOUT}s${cleanup_note}. Treating as unverified (fail-open) — re-verify manually." \
             ""
           return 0
         fi
-        if ! _uvc_valid_shot "$project_dir" "$shot_path"; then
-          _uvc_emit block \
-            "ui-verify: a visual tool (${tool}) is present and static page ${rel} (${target_url}) was attempted, but the screenshot produced no artifact we could verify inside the project root (UI files: ${touched_line}). Capture a screenshot of the changed UI and attach it before finishing." \
-            ""
+        if [ "$rc" -ne 0 ] || ! _uvc_valid_shot "$project_dir" "$shot_path"; then
+          cleanup_failed=0
+          _uvc_discard_shot "$project_dir" "$shot_path" || cleanup_failed=1
+          for prev_shot in ${captured_shots[@]+"${captured_shots[@]}"}; do
+            _uvc_discard_shot "$project_dir" "$prev_shot" || cleanup_failed=1
+          done
+          cleanup_note=""
+          [ "$cleanup_failed" -eq 0 ] || cleanup_note=" (cleanup of unverified artifacts failed)"
+          if [ "$rc" -ne 0 ]; then
+            _uvc_emit block \
+              "ui-verify: a visual tool (${tool}) is present and static page ${rel} (${target_url}) was attempted, but the screenshot command failed (exit ${rc}) and produced no verified artifact inside the project root${cleanup_note} (UI files: ${touched_line}). Capture a screenshot of the changed UI and attach it before finishing." \
+              ""
+          else
+            _uvc_emit block \
+              "ui-verify: a visual tool (${tool}) is present and static page ${rel} (${target_url}) was attempted, but the screenshot produced no artifact we could verify inside the project root${cleanup_note} (UI files: ${touched_line}). Capture a screenshot of the changed UI and attach it before finishing." \
+              ""
+          fi
           return 0
         fi
         captured_shots+=("$shot_path")
@@ -1038,7 +1102,8 @@ ui_verify_decision() (
 
   # Server-down (or CSS-only / non-HTML static fallback miss) sits between
   # fail-open and the real gate. Under the contract we treat "could not attempt"
-  # as ADVISORY. The gate only blocks when the tool RAN and produced nothing.
+  # as ADVISORY. The gate only blocks when the tool RAN and failed (nonzero exit)
+  # or produced no verified artifact.
   _uvc_emit advisory \
     "ui-verify: UI files changed (${touched_line}); a visual tool (${tool}) is available but the dev server is not reachable at ${url}. Start it (e.g. \`npm run dev\`) and re-verify, or configure ui_verify (port, path, static, exclude) in .trellis.json." \
     ""
