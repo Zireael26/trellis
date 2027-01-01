@@ -144,11 +144,13 @@ EOF
         "$PAYLOAD/core-rules/codex/hooks/lib/resource-signals.sh"
       printf '{"autonomy_default":4}\n' > "$PAYLOAD/trellis.config.json"
       ;;
-    native-session|native-session-stubs|native-session-custom|native-session-deps|native-session-heavy|native-session-signals)
+    native-session|native-session-stubs|native-session-custom|native-session-deps|native-session-changed)
       # T24: the real dispatcher chain under a warm-capable snapshot.
       mkdir -p "$PAYLOAD/core-rules/hooks" "$PAYLOAD/core-rules/codex/hooks" "$PAYLOAD/scripts/lib"
       printf '# trellis-payload-capability: exec-snapshot\n' > "$PAYLOAD/scripts/lib/trellis-home.sh"
       cp "$DISPATCHER_TEMPLATE" "$PAYLOAD/scripts/trellis"
+      # What the shared libraries load from the payload (SESSION_HELPERS).
+      cp "$REPO_ROOT"/scripts/lib/{trellis-python.sh,release-stamp.sh,release_stamp.py,release-store.sh,release_verify.py,semver.sh} "$PAYLOAD/scripts/lib/"
       for dir in core-rules/hooks core-rules/codex/hooks; do
         cp -R "$REPO_ROOT/$dir/lib" "$PAYLOAD/$dir/lib"
         for hook in session-start session-context post-compact-context; do
@@ -160,13 +162,7 @@ EOF
         [ "$fixture" != native-session-deps ] || cat >> "$PAYLOAD/$dir/lib/deps.sh" <<'EOF'
 _se_require_jq() { if [ "${1:-}" = session-start ]; then echo 'custom deps refusal' >&2; exit 7; fi; }
 EOF
-        # The lazily loaded heavy lib binds like deps.sh: a byte of difference
-        # keeps the complete shell route.
-        [ "$fixture" != native-session-heavy ] || printf '\n# custom heavy bytes\n' >> "$PAYLOAD/$dir/lib/deps-heavy.sh"
-        # The resource-signals lib binds the same way (codex uses the claude copy).
-        [ "$fixture" != native-session-signals ] || [ "$dir" != core-rules/hooks ] ||
-          printf '\n# custom signals bytes\n' >> "$PAYLOAD/$dir/lib/resource-signals.sh"
-        [ "$fixture" != native-session ] || continue
+        [ "$fixture" = native-session-stubs ] || continue
         # Members that expose how the dispatcher judged them. Behaviour is read
         # at run time from $SANDBOX/member-mode so one sealed release serves all.
         for hook in session-context post-compact-context; do
@@ -192,6 +188,11 @@ EOF
           chmod 755 "$PAYLOAD/$dir/$hook.sh"
         done
       done
+      # One named file with a comment more, or missing, and all else as built in.
+      case "$fixture:${CHANGED_FILE:-}" in
+        native-session-changed:-*) rm "$PAYLOAD/${CHANGED_FILE#-}" ;;
+        native-session-changed:*) printf '\n# custom bytes\n' >> "$PAYLOAD/$CHANGED_FILE" ;;
+      esac
       printf '{"autonomy_default":4}\n' > "$PAYLOAD/trellis.config.json"
       ;;
     command-bundle)
@@ -2564,44 +2565,71 @@ warm_native_session() {
   grep -q 'Resource signals:' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
 }
 
-@test "T24 native session-start runs members in process and judges them like the shell dispatcher" {
-  make_release 1.2.3 native-session-stubs
+# spy_on_git: `git status` in $PROJECT runs a filter that records which program
+# started that git, or waits when member-mode says so.
+spy_on_git() {
+  cat > "$SANDBOX/git-spy" <<EOF
+#!/bin/bash
+pid=\$PPID
+while :; do
+  name="\$(/bin/ps -o comm= -p "\$pid" | /usr/bin/sed 's#.*/##')"
+  case "\$name" in git|sh) pid="\$(/bin/ps -o ppid= -p "\$pid" | /usr/bin/tr -d ' ')" ;; *) break ;; esac
+done
+printf '%s\n' "\$name" > '$SANDBOX/member-parent'
+if [ "\$(cat '$SANDBOX/member-mode' 2>/dev/null)" = sleep ]; then echo \$\$ > '$SANDBOX/member-pid'; exec sleep 30; fi
+cat
+EOF
+  chmod 755 "$SANDBOX/git-spy"
+  printf 'spied filter=spy\n' > "$PROJECT/.gitattributes"
+  printf 'text\n' > "$PROJECT/spied"
+  git -C "$PROJECT" config filter.spy.clean "'$SANDBOX/git-spy'"
+  git -C "$PROJECT" add spied
+  # Same size, older time: every status has to read the file again.
+  touch -t 202601010000 "$PROJECT/spied"
+  rm -f "$SANDBOX/member-parent"
+}
+
+@test "T24 native session-start runs session-context without a shell" {
+  make_release 1.2.3 native-session
   warm_native_session
-  local harness mode event parent
+  spy_on_git
+  local harness launcher want
   for harness in claude codex; do
-    for mode in ok fail junk two controls silent notice badnotice lostnotice; do
-      printf '%s' "$mode" > "$SANDBOX/member-mode"
-      for event in '{"source":"startup"}' '{"source":"compact"}'; do
-        session_pair "$harness" "$PROJECT" "$event"
-        [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "shell parent: $(cat "$SANDBOX/member-parent")"; false; }
-        [ "$mode $event" != 'notice {"source":"startup"}' ] ||
-          grep -qF '"systemMessage":"pushes are \"ungated\" é"}' "$SANDBOX/native-out" || { cat "$SANDBOX/native-out"; false; }
-      done
+    for launcher in "$LAUNCHER" "$SANDBOX/shell-reference"; do
+      want=trellis-hooks
+      [ "$launcher" = "$LAUNCHER" ] || want=bash
+      rm -f "$SANDBOX/member-parent"
+      printf '%s\n\n' '{"source":"startup","x":"a\u0000b"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
+        "$launcher" hook session-start "$harness" "$PROJECT/sub dir" > /dev/null
+      [ "$(cat "$SANDBOX/member-parent")" = "$want" ] ||
+        { echo "$harness: git was started by $(cat "$SANDBOX/member-parent"), not $want"; false; }
     done
-    printf ok > "$SANDBOX/member-mode"
-    printf '%s\n\n' '{"source":"startup","x":"a\u0000b"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
-      "$LAUNCHER" hook session-start "$harness" "$PROJECT/sub dir" > /dev/null
-    parent="$(cat "$SANDBOX/member-parent")"
-    [ "$parent" = trellis-hooks ] || { echo "$harness: member parent was $parent, not the native launcher"; false; }
-    cp "$SANDBOX/member-env-session-context" "$SANDBOX/native-env"
-    cp "$SANDBOX/member-stdin-session-context" "$SANDBOX/native-stdin"
-    printf '%s\n\n' '{"source":"startup","x":"a\u0000b"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
-      "$SANDBOX/shell-reference" hook session-start "$harness" "$PROJECT/sub dir" > /dev/null
-    cmp "$SANDBOX/native-env" "$SANDBOX/member-env-session-context" || {
-      diff "$SANDBOX/native-env" "$SANDBOX/member-env-session-context"; false
-    }
-    cmp "$SANDBOX/native-stdin" "$SANDBOX/member-stdin-session-context"
+    session_pair "$harness" "$PROJECT" '{"source":"startup"}'
   done
   assert_no_command_scratch
+}
+
+@test "T24 a changed sealed member keeps the complete shell route" {
+  make_release 1.2.3 native-session-stubs
+  warm_native_session
+  local harness mode event
+  for harness in claude codex; do
+    for mode in ok fail notice; do
+      printf '%s' "$mode" > "$SANDBOX/member-mode"
+      for event in '{"source":"startup"}' '{"source":"compact"}'; do
+        rm -f "$SANDBOX/member-parent"
+        printf '%s' "$event" | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
+          "$LAUNCHER" hook session-start "$harness" "$PROJECT" > /dev/null
+        [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "$harness: a changed member was not run"; false; }
+        session_pair "$harness" "$PROJECT" "$event"
+      done
+    done
+  done
 }
 
 @test "T24 a different dispatcher or a refused root keeps the complete shell route" {
   make_release 1.2.3 native-session-custom
   warm_native_session
-  printf ok > "$SANDBOX/member-mode"
-  printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
-    "$LAUNCHER" hook session-start claude "$PROJECT" > /dev/null
-  [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "custom dispatcher ran natively"; false; }
   session_pair claude "$PROJECT" '{"source":"startup"}'
   local root
   for root in relative "$PROJECT/./sub dir" "$PROJECT/missing" "$PROJECT//" "$SANDBOX/projects/../projects"; do
@@ -2612,7 +2640,6 @@ warm_native_session() {
 @test "T24 a changed sealed dispatcher dependency keeps the complete shell route" {
   make_release 1.2.3 native-session-deps
   warm_native_session
-  printf ok > "$SANDBOX/member-mode"
   local harness
   for harness in claude codex; do
     session_pair "$harness" "$PROJECT" '{"source":"startup"}'
@@ -2621,35 +2648,54 @@ warm_native_session() {
   done
 }
 
-@test "T24 a changed sealed deps-heavy.sh keeps the complete shell route" {
-  make_release 1.2.3 native-session-heavy
+# assert_changed_file_runs_shell <file or -missing file> <harness>...: a release
+# that differs from the built-in twins in that one file alone starts git from a
+# shell, and answers as the shell route does.
+assert_changed_file_runs_shell() {
+  local CHANGED_FILE="$1" harness
+  shift
+  teardown # one sealed release at a time
+  setup
+  make_release 1.2.3 native-session-changed
   warm_native_session
-  printf ok > "$SANDBOX/member-mode"
-  local harness
-  for harness in claude codex; do
+  spy_on_git
+  for harness in "$@"; do
     rm -f "$SANDBOX/member-parent"
     printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
       "$LAUNCHER" hook session-start "$harness" "$PROJECT" > /dev/null
-    [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "$harness: changed heavy lib ran natively"; false; }
+    [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "$harness: $CHANGED_FILE differs, but the native route ran"; false; }
+    session_pair "$harness" "$PROJECT" '{"source":"startup"}'
   done
 }
 
-@test "T24 a changed sealed resource-signals.sh keeps the complete shell route" {
-  make_release 1.2.3 native-session-signals
-  warm_native_session
-  printf ok > "$SANDBOX/member-mode"
-  local harness
-  for harness in claude codex; do
-    rm -f "$SANDBOX/member-parent"
-    printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
-      "$LAUNCHER" hook session-start "$harness" "$PROJECT" > /dev/null
-    [ "$(cat "$SANDBOX/member-parent")" = bash ] || { echo "$harness: changed signals lib ran natively"; false; }
+@test "T24 each changed Claude or Codex session file alone keeps the shell route" {
+  local name
+  for name in session-start.sh session-context.sh post-compact-context.sh lib/deps.sh lib/deps-heavy.sh; do
+    assert_changed_file_runs_shell "core-rules/hooks/$name" claude
+    assert_changed_file_runs_shell "core-rules/codex/hooks/$name" codex
   done
+}
+
+@test "T24 each changed shared session library alone keeps the shell route" {
+  local name
+  for name in session-context-core.sh post-compact-context-core.sh task-context.sh task-state.py \
+    verification-receipt.sh hookspath-check.sh resource-signals.sh; do
+    assert_changed_file_runs_shell "core-rules/hooks/lib/$name" claude codex
+  done
+}
+
+@test "T24 each changed or missing release helper alone keeps the shell route" {
+  local name
+  for name in trellis-python.sh release-stamp.sh release_stamp.py release-store.sh release_verify.py semver.sh; do
+    assert_changed_file_runs_shell "scripts/lib/$name" claude
+  done
+  assert_changed_file_runs_shell -scripts/lib/release-stamp.sh codex
 }
 
 @test "T24 native session-start leaves no state that could authorize a later call" {
-  make_release 1.2.3 native-session-stubs
+  make_release 1.2.3 native-session
   warm_native_session
+  spy_on_git
   local before after launcher
   printf ok > "$SANDBOX/member-mode"
   state_listing() {
@@ -2659,14 +2705,14 @@ warm_native_session() {
   printf '{"source":"startup"}' | native_bounded env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" \
     "$LAUNCHER" hook session-start claude "$PROJECT" > /dev/null
   [ "$(state_listing)" = "$before" ] || { diff <(printf '%s\n' "$before") <(state_listing); false; }
-  # Killed mid-member: still nothing beyond its private command scratch.
+  # Killed while its git runs: still nothing beyond its private command scratch.
   printf 'sleep' > "$SANDBOX/member-mode"
   rm -f "$SANDBOX/member-pid"
   printf '{"source":"startup"}' | env HOME="$HOME" TRELLIS_HOME="$TRELLIS_HOME" "$LAUNCHER" hook session-start claude "$PROJECT" > /dev/null 2>&1 &
   launcher=$!
   local tries=100
   while [ ! -s "$SANDBOX/member-pid" ] && [ "$tries" -gt 0 ]; do sleep 0.05; tries=$((tries - 1)); done
-  [ -s "$SANDBOX/member-pid" ] || { echo "member never started"; false; }
+  [ -s "$SANDBOX/member-pid" ] || { echo "git never started"; false; }
   [ "$(cat "$SANDBOX/member-parent")" = trellis-hooks ]
   kill -KILL "$launcher"
   kill -KILL "$(cat "$SANDBOX/member-pid")"

@@ -732,21 +732,32 @@ assert_missing_final_newline() {
 }
 
 @test "production admission checks tools, overrides and bundle attestation" {
-  local trusted_git='' trusted_python='' candidate
+  local trusted_git='' trusted_python='' trusted_awk='' trusted_jq='' candidate
   for candidate in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do
     [ ! -x "$candidate" ] || { trusted_git="$candidate"; break; }
   done
   for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
     [ ! -x "$candidate" ] || { trusted_python="$candidate"; break; }
   done
-  [ -n "$trusted_git" ] && [ -n "$trusted_python" ] || skip 'no admitted native tool paths'
+  for candidate in /usr/bin/awk /bin/awk; do
+    [ ! -x "$candidate" ] || { trusted_awk="$candidate"; break; }
+  done
+  for candidate in /opt/homebrew/bin/jq /usr/local/bin/jq /usr/bin/jq /bin/jq; do
+    [ ! -x "$candidate" ] || { trusted_jq="$candidate"; break; }
+  done
+  [ -n "$trusted_git" ] && [ -n "$trusted_python" ] && [ -n "$trusted_awk" ] && [ -n "$trusted_jq" ] ||
+    skip 'no admitted native tool paths'
   export TRUSTED_GIT="$trusted_git" TRUSTED_PYTHON="$trusted_python" ADMISSION_MARK="$SANDBOX/admitted"
+  export TRUSTED_AWK="$trusted_awk" TRUSTED_JQ="$trusted_jq"
+  # The merge gate puts its own links to awk and jq first on PATH, so pin all four.
   # Hashing these names changes lookup only. The stubbed executor returns
   # before Git runs, so the test runner's mutation fence is never bypassed.
   bash -c '
     . "$1"
     hash -p "$TRUSTED_GIT" git
     hash -p "$TRUSTED_PYTHON" python3
+    hash -p "$TRUSTED_AWK" awk
+    hash -p "$TRUSTED_JQ" jq
     _local_registry_batch_execute() { : > "$ADMISSION_MARK"; return 1; }
     _local_registry_batch_run unused unused "$2" || :
     [ -f "$ADMISSION_MARK" ] || exit 1
@@ -759,6 +770,8 @@ assert_missing_final_newline() {
     . "$1"
     hash -p "$TRUSTED_GIT" git
     hash -p "$TRUSTED_PYTHON" python3
+    hash -p "$TRUSTED_AWK" awk
+    hash -p "$TRUSTED_JQ" jq
     _local_registry_batch_execute() { : > "$ADMISSION_MARK"; return 1; }
     TRELLIS_LIBS_PRELOADED=1
     _TRELLIS_BUNDLED_REGISTRY_BATCH_PROGRAM=fixture

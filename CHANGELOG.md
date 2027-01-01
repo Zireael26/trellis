@@ -6,6 +6,24 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [1.12.0] - 2027-01-01
+
+1.12.0 moves the remaining Bash hooks into the native `trellis-hooks` program: the end-of-turn checks, session start, compaction, the save before compaction, post-edit checks and the pull request recorder. The hooks decide as before; no commands or features are added. The full list of intended differences is in `specs/088-rust-only-hooks/spec.md` and, for Stop, in `native/trellis-hooks/src/stop/PORT.md`.
+
+### Changed
+
+- Stop (`attach-verdict`, `save-context-log`, `stop-verify`, `ui-verify`), SessionStart, PreCompact, PostCompact, PostToolUse (`post-edit-verify`, `slop-tripwire`, `hookspath-guard`) and the pull request recorder run inside the native program on arm64 macOS and x86_64 Linux. On other hosts Claude and Codex keep the shell hooks; Antigravity needs a native program.
+- Bash still runs in these cases: the screenshot check of a project that has a hook `config.sh`; the expansion of a `UI_SHOT_CMD` with wildcards; PreCompact when the installed release's save-hook files differ from the built-in ones; the launcher's fallback when hook files differ; the worktree create and remove hooks; an installed release's own attach check; Pi's dispatcher; and, on Linux, a project tool whose script has no `#!` line.
+- Version probes for Node and Python, and Git while the toolchain is chosen, end after 10 seconds and then count as no answer. Other Git calls and helpers of Stop end after 280 seconds, and that Stop is refused; the TypeScript scope probe and screenshots have their own limits. When a hook is stopped, or its worker ends without a decision, every process in the worker's session is ended.
+- The hook members inside the native program no longer need `jq`, Perl or Python, and where the Bash hooks used jq they read JSON as jq 1.7.1 does on every platform, apart from the exceptions in the spec. The launcher and the Bash cases above still need `jq`.
+- Stop is stricter in four unusual cases: an octal-looking fail counter such as `08`, a `TODOS_FILE` that starts with `-`, an attachment owner file with two documents, and a `-0` count in the last record.
+
+### Fixed
+
+- The reproducible-build test finds the Rust packages during a push check. It could not pass there before, which refused the 1.11.3 tag push.
+- The README no longer names old release versions.
+- Two causes of false failures when `trellis merge` runs this repository's full tests on macOS. `scripts/run-tests-local.py` now gives the planner and shards `LANG=C` when `LC_ALL` and `LANG` are both unset or empty, because Homebrew Bash sometimes crashes with no locale. It also drops the merge gate's own `CLAUDE_PROJECT_DIR` and `PROCESS_GATE_HEAVY_LAUNCHER`, which hook and merge tests picked up. The registry admission test pins `awk` and `jq` too, and a worktree test cleanup no longer fails when the attach status job is still writing.
+
 ## [1.11.3] - 2026-12-30
 
 1.11.3 ships lean verification-loop improvements evaluated across the fleet: write-time behavioral-test guidance and invariant replay hygiene in on-demand references (keeping `core-rules/AGENTS.md` unchanged at 5,244 bytes), a `ui-verify` exit-code bug fix with manual computer-use recovery guidance and an opt-in loopback headless Chrome pilot adapter, and `stop-verify` fixes for local ESLint resolution and Python/no-remote checkouts.

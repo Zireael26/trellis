@@ -25,7 +25,14 @@ t14_setup_sandbox() {
 
 t14_teardown_sandbox() {
   if [ -n "${T14_SANDBOX:-}" ] && [ -d "$T14_SANDBOX" ]; then
-    chmod -R u+w "$T14_SANDBOX" 2>/dev/null || true
+    # Attach ends by starting a background job that writes its status here. It
+    # may add a file while rm is at work, so try again until it is done.
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      chmod -R u+w "$T14_SANDBOX" 2>/dev/null || true
+      rm -rf "$T14_SANDBOX" 2>/dev/null && return 0
+      sleep "$attempt"
+    done
     rm -rf "$T14_SANDBOX"
   fi
 }

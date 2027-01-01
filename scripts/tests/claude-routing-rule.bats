@@ -229,24 +229,11 @@ PY
   [ "$output" = "unknown" ]
 }
 
-@test "the pi/antigravity native bundle carries core-rules/VERSION for the stamp" {
+@test "the pi/antigravity native members carry core-rules/VERSION for the stamp and embed no hook script" {
   rs="$REPO_ROOT/native/trellis-hooks/src/pi_lifecycle.rs"
-  grep -qF '("core-rules/VERSION", include_bytes!("../../../core-rules/VERSION")),' "$rs"
-  declared="$(sed -nE 's/^const LIBS: \[\(&str, &\[u8\]\); ([0-9]+)\] = \[$/\1/p' "$rs")"
-  entries="$(awk '/^const LIBS:/{on=1; next} on&&/^\];/{exit} on&&/include_bytes!/{n++} END{print n}' "$rs")"
-  [ -n "$declared" ] && [ "$declared" -eq "$entries" ] || { echo "declared=$declared entries=$entries"; false; }
-}
-
-@test "the pi/antigravity native bundle does not embed the orphan primer-index core" {
-  rs="$REPO_ROOT/native/trellis-hooks/src/pi_lifecycle.rs"
-  # Only the LIBS table embeds; the file's own unit test names the retired
-  # core to assert it stays out.
-  if awk '/^const LIBS:/{on=1; next} on&&/^\];/{exit} on' "$rs" | grep -qF 'inject-primer-index-core.sh'; then
-    echo "pi_lifecycle.rs embeds inject-primer-index-core.sh, which no Pi/antigravity twin invokes"; false
-  fi
-  # 22 since 1.8.0 added resource-signals.sh (21 after spec 087 dropped spec-gate-core.sh and both autonomy.sh).
-  declared="$(sed -nE 's/^const LIBS: \[\(&str, &\[u8\]\); ([0-9]+)\] = \[$/\1/p' "$rs")"
-  [ "$declared" = "22" ] || { echo "declared=$declared (want 22)"; false; }
+  grep -qF 'version: Some(include_bytes!("../../../core-rules/VERSION").to_vec()),' "$rs"
+  run grep -nE 'include_(bytes|str)!\("[^"]*\.sh"' "$rs"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
 @test "SessionStart states the scratch rule: scratchpad or ~/scratch, never a new home directory" {

@@ -426,8 +426,8 @@ session_upgrade_to_v2_layout() {
     run union "$lib"
     [ "$status" -ne 0 ] || { echo "$bad was accepted: $output"; false; }
   done
-  # The native Pi and antigravity bundle must carry the schema it reads.
-  grep -Fq '("scripts/lib/trellis.registry.schema.json", include_bytes!(' "$HOOKS_DIR/../../native/trellis-hooks/src/pi_lifecycle.rs"
+  # The native Pi and antigravity routes must carry the schema they read.
+  grep -Fq 'include_bytes!("../../../scripts/lib/trellis.registry.schema.json")' "$HOOKS_DIR/../../native/trellis-hooks/src/pi_lifecycle.rs"
 }
 
 @test "a repointed or newline-suffixed owned symlink warns" {

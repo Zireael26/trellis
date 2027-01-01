@@ -56,6 +56,8 @@ core-rules/hooks/lib/deps-heavy.sh|1|896189ac90e3fceb|N-TB Stop: is-ancestor bet
 core-rules/codex/hooks/lib/deps-heavy.sh|1|37c5ec62be693d7e|Codex twin of the N-TB Stop range: is-ancestor between the record HEAD and HEAD now; no tag involved
 core-rules/hooks/ui-verify.sh|1|d47c4121a27633e3|ui-verify: is-ancestor between the last-verified record HEAD and HEAD now for committed UI paths; no tag involved
 core-rules/codex/hooks/ui-verify.sh|1|dee092747a45a41c|Codex twin of ui-verify: the same record-HEAD ancestry check; no tag involved
+native/trellis-hooks/src/stop/core.rs|1|55f32211a308956c|native port of the Stop range in deps-heavy.sh: is-ancestor between the record HEAD and HEAD now; no tag involved
+native/trellis-hooks/src/stop/ui.rs|1|14deb73e9c38a0e1|native port of ui-verify: the same record-HEAD ancestry check; no tag involved
 core-rules/skills/process-gate/scripts/lib/default-branch.sh|4|88fada556039b5f8|W15 default-branch helper: ls-remote --symref origin HEAD names the default branch and tip; never lists tags
 core-rules/skills/process-gate/scripts/run-all.sh|5|3a2c80bf6dd01aff|gate: ls-remote --symref <remote> HEAD reads the default branch, plus help, comment and first-push waiver prose; never lists tags
 scripts/merge-check-watch.sh|1|2d509146d203baad|merge watcher: is-ancestor between the default tip and a PR head to mark it behind; no tag involved

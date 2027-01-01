@@ -1020,7 +1020,7 @@ PY
   tools="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/1.97.1-aarch64-apple-darwin/bin"
   [ -x "$tools/cargo" ] && [ -x "$tools/rustc" ] || skip 'pinned native toolchain unavailable; reproducibility unverified'
   run python3 -I - "$ROOT" "$BATS_TEST_TMPDIR/reproducibility" <<'PY'
-import json,os,pathlib,shutil,subprocess,sys
+import json,os,pathlib,pwd,shutil,subprocess,sys
 root=pathlib.Path(sys.argv[1]).resolve(); fixture=pathlib.Path(sys.argv[2]).resolve(); fixture.mkdir()
 shutil.copytree(root/'native/trellis-hooks',fixture/'native/trellis-hooks',ignore=shutil.ignore_patterns('target'))
 (fixture/'scripts').mkdir(); shutil.copy2(root/'scripts/build-native-hooks.sh',fixture/'scripts/build-native-hooks.sh')
@@ -1037,6 +1037,10 @@ for name in ns['include_inputs'](root):
 for args in (['init','-q'],['add','.'],['commit','-qm','reproducible inputs']):
     subprocess.run(['git','-C',str(fixture),'-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',
                     '-c','user.name=Repro Fixture','-c','user.email=fixture@example.invalid',*args],check=True)
+# The managed push check's own Cargo home starts empty (see native-cargo-home.py).
+cargo=pathlib.Path(os.environ.get('CARGO_HOME',''))
+if cargo.parts[-4:-1]==('state','gate-xdg','cargo'):
+    os.environ['CARGO_HOME']=str(pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)/'.cargo')
 reference=None
 for name in ('t','temporary-middle','temporary-'+'long-'*12):
     tmp=fixture.parent/name; tmp.mkdir(mode=0o700)

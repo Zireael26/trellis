@@ -24,6 +24,16 @@ this document is the reference it cites.
 
 Do not equate a passing `trellis doctor` with live hook execution: `doctor` verifies installation and surfaces reload/trust status, while live loading and event delivery stay `unknown` until the first event in a reloaded/new session runs against the attached release.
 
+## `1.11.x` → `1.12.0` (hooks run inside the native program)
+
+Install, verify, configure and adopt as usual with `TARGET_RELEASE=1.12.0`, then reload sessions as described above. No project setting changes.
+
+1. **Hooks decide as before, with a few declared differences.** They are listed under "Intended differences" in `specs/088-rust-only-hooks/spec.md` of the source repository and, for Stop, in `native/trellis-hooks/src/stop/PORT.md`.
+2. **A Stop can newly be refused** when one of its helpers, such as Git, has not answered after 280 seconds.
+3. **`jq` is still needed** by the launcher and the CLI.
+
+To roll back, adopt the previous release again before you switch the CLI back.
+
 ## `1.10.0` → `1.11.0` (safer locks, faster lint, stricter command guard)
 
 Install, verify, configure and adopt as usual with `TARGET_RELEASE=1.11.0`, then reload sessions as described above.

@@ -105,6 +105,9 @@ fi
 if [ -n "${FAKE_GATE_SCOPE_RECEIPT:-}" ]; then
   [ -z "${PG_TESTS_BASE:-}${PG_TESTS_HEAD:-}${PG_TESTS_RECEIPT_FILE:-}${PG_PUSH_TEST_SCOPE+x}" ] || exit 80
 fi
+role="${2#--shard=}"; [ "${3:-}" != --plan ] || role=planner
+printf '%s %s|%s|%s|%s|%s\n' "${role%%/*}" "${LC_ALL:-}" "${LANG:-}" "${LC_CTYPE:-}" \
+  "${CLAUDE_PROJECT_DIR:-}" "${PROCESS_GATE_HEAVY_LAUNCHER:-}" >> "$FAKE_SANDBOX/environments"
 if [ "${3:-}" = --plan ]; then
   printf 'planner\n' >> "$FAKE_SANDBOX/planner"
   ps -o ni= -p $$ | tr -d ' ' >> "$FAKE_SANDBOX/planner-nice"
@@ -1541,6 +1544,30 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(wc -l < "$FAKE_INVOCATIONS" | tr -d ' ')" -eq 8 ]
   [ ! -e "$SANDBOX/outer-shard-7.tsv" ]
+  assert_empty
+}
+
+@test "planner and every shard get a locale, and none of the merge gate's own variables" {
+  # Inversion: pass the environment through unchanged, as `trellis merge` leaves
+  # it: no locale (Homebrew Bash on macOS then segfaults in some forked
+  # subshells), the gate's project dir and its launcher.
+  expect_environments() {
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    local role
+    for role in planner 1 2 3 4 5 6 7 8; do printf '%s %s\n' "$role" "$1"; done | sort > "$SANDBOX/expected"
+    sort "$SANDBOX/environments" | diff "$SANDBOX/expected" - || return 1
+    rm "$SANDBOX/environments"
+  }
+  unset LC_ALL LANG LC_CTYPE
+  export CLAUDE_PROJECT_DIR="$SANDBOX/gate" PROCESS_GATE_HEAVY_LAUNCHER="$SANDBOX/launcher"
+  LC_CTYPE=en_US.UTF-8 run_wrapper
+  expect_environments '|C|en_US.UTF-8||'
+  LC_CTYPE=en_US.UTF-8 LANG='' LC_ALL='' run_wrapper
+  expect_environments '|C|en_US.UTF-8||'
+  LC_CTYPE=en_US.UTF-8 LANG=en_US.UTF-8 run_wrapper
+  expect_environments '|en_US.UTF-8|en_US.UTF-8||'
+  LC_CTYPE=en_US.UTF-8 LC_ALL=en_US.UTF-8 run_wrapper
+  expect_environments 'en_US.UTF-8||en_US.UTF-8||'
   assert_empty
 }
 

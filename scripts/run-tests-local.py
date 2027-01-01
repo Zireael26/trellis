@@ -2096,6 +2096,13 @@ def main(argv: Sequence[str]) -> int:
     # Scoped-gate variables describe the parent's range; descendants never receive them.
     for name in ("PG_TESTS_BASE", "PG_TESTS_HEAD", "PG_TESTS_RECEIPT_FILE", "PG_PUSH_TEST_SCOPE"):
         environment.pop(name, None)
+    # The merge gate's own project and launcher; hook and merge tests set theirs.
+    for name in ("CLAUDE_PROJECT_DIR", "PROCESS_GATE_HEAVY_LAUNCHER"):
+        environment.pop(name, None)
+    # `trellis merge` starts from `env -i`. With no locale at all, Homebrew Bash on
+    # macOS asks CoreFoundation for one after fork and sometimes segfaults.
+    if not any(environment.get(name) for name in ("LC_ALL", "LANG")):
+        environment["LANG"] = "C"
     environment["TRELLIS_GATE_RUN_ID"] = data["token"]
     environment["TMPDIR"] = str(run_root / "tmp")
     environment["TRELLIS_GATE_STATE_DIR"] = str(run_root / "state")
